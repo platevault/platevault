@@ -83,6 +83,8 @@ export function cautionRefs(kind: PinKind, cautions: readonly MatchCaution[]): M
         return msg("calibration_caution_age_unknown")
       case "rotation_warning":
         return msg("calibration_caution_rotation", { degrees: c.degrees })
+      case "temperature_drift":
+        return msg("calibration_caution_temperature_drift", { degrees: c.degrees })
       case "unavailable":
         return msg("calibration_caution_unavailable")
       case "ranking_tie":

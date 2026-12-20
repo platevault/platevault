@@ -24,7 +24,7 @@ import { useMessages } from "@/app/preferences"
 import { labelOf, nightOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import type { Action, Blocker, Column } from "@/components/app/contracts"
+import type { Action, Blocker, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
@@ -38,7 +38,7 @@ import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
-import { applyBlocker, CAPABILITY, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
+import { CAPABILITY, sheetBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
 import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
 import { CalibrationPlacedSection, reviewItems } from "./apply-review"
 import { PreviousTable } from "./previous-panel"
@@ -154,6 +154,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const changes = changeReview(m, gate, reviewed)
   const label = m.project_apply()
   const blockers = useBlockers(header, shown)
+  // VSEL-FR-09: a held input the build can't place holds Apply until it is reconnected, located or removed.
+  const unresolved = shown?.unresolved ?? []
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
   const missing = missingInputs(m, header)
   const apply: Action = {
@@ -172,8 +174,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
             ? blocked(m.view_changes_unread())
             : changes.state === "mismatch"
               ? blocked(m.view_changes_mismatch())
-              : blockers.length > 0
-                ? { action: m.actions_blocked({ action: label }), reason: m.refusal_blockers({ count: blockers.length }), blockers }
+              : blockers.length > 0 || unresolved.length > 0
+                ? { action: m.actions_blocked({ action: label }), reason: m.refusal_blockers({ count: Math.max(blockers.length, unresolved.length) }), blockers }
                 : undefined,
     // A start that failed in a way a second try may fix keeps the sheet open on what was reviewed; any other outcome closes it.
     run: async () => {
@@ -378,7 +380,7 @@ function useBlockers(header: ProjectHeader, preview: ApplyPreview_Serialize | nu
   const sessionIds = (preview?.blockers ?? []).flatMap((b) => ("sessionId" in b && typeof b.sessionId === "string" ? [b.sessionId] : []))
   const sessions = useSessionSummaries(sessionIds)
   const viewLink = { to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view" } }
-  return (preview?.blockers ?? []).map((b) => applyBlocker(m, b, (id) => labelOf(m, sessions, id), viewLink))
+  return (preview?.blockers ?? []).map((b) => sheetBlocker(m, b, (id) => labelOf(m, sessions, id), viewLink))
 }
 
 function SheetBody({
@@ -435,6 +437,7 @@ function SheetBody({
           />
         </Section>
       ) : null}
+      <UnresolvedSection header={header} preview={preview} />
       <KeyValueList
         items={[
           { label: m.project_view_mode(), value: modeText(m, preview.mode) },
@@ -496,6 +499,44 @@ function SheetBody({
         <ViewFolderTree tree={folderTree(preview.entries)} mode={preview.mode === "symlinks" ? "symlink" : "copy"} label={m.view_tree_of({ name: header.name })} />
       </Section>
     </>
+  )
+}
+
+const UNRESOLVED_REASON = {
+  offline: (m: Messages) => m.status_offline(),
+  missing: (m: Messages) => m.status_missing(),
+  unreadable: (m: Messages) => m.status_unreadable(),
+  retired: (m: Messages) => m.status_retired(),
+  trashed: (m: Messages) => m.status_trashed(),
+} as const
+
+/**
+ * The held inputs the build can't place (VSEL-FR-09, VSEL-AC-09): each offers
+ * Reconnect (not when every copy is retired), Locate a copy, and Remove
+ * session from Project, which writes at the reviewed revision. Apply cannot
+ * omit one silently.
+ */
+function UnresolvedSection({ header, preview }: { header: ProjectHeader; preview: ApplyPreview_Serialize }) {
+  const m = useMessages()
+  const client = useQueryClient()
+  const follow = useFollowLink()
+  const rows = (preview.unresolved ?? []).map((u, i) => ({ ...u, id: String(i) }))
+  const sessions = useSessionSummaries(rows.map((r) => r.sessionId))
+  if (rows.length === 0) return null
+  const actions = (r: (typeof rows)[number]): MenuItem[] => [
+    ...(r.reason === "retired" ? [] : [{ id: "reconnect", label: m.project_add_reconnect(), run: () => follow({ to: "/settings/locations" }) }]),
+    { id: "locate", label: m.project_add_locate(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) },
+    { id: "remove", label: m.project_remove(), run: () => projectWrite(client, () => library.projectRemoveSessions(header.id, preview.desiredRevision, [r.sessionId])) },
+  ]
+  const columns: Column<(typeof rows)[number]>[] = [
+    { id: "session", header: m.review_col_session(), cell: (r) => labelOf(m, sessions, r.sessionId), sortValue: (r) => labelOf(m, sessions, r.sessionId), rowHeader: true, truncate: true },
+    { id: "reason", header: m.import_column_reason(), cell: (r) => UNRESOLVED_REASON[r.reason](m), sortValue: (r) => r.reason },
+    { id: "file", header: m.dialog_col_file(), cell: (r) => pathText(r.path), sortValue: (r) => pathText(r.path), truncate: true },
+  ]
+  return (
+    <Section title={m.project_add_unresolved()}>
+      <BoxTable label={m.project_add_unresolved()} rows={rows} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => labelOf(m, sessions, r.sessionId)} rowActions={actions} />
+    </Section>
   )
 }
 

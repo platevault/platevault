@@ -16,10 +16,11 @@ use tauri::State;
 
 use super::library::{fail, Reply};
 
-/// Home: the top line "N sessions need a Target · M not in any Project",
-/// then Actions, the open Projects with goals, pending changes and one Next
-/// action, New sessions, Tonight for `tonight` under Home's stored criteria,
-/// Target status and Running work.
+/// Home: the Sessions filters' counts as the top line, the open Projects
+/// with goals, pending changes and one Next action, the open calibration
+/// processes with their next step, the sessions needing work (every session
+/// needing review included), Tonight for `tonight` under Home's stored
+/// criteria and Running work.
 ///
 /// # Errors
 /// `InvalidInput` for a night outside the supported calendar;

@@ -741,6 +741,7 @@
   "home_column_state": "State",
   "home_scan": "Scan",
   "home_everything_imported": "Everything is imported.",
+  "home_add_captures_location": "Add a Captures location to find new captures.",
   "home_ready_for": "Ready to add to {name}",
   "home_import_to_start": "No captures imported yet",
   "home_nothing_to_sort": "Nothing to sort or review.",
@@ -3059,6 +3060,8 @@
   "review_note_method": "Method",
   "review_note_method_value": "{method} v{version}",
   "review_note_measured": "Measured",
+  "review_note_earlier": "Earlier measurement",
+  "review_note_earlier_value": "{time}, earlier bytes {digest}",
   "review_note_source": "Source",
   "review_note_source_built_in": "Built-in measurement",
   "review_note_source_imported": "Imported from SubframeSelector CSV",
@@ -5415,8 +5418,8 @@
         "countPlural"
       ],
       "match": {
-        "countPlural=one": "{count} pending change isn't applied yet",
-        "countPlural=*": "{count} pending changes aren't applied yet"
+        "countPlural=one": "Apply or discard {count} change first",
+        "countPlural=*": "Apply or discard {count} changes first"
       }
     }
   ],
@@ -5830,6 +5833,7 @@
   "project_apply_space_two_views": "{size} · room for two full Views while it runs",
   "project_apply_unplaced": "Files PlateVault didn't place",
   "project_apply_waiting": "Waiting since {time} for a tool to release a file in {path}",
+  "project_apply_waiting_holder": "Waiting since {time} for {holder} to release a file in {path}",
   "project_change_application": "Application changed",
   "project_change_calibration": "{kind} changed for {session}",
   "project_change_fix_at_source": "Fix at source",
@@ -6038,6 +6042,8 @@
   "project_pending_changes_of": "Pending changes of {name}",
   "project_pin_changed": "{kind} file changed",
   "project_pin_missing": "{kind} file missing",
+  "project_pin_missing_file": "{kind} file missing: {path}",
+  "project_pin_changed_file": "{kind} file changed: {path}",
   "project_pin_unreadable": "PlateVault cannot read the {kind} file now",
   "project_previous_changed": "Changed copy",
   "project_previous_move": "Move into View",
@@ -6893,6 +6899,7 @@
   ],
   "calibration_caution_age_unknown": "Capture date unknown",
   "calibration_caution_rotation": "Rotation differs by {degrees}°",
+  "calibration_caution_temperature_drift": "Measured temperature differs by {degrees}°C",
   "calibration_caution_unavailable": "A file can't be read now",
   "calibration_caution_tie": "Another source ranks the same",
   "calibration_better_match": "Better match available",

@@ -363,6 +363,9 @@ struct Ranked {
     raw: bool,
     /// Days (nights for flats) between its capture and the lights.
     days: Option<u32>,
+    /// Seconds between the capture instants, where both sides record one:
+    /// orders inputs the same number of days away.
+    seconds: Option<u64>,
     /// The largest rotation difference, flats only.
     rotation: Option<f64>,
     offer: MatchOffer,
@@ -422,6 +425,12 @@ fn session_rank(left: &Ranked, right: &Ranked) -> Ordering {
         .cmp(&right.blocked)
         .then(left.raw.cmp(&right.raw))
         .then_with(|| distance_order(left.days, right.days))
+        .then_with(|| match (left.seconds, right.seconds) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        })
         .then_with(|| match (left.rotation, right.rotation) {
             (Some(a), Some(b)) => a.total_cmp(&b),
             (Some(_), None) => Ordering::Less,
@@ -438,6 +447,51 @@ fn distance_order(left: Option<u32>, right: Option<u32>) -> Ordering {
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
     }
+}
+
+fn temperature_of(evidence: &CaptureEvidence, field: EvidenceField) -> Option<f64> {
+    evidence.get(field)?.value.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+/// SET-TEMPERATURE: exact unless the settings give a tolerance (CAL-FR-21).
+/// With one, both sides must record a number within it; a missing side stays
+/// unknown.
+fn set_temperature(
+    light: &CaptureEvidence,
+    input: &CaptureEvidence,
+    tolerance: Option<f64>,
+) -> CriterionResult {
+    let exact_row = exact(CriterionId::SetTemperature, light, input, EvidenceField::SetTemperature);
+    let Some(tolerance) = tolerance else { return exact_row };
+    let (Some(lights), Some(other)) = (
+        temperature_of(light, EvidenceField::SetTemperature),
+        temperature_of(input, EvidenceField::SetTemperature),
+    ) else {
+        return exact_row;
+    };
+    let apart = (lights - other).abs();
+    if apart <= tolerance {
+        let note = (apart > 0.0).then(|| {
+            format!(
+                "{} °C apart, inside the {} °C tolerance",
+                canonical_decimal(apart),
+                canonical_decimal(tolerance)
+            )
+        });
+        return CriterionResult { verdict: Verdict::Compatible, note, ..exact_row };
+    }
+    let note = format!(
+        "{} °C apart, outside the {} °C tolerance",
+        canonical_decimal(apart),
+        canonical_decimal(tolerance)
+    );
+    CriterionResult { verdict: Verdict::Incompatible, note: Some(note), ..exact_row }
+}
+
+/// The measured-temperature difference, in °C, when both sides record one.
+fn measured_drift(light: &CaptureEvidence, input: &CaptureEvidence) -> Option<f64> {
+    let field = EvidenceField::MeasuredTemperature;
+    Some((temperature_of(light, field)? - temperature_of(input, field)?).abs())
 }
 
 /// The hard-check rows of one input against the session, the rows that are
@@ -486,12 +540,7 @@ fn hard_checks(
         if kind == InputKind::Dark {
             criteria.push(exact(CriterionId::Exposure, lights, other, EvidenceField::Exposure));
         }
-        criteria.push(exact(
-            CriterionId::SetTemperature,
-            lights,
-            other,
-            EvidenceField::SetTemperature,
-        ));
+        criteria.push(set_temperature(lights, other, settings.dark_bias.temperature_tolerance_c));
         criteria.push(readout_mode(lights, other));
         shown_rows.push(shown(
             EvidenceId::MeasuredTemperature,
@@ -535,6 +584,14 @@ fn session_offer(
     if let Some(degrees) = rotation.filter(|degrees| *degrees > settings.flats.fine_within_deg) {
         cautions.push(MatchCaution::RotationWarning { degrees: canonical_decimal(degrees) });
     }
+    if let (InputKind::Dark | InputKind::Bias, Some(warning)) =
+        (kind, settings.dark_bias.drift_warning_c)
+    {
+        if let Some(drift) = measured_drift(&light.capture, &input.capture).filter(|d| *d > warning)
+        {
+            cautions.push(MatchCaution::TemperatureDrift { degrees: canonical_decimal(drift) });
+        }
+    }
     if !input.available {
         cautions.push(MatchCaution::Unavailable);
     }
@@ -548,6 +605,7 @@ fn session_offer(
         blocked: !cautions.is_empty(),
         raw: input.input.form() != InputForm::Master,
         days,
+        seconds: light.captured_at.zip(input.captured_at).map(|(a, b)| a.abs_diff(b)),
         rotation,
         offer: MatchOffer { target, cautions },
     })

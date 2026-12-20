@@ -55,6 +55,10 @@ pub struct SessionLight {
     /// The night the lights were taken.
     #[serde(default, with = "crate::iso_date::option")]
     pub night: Option<Date>,
+    /// When the representative light was taken (DATE-OBS, UTC seconds since
+    /// the epoch); the dates above tie within a day, this orders within it.
+    #[serde(default)]
+    pub captured_at: Option<i64>,
     pub camera: MatchCamera,
     /// `None` until the session's rig is confirmed.
     pub rig: Option<LightRig>,
@@ -74,6 +78,10 @@ pub struct SessionInput {
     /// DATE-OBS date. Never the import date.
     #[serde(default, with = "crate::iso_date::option")]
     pub captured: Option<Date>,
+    /// The capture instant behind `captured` (DATE-OBS, UTC seconds since the
+    /// epoch; a raw set's earliest frame); `None` where no frame records a time.
+    #[serde(default)]
+    pub captured_at: Option<i64>,
     pub camera: MatchCamera,
     /// The rig version a raw set recorded when its rig was confirmed.
     pub rig_version_id: Option<Uuid>,
@@ -98,6 +106,9 @@ pub enum MatchCaution {
     OutsideWindow { days: u32, window: u32 },
     /// A capture date is unknown on either side.
     AgeUnknown,
+    /// The measured temperature differs by more than the drift warning, in
+    /// canonical decimal °C (CAL-FR-24).
+    TemperatureDrift { degrees: String },
     /// The rotation differs by more than the fine angle and no more than the
     /// offered one, in canonical decimal degrees.
     RotationWarning { degrees: String },

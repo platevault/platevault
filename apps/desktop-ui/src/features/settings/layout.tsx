@@ -57,7 +57,8 @@ export function SettingsLayout() {
   return (
     <>
       <PageHeader title={m.nav_settings()} />
-      <ListDetail list={<NavList label={m.settings_sections()} groups={groups} current={current} surface="content" />} detail={<Outlet />} />
+      {/* 17rem, not ListDetail's 18rem: Settings > Locations shows every column at the 1280 px window minimum in pt-BR too (e2e/locations-min-width.spec.ts). */}
+      <ListDetail className="grid-cols-[17rem_minmax(0,1fr)]" list={<NavList label={m.settings_sections()} groups={groups} current={current} surface="content" />} detail={<Outlet />} />
     </>
   )
 }

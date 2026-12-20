@@ -2136,8 +2136,7 @@ impl Run<'_> {
     async fn snapshot_sources(
         &self,
         plan: &Plan,
-    ) -> Result<Result<BTreeMap<Uuid, EntryEvidence>, Vec<(PathBuf, ItemReason)>>, LibraryError>
-    {
+    ) -> Result<(BTreeMap<Uuid, EntryEvidence>, Vec<(PathBuf, ItemReason)>), LibraryError> {
         type Job = (Uuid, PathBuf, PathBuf, crate::ObservationFingerprint, Option<String>, bool);
         let mut wanted: BTreeMap<Uuid, (PathBuf, PathBuf, &PlanEntry)> = BTreeMap::new();
         for entry in &plan.entries {
@@ -2169,7 +2168,7 @@ impl Run<'_> {
                     Err(reason) => failures.push((path, reason)),
                 }
             }
-            Ok(if failures.is_empty() { Ok(snapshots) } else { Err(failures) })
+            Ok((snapshots, failures))
         })
         .await
     }
@@ -2192,57 +2191,16 @@ impl Run<'_> {
             .collect()
     }
 
-    /// Snapshot, build, verify, swap against `reserved` and settle.
-    async fn build(
+    /// Place every entry, naming each one that can't be placed rather than
+    /// stopping at the first; the report when Apply ended there.
+    async fn place_entries(
         &mut self,
-        plan: Plan,
-        ticked: &BTreeSet<PathBuf>,
-        reserved: &Reserved,
-    ) -> Result<ApplyReport, LibraryError> {
-        if let Some(report) = self.interrupted() {
-            return Ok(report);
-        }
-        match self.snapshot_sources(&plan).await? {
-            Ok(snapshots) => self.snapshots = Arc::new(snapshots),
-            Err(failures) => {
-                let count = self.record(failures);
-                return self.end(ApplyStop::OriginalsUnverified { count }).await;
-            }
-        }
-        self.patches = Arc::new(self.planned_patches(&plan));
-        self.advance(ApplyPhase::SourcesVerified, None).await?;
-        if let Some(report) = self.interrupted() {
-            return Ok(report);
-        }
-
-        let identity = match self.make_building().await? {
-            Ok(identity) => identity,
-            Err(kept) => {
-                let failures = kept
-                    .into_iter()
-                    .map(|path| {
-                        let detail = format!("{} is not a file PlateVault placed", path.display());
-                        (path, ItemReason::new(ReasonCode::DestinationOccupied, detail))
-                    })
-                    .collect();
-                let count = self.record(failures);
-                return self.end(ApplyStop::BuildingNotCleared { count }).await;
-            }
-        };
-        self.building_made = true;
-        let mut expected = self.journal.expected.clone();
-        expected.building = Some(identity);
-        self.advance(ApplyPhase::Building, Some(expected)).await?;
-        if let Some(report) = self.interrupted() {
-            return Ok(report);
-        }
-
-        if let Some(live) = &self.live {
-            live.total.store(plan.entries.len() as u64, Ordering::Release);
-        }
-        for entry in plan.entries {
+        entries: Vec<PlanEntry>,
+    ) -> Result<Option<ApplyReport>, LibraryError> {
+        let mut unplaced = false;
+        for entry in entries {
             if self.control.canceled() {
-                return self.cancel().await;
+                return self.cancel().await.map(Some);
             }
             let Some(snapshot) = self.snapshots.get(&entry.source_id).cloned() else { continue };
             let placing = files::Placing {
@@ -2271,10 +2229,71 @@ impl Run<'_> {
                     }
                 }
                 Err(reason) => {
+                    // Every blocked input is named, not the first alone.
                     self.record(vec![(entry.path, reason)]);
-                    return self.end(ApplyStop::EntryNotPlaced).await;
+                    unplaced = true;
                 }
             }
+        }
+        if unplaced {
+            return self.end(ApplyStop::EntryNotPlaced).await.map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Snapshot, build, verify, swap against `reserved` and settle.
+    async fn build(
+        &mut self,
+        plan: Plan,
+        ticked: &BTreeSet<PathBuf>,
+        reserved: &Reserved,
+    ) -> Result<ApplyReport, LibraryError> {
+        if let Some(report) = self.interrupted() {
+            return Ok(report);
+        }
+        let (snapshots, unverified) = self.snapshot_sources(&plan).await?;
+        self.snapshots = Arc::new(snapshots);
+        self.patches = Arc::new(self.planned_patches(&plan));
+        // Every unverified original is named, and `View (building)/` is made
+        // below even then, so Retry has it to clear and rebuild (PREP-AC-05).
+        let unverified = (!unverified.is_empty()).then(|| self.record(unverified));
+        if unverified.is_none() {
+            self.advance(ApplyPhase::SourcesVerified, None).await?;
+            if let Some(report) = self.interrupted() {
+                return Ok(report);
+            }
+        }
+
+        let identity = match self.make_building().await? {
+            Ok(identity) => identity,
+            Err(kept) => {
+                let failures = kept
+                    .into_iter()
+                    .map(|path| {
+                        let detail = format!("{} is not a file PlateVault placed", path.display());
+                        (path, ItemReason::new(ReasonCode::DestinationOccupied, detail))
+                    })
+                    .collect();
+                let count = self.record(failures);
+                return self.end(ApplyStop::BuildingNotCleared { count }).await;
+            }
+        };
+        self.building_made = true;
+        let mut expected = self.journal.expected.clone();
+        expected.building = Some(identity);
+        self.advance(ApplyPhase::Building, Some(expected)).await?;
+        if let Some(count) = unverified {
+            return self.end(ApplyStop::OriginalsUnverified { count }).await;
+        }
+        if let Some(report) = self.interrupted() {
+            return Ok(report);
+        }
+
+        if let Some(live) = &self.live {
+            live.total.store(plan.entries.len() as u64, Ordering::Release);
+        }
+        if let Some(report) = self.place_entries(plan.entries).await? {
+            return Ok(report);
         }
 
         // BuildVerified: the originals still hold their snapshots and every
@@ -2446,17 +2465,28 @@ impl Run<'_> {
         reserved: &Reserved,
     ) -> Result<Option<ApplyReport>, LibraryError> {
         self.advance(ApplyPhase::WaitingForRelease, None).await?;
-        if self.still_reserved(reserved).await? {
+        // The wait has no limit: a source rewritten meanwhile, or a copy
+        // changed, is caught before the new View installs (PREP-AC-14).
+        let (building, built, snapshots) =
+            (self.building(), self.built.clone(), Arc::clone(&self.snapshots));
+        let drift =
+            blocking(move || Ok(files::verify_built(&building, &built, &snapshots))).await?;
+        let moved = !self.still_reserved(reserved).await?;
+        if drift.is_empty() && !moved {
             self.advance(ApplyPhase::OldMoved, None).await?;
             return Ok(None);
         }
         if let Err(restore) = self.restore_old_view().await? {
             return Err(LibraryError::IdentityConflict(format!(
-                "the Project or the Library changed while Apply waited for a tool; restoring \
-                 the old View failed ({restore}); PlateVault restores it at the next start"
+                "Apply could not go on after it waited for a tool; restoring the old View \
+                 failed ({restore}); PlateVault restores it at the next start"
             )));
         }
-        self.end(ApplyStop::CatalogMoved).await.map(Some)
+        if moved {
+            return self.end(ApplyStop::CatalogMoved).await.map(Some);
+        }
+        let count = self.record_native(drift);
+        self.end(ApplyStop::BuildUnverified { count }).await.map(Some)
     }
 
     /// Whether the catalog, read now, still holds what this Apply reserved.
