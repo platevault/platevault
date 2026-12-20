@@ -17,16 +17,6 @@
 
 import { describe, it, expect, vi } from 'vitest';
 
-// This file's dynamic imports (./recorder, @/bindings, @/app/router) are the
-// first touch of those module graphs in an isolated worker, and cold
-// transform of that graph alone measures ~4s locally — right at vitest's 5s
-// default testTimeout. Under CI's concurrent worker load that tips over into
-// a false failure (issue #737; same timeout-flake class as #1082's Windows-CI
-// fix). Raise it file-wide rather than per-test so no sibling is left behind.
-// Bumped 15_000→30_000: the heavier spec-062 message bundle adds import
-// time; measured ~12s locally in the full suite under concurrent load.
-vi.setConfig({ testTimeout: 30_000 });
-
 describe('T072: release build dev surface gate', () => {
   it('setInvokeOverride(null) stops routing generated commands through the override', async () => {
     const { setInvokeOverride } = await import('@/api/ipc');
