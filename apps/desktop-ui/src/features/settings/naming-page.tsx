@@ -28,6 +28,7 @@ import { undoable } from "@/components/app/reversible"
 import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
+import { KEYWORD, type Keyword, keywordText } from "@/lib/keywords"
 import { Read, readError } from "./parts"
 import { invalidateSettingsReads, namingQuery, settingsWrite, workflowQuery } from "./queries"
 
@@ -79,14 +80,9 @@ export function templateError(m: Messages, error: unknown): string {
   return reason ?? readError(m, error)
 }
 
-type Keyword = "group" | "panel"
 interface KeywordRow {
   id: Keyword
   value: string
-}
-
-function keywordText(m: Messages, keyword: Keyword): string {
-  return keyword === "group" ? m.naming_keyword_group() : m.targets_panel()
 }
 
 function keywordColumns(m: Messages): Column<KeywordRow>[] {
@@ -213,8 +209,6 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
     />
   )
 }
-
-const KEYWORD = /^[A-Za-z][A-Za-z0-9-]*$/
 
 function KeywordDialog({ keyword, record, open, onOpenChange }: { keyword: Keyword; record: WorkflowSettingsRecord_Serialize; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
