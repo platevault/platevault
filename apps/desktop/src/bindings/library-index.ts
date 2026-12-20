@@ -4372,6 +4372,12 @@ export type BandState = {
 	clearMinutes: number,
 };
 
+/**  The span of a row's best window. */
+export type BestWindow = {
+	startUtc: string,
+	endUtc: string,
+};
+
 /**
  *  One capture of the basis, included or excluded, with its copy bases and
  *  the Project's own choice the build saw. `included` is that choice
@@ -13601,6 +13607,12 @@ export type TargetRow_Deserialize = {
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
 	/**
+	 *  The longest clear window of the band with the most clear minutes, the
+	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
+	 *  clear minute or when `unknownReason` is set.
+	 */
+	bestWindow: BestWindow | null,
+	/**
 	 *  Whether the Target is above the site's obstruction floor during the
 	 *  night's darkness, whatever the criteria's minimum altitude and
 	 *  duration: a visible Target can have no usable minute. Absent exactly
@@ -13646,6 +13658,12 @@ export type TargetRow_Serialize = {
 	lunarSeparationDeg: number | null,
 	imgTimeMinutes: number | null,
 	imgTimeZeroReason: ImgTimeZeroReason | null,
+	/**
+	 *  The longest clear window of the band with the most clear minutes, the
+	 *  band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
+	 *  clear minute or when `unknownReason` is set.
+	 */
+	bestWindow: BestWindow | null,
 	/**
 	 *  Whether the Target is above the site's obstruction floor during the
 	 *  night's darkness, whatever the criteria's minimum altitude and

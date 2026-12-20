@@ -353,6 +353,19 @@ impl BandState {
     }
 }
 
+/// The span of a row's best window.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct BestWindow {
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "time::serde::rfc3339")]
+    pub start_utc: OffsetDateTime,
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "time::serde::rfc3339")]
+    pub end_utc: OffsetDateTime,
+}
+
 /// The Filters strip's recommendation label.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -414,6 +427,10 @@ pub struct TargetRow {
     pub lunar_separation_deg: Option<f64>,
     pub img_time_minutes: Option<u32>,
     pub img_time_zero_reason: Option<ImgTimeZeroReason>,
+    /// The longest clear window of the band with the most clear minutes, the
+    /// band whose minutes are Img time (PLAN-TGT-AC-24). Absent with no
+    /// clear minute or when `unknownReason` is set.
+    pub best_window: Option<BestWindow>,
     /// Whether the Target is above the site's obstruction floor during the
     /// night's darkness, whatever the criteria's minimum altitude and
     /// duration: a visible Target can have no usable minute. Absent exactly
