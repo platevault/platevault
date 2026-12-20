@@ -27,7 +27,7 @@ use platevault_model::{
     AdoptedMaster, ApplicableQuality, AssociationKind, AssociationState, Availability,
     CalibrationRules, CandidateRef, CaptureEvidence, CaptureKey, EvidenceField, InputForm,
     InputKind, InputState, LibraryError, MasterEvidence, MasterOrigin, MasterProvenance,
-    NativePath, ObservationFingerprint,
+    NativePath, ObservationFingerprint, Revision,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -97,6 +97,8 @@ pub struct InputCopy {
     pub relative_path: NativePath,
     pub availability: Availability,
     pub fingerprint: ObservationFingerprint,
+    /// The asset's decision revision: with the fingerprint it is the `ExpectedAsset` an adoption review of a candidate names.
+    pub decision_revision: Revision,
 }
 
 /// One logical capture (D16) of an input with every recorded copy.

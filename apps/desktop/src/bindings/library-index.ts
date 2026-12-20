@@ -8122,6 +8122,8 @@ export type InputCopy_Deserialize = {
 	relativePath: NativePathWire,
 	availability: Availability,
 	fingerprint: ObservationFingerprint_Deserialize,
+	/**  The asset's decision revision: with the fingerprint it is the `ExpectedAsset` an adoption review of a candidate names. */
+	decisionRevision: number,
 };
 
 /**  One recorded copy of an input member. */
@@ -8131,6 +8133,8 @@ export type InputCopy_Serialize = {
 	relativePath: NativePathWire,
 	availability: Availability,
 	fingerprint: ObservationFingerprint_Serialize,
+	/**  The asset's decision revision: with the fingerprint it is the `ExpectedAsset` an adoption review of a candidate names. */
+	decisionRevision: number,
 };
 
 /**  How an input reaches PREP. */

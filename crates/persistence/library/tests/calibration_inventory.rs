@@ -219,6 +219,22 @@ async fn raw_sets_and_candidates_list_grouped_with_their_missing_evidence() {
     unchanged(&lib, &rows_before).await;
 }
 
+/// A candidate's copy carries the asset's decision revision, which with the fingerprint is the
+/// `ExpectedAsset` an adoption review names (CAL-FR-06).
+#[tokio::test]
+async fn a_candidate_copy_carries_its_assets_decision_revision() {
+    let lib = indexed().await;
+    let candidates =
+        inputs(&lib, &InputQuery { form: Some(InputForm::Candidate), ..InputQuery::default() })
+            .await;
+    let candidate = candidates.first().expect("a candidate is listed");
+    let detail = lib.catalog.calibration_input(&candidate.input, &TestRules).await.unwrap();
+    let copy = &detail.members[0].copies[0];
+    let asset = lib.catalog.asset(copy.asset_id).await.unwrap();
+    assert_eq!(copy.decision_revision, asset.decision_revision);
+    assert_eq!(copy.fingerprint, asset.fingerprint);
+}
+
 #[tokio::test]
 async fn one_copy_per_capture_with_unusable_members_excluded_and_offline_ones_counted() {
     let lib = indexed().await;
