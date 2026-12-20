@@ -1,6 +1,6 @@
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 #
-# Shared blocks from srobroek/ci-workflows: the runner selectors and the
+# Shared blocks from sjors-agentic/ci-workflows: the runner selectors and the
 # supply-chain audit. The other jobs stay local: no shared block runs this
 # repository's lane planner (`changes`), ratchets, scoped test selection, Tauri
 # system libraries, Xvfb groups or the check-gates.sh aggregates that ruleset
@@ -737,7 +737,7 @@ jobs:
   # ubuntu-latest (the selector's `untrusted` default), with no API call and no key.
   # This is a public repository, so the fallback is never Blacksmith.
   #
-  # Failure-safe: the shared selector (srobroek/ci-workflows select-runner.yml)
+  # Failure-safe: the shared selector (sjors-agentic/ci-workflows select-runner.yml)
   # answers the fallback when its step fails or has no key, the selector jobs are
   # never in a required gate's `needs`, and every routed job runs under
   # `!cancelled()` with `|| '"ubuntu-latest"'` as the runs-on default. A selector
@@ -750,7 +750,7 @@ jobs:
   select-runner-light:
     name: Select runner (light)
     if: ${{ !github.event.pull_request.draft }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: light
@@ -765,7 +765,7 @@ jobs:
   select-runner-shard-1:
     name: Select runner (rust-tests 1/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -776,7 +776,7 @@ jobs:
   select-runner-shard-2:
     name: Select runner (rust-tests 2/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -787,7 +787,7 @@ jobs:
   select-runner-shard-3:
     name: Select runner (rust-tests 3/3)
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: srobroek/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions: {}
     with:
       class: heavy
@@ -1098,7 +1098,7 @@ jobs:
       - name: Self-test the copy check
         run: scripts/check-catalog-copy.test.sh
 
-  # Supply-chain gate: the shared supply-chain block (srobroek/ci-workflows):
+  # Supply-chain gate: the shared supply-chain block (sjors-agentic/ci-workflows):
   # cargo-deny (license, duplicate-version and advisory policy from deny.toml),
   # plus osv-scanner over every lockfile, dependency review on pull requests
   # and zizmor over the workflows. On pull_request and merge_group it audits
@@ -1110,7 +1110,7 @@ jobs:
     name: Supply chain audit
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    uses: srobroek/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     permissions:
       contents: read
     with:

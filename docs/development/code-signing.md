@@ -439,7 +439,7 @@ notarization.
 
 `.github/workflows/homebrew-bump.yml` in this repo renders the cask from
 `.github/homebrew/platevault.rb.tmpl` with the shared `publish-homebrew`
-action of srobroek/ci-workflows. After each successful Release Please run, it
+action of sjors-agentic/ci-workflows. After each successful Release Please run, it
 reconciles the tap with the latest release that has a macOS `.dmg`: it opens a
 PR against the tap repo when the tap's file differs, and the tap changes when
 that PR merges. It

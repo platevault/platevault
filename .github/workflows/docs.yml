@@ -1,4 +1,4 @@
-# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 name: Docs
 
 # Builds the docs site (apps/docs) from docs/manual. The build fails on a
@@ -73,7 +73,7 @@ jobs:
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main'
     needs: build
-    uses: srobroek/ci-workflows/.github/workflows/docs-publish.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/docs-publish.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
     # contents: read is the most the block's jobs ask for; its build job is
     # skipped here (artifact-name), and the push uses the deploy key.
     permissions:
