@@ -59,7 +59,10 @@ jobs:
           mkdir -p dist
           jq -r '.assets[] | select(.digest != null and (.digest | startswith("sha256:"))) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' \
             <<<"$release_json" > dist/SHA256SUMS
-          if ! grep -q "  ${dmg_name}\$" dist/SHA256SUMS; then
+          # An exact name match: the .dmg must be an asset with a sha256 digest.
+          if ! jq -e --arg name "$dmg_name" \
+            'any(.assets[]; .name == $name and ((.digest // "") | startswith("sha256:")))' \
+            <<<"$release_json" > /dev/null; then
             echo "No $dmg_name asset on release $tag_name: nothing to bump." >&2
             echo "found=false" >> "$GITHUB_OUTPUT"
             exit 0
