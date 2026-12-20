@@ -33,29 +33,44 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 // a complete, stable catalogue yet: Paraglide rewrites `src/paraglide` at startup
 // (the Vite plugin and the globalSetup both compile), and the module graph can be
 // crawled while it does. An empty or half-written barrel must never be served.
-function buildBundle(file) {
+// Names the inlined module itself binds. A message with one of these names would
+// collide, so the plugin leaves the barrel to Vite instead.
+const BOUND_NAMES = ["registry", "getLocale", "experimentalStaticLocale"]
+
+function buildBundle(file, addWatchFile) {
   const dir = dirname(file)
   const before = statSync(file).mtimeMs
   const source = readFileSync(file, "utf8")
+  const listed = [...source.matchAll(/^export \* from '\.\/([^']+)'/gm)].map((match) => match[1])
+  if (listed.length === 0) {
+    // Empty means mid-write: look again. Any other content is a format this
+    // plugin does not handle (for example locale modules), so leave it to Vite.
+    return source.trim() === "" ? null : { unsupported: true }
+  }
   const parts = []
-  const seen = new Set()
-  for (const line of source.split("\n")) {
-    const match = /^export \* from '\.\/([^']+)'/.exec(line)
-    if (!match) continue
-    for (const body of readFileSync(resolve(dir, match[1]), "utf8").split("\n")) {
+  const seen = new Set(BOUND_NAMES)
+  for (const name of listed) {
+    const path = resolve(dir, name)
+    addWatchFile(path)
+    let defined = false
+    for (const body of readFileSync(path, "utf8").split("\n")) {
       if (body.startsWith("import ")) {
         if (!KNOWN_IMPORTS.has(body.trim())) return { unsupported: true }
         continue
       }
-      const name = TOP_LEVEL_NAME.exec(body)?.[1]
-      if (name) {
-        if (seen.has(name)) return { unsupported: true }
-        seen.add(name)
+      const top = TOP_LEVEL_NAME.exec(body)?.[1]
+      if (top) {
+        if (seen.has(top)) return { unsupported: true }
+        seen.add(top)
+        if (top === name.replace(/\.js$/, "")) defined = true
       }
       parts.push(body)
     }
+    // Each message file defines the export that carries its own name. A file
+    // that does not is empty or half-written.
+    if (!defined) return null
   }
-  if (seen.size === 0 || statSync(file).mtimeMs !== before) return null
+  if (statSync(file).mtimeMs !== before) return null
   return { code: `${[...KNOWN_IMPORTS].join("\n")}\n${parts.join("\n")}\n` }
 }
 
@@ -69,7 +84,7 @@ export function paraglideSingleModule() {
       // Up to about 15 s for a concurrent compile to finish, then load the barrel normally.
       for (let attempt = 0; attempt < 75; attempt += 1) {
         try {
-          const built = buildBundle(file)
+          const built = buildBundle(file, (path) => this.addWatchFile(path))
           if (built?.unsupported) return null
           if (built) return built.code
         } catch {
