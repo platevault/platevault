@@ -12,7 +12,9 @@
 
 use std::collections::BTreeSet;
 
-use platevault_model::{CameraBasis, CameraLink, CaptureKey, LibraryError, RigVersion};
+use platevault_model::{
+    Camera, CameraBasis, CameraLink, CaptureKey, LibraryError, OpticsSignature, Reducer, RigVersion,
+};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::Row;
 use time::Date;
@@ -103,6 +105,20 @@ impl Catalog {
         Ok(added)
     }
 
+    /// A rig's current optics: its latest version's, with the camera and the
+    /// reducer that version names as the library holds them now (PLAN-EQ-FR-05,
+    /// so a reducer's later factor edit reaches the field of view). A camera
+    /// or reducer deleted since reads `None`; `None` overall for a rig with
+    /// no version.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown rig.
+    pub async fn current_rig_optics(&self, rig_id: Uuid) -> Result<Option<CurrentOptics>> {
+        let mut conn = self.reader().await?;
+        load_equipment(&mut conn, rig_id).await?;
+        load_current_optics(&mut conn, rig_id).await
+    }
+
     /// The rig version a session recorded; `None` until it is confirmed to
     /// a rig that has a version for it.
     ///
@@ -113,6 +129,37 @@ impl Catalog {
         load_session_row(&mut conn, session_id).await?;
         load_session_rig_version(&mut conn, session_id).await
     }
+}
+
+/// A rig's latest version's optics with the camera and reducer it names.
+pub type CurrentOptics = (OpticsSignature, Option<Camera>, Option<Reducer>);
+
+/// [`Catalog::current_rig_optics`] on `conn`; `rig_id` must exist.
+pub async fn load_current_optics(
+    conn: &mut SqliteConnection,
+    rig_id: Uuid,
+) -> Result<Option<CurrentOptics>> {
+    let Some(version) = load_rig_versions(conn, rig_id).await?.pop() else {
+        return Ok(None);
+    };
+    let optics = version.optics;
+    let camera = match optics.camera_id {
+        Some(id) => match load_camera(conn, id).await {
+            Ok(camera) => Some(camera),
+            Err(LibraryError::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
+    let reducer = match optics.reducer_id {
+        Some(id) => match load_reducer(conn, id).await {
+            Ok(reducer) => Some(reducer),
+            Err(LibraryError::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
+    Ok(Some((optics, camera, reducer)))
 }
 
 fn date_text(date: Date) -> Result<String> {

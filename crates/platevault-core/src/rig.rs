@@ -72,19 +72,59 @@ fn sensor_field(focal_mm: f64, pixel_um: f64, sensor_px: (u32, u32)) -> FieldOfV
     FieldOfView { width_deg: angle(sensor_px.0), height_deg: angle(sensor_px.1) }
 }
 
-fn rig(equipment: Equipment, filters: RigFilters) -> Rig {
+/// A rig's latest version's optics with the camera and reducer it names.
+type CurrentOptics = (OpticsSignature, Option<Camera>, Option<Reducer>);
+
+/// A rig's field of view (PLAN-EQ-FR-05): with a version, the telescope's
+/// focal length (the version's, else the equipment record's) times the factor
+/// of the reducer it selects, on the camera's sensor when the camera record
+/// holds it all and else the equipment record's. `None` when a reducer the
+/// version names is gone, or any value is unknown. Without a version, the
+/// equipment record alone.
+fn current_field(equipment: &Equipment, optics: Option<&CurrentOptics>) -> Option<FieldOfView> {
+    let Some((signature, camera, reducer)) = optics else {
+        return field_of_view(equipment);
+    };
+    let factor = match signature.reducer_id {
+        None => 1.0,
+        Some(id) => reducer.as_ref().filter(|reducer| reducer.id == id)?.factor,
+    };
+    let telescope_mm = match signature.focal_length_mm.as_deref() {
+        Some(text) => text.parse().ok()?,
+        None => equipment.focal_length_mm?,
+    };
+    let sensor = camera
+        .as_ref()
+        .and_then(|c| Some((c.pixel_size_um?, (c.sensor_width_px?, c.sensor_height_px?))))
+        .or_else(|| {
+            Some((
+                equipment.pixel_size_um?,
+                (equipment.sensor_width_px?, equipment.sensor_height_px?),
+            ))
+        })?;
+    Some(sensor_field(telescope_mm * factor, sensor.0, sensor.1))
+}
+
+fn rig_with(equipment: Equipment, filters: RigFilters, optics: Option<&CurrentOptics>) -> Rig {
     Rig {
         bands: rig_bands(equipment.color_kind, &filters.filters),
-        field_of_view: field_of_view(&equipment),
+        field_of_view: current_field(&equipment, optics),
         equipment,
         filters,
     }
 }
 
+/// A rig from its record alone: its field of view is the equipment record's,
+/// with no reducer (a reply recorded inside a write has no version to read).
+fn rig(equipment: Equipment, filters: RigFilters) -> Rig {
+    rig_with(equipment, filters, None)
+}
+
 /// [`Library::rig`] read in `snapshot`.
 pub(crate) async fn rig_in(snapshot: &mut ReadSnapshot, id: Uuid) -> Result<Rig, LibraryError> {
     let (equipment, filters) = snapshot.rig(id).await?;
-    Ok(rig(equipment, filters))
+    let optics = snapshot.current_rig_optics(id).await?;
+    Ok(rig_with(equipment, filters, optics.as_ref()))
 }
 
 impl Library {
@@ -95,7 +135,8 @@ impl Library {
     pub async fn rig(&self, equipment_id: Uuid) -> Result<Rig, LibraryError> {
         let equipment = self.catalog().equipment(equipment_id).await?;
         let filters = self.catalog().rig_filters(equipment_id).await?;
-        Ok(rig(equipment, filters))
+        let optics = self.catalog().current_rig_optics(equipment_id).await?;
+        Ok(rig_with(equipment, filters, optics.as_ref()))
     }
 
     /// Every saved rig as [`Self::rig`] reads one, by name, from one catalog
@@ -105,7 +146,12 @@ impl Library {
     /// `PersistenceFailure` for an unreadable catalog.
     pub async fn rigs(&self) -> Result<Vec<Rig>, LibraryError> {
         let listed = self.catalog().rigs_with_filters().await?;
-        Ok(listed.into_iter().map(|(equipment, filters)| rig(equipment, filters)).collect())
+        let mut rigs = Vec::with_capacity(listed.len());
+        for (equipment, filters) in listed {
+            let optics = self.catalog().current_rig_optics(equipment.id).await?;
+            rigs.push(rig_with(equipment, filters, optics.as_ref()));
+        }
+        Ok(rigs)
     }
 
     /// Replace a rig's filter list; only that rig's list changes. A failed save
@@ -125,7 +171,8 @@ impl Library {
         let filters =
             self.catalog().save_rig_filters(equipment_id, filters, expected_revision).await?;
         let equipment = self.catalog().equipment(equipment_id).await?;
-        Ok(rig(equipment, filters))
+        let optics = self.catalog().current_rig_optics(equipment_id).await?;
+        Ok(rig_with(equipment, filters, optics.as_ref()))
     }
 
     /// Save edits of the list's filter records with the list, in one
@@ -147,7 +194,8 @@ impl Library {
             .save_rig_filters_editing(equipment_id, filters, expected_revision, edits, created)
             .await?;
         let equipment = self.catalog().equipment(equipment_id).await?;
-        Ok(rig(equipment, filters))
+        let optics = self.catalog().current_rig_optics(equipment_id).await?;
+        Ok(rig_with(equipment, filters, optics.as_ref()))
     }
 
     /// [`Self::save_rig_filters_editing`] as one user submit: a `submission`
