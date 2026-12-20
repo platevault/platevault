@@ -273,8 +273,8 @@ async fn a_measured_single_copy_capture_lists_as_the_detail_does() {
     let t = assert_listing_equals_detail(&w, w.t).await;
     let s = assert_listing_equals_detail(&w, w.s).await;
     assert_ne!(
-        serde_json::to_value(&t.measurements).unwrap(),
-        serde_json::to_value(&s.measurements).unwrap(),
+        serde_json::to_value(t.measurements).unwrap(),
+        serde_json::to_value(s.measurements).unwrap(),
         "the record alone puts T's measurements in the listing"
     );
 }
