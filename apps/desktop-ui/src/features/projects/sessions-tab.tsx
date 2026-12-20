@@ -21,11 +21,12 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type InputKind, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectProgress } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type InputKind, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
+import { nightsLeftText } from "@/components/domain/deadline-fields"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
@@ -138,7 +139,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
 
   const sections: DetailSection[] = [
-    goalsSection(ctx, progress.data?.goals ?? [], progress.data?.subjects ?? [], subjectName, progressNotes, Boolean(progress.error)),
+    goalsSection(ctx, progress.data?.goals ?? [], progress.data?.subjects ?? [], subjectName, progressNotes, Boolean(progress.error), progress.data?.deadlines ?? []),
     ...(hasPanelMap(groups, inputs.panelOffers) ? [panelsSection(ctx, inputs, progress.data?.warnings ?? [], subjectName)] : []),
     groupsSection(ctx, inputs),
     heldSection(ctx),
@@ -390,6 +391,20 @@ function heldRows(ctx: SectionContext): HeldRow[] {
   })
 }
 
+/** A held session's own capture site (PRJ-AC-04); no evidence reads Unknown, never a default. */
+export function siteText(m: Messages, site: ProjectSessionMember["site"]): string {
+  switch (site.state) {
+    case "site":
+      return site.name
+    case "conflicting":
+      return m.project_site_conflicting()
+    case "unmatched":
+      return m.project_site_unmatched()
+    case "unknown":
+      return m.status_unknown()
+  }
+}
+
 function placementText(m: Messages, member: ProjectSessionMember): string {
   return member.placement === "framing_unknown" ? m.project_framing_unknown() : member.placement === "user" ? m.project_group_kind_group() : m.project_col_framing()
 }
@@ -408,6 +423,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
   const columns: Column<HeldRow>[] = [
     { id: "session", header: m.project_col_session(), cell: (r) => r.label, sortValue: (r) => r.label, rowHeader: true, truncate: true },
     { id: "group", header: m.project_col_group(), cell: (r) => ctx.groupName(r.member.groupId), sortValue: (r) => ctx.groupName(r.member.groupId), truncate: true },
+    { id: "site", header: m.session_capture_site(), cell: (r) => siteText(m, r.member.site), sortValue: (r) => siteText(m, r.member.site), truncate: true },
     { id: "placement", header: m.project_col_framing(), cell: (r) => placementText(m, r.member), sortValue: (r) => r.member.placement },
     { id: "frames", header: m.goal_frames(), cell: (r) => (
         <>
@@ -614,7 +630,7 @@ function percent(part: number, whole: number): string {
 }
 
 /** The progress lines above the goal table: one per goal, then one per subject with its weakest panel and channel ratio (PRJ-FR-03, PRJ-AC-07, PRJ-AC-13). */
-export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string): ReactNode {
+export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string, deadlines: SubjectDeadlineProgress[] = []): ReactNode {
   const { m } = ctx
   if (goals.length === 0) return null
   return (
@@ -639,9 +655,11 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
         const name = subjectName(s.subjectId)
         const goalTotal = s.channels.reduce((sum, c) => sum + c.goalSeconds, 0)
         const countedTotal = s.channels.reduce((sum, c) => sum + (c.countedSeconds ?? 0), 0)
+        const due = deadlines.find((d) => d.subjectId === s.subjectId)
         return (
           <p key={s.subjectId}>
             {s.complete ? m.project_subject_complete({ subject: name }) : m.project_subject_incomplete({ subject: name })}
+            {due ? <> {" · "}{nightsLeftText(m, due)}</> : null}
             {s.weakestGroup ? <> {" · "}{m.project_subject_weakest({ panel: ctx.groupName(s.weakestGroup) })}</> : null}
             {s.channels.length > 1
               ? s.channels.map((c) => (
@@ -658,7 +676,7 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
   )
 }
 
-function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string, notes: ReactNode, readFailed: boolean): DetailSection {
+function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjects: SubjectProgress[], subjectName: (id: string) => string, notes: ReactNode, readFailed: boolean, deadlines: SubjectDeadlineProgress[]): DetailSection {
   const { m } = ctx
   const rows = goals.map((g, i) => ({ ...g, id: g.goal.id ?? String(i), line: goalLine(m, g) }))
   const columns: Column<(typeof rows)[number]>[] = [
@@ -692,7 +710,7 @@ function goalsSection(ctx: SectionContext, goals: GoalProgress[], subjects: Subj
     content: (
       <>
         {notes}
-        {readFailed ? null : progressLines(ctx, goals, subjects, subjectName)}
+        {readFailed ? null : progressLines(ctx, goals, subjects, subjectName, deadlines)}
         {readFailed ? null : <BoxTable label={m.project_goals_of({ name: ctx.header.name })} rows={rows} columns={columns} getRowId={(r) => r.id} empty={m.projects_no_goals()} />}
       </>
     ),

@@ -28,7 +28,7 @@ import { homeWrite, invalidateLibraryReads } from "./queries"
 /** What the confirmation's fresh read found that it had not shown: reviewed in the dialog, then confirmed again. */
 const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
 
-function kindLabel(m: Messages, kind: InputKind): string {
+export function kindLabel(m: Messages, kind: InputKind): string {
   return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
 }
 

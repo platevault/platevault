@@ -9,6 +9,7 @@ import { cleanup, render, screen, waitFor, within, act } from "@testing-library/
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { createQueryClient } from "@/api/query"
+import { sessionLabel } from "@/components/domain/session-label"
 import { m } from "@/lib/i18n"
 import { routeSearch } from "@/lib/route-contract"
 import { CalibrationPage } from "./calibration-page"
@@ -32,6 +33,8 @@ const master = (id: string, name: string, kind: string, hidden = false) => ({
   old: false,
   cameraConflict: [],
 })
+const SHA = "ab12cd34".repeat(8)
+const trashFile = (name: string, supported: boolean) => ({ masterId: "m-new", path: path(`/lib/darks/${name}`), identity: { device: 1, inode: 2 }, sizeBytes: 2048, sha256: SHA, support: supported ? { support: "supported" } : { support: "unsupported", reason: "no_trash", detail: "x" } })
 const libraryError = (code: string, masterRefusal: unknown = null) => ({ code, identity: "m-new", scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal, refused: [] })
 const SESSION = "11111111-1111-1111-1111-111111111111"
 const summary = { session: { id: SESSION, key: "night=2026-10-01|filter=OIII|exposure_s=300", framing: null }, captureCount: 12, availability: "available", provisional: false }
@@ -68,6 +71,12 @@ interface World {
   beforeRefusal?: () => void
   /** What the library reports as using a master across all its versions; by default the sessions whose admission pins it. */
   use?: (masterId: string) => unknown
+  /** The refusal the Move to Trash review answers with, in place of the review. */
+  trashRefusal?: unknown
+  /** The review's digest; Move to Trash writes it back. */
+  trashDigest?: string
+  /** The review's files; by default one the OS Trash supports. */
+  trashFiles?: unknown[]
   /** The refusal Resolve answers with, in place of recording the camera. */
   resolveRefusal?: unknown
   /** Runs when Resolve records, as the library would stop reporting the conflict. */
@@ -96,6 +105,14 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
       const row = masters.find((r) => (r as ReturnType<typeof master>).input.masterId === fields.masterId) as ReturnType<typeof master>
       row.state.hidden = command === "calibration_hide_master"
       return command === "calibration_hide_master" ? [] : null
+    }
+    if (command === "calibration_trash_master_review") {
+      if (world.trashRefusal) return Promise.reject(world.trashRefusal)
+      return { masterId: fields.masterId, files: world.trashFiles ?? [trashFile("right-dark.fits", true)], sessions: [SESSION], digest: world.trashDigest ?? "d1" }
+    }
+    if (command === "calibration_trash_master") {
+      calls.push({ command, ...fields })
+      return { masterId: fields.masterId, moved: ["/x"], remaining: [], releasedSessions: [] }
     }
     if (command === "calibration_resolve_master_camera") {
       calls.push({ command, ...fields })
@@ -297,6 +314,51 @@ describe("Calibration masters", () => {
     open([], {}, "/calibration")
     await userEvent.click(await screen.findByRole("tab", { name: new RegExp(m.calibration_hidden()) }))
     expect(await screen.findByText(m.calibration_nothing_hidden())).toBeInTheDocument()
+  })
+
+  it("moves the open master to the Trash after a confirmation, writing the review's digest", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { trashDigest: "d9" })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.common_move_to_trash()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(within(dialog).getByText(m.run_trash_title({ name: "right-dark.fits" }))).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole("button", { name: m.common_move_to_trash() }))
+    await waitFor(() => expect(calls).toEqual([{ command: "calibration_trash_master", masterId: "m-new", digest: "d9" }]))
+  })
+
+  it("lists each file with its SHA-256 and the pinned sessions before it moves anything", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { trashFiles: [trashFile("right-dark.fits", true), trashFile("right-dark-2.fits", true)] })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.common_move_to_trash()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(await within(dialog).findByText("right-dark-2.fits")).toBeInTheDocument()
+    expect(dialog.textContent?.split(SHA).length).toBe(3)
+    expect(dialog.textContent).toContain(m.calibration_sessions_need_again({ count: "1", sessions: sessionLabel(m, summary.session as never) }))
+    expect(calls).toEqual([])
+  })
+
+  it("holds the confirmation and flags a file the OS Trash cannot take", async () => {
+    const calls: Record<string, unknown>[] = []
+    open(calls, { trashFiles: [trashFile("right-dark.fits", true), trashFile("right-dark-2.fits", false)] })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    await userEvent.click(await within(panel).findByRole("button", { name: `${m.common_move_to_trash()}…` }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(await within(dialog).findByText(new RegExp(m.reason_trash_unsupported()))).toBeInTheDocument()
+    expect(dialog.textContent).toContain(m.calibration_trash_master_unsupported({ count: "1" }))
+    await waitFor(() => expect(isOff(within(dialog).getByRole("button", { name: m.common_move_to_trash() }))).toBe(true))
+    expect(calls).toEqual([])
+  })
+
+  it("keeps Move to Trash off and names the Project that refuses it", async () => {
+    const calls: Record<string, unknown>[] = []
+    const refusal = libraryError("invalid_input", { reason: "used_by_project", master: "m-new", projects: ["NGC 7000"] })
+    open(calls, { trashRefusal: refusal })
+    const panel = await screen.findByRole("complementary", { name: "right-dark.fits" })
+    const button = await within(panel).findByRole("button", { name: new RegExp(m.common_move_to_trash()) })
+    await waitFor(() => expect(isOff(button)).toBe(true))
+    expect(calls).toEqual([])
   })
 
   it("names the Projects that refuse a Hide", async () => {

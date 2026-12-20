@@ -64,7 +64,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     Entry: DomainCatalogue,
   },
   { id: "f4", components: ["CalibrationDiagram", "CalibrationChoices", "ReviewPick", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "ViewFolderTree", "PlaceLink", "DuplicatesBadge", "ReadinessBadge", "MasterAgeBadge", "LocationFreeSpace", "NoSavedRigs", "StageCell", "GoalsCell", "ProjectCell"], Entry: F4Catalogue },
-  { id: "goal-fields", components: ["GoalKindsFields", "GoalValuesEditor"], Entry: GoalFieldsCatalogue },
+  { id: "goal-fields", components: ["GoalKindsFields", "GoalValuesEditor", "DeadlineFields"], Entry: GoalFieldsCatalogue },
   { id: "planning-fields", components: ["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance"], Entry: PlanningFieldsCatalogue },
   { id: "step-flow", components: ["StepStrip", "StepFooter", "CurrentLink"], Entry: StepFlowCatalogue },
   {

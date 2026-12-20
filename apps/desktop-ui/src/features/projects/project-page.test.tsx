@@ -15,7 +15,7 @@ import { statusMeta } from "@/components/app/status"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
 import { LOCALES, m } from "@/lib/i18n"
-import { formatDateTime } from "@/lib/format"
+import { formatDateTime, formatHours } from "@/lib/format"
 import { createAppRouter, createShellRouter } from "@/routes"
 import { resetApplyRuns, startApply } from "./apply-run"
 import { resetCloseRuns } from "./close-run"
@@ -659,6 +659,20 @@ describe("A locked Project", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.project_duplicate() }))
     await waitFor(() => expect(sent("project_duplicate")).toHaveLength(1))
     expect(sent("project_duplicate")[0]!.args.request).toEqual({ projectId: P, name: m.project_duplicate_name({ name: "Cygnus HOO" }), sessions: [S1], goals: true, notes: true, settings: true })
+  })
+})
+
+describe("A locked Project's goals (PRJ-FR-25)", { timeout: TEST_MS }, () => {
+  it.each(["closed", "archived"] as const)("lists the goals the library reports frozen at Close on a %s Project and offers no goal edit", async (lifecycle) => {
+    const tally = { frames: 114, seconds: 34_200, unknownExposureFrames: 0, unknownImageTypeFrames: 0 }
+    const frozen = { goal: { id: "g1", subjectId: "s1", kind: "integration", channel: "Ha", goalSeconds: 36_000 }, inProject: tally, captured: tally, met: false, qualityBars: [], unknownForBar: 0 }
+    host({ project_list: () => [summary(lifecycle)], project_progress: () => ({ projectId: P, revision: 4, goals: [frozen], warnings: [] }) })
+    renderAt(`/projects/${P}`)
+    const table = await screen.findByRole("table", { name: m.project_goals_of({ name: "Cygnus HOO" }) })
+    expect(await within(table).findByText(new RegExp(formatHours(36_000)))).toBeInTheDocument()
+    expect(within(table).getAllByText(formatHours(34_200)).length).toBeGreaterThan(0)
+    expect(within(table).queryByText(m.status_done())).toBeNull()
+    expect(await screen.findByRole("button", { name: `${m.project_goals_edit()}…` })).toHaveAttribute("aria-disabled", "true")
   })
 })
 

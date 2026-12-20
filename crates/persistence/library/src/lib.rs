@@ -1900,13 +1900,14 @@ impl Members {
 /// Sessions with a member of the read's scope in a Captures location, one row
 /// per distinct effective IMAGETYP of those members, newest night first.
 macro_rules! sessions_in_captures {
-    ($members:literal) => {
+    ($scope:literal, $members:literal) => {
         concat!(
             "SELECT DISTINCT s.id, s.date_basis, s.capture_key, \
-             json_extract(a.effective, '$.imageType') AS image_type FROM sessions s \
-             JOIN session_members m ON m.session_id = s.id JOIN ",
-            $members,
-            " a ON a.id = m.asset_id JOIN locations l ON l.id = a.location_id \
+             a.image_type AS image_type FROM sessions s \
+             CROSS JOIN session_members m ON m.session_id = s.id \
+             CROSS JOIN assets a INDEXED BY assets_listing ON a.id = m.asset_id AND ",
+            $scope,
+            " JOIN locations l ON l.id = a.location_id \
              WHERE l.role = 'captures' AND (?1 = 1 OR s.superseded_by IS NULL) \
              AND (?2 IS NULL OR EXISTS (SELECT 1 FROM session_members n JOIN ",
             $members,
@@ -1916,9 +1917,11 @@ macro_rules! sessions_in_captures {
     };
 }
 
-const LIVE_SESSIONS: &str = sessions_in_captures!("live_assets");
-const TRASHED_SESSIONS: &str =
-    sessions_in_captures!("(SELECT * FROM assets WHERE availability = 'trashed')");
+const LIVE_SESSIONS: &str = sessions_in_captures!("a.availability <> 'trashed'", "live_assets");
+const TRASHED_SESSIONS: &str = sessions_in_captures!(
+    "a.availability = 'trashed'",
+    "(SELECT * FROM assets WHERE availability = 'trashed')"
+);
 
 /// Every session Sessions lists for this scope, in list order: light sessions of
 /// Captures locations (LIB-FR-16). A session of known calibration frames (dark,
@@ -6421,8 +6424,10 @@ async fn summarize_rows(
         Members::Trashed => HashMap::new(),
     };
     let mut summaries = Vec::with_capacity(rows.len());
-    // Quality and measurements read the copies' decisions and fingerprints.
-    let full: HashMap<Uuid, Asset> = load_copies::<Asset>(conn, &view.copy_ids())
+    // Quality and measurements read the copies' decisions and fingerprints, so
+    // only captures that can differ from Unreviewed are read in full.
+    let needed = view.copy_ids_needing_quality(conn).await?;
+    let full: HashMap<Uuid, Asset> = load_copies::<Asset>(conn, &needed)
         .await?
         .into_iter()
         .map(|asset| (asset.id, asset))
@@ -7827,6 +7832,35 @@ impl<T: CaptureCopy> CaptureView<T> {
         self.copies.values().flatten().map(CaptureCopy::id).collect()
     }
 
+    /// The copies of every capture whose quality or measurements need a full read:
+    /// one with several copies (digest conflicts, unproven copies), a copy with a
+    /// decision, or a copy with a measurement record. A capture of one unreviewed
+    /// copy with no record is Unreviewed with no measurements whatever its
+    /// fingerprint says, so `fill_quality` reads it as such without a full copy.
+    async fn copy_ids_needing_quality(
+        &self,
+        conn: &mut SqliteConnection,
+    ) -> Result<BTreeSet<Uuid>> {
+        let decided: Vec<String> = sqlx::query_scalar(
+            "SELECT a.id FROM assets a INDEXED BY assets_decided \
+             WHERE a.quality <> 'unreviewed' AND a.id IN (SELECT value FROM json_each(?1)) \
+             UNION SELECT r.asset_id FROM measurement_records r \
+             WHERE r.asset_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(json_ids(&self.copy_ids())?)
+        .fetch_all(&mut *conn)
+        .await?;
+        let decided: HashSet<Uuid> =
+            decided.iter().map(|id| parse_uuid(id)).collect::<Result<_>>()?;
+        Ok(self
+            .copies
+            .values()
+            .filter(|copies| copies.len() > 1 || copies.iter().any(|c| decided.contains(&c.id())))
+            .flatten()
+            .map(CaptureCopy::id)
+            .collect())
+    }
+
     /// A summary's quality counts and measurements over the copies it counts
     /// as captures, each capture judged over all of its copies in `full`. The
     /// browse rows and the session detail both read them here.
@@ -7851,7 +7885,12 @@ impl<T: CaptureCopy> CaptureView<T> {
                 .flatten()
                 .filter_map(|copy| full.get(&copy.id()))
                 .collect();
-            (key, capture_quality(&copies))
+            let quality = if copies.is_empty() {
+                ApplicableQuality::Unreviewed
+            } else {
+                capture_quality(&copies)
+            };
+            (key, quality)
         }));
         let measured: Vec<&Asset> =
             counted.iter().filter_map(|asset| full.get(&asset.id())).collect();
@@ -8006,7 +8045,11 @@ copy_queries!(
     COPIES_BY_DIGEST,
     BRIEFS_BY_DIGEST,
     "WHERE a.content_sha256 IN (SELECT value FROM json_each(?1)) \
-     AND a.session_id IS NOT NULL AND l.lifecycle = 'active' ORDER BY a.location_id, a.id"
+     AND a.session_id IS NOT NULL AND l.lifecycle = 'active' \
+     AND EXISTS (SELECT 1 FROM live_assets o JOIN locations ol ON ol.id = o.location_id \
+                 WHERE o.content_sha256 = a.content_sha256 AND o.session_id IS NOT NULL \
+                 AND o.location_id <> a.location_id AND ol.lifecycle = 'active') \
+     ORDER BY a.location_id, a.id"
 );
 
 copy_queries!(

@@ -86,6 +86,12 @@ export async function readAllPages<T>(page: (offset: number) => Promise<T[]>): P
   }
 }
 
+/** Every detected master candidate (CAL-FR-06), all pages; under `calibrationListInputs`, so an adoption refreshes it. */
+export const allCandidatesQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "all-candidate-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "candidate", null, false, offset, SESSION_PAGE), staleTime: 0 })),
+})
+
 /** Every adopted master, all pages; under `calibrationListInputs`, so a library write refreshes it. */
 export const allMastersQuery = (client: QueryClient) => ({
   queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
@@ -138,6 +144,7 @@ const LIBRARY_READS: readonly LibraryCommand[] = [
   "calibrationRawsRetirement",
   // Hide's usage read: every version's Projects and pinned sessions, which any calibration write moves.
   "calibrationMasterUse",
+  "calibrationTrashMasterReview",
   // A session's Calibration box: what matching offers each kind, and the inputs ranked above a pin.
   "calibrationCandidates",
   "calibrationBetterMatches",

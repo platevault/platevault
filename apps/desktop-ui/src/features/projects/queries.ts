@@ -56,6 +56,7 @@ const PROJECT_READS: readonly LibraryCommand[] = [
   "projectCandidates",
   "projectApplyPreview",
   "projectPreviousItems",
+  "projectViewStatus",
   "projectWrapUpStatus",
   "projectClosedSnapshot",
   "projectCleanUpReview",
