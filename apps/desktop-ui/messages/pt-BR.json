@@ -9159,5 +9159,8 @@
   "splash_opening_window": "Abrindo a janela da biblioteca",
   "splash_loading_interface": "Carregando a interface",
   "splash_starting_interface": "Desenhando a primeira página",
-  "catalogue_frame_splash": "Tela de abertura"
+  "catalogue_frame_splash": "Tela de abertura",
+  "calibration_trash_master_summary": "{count} arquivos vão para a Lixeira do sistema. {sessions} sessões precisam de calibração de novo.",
+  "calibration_trash_master_unsupported": "A Lixeira do sistema não aceita {count} destes arquivos, então nada é movido.",
+  "calibration_trash_master_partial": "{moved} arquivos enviados à Lixeira, {left} permaneceram"
 }
