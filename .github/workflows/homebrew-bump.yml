@@ -1,113 +1,88 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in srobroek/ci-workflows.
 name: Bump Homebrew cask
-# Stays local: bumps the platevault/homebrew-tap cask with the release App after a release; no shared block covers it.
 
-# Opens a PR against platevault/homebrew-tap bumping Casks/platevault.rb's
-# version + sha256 after a release publishes its macOS artifact. Triggered on
-# workflow_run completion of Release Please rather than `release: published`
-# because the macOS .dmg is uploaded by that workflow's downstream `build`
-# job (tauri-action), which finishes well after the release object itself is
-# created — workflow_run only fires once every job in the triggering
+# Renders Casks/platevault.rb from .github/homebrew/platevault.rb.tmpl with srobroek/ci-workflows'
+# publish-homebrew action, and opens a PR on platevault/homebrew-tap when the tap's file differs. Edit the
+# cask in the template: the next release overwrites the tap's copy.
+#
+# It runs on workflow_run completion of Release Please rather than `release: published`, because the
+# macOS .dmg is uploaded by that workflow's downstream `build` job (tauri-action), which finishes well
+# after the release object itself is created. workflow_run fires once every job in the triggering
 # workflow (including `build`) has finished.
 #
-# Not every Release Please run cuts a release (most main pushes are just
-# release-please bookkeeping with release_created == false), so this is
-# idempotent: it diffs the latest published release's tag/sha256 against
-# what's already committed in the tap and no-ops if they already match.
+# Not every Release Please run cuts a release, so the job is idempotent. It renders the latest published
+# release, and publish-homebrew opens no PR when the tap already has those bytes. A release without the
+# macOS .dmg is skipped. Releases carry no SHA256SUMS asset, so the job writes one from the asset digests
+# that GitHub records.
+#
+# On a pull request that touches this file or the template, the same steps run as a dry run: they render
+# the cask and print the PR a real run would open, with no App token and no tap write.
 on:
+  # zizmor: ignore[dangerous-triggers] the job checks out the default branch and reads only the latest release; no PR code runs with the key
   workflow_run:
     workflows: ["Release Please"]
     types: [completed]
+  pull_request:
+    paths:
+      - ".github/workflows/homebrew-bump.yml"
+      - ".github/homebrew/platevault.rb.tmpl"
 
 permissions:
   contents: read
 
+concurrency:
+  group: homebrew-bump-${{ github.event.pull_request.number || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   bump-cask:
     name: Bump platevault/homebrew-tap cask
-    runs-on: ubuntu-latest
-    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest # hosted: the release App key stays off the pool
+    timeout-minutes: 10
+    if: ${{ github.event_name == 'pull_request' || github.event.workflow_run.conclusion == 'success' }}
     steps:
-      - name: Look up the latest release's macOS artifact
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/homebrew
+      - name: Write SHA256SUMS of the latest release
         id: release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          release_json=$(gh api "repos/${{ github.repository }}/releases/latest")
+          release_json=$(gh api "repos/${REPO}/releases/latest")
           tag_name=$(jq -r '.tag_name' <<<"$release_json")
           version="${tag_name#v}"
           dmg_name="PlateVault_${version}_aarch64.dmg"
-          sha256=$(jq -r --arg name "$dmg_name" \
-            '.assets[] | select(.name == $name) | .digest | sub("^sha256:"; "")' \
-            <<<"$release_json")
-          if [ -z "$sha256" ]; then
-            echo "No $dmg_name asset on release $tag_name — nothing to bump." >&2
+          mkdir -p dist
+          jq -r '.assets[] | select(.digest != null and (.digest | startswith("sha256:"))) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' \
+            <<<"$release_json" > dist/SHA256SUMS
+          # An exact name match: the .dmg must be an asset with a sha256 digest.
+          if ! jq -e --arg name "$dmg_name" \
+            'any(.assets[]; .name == $name and ((.digest // "") | startswith("sha256:")))' \
+            <<<"$release_json" > /dev/null; then
+            echo "No $dmg_name asset on release $tag_name: nothing to bump." >&2
             echo "found=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           {
             echo "found=true"
-            echo "version=$version"
-            echo "sha256=$sha256"
+            echo "tag=$tag_name"
           } >> "$GITHUB_OUTPUT"
-
-      # Same GitHub App identity release-please.yml already uses
-      # (RELEASE_APP_CLIENT_ID/RELEASE_APP_PRIVATE_KEY), minted here for the
-      # tap repo specifically: the app is installed org-wide
-      # (repository_selection: all) with contents:write + pull-requests:write,
-      # so no separate tap-repo secret is needed.
-      - name: Mint app token for platevault/homebrew-tap
-        if: steps.release.outputs.found == 'true'
-        id: app-token
-        uses: actions/create-github-app-token@v1
+      # The release App (RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY) is installed org-wide with
+      # contents: write and pull-requests: write. publish-homebrew mints its token for the tap only, and
+      # a pull request run passes no key.
+      - if: ${{ steps.release.outputs.found == 'true' }}
+        uses: srobroek/ci-workflows/actions/publish-homebrew@e2601ee30bda150d674c72f3210d7fdfb3098dbf # v1.6.0
         with:
-          app-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: platevault
-          repositories: homebrew-tap
-
-      - name: Checkout platevault/homebrew-tap
-        if: steps.release.outputs.found == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: platevault/homebrew-tap
-          token: ${{ steps.app-token.outputs.token }}
-          path: homebrew-tap
-
-      - name: Update Casks/platevault.rb
-        if: steps.release.outputs.found == 'true'
-        id: update
-        working-directory: homebrew-tap
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-          SHA256: ${{ steps.release.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          sed -i -E "s/^(  version \").*(\")$/\1${VERSION}\2/" Casks/platevault.rb
-          sed -i -E "s/^(  sha256 \").*(\")$/\1${SHA256}\2/" Casks/platevault.rb
-          if git diff --quiet; then
-            echo "Cask already at ${VERSION} — nothing to do."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Open bump PR
-        if: steps.release.outputs.found == 'true' && steps.update.outputs.changed == 'true'
-        working-directory: homebrew-tap
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          BRANCH: bump-platevault-${{ steps.release.outputs.version }}
-        run: |
-          set -euo pipefail
-          git config user.name "sjorsr-release-bot[bot]"
-          git config user.email "sjorsr-release-bot[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
-          git add Casks/platevault.rb
-          git commit -m "chore: bump platevault to ${VERSION}"
-          git push -u origin "$BRANCH"
-          gh pr create \
-            --repo platevault/homebrew-tap \
-            --title "chore: bump platevault to ${VERSION}" \
-            --body "Automated bump from platevault/platevault release v${VERSION}. CI (install-test.yml) verifies the cask installs before this is safe to merge."
+          tap: platevault/homebrew-tap
+          kind: cask
+          name: platevault
+          template: .github/homebrew/platevault.rb.tmpl
+          checksums: dist/SHA256SUMS
+          tag: ${{ steps.release.outputs.tag }}
+          app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          app-private-key: ${{ github.event_name == 'workflow_run' && secrets.RELEASE_APP_PRIVATE_KEY || '' }}
+          dry-run: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
