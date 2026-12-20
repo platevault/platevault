@@ -50,6 +50,7 @@ import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { ImportMastersDialog } from "./calibration-import-masters"
 import { RawSetsPage } from "./calibration-raw-sets"
 import { MasterVersions } from "./master-versions"
+import { CandidatesPage } from "./calibration-adopt"
 import { readError } from "./parts"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
@@ -109,7 +110,7 @@ export function CalibrationPage() {
   const client = useQueryClient()
   const masters = useQuery(allMastersQuery(client))
   const hiddenMasters = useQuery(allHiddenMastersQuery(client))
-  const [view, setView] = useState<"masters" | "hidden" | "raws">("masters")
+  const [view, setView] = useState<"masters" | "hidden" | "raws" | "candidates">("masters")
   const [refusal, setRefusal] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [importNotice, setImportNotice] = useState<string | null>(null)
@@ -218,16 +219,18 @@ export function CalibrationPage() {
     label: m.calibration_views(),
     value: view,
     onChange: (id: string) => {
-      setView(id === "hidden" ? "hidden" : id === "raws" ? "raws" : "masters")
+      setView(id === "hidden" ? "hidden" : id === "raws" ? "raws" : id === "candidates" ? "candidates" : "masters")
       setRefusal(null)
     },
     items: [
       { id: "masters", label: m.calibration_masters(), count: masters.data ? all.length : undefined },
       { id: "hidden", label: m.calibration_hidden(), count: hiddenMasters.data ? hidden.length : undefined },
+      { id: "candidates", label: m.calibration_candidates() },
       { id: "raws", label: m.calibration_raw_sets() },
     ],
   }
   if (view === "raws") return <RawSetsPage views={views} />
+  if (view === "candidates") return <CandidatesPage views={views} />
   const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : importNotice ? { tone: "info", title: importNotice } : null
   const importMasters: Action = { id: "import-masters", label: m.calibration_import_masters(), opensDialog: true, run: () => { setImportNotice(null); setImporting(true) } }
   const columns: Column<Master>[] = [

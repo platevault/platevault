@@ -8122,6 +8122,8 @@ export type InputCopy_Deserialize = {
 	relativePath: NativePathWire,
 	availability: Availability,
 	fingerprint: ObservationFingerprint_Deserialize,
+	/**  The revision a decision on this copy (adoption) must name. */
+	decisionRevision: number,
 };
 
 /**  One recorded copy of an input member. */
@@ -8131,6 +8133,8 @@ export type InputCopy_Serialize = {
 	relativePath: NativePathWire,
 	availability: Availability,
 	fingerprint: ObservationFingerprint_Serialize,
+	/**  The revision a decision on this copy (adoption) must name. */
+	decisionRevision: number,
 };
 
 /**  How an input reaches PREP. */

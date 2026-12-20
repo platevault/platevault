@@ -6,15 +6,12 @@
  * and Confirm reads the review again and writes only when its digest is
  * unchanged. The library re-verifies the file before it moves it; a refused or
  * failed move leaves the copy in place and says so. The copy is never reused
- * or registered: the host runs the adoption's review again afterwards.
- *
- * shortcut: nothing in this UI starts an adoption yet (`calibration_adopt` has
- * no caller), so no refusal reaches this; mount it where the adoption refusal
- * is shown, passing the operation id the refusal names.
+ * or registered: `onTrashed` runs the adoption's review and adoption again
+ * (`calibration-adopt.tsx` mounts this on the `own_copy` refusal).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type ActionResult, type ErrorResponse, failureOf, library } from "@/api/ipc"
+import { type ActionResult, type ErrorResponse, type LibraryFailure, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -25,7 +22,7 @@ import { readError } from "./parts"
 import { homeWrite, invalidateLibraryReads } from "./queries"
 
 /** The review moved since it was shown: reviewed again, nothing written. */
-const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+export const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
 
 export function OwnCopyTrash({ operationId, onTrashed }: { operationId: string; onTrashed: () => void }) {
   const m = useMessages()
@@ -69,7 +66,6 @@ export function OwnCopyTrash({ operationId, onTrashed }: { operationId: string; 
 }
 
 /** Whether a failure is the adoption's `own_copy` refusal, and the operation it names. */
-export function ownCopyOperation(error: unknown): string | null {
-  const failure = failureOf(error)
-  return failure?.source === "library" && failure.error.code === "own_copy" ? (failure.error.identity ?? null) : null
+export function ownCopyOperation(failure: LibraryFailure): string | null {
+  return failure.source === "library" && failure.error.code === "own_copy" ? (failure.error.identity ?? null) : null
 }

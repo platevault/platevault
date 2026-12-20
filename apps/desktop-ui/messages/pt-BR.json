@@ -1546,6 +1546,8 @@
   "project_planner": "Planejador",
   "project_no_windows": "Sem janelas",
   "project_no_site": "nenhum local de observação",
+  "project_site_conflicting": "Mais de um local",
+  "project_site_unmatched": "Não é um local salvo",
   "project_reason_no_site": "Sem local",
   "project_no_groups": "Nenhum grupo ainda",
   "project_no_pending_changes": "Nenhuma alteração pendente",
@@ -9182,7 +9184,9 @@
   "calibration_import_confirm": "Importar {count}",
   "calibration_import_imported": "{count} masters importados",
   "calibration_own_copy_trash_title": "Mover a cópia do PlateVault para a Lixeira?",
-  "calibration_own_copy_trash_summary": "{path} ({size}) vai para a Lixeira do sistema. Depois adicione o master de novo.",
+  "calibration_own_copy_trash_summary": "{path} ({size}) vai para a Lixeira do sistema. Depois a adoção roda de novo.",
   "calibration_own_copy_trash_stayed": "A cópia permaneceu onde estava",
+  "calibration_adopt_review_first": "Revise antes o master",
+  "calibration_adopt_location": "Adicionar a",
   "calibration_versions_empty": "Nenhuma versão registrada"
 }
