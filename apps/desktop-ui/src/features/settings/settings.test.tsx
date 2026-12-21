@@ -1286,7 +1286,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(await screen.findByRole("button", { name: m.setup_start_scan() })).toBeInTheDocument()
       expect(screen.queryByRole("navigation")).toBeNull()
       expect(document.querySelector("[data-step-strip]")).toBeNull()
-      for (const gone of ["What PlateVault does", "What it never does", "O que o PlateVault faz", "O que ele nunca faz", m.locale_machine_generated()]) {
+      for (const gone of ["What PlateVault does", "What it never does", "O que o PlateVault faz", "O que ele nunca faz"]) {
         expect(screen.queryByText(gone, { exact: false })).toBeNull()
       }
       expect(screen.queryByRole("heading", { name: /^(Index|Indexar)$/ })).toBeNull()

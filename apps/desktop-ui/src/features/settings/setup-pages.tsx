@@ -161,7 +161,7 @@ export function SetupPage() {
         strip={false}
         step={
           <>
-            <LanguageField status={false} />
+            <LanguageField />
             {error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null}
             {ROLES.map((role) => {
               const copy = roleTitle(m, role)
