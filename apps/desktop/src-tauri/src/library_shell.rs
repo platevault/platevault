@@ -175,6 +175,7 @@ macro_rules! library_commands {
             ipc::library_new_captures,
             // Shell data directory and Windows Developer Mode settings.
             crate::commands::library_dialogs::library_data_location,
+            crate::build_identity::library_build_identity,
             crate::commands::library_dialogs::library_open_developer_settings,
             crate::commands::library_dialogs::activity_export,
             crate::commands::library_dialogs::library_developer_mode,

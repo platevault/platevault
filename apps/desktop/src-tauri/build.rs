@@ -1,7 +1,39 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/// Run `git` with `args`, returning trimmed stdout when it succeeds.
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// A release tag is `vX.Y.Z` or a candidate `rc/vX.Y.Z-rc.N`.
+fn is_release_tag(name: &str) -> bool {
+    let name = name.strip_prefix("rc/").unwrap_or(name);
+    name.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Embed the git sha and whether this build is a dev build (not made from a
+/// release tag) as `PV_GIT_SHA` and `PV_DEV_BUILD`. The version files are not
+/// touched: release-please owns them.
+fn embed_build_identity() {
+    let ci_tag = std::env::var("GITHUB_REF_TYPE").is_ok_and(|kind| kind == "tag")
+        && std::env::var("GITHUB_REF_NAME").is_ok_and(|name| is_release_tag(&name));
+    let tagged = ci_tag
+        || git(&["describe", "--exact-match", "--tags", "HEAD"])
+            .is_some_and(|tag| is_release_tag(&tag));
+    let sha = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
+    println!("cargo:rustc-env=PV_GIT_SHA={sha}");
+    println!("cargo:rustc-env=PV_DEV_BUILD={}", u8::from(!tagged));
+    println!("cargo:rerun-if-env-changed=GITHUB_REF_TYPE");
+    println!("cargo:rerun-if-env-changed=GITHUB_REF_NAME");
+    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head}");
+    }
+}
+
 fn main() {
+    embed_build_identity();
     // `mut` is only exercised by the `#[cfg(windows)]` block and the
     // capability-glob branch below.
     #[allow(unused_mut)]

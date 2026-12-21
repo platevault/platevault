@@ -56,6 +56,21 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 pub use contracts_core::updates::{UpdateFailure, UpdatePhase, UpdateStatus};
+
+/// The version a dev build (one not made from a release tag) compares as.
+/// Its version files name the last release on its branch, which can be older
+/// than a stable shipped from a release branch, so it is treated as ahead of
+/// every release of its own line and is offered only the next line
+/// (`X.(Y+1).0-0` sorts below that line's candidates and release).
+///
+/// # Panics
+/// Never: `0` is a valid pre-release identifier.
+#[must_use]
+pub fn dev_build_baseline(version: &Version) -> Version {
+    let mut baseline = Version::new(version.major, version.minor + 1, 0);
+    baseline.pre = semver::Prerelease::new("0").expect("0 is a valid pre-release");
+    baseline
+}
 use reqwest::Url;
 use semver::Version;
 use tokio::sync::{oneshot, watch};

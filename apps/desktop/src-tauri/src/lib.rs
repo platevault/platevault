@@ -7,6 +7,7 @@
 //! surface declared in [`commands::lifecycle`]. Type-safe TypeScript bindings
 //! are emitted at test time by `tests/bindings.rs` via tauri-specta.
 
+pub mod build_identity;
 pub mod clean_shutdown;
 pub mod commands;
 pub mod data_dir;
