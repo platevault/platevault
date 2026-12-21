@@ -6700,6 +6700,63 @@ async fn later_flats_list_the_sessions_they_fill_and_offer_a_no_session_unticked
     );
 }
 
+/// Import masters shows what a master will do to the library's sessions
+/// (LIB-AC-41, J23 S7d): the waiting session under Used for, and a session set
+/// to No under the unticked Also use for, each with the generation a repin
+/// checks.
+#[tokio::test]
+async fn a_picked_master_flat_lists_the_sessions_it_will_fill_and_the_one_set_to_no() {
+    use platevault_core::calibration_import::MasterImportPick;
+
+    let fixture = Fixture::new().await;
+    let trash = fixture.trash();
+    light(&fixture.card.join("ha_001.fits"), Some("NGC7000"), "Ha", "2026-04-12T22:00:00");
+    let first = fixture.preview().await;
+    fixture.run(&first, ImportMode::Move, &trash).await;
+    let (session_id, calibration) = session_flat(&fixture).await;
+
+    let picked = fixture.temp.path().join("masters").join("MasterFlat_Ha.fits");
+    frame(
+        &picked,
+        &[
+            ("IMAGETYP", "'FLAT'"),
+            ("STACKCNT", "20"),
+            ("FILTER", "'Ha'"),
+            ("EXPTIME", "2"),
+            ("DATE-OBS", "'2026-04-12T21:00:00'"),
+            ("INSTRUME", CAMERA),
+        ],
+    );
+    let pick = MasterImportPick { path: native(&picked), camera_id: None };
+    let rows =
+        fixture.library.calibration_import_masters_preview(vec![pick.clone()]).await.unwrap();
+    let [row] = rows.as_slice() else { panic!("one row") };
+    let listed: Vec<(Uuid, u64)> = row
+        .receiving
+        .used_for
+        .iter()
+        .chain(&row.receiving.suggested_for)
+        .map(|receiver| (receiver.session_id, receiver.generation))
+        .collect();
+    assert_eq!(listed, [(session_id, calibration.generation)], "Used for: the waiting session");
+    assert!(row.receiving.also_use_for.is_empty() && row.receiving.better_for.is_empty());
+
+    fixture
+        .library
+        .catalog()
+        .decline_calibration(&[(session_id, calibration.generation)], InputKind::Flat)
+        .await
+        .unwrap();
+    let rows = fixture.library.calibration_import_masters_preview(vec![pick]).await.unwrap();
+    let receiving = &rows[0].receiving;
+    assert!(receiving.used_for.is_empty() && receiving.suggested_for.is_empty());
+    assert_eq!(
+        receiving.also_use_for.iter().map(|receiver| receiver.session_id).collect::<Vec<_>>(),
+        [session_id],
+        "Also use for these sessions"
+    );
+}
+
 /// Choose camera A for the one dark on the card and Start it in `mode`.
 async fn dark_started_on(fixture: &Fixture, camera: &Camera, mode: ImportMode) -> ImportOperation {
     let library = &fixture.library;

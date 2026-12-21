@@ -5,16 +5,19 @@
 //! New version of a library master, or a Duplicate of bytes it holds. Read
 //! only: nothing is written before the user confirms.
 
+use std::collections::BTreeSet;
+
 use platevault_model::{
-    master_version_mismatch, AdoptedMaster, Camera, CameraResolution, InputKind, LibraryError,
-    MasterOrigin, MasterProvenance, MatchCamera, ReviewedSource,
+    master_version_mismatch, AdoptedMaster, CalibrationRules, Camera, CameraResolution,
+    CaptureEvidence, InputKind, InputRef, LibraryError, MasterOrigin, MasterProvenance,
+    MatchCamera, PinnedFile, ReviewedSource, SessionInput,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Connection;
 use uuid::Uuid;
 
 use super::adoption::camera::{camera_for, CameraFor};
-use super::sessions::{header_date, master_camera};
+use super::sessions::{header_date, header_instant, master_camera, DraftInput, Receiving};
 use super::{load_masters, CameraChoice, ImportRead};
 use crate::rigs::cameras::load_cameras;
 use crate::{Catalog, Result};
@@ -119,6 +122,46 @@ impl Catalog {
         }
         snapshot.rollback().await?;
         Ok(ImportMatch { verdict, choose_camera })
+    }
+
+    /// The library sessions a picked master would serve (LIB-FR-25, LIB-FR-29):
+    /// the waiting ones it pins or is suggested to, the ones set to No it
+    /// could be opted into, and the pinned ones it outranks. Read-only.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable or corrupt catalog.
+    pub async fn preview_master_receiving<R: CalibrationRules + ?Sized>(
+        &self,
+        rules: &R,
+        read: &ImportRead,
+        chosen: Option<Uuid>,
+    ) -> Result<Receiving> {
+        let master = candidate(read);
+        let observed = &master.observed;
+        let input = SessionInput {
+            input: InputRef::Master {
+                master_id: Uuid::new_v5(&Uuid::NAMESPACE_OID, read.sha256.as_bytes()),
+                revision: 0,
+            },
+            kind: master.kind,
+            capture: CaptureEvidence::from_metadata(observed, &BTreeSet::new(), None, None),
+            captured: header_date(observed.date_obs.as_deref())
+                .or_else(|| header_date(observed.date_local.as_deref())),
+            captured_at: header_instant(observed.date_obs.as_deref()),
+            camera: MatchCamera::Unlinked,
+            rig_version_id: None,
+            rotator_deg: vec![observed.mechanical_rotation_deg],
+            files: vec![PinnedFile {
+                asset_id: None,
+                sha256: read.sha256.clone(),
+                fingerprint: read.fingerprint.clone(),
+            }],
+            available: true,
+        };
+        let draft =
+            DraftInput { input, camera_model: observed.camera.clone(), camera_choice: chosen };
+        let mut preview = self.preview_calibration(rules, &[], &[draft]).await?;
+        Ok(preview.receiving.pop().unwrap_or_default())
     }
 
     /// The camera the records of `sha256` already chose, if one did: an
