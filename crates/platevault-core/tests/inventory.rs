@@ -613,6 +613,44 @@ fn folder_replaced_after_listing_never_indexes_the_new_files() {
     assert!(!absence_provable(&observation, &rel("sub/b.fits")));
 }
 
+/// A folder restored in the place of the listed one (renamed away, a backup
+/// put back) after its first file was delivered: the folders below it that the
+/// restored folder now holds are not the listed folder's, so none is walked
+/// and the folder stays uncertain.
+#[test]
+fn folder_restored_after_listing_never_walks_the_new_subfolders() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("Captures");
+    std::fs::create_dir_all(root.join("sub/b")).unwrap();
+    support::fits(&root.join("sub/a.fits"), &LIGHT).unwrap();
+    let location = location(&root);
+    let mut restored = false;
+    let observation = inventory::scan(
+        &location,
+        &ScanOptions { batch_size: 1, relative_scope: None },
+        |batch| {
+            // `sub` lists `a.fits` and `b`; `a.fits` is delivered before `b` is
+            // visited, and the restored `sub` holds files below its own `b`.
+            if !restored && batch.files.iter().any(|file| file.relative_path == rel("sub/a.fits")) {
+                std::fs::rename(root.join("sub"), parent.path().join("moved")).unwrap();
+                std::fs::create_dir_all(root.join("sub/b")).unwrap();
+                support::fits(&root.join("sub/b/new.fits"), &LIGHT).unwrap();
+                restored = true;
+            }
+            Ok(())
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    assert!(restored, "the restore ran between the first delivery and the visit of b");
+    let paths: Vec<_> = observation.files.iter().map(|file| file.relative_path.clone()).collect();
+    assert_eq!(paths, vec![rel("sub/a.fits")]);
+    assert_eq!(observation.state, ScanState::Partial);
+    assert!(observation.incomplete_scopes.contains(&rel("sub")), "{observation:?}");
+    assert!(!absence_provable(&observation, &rel("sub/b/new.fits")));
+}
+
 #[test]
 fn cancel_and_callback_failure_never_produce_complete_scopes() {
     let dir = tempfile::tempdir().unwrap();

@@ -261,9 +261,28 @@ pub fn probe_readable_fingerprint(
     recorded: Option<&VolumeIdentity>,
 ) -> Result<ObservationFingerprint, LibraryError> {
     let held = HeldFile::open(path)?;
+    #[cfg(test)]
+    run_after_open_hook();
     let observed = held.fingerprint(recorded)?;
     held.check_readable()?;
     Ok(observed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: what [`probe_readable_fingerprint`] runs on this thread
+    /// right after it opens the file. An editor saves by renaming a new file
+    /// over the old one, and the interval between the open and the
+    /// fingerprint is too short to hit with a real editor.
+    static AFTER_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_after_open_hook() {
+    if let Some(hook) = AFTER_OPEN_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
 }
 
 /// A location root's same-session continuity evidence, taken when new-capture
@@ -829,6 +848,11 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
                 self.check_canceled()?;
                 self.visit(&directory, &name, &mut children)?;
             }
+            // The queued folders were reached by path through `directory`: they
+            // belong to it only while it is still the folder that was listed.
+            if !children.is_empty() && self.parent_changed(&directory) {
+                children.clear();
+            }
             stack.extend(children.into_iter().rev());
         }
         // Full remount-stable revalidation plus same-session continuity guard
@@ -1316,6 +1340,40 @@ mod linked_folders {
     }
 }
 
+/// The public probe fingerprints the file it opened, not whatever the path
+/// names afterwards.
+#[cfg(test)]
+mod save_by_rename_probe {
+    use super::*;
+
+    /// An editor saves by renaming a new file over the old one between the
+    /// probe's open and its fingerprint: the probe describes the file it
+    /// opened, not the one saved over it.
+    #[test]
+    fn a_file_saved_over_after_the_open_does_not_change_which_file_is_described() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("Ha_001.fits");
+        let saved = dir.path().join("saved.fits");
+        fs::write(&original, vec![1_u8; 100]).unwrap();
+        fs::write(&saved, b"short").unwrap();
+        let before = probe_fingerprint(&original).unwrap();
+
+        let (path, moved) = (original.clone(), dir.path().join("moved.fits"));
+        AFTER_OPEN_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                fs::rename(&path, &moved).unwrap();
+                fs::rename(&saved, &path).unwrap();
+            }));
+        });
+        let probed = probe_readable_fingerprint(&original, None).unwrap();
+
+        assert_eq!(probed.size_bytes, before.size_bytes, "the file opened, not the one saved over");
+        assert_eq!(probed.modified_ns, before.modified_ns);
+        assert_eq!(probed.identity, before.identity);
+        assert_eq!(fs::metadata(&original).unwrap().len(), 5, "the save did happen");
+    }
+}
+
 /// A held file's volume and fingerprint come from its handle, not its name.
 #[cfg(test)]
 mod held_file_volume {
@@ -1438,7 +1496,7 @@ mod entry_lookups {
                 fs::create_dir_all(root.join("night")).unwrap();
                 fs::write(root.join("night/Ha_001.fits"), b"").unwrap();
             }
-            fs::symlink_metadata(path)
+            Ok(fs::symlink_metadata(path).unwrap())
         });
         assert!(replaced);
         assert_eq!(entry, Entry::Unobserved);
