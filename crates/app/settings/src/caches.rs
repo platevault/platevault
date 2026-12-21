@@ -13,7 +13,7 @@
 //! workers can call `invalidate_settings_bag` from their own fan-out without
 //! waiting for W-SETTINGS to land.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use app_core_cache::SnapshotCache;
 use domain_core::settings::SettingsState;
