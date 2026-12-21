@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { LibraryFailure } from "@/api/ipc"
 import { libraryFailure } from "@/app/catalogue/fixtures/results"

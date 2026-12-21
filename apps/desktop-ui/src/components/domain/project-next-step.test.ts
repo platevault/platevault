@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import type { NextAction } from "@/api/ipc"
 import { projectNextStep } from "./project-next-step"

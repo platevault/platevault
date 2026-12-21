@@ -31,7 +31,6 @@ export function HelpPage() {
             { label: m.help_tip_marks(), value: m.help_tip_marks_library() },
             { label: m.help_tip_auto_advance(), value: m.help_tip_auto_advance_value() },
             { label: m.help_tip_pan(), value: m.help_tip_pan_value() },
-            { label: m.help_tip_threshold(), value: m.help_tip_threshold_value() },
             { label: m.help_tip_duplicates(), value: m.help_tip_duplicates_value() },
             { label: m.status_default_site(), value: m.help_tip_default_site_value() },
             { label: m.help_tip_site_headers(), value: m.help_tip_site_headers_value() },

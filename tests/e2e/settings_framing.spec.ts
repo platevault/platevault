@@ -69,12 +69,12 @@ test.describe('Settings · Framing clustering tolerances (spec 008 Q27 F-Framing
     await pointingFraction.blur();
     await expect(pointingFraction).toHaveValue('0.25');
 
-    // `save()` debounces via useAutoSave (300ms) before it actually calls
-    // `settings_update`; wait it out so the mock has genuinely persisted the
-    // edit before navigating away (otherwise this proves nothing about
-    // backend persistence — just lingering component state; same convention
-    // as the Cleanup pane's round-trip proof).
-    await page.waitForTimeout(400);
+    // `save()` debounces via useAutoSave (300ms) and shows the saved
+    // indicator once `settings_update` has resolved; wait for it so the mock
+    // has genuinely persisted the edit before navigating away (otherwise this
+    // proves nothing about backend persistence, just lingering component
+    // state).
+    await expect(page.getByText('Saved ✓', { exact: true })).toBeVisible();
 
     // Round-trip proof: leave the pane (Framing unmounts) and return (it
     // re-mounts and re-fetches via `settings_get('framing')`). The value must

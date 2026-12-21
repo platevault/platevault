@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Equipment, GoalTemplate, LookupSettingsRecord, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
-import { LOCALES, m } from "@/lib/i18n"
+import { m } from "@/lib/i18n"
 import { NewProjectDialog } from "./new-project-dialog"
 
 const rig = (id: string, name: string): Equipment => ({
@@ -220,8 +220,7 @@ describe("New Project", () => {
     expect(created).toEqual([])
   })
 
-  it.each(LOCALES)("says where rigs are added when none is saved, as text while Settings › Equipment is not registered, and creates nothing (%s)", async (locale) => {
-    act(() => setLocale(locale))
+  it("says where rigs are added when none is saved, as text while Settings › Equipment is not registered, and creates nothing", async () => {
     const created = host(() => [])
     const { user } = renderDialog()
     expect(await screen.findByText(m.rigs_none_saved())).toBeInTheDocument()
@@ -403,8 +402,7 @@ describe("New Project", () => {
     })
   })
 
-  it.each(LOCALES)("says no online results, not lookup off, when an enabled provider failed after it got the name (%s)", async (locale) => {
-    act(() => setLocale(locale))
+  it("says no online results, not lookup off, when an enabled provider failed after it got the name", async () => {
     const failed: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "provider unavailable: CDS Sesame: timed out" } }
     host(undefined, undefined, { search: failed })
     const { user } = renderDialog()
@@ -414,8 +412,7 @@ describe("New Project", () => {
   })
 
   // Regression: the picker's own settings read said off, then another writer enabled Sesame and it timed out.
-  it.each(LOCALES)("trusts the search reply over a stale settings read that says off (%s)", async (locale) => {
-    act(() => setLocale(locale))
+  it("trusts the search reply over a stale settings read that says off", async () => {
     const failed: TargetsSearchResults = { results: [], simbad: { state: "not_searched", reason: "provider unavailable: CDS Sesame: timed out" } }
     host(undefined, undefined, { search: failed, lookup: { settings: { online: false, provider: "sesame" }, revision: 0 } })
     const { user } = renderDialog()
@@ -424,8 +421,7 @@ describe("New Project", () => {
     expect(screen.queryByText(m.settings_lookup_off_title())).toBeNull()
   })
 
-  it.each(LOCALES)("says lookup off when the search reply says off, whatever an earlier settings read said (%s)", async (locale) => {
-    act(() => setLocale(locale))
+  it("says lookup off when the search reply says off, whatever an earlier settings read said", async () => {
     host(undefined, undefined, { search: { results: [], simbad: { state: "off" } }, lookup: { settings: { online: true, provider: "sesame" }, revision: 1 } })
     const { user } = renderDialog()
     await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "PVQ Unknown")

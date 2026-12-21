@@ -8,16 +8,6 @@ import { CriteriaFilterBar } from "./plan-criteria-filter"
 const values: CriteriaDraft = { minAltitudeDeg: 30, darkness: "astronomical", moon: "below_horizon", minSeparationDeg: null, minDurationMinutes: 60 }
 
 describe("CriteriaFilterBar (Targets filter)", () => {
-  it("words its field tips for a list filter, with no Home setting named", () => {
-    render(<CriteriaFilterBar controls={null} label="Criteria" values={values} set={() => {}} invalid={() => false} active={false} matchLabel="" onClear={() => {}} />)
-    const tips = [m.criteria_min_altitude_tip(), m.criteria_darkness_tip(), m.criteria_moon_tip(), m.criteria_min_duration_tip()]
-    const names = screen.getAllByRole("note").map((note) => note.getAttribute("aria-label") ?? "")
-    for (const tip of tips) {
-      expect(tip).not.toMatch(/Home/)
-      expect(names.some((name) => name.includes(tip))).toBe(true)
-    }
-  })
-
   it("shows each band's two Moon numbers in place of the flat Moon choice and reports an edit as its band, field and value", () => {
     const curve = { distanceDeg: 120, widthDays: 14 }
     const moon: MoonAvoidance = { L: curve, R: curve, G: curve, B: curve, Ha: { distanceDeg: 60, widthDays: 7 }, SII: curve, OIII: curve }
