@@ -28,17 +28,17 @@ needs_json() {
   } | jq -Rn '[inputs | split("\t") | {key: .[0], value: (if .[1] == "__nokey__" then {} else {result: .[1]} end)}] | from_entries'
 }
 
-# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES] [EVENT] [QUEUE_COVERED] [HEAVY_TIER]
+# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES] [EVENT] [QUEUE_COVERED] [HEAVY_TIER] [DRIFT_CARGO]
 # LANES is "rust frontend scripts spec_contracts" as true/false (or any other word,
 # to model a missing output). EVENT defaults to merge_group, HEAVY_TIER to false. A job result of
 # __nokey__ drops the result field of that job in NEEDS.
 case_() {
   local name="$1" expect="$2" gate="$3" lanes="$4" jobs="$5" default="$6" overrides="$7"
-  local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}" queue_covered="${11-}" heavy_tier="${12-false}"
+  local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}" queue_covered="${11-}" heavy_tier="${12-false}" drift_cargo="${13-}"
   local needs rust frontend scripts spec rc=0 out
   read -r rust frontend scripts spec <<<"$lanes"
   needs=$(needs_json "$jobs" "$default" "$overrides")
-  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" QUEUE_COVERED="$queue_covered" HEAVY_TIER="$heavy_tier" \
+  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" QUEUE_COVERED="$queue_covered" HEAVY_TIER="$heavy_tier" DRIFT_CARGO="$drift_cargo" \
     SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" ALL_FILES="$all_files" bash "$GATES" 2>&1) || rc=$?
   if { [ "$expect" = pass ] && [ "$rc" -ne 0 ]; } || { [ "$expect" = fail ] && [ "$rc" -eq 0 ]; }; then
     echo "FAIL: $name (expected $expect, exit $rc)"
@@ -65,6 +65,16 @@ case_ "integration: Rust lane active, rust-selection failed (empty full selectio
 case_ "integration: Rust lane active, rust-selection skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-selection=skipped"
 case_ "integration: Rust lane active, clippy failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE clippy=failure"
 case_ "integration: Rust lane only, the rest idle" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE"
+# A Rust change confined to test files (drift_cargo=false): the cargo drift job is
+# idle, and an empty or unreadable drift_cargo still needs it.
+TEST_ONLY_IDLE="$RUST_ONLY_IDLE generated-drift=skipped"
+case_ "integration: test-only Rust change, generated-drift skipped" pass integration "true false false false" "$INTEGRATION_JOBS" success "$TEST_ONLY_IDLE" false "" merge_group "" false false
+case_ "integration: test-only Rust change, generated-drift ran anyway" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE" false "" merge_group "" false false
+case_ "integration: generator input changed, generated-drift skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$TEST_ONLY_IDLE" false "" merge_group "" false true
+case_ "integration: empty drift_cargo, generated-drift skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$TEST_ONLY_IDLE" false "" merge_group "" false ""
+case_ "integration: unreadable drift_cargo, generated-drift skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$TEST_ONLY_IDLE" false "" merge_group "" false "maybe"
+case_ "integration: test-only Rust change with frontend, contracts-drift skipped" fail integration "true true false false" "$INTEGRATION_JOBS" success "generated-drift=skipped frontend-lint=skipped frontend-tests=skipped frontend-workspace-tests=skipped catalog-copy=skipped contracts-drift=skipped" false "" merge_group "" false false
+case_ "integration: test-only Rust change with frontend, contracts-drift ran" pass integration "true true false false" "$INTEGRATION_JOBS" success "generated-drift=skipped frontend-lint=skipped catalog-copy=skipped" false "" merge_group "" false false
 case_ "integration: frontend only, contracts-drift ran, Rust jobs idle" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE"
 case_ "integration: frontend only, contracts-drift skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE contracts-drift=skipped"
 case_ "integration: frontend only, a frontend shard job skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-tests=skipped"
@@ -245,24 +255,24 @@ echo "ok   $matrix_cases matrix cases ran (event x lane x heavy job x result)"
 # jobs check-gates.sh expects, for the jobs both name.
 drift=0
 bools="true false"
-for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do for heavy in $bools; do for covered in $bools; do
+for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do for heavy in $bools; do for covered in $bools; do for dcargo in $bools; do
   for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml" "docs/a.md,.GitHub/Workflows/BUILD-Installers.yml"; do
     evaluated=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml \
-      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "heavy=$heavy" "queue_covered=$covered" "all_files=$all_files")
+      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "heavy=$heavy" "queue_covered=$covered" "drift_cargo=$dcargo" "all_files=$all_files")
     while IFS=$'\t' read -r job cond; do
       case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
       want=false
-      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" ALL_FILES="$all_files" \
+      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" ALL_FILES="$all_files" \
         bash -c 'source <(sed -n "/^expected() {/,/^}/p" scripts/ci/check-gates.sh); expected "$1"' _ "$job"; then
         want=true
       fi
       if [ "$cond" != "$want" ]; then
-        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec heavy=$heavy queue_covered=$covered all_files=$all_files)"
+        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec heavy=$heavy queue_covered=$covered drift_cargo=$dcargo all_files=$all_files)"
         drift=1
       fi
     done <<<"$evaluated"
   done
-done; done; done; done; done; done
+done; done; done; done; done; done; done
 # The `heavy` job reads only heavy_tier, so two evaluations cover it; the grid above
 # runs with heavy_tier false.
 for heavy_tier in $bools; do
@@ -278,7 +288,7 @@ for heavy_tier in $bools; do
   fi
 done
 if [ "$drift" -eq 0 ]; then
-  echo "ok   every gated job's if: matches the expectation table in all 192 lane, queue-coverage and file combinations, and on both heavy-tier values"
+  echo "ok   every gated job's if: matches the expectation table in all 384 lane, queue-coverage, drift and file combinations, and on both heavy-tier values"
 else
   fail=1
 fi
