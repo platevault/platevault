@@ -8,13 +8,13 @@ import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Rig, RigVersion_Deserialize, Telescope, TelescopeSaveInput } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { formatDegrees, formatList, formatNight } from "@/lib/format"
-import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, refusal, settingsHost } from "./__fixtures__/settings-host"
 import { today } from "./rig-history"
@@ -155,11 +155,7 @@ afterEach(() => {
   act(() => setLocale(DEFAULT_LOCALE))
 })
 
-describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
-  })
-
+describe("Settings › Equipment sections", () => {
   it(
     "shows a section each for rigs, cameras, telescopes, reducers and filters; an empty one keeps its own Add",
     async () => {

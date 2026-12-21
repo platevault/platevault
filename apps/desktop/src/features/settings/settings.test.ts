@@ -18,20 +18,33 @@ import { renderHook, act } from '@testing-library/react';
 
 // ── Mock the generated bindings surface before any module imports it ─────────
 
-const { mockUpdateSettings, mockSettingsGet } = vi.hoisted(() => ({
+const {
+  mockUpdateSettings,
+  mockSettingsRestoreDefaults,
+  mockSettingsSourceOverrideSet,
+  mockSettingsGet,
+} = vi.hoisted(() => ({
   mockUpdateSettings: vi.fn(),
+  mockSettingsRestoreDefaults: vi.fn(),
+  mockSettingsSourceOverrideSet: vi.fn(),
   mockSettingsGet: vi.fn(),
 }));
 
 vi.mock('@/bindings/index', () => ({
   commands: {
     settingsUpdate: mockUpdateSettings,
+    settingsRestoreDefaults: mockSettingsRestoreDefaults,
+    settingsSourceOverrideSet: mockSettingsSourceOverrideSet,
     settingsGet: mockSettingsGet,
   },
 }));
 
 import { useAutoSave } from './useAutoSave';
-import { getSettingsTyped } from './settingsIpc';
+import {
+  getSettingsTyped,
+  settingsRestoreDefaults,
+  settingsSourceOverrideSet,
+} from './settingsIpc';
 import {
   AdvancedSettingsSchema,
   CleanupSettingsSchema,
@@ -182,6 +195,54 @@ describe('useAutoSave', () => {
     expect(mockUpdateSettings).toHaveBeenCalledTimes(1);
     expect(mockUpdateSettings).toHaveBeenCalledWith('advanced', {
       logLevel: 'warn',
+    });
+  });
+});
+
+// ── settingsRestoreDefaults wrapper ───────────────────────────────────────────
+
+describe('settingsRestoreDefaults', () => {
+  afterEach(() => {
+    mockSettingsRestoreDefaults.mockReset();
+  });
+
+  // An empty `keys` restores every setting, so a wrapper that dropped the
+  // requested subset would silently reset more than the user asked for.
+  it('sends the requested keys, not an empty list that restores all', async () => {
+    mockSettingsRestoreDefaults.mockResolvedValue({
+      status: 'ok',
+      data: { status: 'success', restored: ['logLevel'], alreadyAtDefault: [] },
+    });
+    await settingsRestoreDefaults(['logLevel', 'rememberFollowLogs']);
+    expect(mockSettingsRestoreDefaults).toHaveBeenCalledWith({
+      keys: ['logLevel', 'rememberFollowLogs'],
+    });
+  });
+});
+
+// ── settingsSourceOverrideSet wrapper ─────────────────────────────────────────
+
+describe('settingsSourceOverrideSet', () => {
+  afterEach(() => {
+    mockSettingsSourceOverrideSet.mockReset();
+  });
+
+  // sourceId, key and value are all strings or a boolean the type system
+  // lets through in any slot, so the field mapping needs an assertion.
+  it('sends sourceId, key and value in their own fields', async () => {
+    mockSettingsSourceOverrideSet.mockResolvedValue({
+      status: 'ok',
+      data: { sourceId: 'root-uuid-1', key: 'hashOnScan' },
+    });
+    await settingsSourceOverrideSet({
+      sourceId: 'root-uuid-1',
+      key: 'hashOnScan',
+      value: true,
+    });
+    expect(mockSettingsSourceOverrideSet).toHaveBeenCalledWith({
+      sourceId: 'root-uuid-1',
+      key: 'hashOnScan',
+      value: true,
     });
   });
 });

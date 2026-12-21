@@ -14,6 +14,7 @@ import { useEffect, useState } from "react"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import type { NativePathWire, RemovableDevice } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
+import { d } from "@/app/catalogue/dev-copy"
 import { setLocale } from "@/app/preferences"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { AppRoot } from "@/app/root"
@@ -171,7 +172,7 @@ describe("Import sheet", () => {
     const boot = async () => {
       const router = createAppRouter(createMemoryHistory({ initialEntries: ["/design-system"] }))
       render(<AppRoot router={router} client={createQueryClient()} />)
-      await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })
+      await screen.findByRole("heading", { level: 1, name: d.nav_design_system() })
       return { router, user: userEvent.setup() }
     }
 

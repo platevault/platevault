@@ -1,7 +1,4 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import { checkBudget, checkFixture, checkFixtureCentre, checkHomeCards, checkHomeRow, checkTargetRows, checkHost, checkRoute, homeRows, homeSpans, LOAD_FAILURES } from "./census.mjs"
 describe("census route budgets", () => {
@@ -114,6 +111,33 @@ describe("census route budgets", () => {
   it("requires every data column to sort, and only data columns", () => {
     assert.deepEqual(checkBudget({ ...passing(), sort: 1 }, rules), ["sort=1 does not equal dataHeaders=2"])
     assert.deepEqual(checkBudget({ ...passing(), dataHeaders: undefined }, rules), ["sort=2 does not equal dataHeaders=undefined"])
+  })
+
+  it("fails the fixture run when the census miscounts the fixture", () => {
+    const expected = { btn: 1, dt: 1 }
+    assert.deepEqual(checkFixture({ btn: 1, dt: 1, raw: 0 }, expected), [])
+    assert.deepEqual(checkFixture({ btn: 2, dt: 1 }, expected), ["fixture btn=2 expected 1"])
+  })
+
+  it("fails the fixture run when the centre measure misses a displaced empty state", () => {
+    const reads = (displaced, transformed = [{ unmeasured: "transformed box" }]) => ({
+      cards: [
+        { id: "fixture-centred", emptyOffsets: [0] },
+        { id: "fixture-displaced", emptyOffsets: displaced },
+        { id: "fixture-table-header", emptyOffsets: [4] },
+        { id: "fixture-floating", emptyOffsets: [4] },
+        { id: "fixture-transformed", emptyOffsets: transformed },
+        { id: "fixture-fixed", emptyOffsets: [{ unmeasured: "fixed empty state" }] },
+        { id: "fixture-text", emptyOffsets: [4] },
+        { id: "fixture-unmarked", emptyOffsets: [{ unmeasured: "no data-census-room around it in the card" }] },
+      ],
+    })
+    assert.deepEqual(checkFixtureCentre(reads([4])), [])
+    assert.deepEqual(checkFixtureCentre(reads([2])), ["fixture fixture-displaced reads [2] expected [4]"])
+    assert.deepEqual(checkFixtureCentre(reads([])), ["fixture fixture-displaced reads [] expected [4]"])
+    // A transformed containing block hides the shift: it must read unmeasured, not 0.
+    assert.deepEqual(checkFixtureCentre(reads([4], [0])), ['fixture fixture-transformed reads [0] expected ["unmeasured"]'])
+    assert.equal(checkFixtureCentre({}).length, 8)
   })
 })
 describe("census mock host", () => {

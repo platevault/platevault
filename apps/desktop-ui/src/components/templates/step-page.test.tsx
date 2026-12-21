@@ -46,6 +46,12 @@ describe("StepPage", () => {
     expect(within(footer).getByRole("button", { name: "Finish review" })).toBeInTheDocument()
   })
 
+  it("default: the region scrolls on its own, unlike fill", async () => {
+    const { region } = await renderStep()
+    expect(region).toHaveAttribute("data-step-region", "")
+    expect(region).toHaveClass("min-h-0", "flex-1", "overflow-y-auto")
+  })
+
   it("views: the tabs sit under the header and the strip, region and footer are the view's panel", async () => {
     const onChange = vi.fn()
     const { region, page } = await renderStep({

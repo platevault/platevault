@@ -1,3 +1,4 @@
+// @vitest-environment node
 /** Each locale names a message key once: JSON keeps only the last of a repeated key, so an earlier value is silently lost. */
 import { readFileSync } from "node:fs"
 import path from "node:path"

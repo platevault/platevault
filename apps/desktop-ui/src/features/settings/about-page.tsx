@@ -20,7 +20,7 @@ export function AboutPage() {
   return (
     <SettingsPage title={m.settings_about()}>
       <Section title={m.about_this_build()} level={3}>
-        <KeyValueList items={[{ label: m.about_version(), value: version.data ?? <UnknownValue reason={m.settings_about_version_unknown()} /> }]} />
+        <KeyValueList items={[{ label: m.about_version(), value: version.data ?? <UnknownValue /> }]} />
       </Section>
       <Section title={m.about_data()} level={3}>
         <KeyValueList

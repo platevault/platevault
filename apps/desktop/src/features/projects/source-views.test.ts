@@ -275,6 +275,15 @@ describe('listPreparedViews', () => {
 });
 
 describe('removePreparedView', () => {
+  it('removes the requested view and returns its plan id', async () => {
+    mockRemove.mockResolvedValueOnce(ok({ planId: 'plan-abc' }));
+
+    const result = await removePreparedView('view-1');
+
+    expect(mockRemove).toHaveBeenCalledWith('view-1');
+    expect(result.planId).toBe('plan-abc');
+  });
+
   it('propagates errors from the backend', async () => {
     mockRemove.mockRejectedValueOnce({
       code: 'lifecycle.read_only',
@@ -288,6 +297,18 @@ describe('removePreparedView', () => {
 });
 
 describe('regeneratePreparedView', () => {
+  it('regenerates the requested view and returns its plan id', async () => {
+    mockRegenerate.mockResolvedValueOnce(
+      ok({ planId: 'plan-xyz', unresolvedItemCount: 2 }),
+    );
+
+    const result = await regeneratePreparedView('view-removed');
+
+    expect(mockRegenerate).toHaveBeenCalledWith('view-removed');
+    expect(result.planId).toBe('plan-xyz');
+    expect(result.unresolvedItemCount).toBe(2);
+  });
+
   it('surfaces view.not_found error', async () => {
     mockRegenerate.mockRejectedValueOnce({
       code: 'view.not_found',
