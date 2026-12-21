@@ -1923,7 +1923,7 @@ mod tests {
         assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
     }
 
-    /// After a move the adapter did not report as a swap, each reason says
+    /// After a move the adapter reported as done or refused, each reason says
     /// only what the path's observation showed: an observation that failed
     /// is named as such, never read as the entry gone or replaced.
     #[test]

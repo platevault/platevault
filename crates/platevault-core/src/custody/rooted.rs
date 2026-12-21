@@ -1,28 +1,14 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A catalog entry reached from its registered root (spec 071 STO-FR-07,
-//! astro-plan-9w4qm C4): every folder between the root and the entry is
-//! entered one component at a time, never following a link or junction, at
-//! the moment the entry is read or checked. A folder swapped for a link after
-//! indexing is refused rather than followed out of the location.
+//! Folders reached from a registered root without following a link
+//! (spec 071 STO-FR-07, astro-plan-9w4qm C4).
 //!
-//! On Unix each folder is opened with `openat(O_DIRECTORY | O_NOFOLLOW)`
-//! through the handle of the one above it, and the entry is opened through
-//! the last handle with `O_NOFOLLOW`. The bytes read are therefore those of
-//! an entry below the root, whatever the path names meanwhile.
-//!
-//! Windows has no `openat` in std. Each folder is opened by its path with
-//! `FILE_FLAG_OPEN_REPARSE_POINT`, so a junction or symlink opens as itself
-//! and is refused, and every handle is held without `FILE_SHARE_DELETE`
-//! until the entry is no longer needed: none of those folders can be
-//! renamed, removed or replaced meanwhile. The remaining Windows race is the
-//! root's own ancestors, which are not below the root and are checked by the
-//! root's registered identity instead (`inventory::validate_location_root`).
-//!
-//! On both, what happens after the handles are dropped is outside this
-//! module: a move to the OS Trash names the entry by its path again, right
-//! after the re-verification that used these handles.
+//! [`check_below`] refuses a catalog entry whose folders between its
+//! registered root and the entry include a link or junction, such as a folder
+//! the user replaced with a link after the entry was indexed: the entry is
+//! not read or moved out of the location through it. [`Folder`] opens a
+//! folder as itself and lists and enters it through its handle.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -31,69 +17,33 @@ use std::path::{Component, Path, PathBuf};
 use super::transfer::{self, Moved};
 use super::{is_link, same_entry, unavailable, Check};
 
-/// The folder holding an entry, entered from the entry's registered root
-/// without following a link, and the handles that keep it so.
-pub(super) struct Below {
-    /// The entry's folder.
-    folder: File,
-    /// Windows: every folder from the root down to the entry's, held so that
-    /// none of them can be renamed or replaced while the entry is used.
-    #[cfg(windows)]
-    _held: Vec<File>,
-    /// The entry's full path.
-    path: PathBuf,
+/// Check that every folder from `root` down to the folder of `path`'s entry
+/// is a real folder, never a link or junction. The entry itself is not
+/// looked at.
+///
+/// # Errors
+/// [`Check::Changed`] when `path` is not below `root`, or the root or a
+/// folder below it is a link, a junction or no folder;
+/// [`Check::Unavailable`] when one cannot be read for another reason.
+pub(super) fn check_below(root: &Path, path: &Path) -> Result<(), Check> {
+    let names = names_below(root, path)?;
+    let (_, folders) = names.split_last().ok_or_else(|| outside(root, path))?;
+    let mut at = root.to_path_buf();
+    check_folder(&at)?;
+    for name in folders {
+        at.push(name);
+        check_folder(&at)?;
+    }
+    Ok(())
 }
 
-impl Below {
-    /// Enter every folder from `root` down to the folder of `path`'s entry.
-    ///
-    /// # Errors
-    /// [`Check::Changed`] when `path` is not below `root`, or the root or a
-    /// folder below it is a link, a junction or no folder;
-    /// [`Check::Unavailable`] when one cannot be opened for another reason.
-    pub(super) fn enter(root: &Path, path: &Path) -> Result<Self, Check> {
-        let names = names_below(root, path)?;
-        let (_, folders) = names.split_last().ok_or_else(|| outside(root, path))?;
-        let mut at = root.to_path_buf();
-        let mut folder = open_folder(None, &at, None)?;
-        #[cfg(windows)]
-        let mut held = Vec::with_capacity(folders.len());
-        for name in folders {
-            at.push(name);
-            let next = open_folder(Some(&folder), &at, Some(name))?;
-            #[cfg(windows)]
-            held.push(folder);
-            folder = next;
-        }
-        Ok(Self {
-            folder,
-            #[cfg(windows)]
-            _held: held,
-            path: path.to_path_buf(),
-        })
+/// `path` is a real folder, not a link or junction.
+fn check_folder(path: &Path) -> Result<(), Check> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| unavailable(path, &error))?;
+    if is_link(&metadata) || !metadata.is_dir() {
+        return Err(not_a_folder(path));
     }
-
-    /// Open the entry itself for reading, never following a link.
-    ///
-    /// # Errors
-    /// [`Check::Changed`] for a link; [`Check::Unavailable`] when the entry
-    /// cannot be opened.
-    pub(super) fn open_entry(&self) -> Result<File, Check> {
-        open_entry(&self.folder, &self.path)
-    }
-
-    /// Whether the entry's path still names it through the folder entered:
-    /// its folder, observed by path without following that folder, is the
-    /// one this holds. A path-only observation of the entry made before this
-    /// answers `true` was made below the root.
-    pub(super) fn holds_path(&self) -> bool {
-        let Some(parent) = self.path.parent() else { return false };
-        let (Ok(held), Ok(named)) = (self.folder.metadata(), std::fs::symlink_metadata(parent))
-        else {
-            return false;
-        };
-        same_entry(&held, &named) && !is_link(&named)
-    }
+    Ok(())
 }
 
 /// The names from `root` down to `path`'s entry, which must all be plain.
@@ -119,23 +69,6 @@ fn not_a_folder(path: &Path) -> Check {
     ))
 }
 
-/// A folder below the root, through `parent`, or the root itself.
-#[cfg(unix)]
-fn open_folder(parent: Option<&File>, path: &Path, name: Option<&OsStr>) -> Result<File, Check> {
-    use rustix::fs::{openat, Mode, OFlags, CWD};
-    use rustix::io::Errno;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = match (parent, name) {
-        (Some(parent), Some(name)) => openat(parent, name, flags, Mode::empty()),
-        _ => openat(CWD, path, flags, Mode::empty()),
-    };
-    match opened {
-        Ok(folder) => Ok(File::from(folder)),
-        Err(Errno::LOOP | Errno::NOTDIR) => Err(not_a_folder(path)),
-        Err(errno) => Err(unavailable(path, &std::io::Error::from(errno))),
-    }
-}
-
 #[cfg(unix)]
 fn open_entry(folder: &File, path: &Path) -> Result<File, Check> {
     use rustix::fs::{openat, Mode, OFlags};
@@ -156,32 +89,6 @@ fn open_entry(folder: &File, path: &Path) -> Result<File, Check> {
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-/// A folder below the root, or the root itself, opened by path as itself
-/// and held without `FILE_SHARE_DELETE`. `FILE_TRAVERSE` makes the handle
-/// take part in the share check, so the folder can't be renamed while held
-/// ([`open_dir`]).
-#[cfg(windows)]
-fn open_folder(_parent: Option<&File>, path: &Path, _name: Option<&OsStr>) -> Result<File, Check> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_TRAVERSE: u32 = 0x0020;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    const FILE_SHARE_READ: u32 = 0x0001;
-    const FILE_SHARE_WRITE: u32 = 0x0002;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    let folder = std::fs::OpenOptions::new()
-        .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|error| unavailable(path, &error))?;
-    let metadata = folder.metadata().map_err(|error| unavailable(path, &error))?;
-    if is_link(&metadata) || !metadata.is_dir() {
-        return Err(not_a_folder(path));
-    }
-    Ok(folder)
-}
-
 /// The entry, opened by its path through the held folders, as itself.
 #[cfg(windows)]
 fn open_entry(_folder: &File, path: &Path) -> Result<File, Check> {
@@ -199,11 +106,6 @@ fn open_entry(_folder: &File, path: &Path) -> Result<File, Check> {
         )));
     }
     Ok(entry)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_folder(_parent: Option<&File>, path: &Path, _name: Option<&OsStr>) -> Result<File, Check> {
-    Err(Check::Unavailable(format!("{}: no rooted lookup on this platform", path.display())))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -526,7 +428,6 @@ fn open_dir(
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
-    use std::io::Read;
     use std::os::unix::fs::symlink;
 
     use super::*;
@@ -541,58 +442,30 @@ mod tests {
         (temp, root, entry)
     }
 
-    /// Replace `root/night` with a link to a folder outside holding
-    /// `outside` under the same name.
-    fn swap(temp: &tempfile::TempDir, root: &Path) {
+    /// A folder the user replaced with a link to a folder outside before the
+    /// check is refused, not followed.
+    #[test]
+    fn a_folder_replaced_by_a_link_is_refused() {
+        let (temp, root, entry) = tree();
+        check_below(&root, &entry).unwrap();
         fs::rename(root.join("night"), temp.path().join("away")).unwrap();
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("Light.fits"), b"outside").unwrap();
         symlink(&outside, root.join("night")).unwrap();
-    }
-
-    #[test]
-    fn a_folder_swapped_for_a_link_is_refused() {
-        let (temp, root, entry) = tree();
-        swap(&temp, &root);
-        assert!(matches!(Below::enter(&root, &entry), Err(Check::Changed(_))));
+        assert!(matches!(check_below(&root, &entry), Err(Check::Changed(_))));
     }
 
     #[test]
     fn an_entry_outside_its_root_or_a_linked_root_is_refused() {
         let (temp, root, entry) = tree();
         let other = temp.path().join("other");
-        assert!(matches!(Below::enter(&other, &entry), Err(Check::Changed(_))));
-        assert!(matches!(Below::enter(&root, &root.join("night/../x")), Err(Check::Changed(_))));
+        assert!(matches!(check_below(&other, &entry), Err(Check::Changed(_))));
+        assert!(matches!(check_below(&root, &root.join("night/../x")), Err(Check::Changed(_))));
         let linked = temp.path().join("linked");
         symlink(&root, &linked).unwrap();
         let through = linked.join("night").join("Light.fits");
-        assert!(matches!(Below::enter(&linked, &through), Err(Check::Changed(_))));
-    }
-
-    #[test]
-    fn an_entry_link_is_never_opened() {
-        let (temp, root, entry) = tree();
-        let target = temp.path().join("target.fits");
-        fs::write(&target, b"outside").unwrap();
-        fs::remove_file(&entry).unwrap();
-        symlink(&target, &entry).unwrap();
-        let below = Below::enter(&root, &entry).unwrap();
-        assert!(matches!(below.open_entry(), Err(Check::Changed(_))));
-    }
-
-    /// The race the handles close: a folder swapped after it was entered is
-    /// not followed, and the swap is seen.
-    #[test]
-    fn a_swap_after_entering_reads_the_entry_below_the_root() {
-        let (temp, root, entry) = tree();
-        let below = Below::enter(&root, &entry).unwrap();
-        assert!(below.holds_path());
-        swap(&temp, &root);
-        let mut read = String::new();
-        below.open_entry().unwrap().read_to_string(&mut read).unwrap();
-        assert_eq!(read, "inside");
-        assert!(!below.holds_path(), "the path now names a folder outside");
+        assert!(matches!(check_below(&linked, &through), Err(Check::Changed(_))));
     }
 }
 
@@ -616,22 +489,6 @@ mod windows_tests {
         assert!(fs::rename(&above, &away).is_err(), "renamed while held to pass through");
         drop(held);
         fs::rename(&above, &away).unwrap();
-    }
-
-    /// The folders an entry is reached through can't be renamed while it is
-    /// held, and can once it is dropped.
-    #[test]
-    fn the_folders_above_a_held_entry_cannot_be_renamed_until_released() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("root");
-        fs::create_dir_all(root.join("night")).unwrap();
-        let entry = root.join("night").join("Light.fits");
-        fs::write(&entry, b"inside").unwrap();
-        let below = Below::enter(&root, &entry).unwrap_or_else(|_| panic!("enter"));
-        let away = temp.path().join("away");
-        assert!(fs::rename(root.join("night"), &away).is_err(), "renamed while held");
-        drop(below);
-        fs::rename(root.join("night"), &away).unwrap();
     }
 
     /// A folder whose entries may not be listed still opens to pass through

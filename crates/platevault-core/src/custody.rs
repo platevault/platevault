@@ -7,11 +7,11 @@
 //!
 //! Review records an entry by its own no-follow identity: a file with its
 //! SHA-256, a link with its target text, never its target. Execution re-reads
-//! that evidence through a handle proven to be the reviewed entry, so a file
-//! changed in place with its size and modification time preserved still fails
-//! the comparison. Nothing here permanently deletes a reviewed entry: an entry
-//! leaves its path only through the OS Trash, and when the OS Trash cannot keep
-//! it the entry stays where it is.
+//! that evidence and proves the entry is the reviewed one, so a file changed
+//! in place with its size and modification time preserved still fails the
+//! comparison. Nothing here permanently deletes a reviewed entry: an entry
+//! leaves its path only through the OS Trash, and when the OS Trash cannot
+//! keep it the entry stays where it is.
 
 pub mod journal;
 pub(crate) mod rooted;
@@ -25,8 +25,6 @@ use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 
-#[cfg(unix)]
-use crate::file_ids_match;
 use crate::inventory;
 use crate::library::Library;
 use crate::{
@@ -191,37 +189,28 @@ fn observe_into(
     })
 }
 
-/// The folders between `root` and `path`'s entry, entered without
-/// following a link ([`rooted`]).
-fn enter_below(root: &NativePath, path: &Path) -> Result<rooted::Below, Check> {
+/// The folders between `root` and `path`'s entry must each be a real
+/// folder, never a link or junction ([`rooted::check_below`]).
+fn check_below(root: &NativePath, path: &Path) -> Result<(), Check> {
     let root = root
         .to_path_buf()
         .map_err(|error| Check::Unavailable(format!("{error}: {}", path.display())))?;
-    rooted::Below::enter(&root, path)
+    rooted::check_below(&root, path)
 }
 
 /// Run `check`, which observes the entry at `path` by its path alone. With a
-/// `root`, the folders above the entry are entered from it first and must
-/// still be the ones `path` names once `check` is done, so what `check` saw
-/// was the entry below its root.
+/// `root`, the folders between it and the entry are checked first: a folder
+/// that has become a link is refused rather than followed out of the
+/// location.
 fn rooted_check<T>(
     root: Option<&NativePath>,
     path: &Path,
     check: impl FnOnce() -> Result<T, Check>,
 ) -> Result<T, Check> {
-    let below = root.map(|root| enter_below(root, path)).transpose()?;
-    let checked = check()?;
-    if below.is_some_and(|below| !below.holds_path()) {
-        return Err(folder_changed(path));
+    if let Some(root) = root {
+        check_below(root, path)?;
     }
-    Ok(checked)
-}
-
-fn folder_changed(path: &Path) -> Check {
-    Check::Changed(format!(
-        "a folder above {} changed while it was checked; links are not followed",
-        path.display()
-    ))
+    check()
 }
 
 /// The link's own fingerprint and its target text. The target is never read.
@@ -349,20 +338,20 @@ impl<'a> Expect<'a> {
     }
 }
 
-/// A regular file opened for reading through a handle proven to be the
-/// expected entry, with the no-follow observation it was proven against
-/// and the folders entered from its root.
+/// A regular file opened for reading, with the no-follow observation it was
+/// inspected by.
 struct Opened {
     file: File,
     before: Metadata,
-    below: Option<rooted::Below>,
 }
 
 /// Open the regular file at `path` as [`read_unchanged`] does, without
-/// reading it. With a root, the handle is opened through the folders
-/// entered from it.
+/// reading it. With a root, the folders between it and the entry are checked
+/// to be real folders first.
 fn open_unchanged(path: &Path, expect: &Expect<'_>) -> Result<Opened, Check> {
-    let below = expect.root.map(|root| enter_below(root, path)).transpose()?;
+    if let Some(root) = expect.root {
+        check_below(root, path)?;
+    }
     let before = fs::symlink_metadata(path).map_err(|error| unavailable(path, &error))?;
     if is_link(&before) || !before.is_file() {
         return Err(Check::Changed(format!("{} is no longer a regular file", path.display())));
@@ -380,21 +369,14 @@ fn open_unchanged(path: &Path, expect: &Expect<'_>) -> Result<Opened, Check> {
             path.display()
         )));
     }
-    let file = match &below {
-        Some(below) => below.open_entry()?,
-        None => File::open(path).map_err(|error| unavailable(path, &error))?,
-    };
-    if !handle_is(&file, &before, expect.identity) {
-        return Err(Check::Changed(format!("{} was replaced while it was opened", path.display())));
-    }
-    Ok(Opened { file, before, below })
+    let file = File::open(path).map_err(|error| unavailable(path, &error))?;
+    Ok(Opened { file, before })
 }
 
 /// The reviewed source opened for reading, reached from its root without
 /// following a link and proven to be the reviewed entry with its recorded
 /// size and modification time. Its bytes are not read here: whatever reads
-/// them through this handle reads the entry below the root, and proves
-/// their digest itself (a clone, astro-plan-nlewt).
+/// them proves their digest itself (a clone, astro-plan-nlewt).
 pub(crate) fn open_source(source: &EntryEvidence) -> Result<File, ItemReason> {
     let path = path_of(&source.path)?;
     open_unchanged(&path, &Expect::source(source)).map(|opened| opened.file).map_err(|check| {
@@ -406,16 +388,16 @@ pub(crate) fn open_source(source: &EntryEvidence) -> Result<File, ItemReason> {
 }
 
 /// Stream a regular file's bytes through `sink` and return their SHA-256,
-/// proving the open handle is the expected entry and that it did not change
-/// while it was read. Links are never followed. With a root, the handle is
-/// opened through the folders entered from it, so the bytes read are always
-/// those of an entry below the root.
+/// proving the entry is the expected one and that it did not change while it
+/// was read: a file another program rewrites or replaces meanwhile fails.
+/// Links are never followed, and with a root the folders below it must be
+/// real folders.
 fn read_unchanged(
     path: &Path,
     expect: &Expect<'_>,
     mut sink: impl FnMut(&[u8]) -> std::io::Result<()>,
 ) -> Result<String, Check> {
-    let Opened { mut file, before, below } = open_unchanged(path, expect)?;
+    let Opened { mut file, before } = open_unchanged(path, expect)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; HASH_BUFFER];
     loop {
@@ -436,9 +418,6 @@ fn read_unchanged(
     {
         return Err(Check::Changed(format!("{} changed while it was read", path.display())));
     }
-    if below.is_some_and(|below| !below.holds_path()) {
-        return Err(folder_changed(path));
-    }
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -456,48 +435,6 @@ fn same_entry(left: &Metadata, right: &Metadata) -> bool {
 #[cfg(not(unix))]
 fn same_entry(left: &Metadata, right: &Metadata) -> bool {
     left.file_type() == right.file_type() && left.created().ok() == right.created().ok()
-}
-
-/// Whether an opened handle is the inspected entry rather than a replacement
-/// and, where the volume's file IDs are stable, holds the recorded file ID:
-/// the handle's inode number and, on Linux, the kernel file handle read
-/// through it ([`FileIdentity::unix_file_id`]). A failed handle read proves
-/// nothing, and an ID without a handle never matches one with
-/// ([`file_ids_match`]).
-#[cfg(unix)]
-fn handle_is(file: &File, inspected: &Metadata, identity: &FileIdentity) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(handle) = file.metadata() else {
-        return false;
-    };
-    same_entry(inspected, &handle)
-        && (!identity.volume.file_ids_stable
-            || fs_file_handle_linux::of_file(file).is_ok_and(|kernel| {
-                let opened = FileIdentity::unix_file_id(handle.ino(), kernel.as_deref());
-                file_ids_match(identity.file_id.as_deref(), Some(&opened))
-            }))
-}
-
-#[cfg(windows)]
-fn handle_is(file: &File, inspected: &Metadata, identity: &FileIdentity) -> bool {
-    let Ok(info) = winapi_util::file::information(file) else {
-        return false;
-    };
-    let serial = format!("{:08X}", info.volume_serial_number());
-    if identity.volume.stable_id.as_deref() != Some(serial.as_str()) {
-        return false;
-    }
-    if identity.volume.file_ids_stable
-        && identity.file_id.as_deref() != Some(format!("{:016X}", info.file_index()).as_str())
-    {
-        return false;
-    }
-    file.metadata().is_ok_and(|handle| same_stats(inspected, &handle))
-}
-
-#[cfg(not(any(unix, windows)))]
-const fn handle_is(_file: &File, _inspected: &Metadata, _identity: &FileIdentity) -> bool {
-    false
 }
 
 /// Whether the reviewed entry is still at its path with its recorded
@@ -732,15 +669,27 @@ mod tests {
         let refused = with_file_id(&observed, FileIdentity::unix_file_id(inode, None));
         assert!(!refused.is_recorded(&identity), "a refused handle read is no proof");
         assert!(!observed.is_recorded(&refused), "nor is an id recorded under one");
-        let before = fs::symlink_metadata(&path).unwrap();
-        let file = File::open(&path).unwrap();
-        assert!(!handle_is(&file, &before, &identity), "the open entry is not the recorded one");
-        assert!(!handle_is(&file, &before, &refused), "nor one recorded without its handle");
         let expect = Expect { identity: &refused, size_bytes: 5, modified_ns: None, root: None };
         assert!(
             matches!(open_unchanged(&path, &expect), Err(Check::Changed(_))),
             "custody refuses it as another entry"
         );
+    }
+
+    /// A link that took the place of the reviewed file is never opened: its
+    /// target is not read as the reviewed entry.
+    #[test]
+    fn a_link_in_place_of_the_reviewed_file_is_not_opened() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("frame.fits");
+        fs::write(&path, b"frame").unwrap();
+        let Some(identity) = recorded(&path) else { return };
+        let expect = Expect { identity: &identity, size_bytes: 5, modified_ns: None, root: None };
+        assert!(open_unchanged(&path, &expect).is_ok(), "the reviewed file opens");
+        let target = temp.path().join("target.fits");
+        fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(matches!(open_unchanged(&path, &expect), Err(Check::Changed(_))));
     }
 
     /// The check of a staged entry judges it by its own identity and, for a

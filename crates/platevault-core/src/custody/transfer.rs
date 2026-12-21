@@ -293,18 +293,13 @@ pub(crate) fn settle_partial(written: &WrittenCopy, modified_ns: i128) -> Result
     settle(&out, &partial, modified_ns)
 }
 
-/// The recorded partial copy, opened for writing through a handle proven to
-/// be it.
+/// The recorded partial copy, opened for writing once the file at its path is
+/// proven to be it.
 fn open_partial(partial: &Path, identity: &FileIdentity) -> Result<fs::File, ItemReason> {
-    let inspected = fs::symlink_metadata(partial).map_err(|error| write_failed(partial, &error))?;
-    let out = OpenOptions::new()
-        .write(true)
-        .open(partial)
-        .map_err(|error| write_failed(partial, &error))?;
-    if !super::handle_is(&out, &inspected, identity) {
-        return Err(changed(format!("{} was replaced while it was opened", partial.display())));
+    if !holds(partial, identity) {
+        return Err(changed(format!("{} is not the partial copy it recorded", partial.display())));
     }
-    Ok(out)
+    OpenOptions::new().write(true).open(partial).map_err(|error| write_failed(partial, &error))
 }
 
 fn settle(out: &fs::File, partial: &Path, modified_ns: i128) -> Result<(), ItemReason> {
@@ -628,8 +623,8 @@ struct Copied {
 ///
 /// `from` is read by its path: every caller moves an entry of a folder
 /// `PlateVault` keeps itself (a partial copy, a file of `View (previous)/`),
-/// never a catalog source below a registered root, whose reads go through
-/// [`super::rooted`] instead.
+/// never a catalog source below a registered root, whose reads check the
+/// folders below the root ([`super::rooted::check_below`]).
 ///
 /// Until the copy is verified, `to` holds an unfinished copy under its final
 /// name, since no other name can be published there without replacing. A
@@ -932,8 +927,8 @@ fn put_back_name(from: &Path, number: u32) -> Option<PathBuf> {
 /// [`restore_left_aside`] may have left of the regular file `source` that
 /// a move made by copy took from `from`: each name [`aside_of`] or
 /// [`restoring_of`] gives there that is still `source`, reached below
-/// `root` without following a link through a handle proven to hold
-/// `source`'s recorded identity, size and modification time, with the
+/// `root` without following a link, with `source`'s recorded identity, size
+/// and modification time ([`open_unchanged`]), with the
 /// put-back name's number it claimed, if any. Anything else under such a
 /// name is the user's.
 #[cfg(unix)]
@@ -988,12 +983,9 @@ pub(crate) fn remove_left_aside(
     source: &EntryEvidence,
     copy: &Path,
 ) -> bool {
-    for (aside, Opened { file: mut held, below, .. }, claimed) in proven_asides(root, from, source)
-    {
+    for (aside, Opened { file: mut held, .. }, claimed) in proven_asides(root, from, source) {
         let Ok(found) = held.metadata() else { continue };
-        if copy_of(copy, &mut held, &found).is_none()
-            || below.is_some_and(|below| !below.holds_path())
-        {
+        if copy_of(copy, &mut held, &found).is_none() {
             continue;
         }
         if let Some(at) = claimed.and_then(|number| put_back_name(from, number)) {
@@ -1060,14 +1052,11 @@ fn restore_left_aside_with(
     source: &EntryEvidence,
     rename_noreplace: NoReplace,
 ) -> std::io::Result<Option<PathBuf>> {
-    let Some((mut aside, Opened { file, below, .. }, mut claimed)) =
+    let Some((mut aside, Opened { file, .. }, mut claimed)) =
         proven_asides(root, from, source).into_iter().next()
     else {
         return Ok(None);
     };
-    if below.is_some_and(|below| !below.holds_path()) {
-        return Ok(None);
-    }
     // Closed first: a volume may refuse to rename an open entry (smbfs).
     drop(file);
     let mut number = claimed.unwrap_or(1);
