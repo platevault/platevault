@@ -13,11 +13,9 @@ use audit::event_bus::Source;
 use contracts_core::log::{LogEntry, LogLevel};
 use desktop_services::channels::Feed;
 use desktop_services::log_stream::LogFeed;
-use persistence_core::Database;
 
 async fn setup() -> (sqlx::SqlitePool, EventBus) {
-    let db = Database::in_memory().await.expect("in-memory database");
-    db.migrate().await.expect("run migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let pool = db.pool().clone();
     let bus = EventBus::with_pool(pool.clone());
     (pool, bus)
@@ -150,8 +148,7 @@ async fn pre_existing_rows_are_yielded_without_a_broadcast() {
 /// next broadcast still reads every row past the cursor.
 #[tokio::test]
 async fn a_lagged_broadcast_yields_a_diagnostic_and_loses_no_row() {
-    let db = Database::in_memory().await.expect("in-memory database");
-    db.migrate().await.expect("run migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let pool = db.pool().clone();
     let bus = EventBus::new(pool.clone(), 1);
 

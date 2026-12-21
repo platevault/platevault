@@ -407,15 +407,4 @@ mod tests {
         assert_eq!(resp.contract_version, "1.0");
         assert_eq!(resp.request_id, "req-1");
     }
-
-    /// SC-002: pure search never writes SQLite — this use case takes no
-    /// `SqlitePool` at all, so there is no `canonical_target` write path to
-    /// exercise here (enforced by the type signature, not a runtime check).
-    #[tokio::test]
-    async fn search_never_touches_sqlite_by_construction() {
-        let cache = seeded_cache().await;
-        let _ = search(&cache, &req("M 31")).await.unwrap();
-        // No `SqlitePool` parameter exists on `search` — nothing to assert at
-        // runtime; this test documents the invariant for future readers.
-    }
 }

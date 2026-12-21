@@ -417,14 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn sky_rotation_is_not_overridable() {
-        // R-18: skyRotationDeg is informational only and NOT a flat key.
-        let reg = property_registry();
-        let entry = reg.iter().find(|e| e.key == "skyRotationDeg").unwrap();
-        assert!(!entry.overridable, "skyRotationDeg must not be overridable (R-18)");
-    }
-
-    #[test]
     fn target_applies_only_to_light() {
         let reg = property_registry();
         let entry = reg.iter().find(|e| e.key == "target").unwrap();

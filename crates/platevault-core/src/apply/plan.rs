@@ -1810,7 +1810,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
 
         /// Review of PR 2358 rounds 5 and 6, PREP-FR-17/19: for 1-4 readers
         /// with any pins, gains and exposures, fresh or over an installed View

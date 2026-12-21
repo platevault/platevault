@@ -67,7 +67,7 @@ tar = "0.4.46"
 [dev-dependencies]
 # Signs test payloads with throwaway keys for the updater's signature tests.
 minisign = { workspace = true }
-persistence_core = { path = "../../persistence/core" }
+persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
 # Real FITS frames for the measurement feed tests.
 platevault_pixels = { path = "../../platevault-pixels", features = ["fixtures"] }
 tokio = { workspace = true, features = ["time", "net", "io-util", "test-util"] }

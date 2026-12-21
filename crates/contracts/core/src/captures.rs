@@ -40,22 +40,3 @@ pub struct NewCaptureCount {
     /// ejected.
     pub live: bool,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wire_shape_is_camel_case() {
-        let id = Uuid::nil();
-        let payload = NewCaptures {
-            locations: vec![NewCaptureCount { location_id: id, new_files: 142, live: true }],
-        };
-        assert_eq!(
-            serde_json::to_value(&payload).unwrap(),
-            serde_json::json!({
-                "locations": [{ "locationId": id.to_string(), "newFiles": 142, "live": true }]
-            })
-        );
-    }
-}

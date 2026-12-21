@@ -68,80 +68,6 @@ mod tests {
         persistence_core::test_support::setup_db().await
     }
 
-    /// Insert one inbox item with two evidence rows and check stats maps them.
-    #[tokio::test]
-    async fn stats_returns_per_type_counts() {
-        let db = test_db().await;
-        let pool = db.pool();
-
-        // Item: folder with two light files.
-        repo::insert_inbox_item(
-            pool,
-            &InsertInboxItem {
-                id: "item-stats-1",
-                root_id: "root-1",
-                relative_path: "stats/lights",
-                file_count: 2,
-                content_signature: Some("sig-s1"),
-                lane: "fits",
-            },
-        )
-        .await
-        .unwrap();
-
-        // Update state to 'classified' so it is unacknowledged.
-        repo::update_inbox_item_state(pool, "item-stats-1", "classified").await.unwrap();
-
-        repo::insert_evidence(
-            pool,
-            &InsertEvidence {
-                id: "ev-stats-1a",
-                inbox_item_id: "item-stats-1",
-                relative_file_path: "stats/lights/light_001.fits",
-                frame_type: Some("light"),
-                evidence_source: "imagetyp_header",
-                raw_value: Some("Light Frame"),
-                unclassified: false,
-                manual_override: None,
-                is_master: false,
-                master_detector: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        repo::insert_evidence(
-            pool,
-            &InsertEvidence {
-                id: "ev-stats-1b",
-                inbox_item_id: "item-stats-1",
-                relative_file_path: "stats/lights/light_002.fits",
-                frame_type: Some("light"),
-                evidence_source: "imagetyp_header",
-                raw_value: Some("Light Frame"),
-                unclassified: false,
-                manual_override: None,
-                is_master: false,
-                master_detector: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let resp = inbox_stats(pool).await.unwrap();
-
-        assert_eq!(resp.per_type.len(), 1, "one frame type (light)");
-        let light = &resp.per_type[0];
-        assert_eq!(light.frame_type, "light");
-        assert_eq!(light.folder_count, 1, "one folder item");
-        assert_eq!(light.master_count, 0, "no masters");
-        assert_eq!(light.image_count, 2, "two image files");
-
-        assert_eq!(resp.totals.folders, 1);
-        assert_eq!(resp.totals.masters, 0);
-        assert_eq!(resp.totals.images, 2);
-    }
-
     /// A folder containing more than one frame type appears in each per-type
     /// row, but `totals.folders` must count it ONCE (distinct), not sum the
     /// per-type buckets. Regression guard for double-counting.
@@ -156,7 +82,7 @@ mod tests {
                 id: "item-mixed",
                 root_id: "root-1",
                 relative_path: "stats/mixed",
-                file_count: 2,
+                file_count: 3,
                 content_signature: Some("sig-mixed"),
                 lane: "fits",
             },
@@ -165,9 +91,10 @@ mod tests {
         .unwrap();
         repo::update_inbox_item_state(pool, "item-mixed", "classified").await.unwrap();
 
-        for (id, fname, ft, raw) in [
-            ("ev-mx-l", "stats/mixed/light_001.fits", "light", "Light Frame"),
-            ("ev-mx-d", "stats/mixed/dark_001.fits", "dark", "Dark Frame"),
+        for (id, fname, ft, raw, is_master) in [
+            ("ev-mx-l1", "stats/mixed/light_001.fits", "light", "Light Frame", false),
+            ("ev-mx-l2", "stats/mixed/light_002.fits", "light", "Light Frame", false),
+            ("ev-mx-d", "stats/mixed/master_dark.fits", "dark", "Dark Frame", true),
         ] {
             repo::insert_evidence(
                 pool,
@@ -180,7 +107,7 @@ mod tests {
                     raw_value: Some(raw),
                     unclassified: false,
                     manual_override: None,
-                    is_master: false,
+                    is_master,
                     master_detector: None,
                 },
             )
@@ -191,11 +118,17 @@ mod tests {
         let resp = inbox_stats(pool).await.unwrap();
 
         assert_eq!(resp.per_type.len(), 2, "light + dark rows");
-        for row in &resp.per_type {
-            assert_eq!(row.folder_count, 1, "the single folder appears in each type row");
-        }
+        let row = |frame_type: &str| {
+            resp.per_type.iter().find(|r| r.frame_type == frame_type).expect("row per frame type")
+        };
+        // Each bucket carries its own image and master counts.
+        let light = row("light");
+        assert_eq!((light.folder_count, light.image_count, light.master_count), (1, 2, 0));
+        let dark = row("dark");
+        assert_eq!((dark.folder_count, dark.image_count, dark.master_count), (1, 0, 1));
         // The folder is ONE distinct folder despite two type rows.
         assert_eq!(resp.totals.folders, 1, "mixed-type folder must not be double-counted");
         assert_eq!(resp.totals.images, 2);
+        assert_eq!(resp.totals.masters, 1);
     }
 }

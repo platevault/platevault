@@ -9,7 +9,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type {
   CalendarNight_Serialize,
   GoalGrade_Serialize,
@@ -24,15 +24,15 @@ import { setLocale } from "@/app/preferences"
 import { gradeStripLabel } from "@/components/domain/grade-badges"
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatCount, formatHours, formatList, formatNight } from "@/lib/format"
-import { type Locale, LOCALES, m } from "@/lib/i18n"
+import { m } from "@/lib/i18n"
 import { HomePage } from "./home-page"
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 const ZONE = "Europe/Amsterdam"
 /** A Thursday. */
 const TONIGHT = "2026-10-29"
-/** Nights from Thursday to the end of the fifth week: the week starts Monday in en-GB (3 nights gone), Sunday in pt-BR (4 gone). */
-const NIGHTS_FROM_THURSDAY: Record<Locale, number> = { "en-GB": 32, "pt-BR": 31 }
+/** Nights from Thursday to the end of the fifth week, the week starting Monday (3 nights gone). lib/week.test.ts covers the pt-BR Sunday start. */
+const NIGHTS_FROM_THURSDAY = 32
 /** The library's refusal when a read fails. */
 const PERSISTENCE = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
 const SITE = { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 }
@@ -222,17 +222,13 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
-describe.each(LOCALES)("Home planning in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
-  })
-
+describe("Home planning", () => {
   it("draws the calendar's nights from planning_calendar: the Moon, darkness, and the goals each suits and the Moon rules out", async () => {
     const { asked, user } = renderHome(tonight())
     const cal = await region(m.home_calendar())
     expect(await within(cal).findByRole("grid", { name: m.home_calendar_label({ site: "Backyard" }) })).toBeInTheDocument()
-    // Tonight (a Thursday) through the end of the fifth week, from the locale's first day: Monday in en-GB, Sunday in pt-BR.
-    expect(asked).toEqual([{ firstNight: TONIGHT, nights: NIGHTS_FROM_THURSDAY[locale] }])
+    // Tonight (a Thursday) through the end of the fifth week, from the first day of the week.
+    expect(asked).toEqual([{ firstNight: TONIGHT, nights: NIGHTS_FROM_THURSDAY }])
     // Tonight opens Targets as it is (no night); a later night sets it.
     expect(night(TONIGHT)).toHaveAttribute("href", "/targets")
     expect(night("2026-10-30")).toHaveAttribute("href", "/targets?night=2026-10-30")
@@ -342,7 +338,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     const m31 = row(t, goalName(M31_L))
     expect(within(m31).getByRole("img", { name: gradeStripLabel(m, [{ band: "L", grade: "marginal" }]) })).toBeInTheDocument()
     expect(within(m31).getByText(siteTimeRange(WINDOW.startUtc, WINDOW.endUtc, ZONE))).toBeInTheDocument()
-    expect(within(row(t, goalName(NO_BAND))).getByText(`${m.home_not_graded()} · ${m.home_ungraded_no_band()}`)).toBeInTheDocument()
+    expect(within(row(t, goalName(NO_BAND))).getByText(m.home_not_graded())).toBeInTheDocument()
     expect(within(row(t, goalName(NO_POSITION))).getByText(`${m.home_not_graded()} · ${m.tonight_no_coordinates()}`)).toBeInTheDocument()
     expect(within(row(t, goalName(ODD_FRAME))).getByText(`${m.home_not_graded()} · ${m.targets_reason_unsupported_frame()}`)).toBeInTheDocument()
   })

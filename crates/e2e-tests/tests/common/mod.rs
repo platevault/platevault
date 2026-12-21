@@ -67,6 +67,7 @@ mod boot;
 mod fixtures;
 mod guard;
 mod helpers;
+pub mod library;
 
 pub use app::{E2eApp, ResetScope};
 pub use boot::{
@@ -77,6 +78,4 @@ pub use fixtures::{
     scan_and_classify_one_item, settle_first_run_redirect, write_minimal_fits,
     write_minimal_fits_with_exposure,
 };
-pub use helpers::{
-    has_display, standin_path, wrapper_path, AppExited, AppSpawnFailed, CLEANUP_LIMIT,
-};
+pub use helpers::{has_display, wrapper_path, AppExited, AppSpawnFailed, CLEANUP_LIMIT};

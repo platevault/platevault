@@ -26,14 +26,6 @@ vi.mock('@/shared/native/picker', () => ({
 }));
 
 describe('DirPicker', () => {
-  it('renders a manual-entry input alongside the native picker button', () => {
-    render(<DirPicker value="" onChange={vi.fn()} label="Folder" />);
-    expect(screen.getByLabelText('Folder')).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /Choose folder/i }),
-    ).toBeInTheDocument();
-  });
-
   it('fires onChange when the user types a path', () => {
     const onChange = vi.fn();
     render(<DirPicker value="" onChange={onChange} label="Folder" />);
@@ -55,12 +47,5 @@ describe('DirPicker', () => {
     await vi.waitFor(() =>
       expect(onChange).toHaveBeenCalledWith('/astro/picked'),
     );
-  });
-
-  it('reflects the current value in the manual-entry input', () => {
-    render(
-      <DirPicker value="/astro/existing" onChange={vi.fn()} label="Folder" />,
-    );
-    expect(screen.getByDisplayValue('/astro/existing')).toBeInTheDocument();
   });
 });

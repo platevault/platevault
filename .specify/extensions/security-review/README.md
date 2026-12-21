@@ -323,10 +323,7 @@ ls .claude/commands/speckit.security-review.*
 
 ### Verification Scripts
 
-```bash
-# Smoke test the extension itself
-./scripts/test-install.sh
-```
+The smoke script `scripts/test-install.sh` is not vendored in this repository. Check out upstream tag `v1.3.3` and run [the script at that revision](https://github.com/DyanGalih/security-review/blob/ce15c43e81132fa0ed61cd824c39d07aad7597d3/scripts/test-install.sh).
 
 Detailed setup and troubleshooting: [docs/installation.md](docs/installation.md).
 
@@ -360,8 +357,7 @@ security-review-extension/
 ├── assets/
 │   ├── logo.png
 │   └── logo.svg
-└── scripts/
-    └── test-install.sh                ← Smoke tests (35 tests)
+└── scripts/                           ← upstream only: smoke tests (test-install.sh), not vendored here
 ```
 
 ---
@@ -407,7 +403,7 @@ Full example: [examples/example-output.md](examples/example-output.md).
    ```bash
    grep -RIn "version: 'OLD_VERSION'\|vOLD_VERSION.zip\|version-OLD_VERSION" .
    ```
-6. Run `./scripts/test-install.sh`
+6. Run `./scripts/test-install.sh` from an upstream checkout of the tag you are releasing
 7. Commit, tag, and push:
    ```bash
    git commit -m "release: vX.Y.Z"

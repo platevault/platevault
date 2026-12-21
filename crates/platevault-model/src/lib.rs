@@ -2039,3 +2039,20 @@ pub struct RetireReview {
     /// What retiring does and does not change, for the reviewer.
     pub statement: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LibraryError;
+
+    /// A failed catalog read (a missing column, a failed query) surfaces as a
+    /// persistence failure, never as a row to repair or a lookup miss; only
+    /// `RowNotFound` means "no such record".
+    #[test]
+    fn a_sqlx_failure_is_a_persistence_failure_and_a_missing_row_is_not_found() {
+        let read_failure = LibraryError::from(sqlx::Error::ColumnNotFound("moon".into()));
+        assert!(matches!(read_failure, LibraryError::PersistenceFailure(_)), "{read_failure:?}");
+
+        let missing = LibraryError::from(sqlx::Error::RowNotFound);
+        assert!(matches!(missing, LibraryError::NotFound(_)), "{missing:?}");
+    }
+}

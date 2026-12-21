@@ -230,7 +230,7 @@ test.describe('PLANNER REGRESSION GUARD · site gate (spec 047 D7, #450)', () =>
     //    style when the target clears the threshold tonight, else "—" with a
     //    reason glyph, FR-030/FR-032) — never fabricated or a bare 0. ─────────
     await expect(
-      page.getByRole('columnheader', { name: 'Img time' }),
+      page.getByRole('columnheader', { name: 'Imaging time' }),
     ).toBeVisible();
     await expect(m31.locator('td').nth(COL.imagingTime)).toHaveText(
       /^(\d+h(\d+m)?( ☾)?|— [☀▲☾]|—)$/,

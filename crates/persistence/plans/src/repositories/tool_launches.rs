@@ -166,7 +166,6 @@ pub async fn list_launches_for_project(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use persistence_core::Database;
 
     fn test_launch<'a>(id: &'a str, project_id: &'a str, tool_id: &'a str) -> InsertToolLaunch<'a> {
         InsertToolLaunch {
@@ -183,8 +182,7 @@ mod tests {
 
     #[tokio::test]
     async fn insert_and_get_latest() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         // Insert a project row first to satisfy FK (no explicit FK in SQLite by default, but be safe).
@@ -201,16 +199,14 @@ mod tests {
 
     #[tokio::test]
     async fn get_latest_returns_none_when_no_launches() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let result = get_latest_launch(db.pool(), "no-such-project", "pixinsight").await.unwrap();
         assert!(result.is_none());
     }
 
     #[tokio::test]
     async fn list_launches_for_project_ordered_newest_first() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
         let project_id = "00000000-0000-0000-0000-000000000003";
 

@@ -35,8 +35,7 @@ use crate::support;
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async fn test_db(dest_root: &Path) -> Database {
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     // Override all per-type destination patterns with literal-only patterns so
     // test fixtures without FITS header metadata (exposure/target/filter/date)
     // can confirm without triggering InboxMissingPathAttributes (spec 041).
@@ -204,12 +203,14 @@ async fn apply_and_register(db: &Database, bus: &EventBus, item_id: &str) {
     let resp = apply_inbox_plan(db.pool(), bus, item_id).await.unwrap();
     // The executor finishes, publishes TOPIC_PLAN_APPLYING_COMPLETED, then the
     // plan listener runs its registration callback asynchronously. Poll for the
-    // observable side effect (a calibration_session row) rather than wall time,
-    // so the test waits exactly as long as registration actually takes.
+    // observable side effect rather than wall time, so the test waits exactly as
+    // long as registration takes. The fingerprint row is written after the
+    // session row in a separate statement, so a master listed once it exists is
+    // complete.
     let pool = db.pool().clone();
     support::poll_until(
         || async {
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM calibration_session")
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM calibration_fingerprint")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -219,7 +220,7 @@ async fn apply_and_register(db: &Database, bus: &EventBus, item_id: &str) {
                 None
             }
         },
-        "calibration_session row never appeared after plan apply-completed event",
+        "calibration_fingerprint row never appeared after plan apply-completed event",
     )
     .await;
     let _ = resp; // plan_id captured via closure above

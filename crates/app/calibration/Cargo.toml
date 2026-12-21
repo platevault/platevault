@@ -27,6 +27,7 @@ time = { workspace = true }
 uuid = { version = "1", features = ["serde", "v4", "v5"] }
 
 [dev-dependencies]
+persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
 tokio.workspace = true
 
 [lints]

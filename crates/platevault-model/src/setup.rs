@@ -76,10 +76,4 @@ mod tests {
         assert_eq!(Finished.after(Defer), Finished, "Set up later never undoes a finished setup");
         assert_eq!(Finished.after(Finish), Finished);
     }
-
-    #[test]
-    fn the_wire_names_are_snake_case() {
-        assert_eq!(serde_json::to_string(&SetupState::NotStarted).unwrap(), "\"not_started\"");
-        assert_eq!(serde_json::to_string(&SetupExit::Defer).unwrap(), "\"defer\"");
-    }
 }

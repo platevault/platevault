@@ -17,9 +17,7 @@ use persistence_core::repositories::q_core::{list_malformed_json_columns, Malfor
 use persistence_core::Database;
 
 async fn migrated() -> Database {
-    let db = Database::in_memory().await.expect("in-memory database");
-    db.migrate().await.expect("migrations apply");
-    db
+    persistence_core::test_support::setup_db().await
 }
 
 async fn seed_acquisition(pool: &SqlitePool, id: &str, frame_ids: &str) {

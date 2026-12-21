@@ -45,8 +45,7 @@ pub async fn locked_db() -> LockedDb {
     let guard = LOCK.lock().await;
     crate::caches::invalidate_catalog();
     crate::caches::invalidate_resolver_settings();
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     LockedDb { db, _guard: guard }
 }
 

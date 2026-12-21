@@ -118,12 +118,21 @@ pub async fn migrate_v1_to_v2(
 
     // 1. Drop obsolete keys.
     for &key in DROP_KEYS {
+        debug_assert!(
+            descriptors::all_keys().any(|known| known == key),
+            "DROP_KEYS entry '{key}' is not a v1 descriptor key"
+        );
         repo::delete_key(pool, key).await?;
         dropped += 1;
     }
 
     // 2. Reset changed-semantics keys.
     for &key in RESET_KEYS {
+        debug_assert!(
+            descriptors::all_keys().any(|known| known == key),
+            "RESET_KEYS entry '{key}' is not a v1 descriptor key"
+        );
+        debug_assert!(!DROP_KEYS.contains(&key), "'{key}' is in both DROP_KEYS and RESET_KEYS");
         repo::delete_key(pool, key).await?;
         reset += 1;
     }
@@ -152,42 +161,4 @@ pub async fn migrate_v1_to_v2(
     .await?;
 
     Ok(MigrationSummary { migrated, dropped, reset })
-}
-
-// ── Unit tests (pure logic, no I/O) ──────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Structural sanity: the drop and reset lists must not overlap and must
-    /// not contain keys that are not in the v1 descriptor table.
-    #[test]
-    fn drop_and_reset_lists_are_valid_v1_keys() {
-        // No key should appear in both lists.
-        let drop_set: std::collections::HashSet<&str> = DROP_KEYS.iter().copied().collect();
-        for &key in RESET_KEYS {
-            assert!(
-                !drop_set.contains(key),
-                "key '{key}' appears in both DROP_KEYS and RESET_KEYS"
-            );
-        }
-
-        // Every listed key must be a known v1 descriptor key.
-        let all_v1: std::collections::HashSet<&str> = descriptors::all_keys().collect();
-        for &key in DROP_KEYS.iter().chain(RESET_KEYS.iter()) {
-            assert!(
-                all_v1.contains(key),
-                "key '{key}' in migration lists is not a v1 descriptor key"
-            );
-        }
-    }
-
-    // `v1_to_v2_is_currently_identity` removed: it only mirrored the
-    // DROP_KEYS/RESET_KEYS const definitions against themselves, with zero
-    // discriminating power. The real, currently-identity migration behavior
-    // is already exercised end-to-end (real DB, real `migrate_v1_to_v2` call)
-    // by `migration_summary_counts_are_correct` and `dropped_key_is_removed_from_db`
-    // in `tests/settings_v1_to_v2.rs`, which assert `dropped == 0` / `reset == 0`
-    // via actual execution rather than reading the const back.
 }

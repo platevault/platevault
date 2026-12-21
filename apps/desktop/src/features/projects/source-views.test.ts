@@ -272,17 +272,10 @@ describe('listPreparedViews', () => {
     expect(result.views).toHaveLength(1);
     expect(result.views[0].id).toBe('view-1');
   });
-
-  it('returns empty views array when no views exist', async () => {
-    mockList.mockResolvedValueOnce(ok({ views: [] }));
-
-    const result = await listPreparedViews('proj-empty');
-    expect(result.views).toHaveLength(0);
-  });
 });
 
 describe('removePreparedView', () => {
-  it('calls preparedview.remove with viewId and returns planId', async () => {
+  it('removes the requested view and returns its plan id', async () => {
     mockRemove.mockResolvedValueOnce(ok({ planId: 'plan-abc' }));
 
     const result = await removePreparedView('view-1');
@@ -304,7 +297,7 @@ describe('removePreparedView', () => {
 });
 
 describe('regeneratePreparedView', () => {
-  it('calls preparedview.regenerate with viewId and returns planId + unresolvedCount', async () => {
+  it('regenerates the requested view and returns its plan id', async () => {
     mockRegenerate.mockResolvedValueOnce(
       ok({ planId: 'plan-xyz', unresolvedItemCount: 2 }),
     );
@@ -329,16 +322,6 @@ describe('regeneratePreparedView', () => {
 });
 
 describe('verifySourceView', () => {
-  it('calls sourceview.verify with viewId and returns a clean result', async () => {
-    mockVerify.mockResolvedValueOnce(ok({ clean: true, brokenItems: [] }));
-
-    const result = await verifySourceView('view-1');
-
-    expect(mockVerify).toHaveBeenCalledWith('view-1');
-    expect(result.clean).toBe(true);
-    expect(result.brokenItems).toEqual([]);
-  });
-
   it('returns broken items without throwing (read-only check)', async () => {
     mockVerify.mockResolvedValueOnce(
       ok({

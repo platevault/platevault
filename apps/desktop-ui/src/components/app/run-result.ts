@@ -69,7 +69,7 @@ const LIBRARY_FAILURE: Record<LibraryErrorCode, (m: Messages) => string> = {
   no_byte_proof: (m) => m.action_failure_no_byte_proof(),
   symlinks_unavailable: (m) => m.action_failure_symlinks_unavailable(),
   links_unsupported: (m) => m.action_failure_links_unsupported(),
-  canceled: (m) => m.action_failure_canceled(),
+  canceled: (m) => m.status_canceled(),
   correction_unpatchable: (m) => m.action_failure_correction_unpatchable(),
   correction_format_unpatchable: (m) => m.action_failure_correction_format_unpatchable(),
   session_not_ready: (m) => m.action_failure_session_not_ready(),

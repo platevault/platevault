@@ -81,6 +81,7 @@ describe('recorder ring buffer', () => {
     const snap = getCallSnapshot();
     expect(snap).toHaveLength(1);
     expect(snap[0].contract).toBe('sessions.list');
+    expect(snap[0].response).toMatchObject({ status: 'ok', data: 42 });
     expect(snap[0].error).toBeUndefined();
     expect(snap[0].payloadTruncated).toBe(false);
   });

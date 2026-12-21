@@ -54,6 +54,13 @@ and neither is a clean commit.
   never runs this repo's pre-commit hooks at all and a successful commit proves
   nothing. Check with `git config --get core.hooksPath`.
 
+- `pre-commit install` (or `prek install`) installs the pre-commit hooks and a
+  pre-push hook that runs `just check-generated`. That gate regenerates every
+  committed generated artifact (the library-shell bindings from
+  `apps/desktop/src-tauri/examples/library_bindings.rs` among them) and rejects
+  the push when one differs from the tree. It builds the desktop crate, so
+  expect a slow first push.
+
 So when you report a check as passing, say which hooks ran, not which command
 exited 0. When you review, ask for that.
 

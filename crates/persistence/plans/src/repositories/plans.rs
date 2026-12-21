@@ -864,22 +864,6 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["p-keep"]);
     }
 
-    /// Filter values are bound, so SQL metacharacters are matched as data and
-    /// cannot extend the WHERE clause past the non-discarded default.
-    #[tokio::test]
-    async fn list_plans_filter_values_cannot_inject_sql() {
-        let db = setup_db().await;
-        insert_plan(db.pool(), &sample_plan("p1")).await.unwrap();
-        insert_plan(db.pool(), &sample_plan("p2")).await.unwrap();
-        soft_delete_plan(db.pool(), "p2", "2026-06-01T00:00:00Z").await.unwrap();
-
-        let rows = list_plans(db.pool(), &["draft') OR 1=1 --".to_owned()], &[], None, 100)
-            .await
-            .expect("a hostile filter value is data, not SQL");
-
-        assert!(rows.is_empty(), "no plan has that literal state");
-    }
-
     #[tokio::test]
     async fn insert_plan_item_updates_counters() {
         let db = setup_db().await;

@@ -142,21 +142,6 @@ describe('task 32: InboxRow classification-forward grid', () => {
     );
   });
 
-  it('applies the shared-Table inbox row class (not the old pv-list-item)', () => {
-    const item = makeListItem();
-    rtlRender(
-      <InboxList
-        items={[item]}
-        selectedId={null}
-        onSelect={vi.fn()}
-        filterType="all"
-      />,
-    );
-    const row = screen.getByTestId('inbox-item-item-001');
-    expect(row.classList.contains('pv-inbox-table__row')).toBe(true);
-    expect(row.classList.contains('pv-list-item')).toBe(false);
-  });
-
   it('adds pv-inbox-table__row--selected when item is selected', () => {
     const item = makeListItem();
     rtlRender(

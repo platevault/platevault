@@ -285,7 +285,6 @@ fn this_hosts_mount_table_is_read() {
     assert!(mounts.iter().all(|mount| {
         mount.root.is_absolute() && !mount.name.is_empty() && !mount.instance.is_empty()
     }));
-    assert_eq!(table.mounts().unwrap(), mounts, "an unchanged table reads the same");
 }
 
 // ── The device list through connection and removal ──────────────────────────

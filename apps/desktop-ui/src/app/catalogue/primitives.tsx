@@ -63,6 +63,7 @@ import { MOD_LABEL, PALETTE_SHORTCUT, PROCEED_SHORTCUT } from "./fixtures/keys"
 import { OPERATION_LINES, stopRun } from "./fixtures/operations"
 import { SUCCEEDED } from "./fixtures/results"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const done = () => SUCCEEDED
 
@@ -86,8 +87,7 @@ const FILTERS: { value: Filter; label: string }[] = [{ value: "l", label: "L" },
 
 /** The reviewer line under a specimen whose controls run an action. */
 function LastAction({ last }: { last: string | null }) {
-  const m = useMessages()
-  return <p className="text-xs text-muted-foreground">{last ? m.catalogue_templates_last_action({ action: last }) : m.catalogue_datatable_no_action()}</p>
+  return <p className="text-xs text-muted-foreground">{last ? d.catalogue_templates_last_action({ action: last }) : d.catalogue_datatable_no_action()}</p>
 }
 
 // ---------------------------------------------------------------------------
@@ -95,16 +95,15 @@ function LastAction({ last }: { last: string | null }) {
 // ---------------------------------------------------------------------------
 
 function AlertDialogSpecimen() {
-  const m = useMessages()
   const [open, setOpen] = useState(false)
-  const stop: Action = { id: "stop-indexing", label: m.catalogue_primitives_alert_action(), kind: "destructive", run: done }
+  const stop: Action = { id: "stop-indexing", label: d.catalogue_primitives_alert_action(), kind: "destructive", run: done }
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
-      <AlertDialogTrigger render={<Button variant="outline" size="sm" />}>{m.catalogue_primitives_alert_ellipsis()}</AlertDialogTrigger>
+      <AlertDialogTrigger render={<Button variant="outline" size="sm" />}>{d.catalogue_primitives_alert_ellipsis()}</AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{m.catalogue_primitives_alert_title()}</AlertDialogTitle>
-          <AlertDialogDescription>{m.catalogue_primitives_alert_body()}</AlertDialogDescription>
+          <AlertDialogTitle>{d.catalogue_primitives_alert_title()}</AlertDialogTitle>
+          <AlertDialogDescription>{d.catalogue_primitives_alert_body()}</AlertDialogDescription>
         </AlertDialogHeader>
         <DialogFooter confirm={stop} onConfirm={() => setOpen(false)} />
       </AlertDialogContent>
@@ -116,11 +115,11 @@ function DialogSpecimen({ size }: { size: DialogSize }) {
   const m = useMessages()
   return (
     <Dialog>
-      <DialogTrigger render={<Button variant="outline" size="sm" />}>{m.catalogue_primitives_dialog_ellipsis()}</DialogTrigger>
+      <DialogTrigger render={<Button variant="outline" size="sm" />}>{d.catalogue_primitives_dialog_ellipsis()}</DialogTrigger>
       <DialogContent size={size}>
         <DialogHeader>
-          <DialogTitle>{m.catalogue_primitives_dialog_title()}</DialogTitle>
-          <DialogDescription>{m.catalogue_primitives_dialog_body()}</DialogDescription>
+          <DialogTitle>{d.catalogue_primitives_dialog_title()}</DialogTitle>
+          <DialogDescription>{d.catalogue_primitives_dialog_body()}</DialogDescription>
         </DialogHeader>
         <DialogFooter cancel={m.verb_close()} />
       </DialogContent>
@@ -140,7 +139,7 @@ function SheetSpecimen({ side }: { side: (typeof SHEET_SIDES)[number] }) {
         <SheetContent side={side}>
           <SheetHeader>
             <SheetTitle>{m.shell_navigation()}</SheetTitle>
-            <SheetDescription>{m.catalogue_primitives_sheet_body()}</SheetDescription>
+            <SheetDescription>{d.catalogue_primitives_sheet_body()}</SheetDescription>
           </SheetHeader>
         </SheetContent>
       </Sheet>
@@ -152,13 +151,13 @@ function Overlays() {
   const m = useMessages()
   return (
     <>
-      <ComponentSection components={["AlertDialog", "AlertDialogTrigger", "AlertDialogContent", "AlertDialogHeader", "AlertDialogTitle", "AlertDialogDescription"]} description={m.catalogue_primitives_alert_desc()}>
-        <Specimen caption={m.catalogue_primitives_state_destructive()}>
+      <ComponentSection components={["AlertDialog", "AlertDialogTrigger", "AlertDialogContent", "AlertDialogHeader", "AlertDialogTitle", "AlertDialogDescription"]} description={d.catalogue_primitives_alert_desc()}>
+        <Specimen caption={d.catalogue_primitives_state_destructive()}>
           <AlertDialogSpecimen />
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["Dialog", "DialogTrigger", "DialogContent", "DialogHeader", "DialogTitle", "DialogDescription", "DialogClose"]} description={m.catalogue_primitives_dialog_desc()}>
+      <ComponentSection components={["Dialog", "DialogTrigger", "DialogContent", "DialogHeader", "DialogTitle", "DialogDescription", "DialogClose"]} description={d.catalogue_primitives_dialog_desc()}>
         <div className="space-y-2">
           {DIALOG_SIZES.map((size) => (
             <Specimen key={size} caption={size}>
@@ -168,7 +167,7 @@ function Overlays() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Sheet", "SheetContent", "SheetHeader", "SheetTitle", "SheetDescription"]} description={m.catalogue_primitives_sheet_desc()}>
+      <ComponentSection components={["Sheet", "SheetContent", "SheetHeader", "SheetTitle", "SheetDescription"]} description={d.catalogue_primitives_sheet_desc()}>
         <div className="space-y-2">
           {SHEET_SIDES.map((side) => (
             <Specimen key={side} caption={side}>
@@ -178,8 +177,8 @@ function Overlays() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Popover", "PopoverTrigger", "PopoverContent", "PopoverTitle"]} description={m.catalogue_primitives_popover_desc()}>
-        <Specimen caption={m.catalogue_primitives_state_default()}>
+      <ComponentSection components={["Popover", "PopoverTrigger", "PopoverContent", "PopoverTitle"]} description={d.catalogue_primitives_popover_desc()}>
+        <Specimen caption={d.catalogue_primitives_state_default()}>
           <Popover>
             <PopoverTrigger render={<Button variant="outline" size="sm" />}>
               {m.tonight_moon_limits()}
@@ -187,13 +186,13 @@ function Overlays() {
             </PopoverTrigger>
             <PopoverContent align="start">
               <PopoverTitle>{m.tonight_moon_limits()}</PopoverTitle>
-              <p className="text-muted-foreground">{m.catalogue_primitives_popover_body()}</p>
+              <p className="text-muted-foreground">{d.catalogue_primitives_popover_body()}</p>
             </PopoverContent>
           </Popover>
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["TooltipProvider", "Tooltip", "TooltipTrigger", "TooltipContent"]} description={m.catalogue_primitives_tooltip_desc()}>
+      <ComponentSection components={["TooltipProvider", "Tooltip", "TooltipTrigger", "TooltipContent"]} description={d.catalogue_primitives_tooltip_desc()}>
         <TooltipProvider delay={400}>
           <div className="space-y-2">
             {TOOLTIP_SIDES.map((side) => (
@@ -245,10 +244,10 @@ function Menus() {
           "DropdownMenuSubTrigger",
           "DropdownMenuSubContent",
         ]}
-        description={m.catalogue_primitives_dropdown_desc()}
+        description={d.catalogue_primitives_dropdown_desc()}
       >
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_menu_parts()}>
+          <Specimen caption={d.catalogue_primitives_menu_parts()}>
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
                 {m.display_menu_label()}
@@ -262,12 +261,12 @@ function Menus() {
                     <DropdownMenuShortcut>{PROCEED_SHORTCUT}</DropdownMenuShortcut>
                   </DropdownMenuItem>
                   <DropdownMenuCheckboxItem checked={byNight} onCheckedChange={setByNight} closeOnClick={false}>
-                    {m.catalogue_primitives_menu_group_by_night()}
+                    {d.catalogue_primitives_menu_group_by_night()}
                   </DropdownMenuCheckboxItem>
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
-                  <DropdownMenuLabel>{m.catalogue_primitives_menu_sort()}</DropdownMenuLabel>
+                  <DropdownMenuLabel>{d.catalogue_primitives_menu_sort()}</DropdownMenuLabel>
                   <DropdownMenuRadioGroup value={sort} onValueChange={(value) => setSort(String(value))}>
                     <DropdownMenuRadioItem value="night" closeOnClick>
                       {m.run_col_night()}
@@ -294,12 +293,12 @@ function Menus() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["ContextMenu", "ContextMenuTrigger", "ContextMenuContent", "ContextMenuGroup", "ContextMenuLabel", "ContextMenuItem", "ContextMenuShortcut", "ContextMenuSeparator"]} description={m.catalogue_primitives_context_desc()}>
+      <ComponentSection components={["ContextMenu", "ContextMenuTrigger", "ContextMenuContent", "ContextMenuGroup", "ContextMenuLabel", "ContextMenuItem", "ContextMenuShortcut", "ContextMenuSeparator"]} description={d.catalogue_primitives_context_desc()}>
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_context_caption()}>
+          <Specimen caption={d.catalogue_primitives_context_caption()}>
             <ContextMenu>
               <ContextMenuTrigger tabIndex={0} className="rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-                {m.catalogue_primitives_context_area()}
+                {d.catalogue_primitives_context_area()}
               </ContextMenuTrigger>
               <ContextMenuContent>
                 <ContextMenuGroup>
@@ -334,46 +333,46 @@ function TextInputs() {
   const [path, setPath] = useState("")
   return (
     <>
-      <ComponentSection components={["Input", "Textarea", "FieldLabel", "FieldError"]} description={m.catalogue_primitives_input_desc()}>
+      <ComponentSection components={["Input", "Textarea", "FieldLabel", "FieldError"]} description={d.catalogue_primitives_input_desc()}>
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_state_default()}>
-            <Input aria-label={m.catalogue_primitives_name_label()} defaultValue={m.catalogue_primitives_sample_name()} className="w-56" />
-            <Input aria-label={m.catalogue_primitives_name_label()} placeholder={m.catalogue_primitives_name_label()} className="w-56" />
+          <Specimen caption={d.catalogue_primitives_state_default()}>
+            <Input aria-label={d.catalogue_primitives_name_label()} defaultValue={d.catalogue_primitives_sample_name()} className="w-56" />
+            <Input aria-label={d.catalogue_primitives_name_label()} placeholder={d.catalogue_primitives_name_label()} className="w-56" />
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_state_disabled()}>
-            <Input aria-label={m.catalogue_primitives_name_label()} defaultValue={m.catalogue_primitives_sample_name()} disabled className="w-56" />
+          <Specimen caption={d.catalogue_primitives_state_disabled()}>
+            <Input aria-label={d.catalogue_primitives_name_label()} defaultValue={d.catalogue_primitives_sample_name()} disabled className="w-56" />
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_state_invalid()}>
+          <Specimen caption={d.catalogue_primitives_state_invalid()}>
             <Field className="w-56">
-              <FieldLabel htmlFor={`${id}-name`}>{m.catalogue_primitives_name_label()}</FieldLabel>
+              <FieldLabel htmlFor={`${id}-name`}>{d.catalogue_primitives_name_label()}</FieldLabel>
               <Input id={`${id}-name`} aria-invalid="true" aria-describedby={`${id}-error`} />
-              <FieldError id={`${id}-error`}>{m.catalogue_primitives_name_required()}</FieldError>
+              <FieldError id={`${id}-error`}>{d.catalogue_primitives_name_required()}</FieldError>
             </Field>
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_textarea()}>
-            <Textarea aria-label={m.catalogue_primitives_notes_label()} defaultValue={m.catalogue_primitives_sample_notes()} rows={3} className="w-80" />
+          <Specimen caption={d.catalogue_primitives_textarea()}>
+            <Textarea aria-label={d.catalogue_primitives_notes_label()} defaultValue={d.catalogue_primitives_sample_notes()} rows={3} className="w-80" />
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["ClearableInput"]} description={m.catalogue_primitives_clearable_desc()}>
+      <ComponentSection components={["ClearableInput"]} description={d.catalogue_primitives_clearable_desc()}>
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_clearable_search()}>
+          <Specimen caption={d.catalogue_primitives_clearable_search()}>
             <ClearableInput search value={search} onValueChange={setSearch} aria-label={m.sessions_search()} placeholder={m.sessions_search_placeholder()} wrapperClassName="w-64" />
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_clearable_plain()}>
+          <Specimen caption={d.catalogue_primitives_clearable_plain()}>
             <ClearableInput value={filter} onValueChange={setFilter} aria-label={m.filter_bar_label()} placeholder={m.filter_bar_label()} wrapperClassName="w-64" />
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["InputGroup", "InputGroupAddon", "InputGroupInput", "InputGroupButton"]} description={m.catalogue_primitives_input_group_desc()}>
-        <Specimen caption={m.catalogue_primitives_input_group_caption()}>
+      <ComponentSection components={["InputGroup", "InputGroupAddon", "InputGroupInput", "InputGroupButton"]} description={d.catalogue_primitives_input_group_desc()}>
+        <Specimen caption={d.catalogue_primitives_input_group_caption()}>
           <InputGroup className="w-80">
             <InputGroupAddon>
               <FolderOpen aria-hidden="true" />
             </InputGroupAddon>
-            <InputGroupInput aria-label={m.location_path()} value={path} onChange={(event) => setPath(event.target.value)} placeholder={m.catalogue_primitives_path_placeholder()} />
+            <InputGroupInput aria-label={m.location_path()} value={path} onChange={(event) => setPath(event.target.value)} placeholder={d.catalogue_primitives_path_placeholder()} />
             <InputGroupAddon align="inline-end">
               <InputGroupButton onClick={() => setPath("/Volumes/Astro-T7/Captures")}>{m.verb_choose()}</InputGroupButton>
             </InputGroupAddon>
@@ -392,38 +391,38 @@ function Choices() {
   const [target, setTarget] = useState<(typeof GALAXIES)[number] | null>(null)
   const [frames, setFrames] = useState("lights")
   const groups = [
-    { value: m.catalogue_primitives_group_galaxies(), items: GALAXIES },
-    { value: m.catalogue_primitives_group_nebulae(), items: NEBULAE },
+    { value: d.catalogue_primitives_group_galaxies(), items: GALAXIES },
+    { value: d.catalogue_primitives_group_nebulae(), items: NEBULAE },
   ]
   const frameItems = [
-    { value: "lights", label: m.catalogue_primitives_frames_lights() },
-    { value: "calibration", label: m.catalogue_primitives_frames_calibration() },
+    { value: "lights", label: d.catalogue_primitives_frames_lights() },
+    { value: "calibration", label: d.catalogue_primitives_frames_calibration() },
     { value: "all", label: m.filter_bar_all() },
   ]
   return (
     <>
-      <ComponentSection components={["Checkbox", "CheckboxGroup"]} description={m.catalogue_primitives_checkbox_desc()}>
+      <ComponentSection components={["Checkbox", "CheckboxGroup"]} description={d.catalogue_primitives_checkbox_desc()}>
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_checkbox_states()}>
+          <Specimen caption={d.catalogue_primitives_checkbox_states()}>
             <label className="inline-flex items-center gap-1.5 text-sm">
               <Checkbox defaultChecked />
-              {m.catalogue_primitives_state_checked()}
+              {d.catalogue_primitives_state_checked()}
             </label>
             <label className="inline-flex items-center gap-1.5 text-sm">
               <Checkbox />
-              {m.catalogue_primitives_state_unchecked()}
+              {d.catalogue_primitives_state_unchecked()}
             </label>
             <label className="inline-flex items-center gap-1.5 text-sm">
               <Checkbox indeterminate />
-              {m.catalogue_primitives_state_mixed()}
+              {d.catalogue_primitives_state_mixed()}
             </label>
             <label className="inline-flex items-center gap-1.5 text-sm">
               <Checkbox disabled />
-              {m.catalogue_primitives_state_disabled()}
+              {d.catalogue_primitives_state_disabled()}
             </label>
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_checkbox_group()}>
-            <CheckboxGroup aria-label={m.catalogue_primitives_filters_label()} value={filters} onValueChange={setFilters}>
+          <Specimen caption={d.catalogue_primitives_checkbox_group()}>
+            <CheckboxGroup aria-label={d.catalogue_primitives_filters_label()} value={filters} onValueChange={setFilters}>
               {FILTERS.map((filter) => (
                 <label key={filter.value} className="inline-flex items-center gap-1.5 text-sm">
                   <Checkbox value={filter.value} />
@@ -435,10 +434,10 @@ function Choices() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["RadioGroup", "RadioGroupItem"]} description={m.catalogue_primitives_radio_desc()}>
+      <ComponentSection components={["RadioGroup", "RadioGroupItem"]} description={d.catalogue_primitives_radio_desc()}>
         <div className="space-y-2">
           {[false, true].map((disabled) => (
-            <Specimen key={String(disabled)} caption={disabled ? m.catalogue_primitives_state_disabled() : m.catalogue_primitives_state_default()}>
+            <Specimen key={String(disabled)} caption={disabled ? d.catalogue_primitives_state_disabled() : d.catalogue_primitives_state_default()}>
               <RadioGroup aria-label={m.project_view_mode()} value={mode} onValueChange={(value) => setMode(String(value))} disabled={disabled} className="w-auto">
                 <label className="inline-flex items-center gap-1.5 text-sm">
                   <RadioGroupItem value="symlink" />
@@ -454,25 +453,25 @@ function Choices() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Switch"]} description={m.catalogue_primitives_switch_desc()}>
+      <ComponentSection components={["Switch"]} description={d.catalogue_primitives_switch_desc()}>
         <div className="space-y-2">
           {SWITCH_SIZES.map((size) => (
             <Specimen key={size} caption={size}>
               <label className="inline-flex items-center gap-2 text-sm">
                 <Switch size={size} checked={rescan} onCheckedChange={setRescan} />
-                {m.catalogue_templates_rescan_on_open()}
+                {d.catalogue_templates_rescan_on_open()}
               </label>
               <label className="inline-flex items-center gap-2 text-sm">
                 <Switch size={size} disabled />
-                {m.catalogue_primitives_state_disabled()}
+                {d.catalogue_primitives_state_disabled()}
               </label>
             </Specimen>
           ))}
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Combobox", "ComboboxInput", "ComboboxContent", "ComboboxEmpty", "ComboboxList", "ComboboxGroup", "ComboboxLabel", "ComboboxCollection", "ComboboxItem"]} description={m.catalogue_primitives_combobox_desc()}>
-        <Specimen caption={m.catalogue_primitives_combobox_caption()}>
+      <ComponentSection components={["Combobox", "ComboboxInput", "ComboboxContent", "ComboboxEmpty", "ComboboxList", "ComboboxGroup", "ComboboxLabel", "ComboboxCollection", "ComboboxItem"]} description={d.catalogue_primitives_combobox_desc()}>
+        <Specimen caption={d.catalogue_primitives_combobox_caption()}>
           <Combobox items={groups} value={target} onValueChange={(next: (typeof GALAXIES)[number] | null) => setTarget(next)} isItemEqualToValue={(item: (typeof GALAXIES)[number], current: (typeof GALAXIES)[number]) => item.value === current.value}>
             <ComboboxInput aria-label={m.sessions_column_target()} placeholder={m.session_choose_a_target()} className="w-64" />
             <ComboboxContent>
@@ -496,10 +495,10 @@ function Choices() {
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["SelectSeparator"]} description={m.catalogue_primitives_select_desc()}>
-        <Specimen caption={m.catalogue_primitives_select_caption()}>
+      <ComponentSection components={["SelectSeparator"]} description={d.catalogue_primitives_select_desc()}>
+        <Specimen caption={d.catalogue_primitives_select_caption()}>
           <Select items={frameItems} value={frames} onValueChange={(value) => setFrames(String(value))}>
-            <SelectTrigger size="sm" aria-label={m.catalogue_primitives_frames_label()} className="w-44">
+            <SelectTrigger size="sm" aria-label={d.catalogue_primitives_frames_label()} className="w-44">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -526,8 +525,8 @@ function Display() {
   const m = useMessages()
   return (
     <>
-      <ComponentSection components={["Badge"]} description={m.catalogue_primitives_badge_desc()}>
-        <Specimen caption={m.catalogue_primitives_variants()}>
+      <ComponentSection components={["Badge"]} description={d.catalogue_primitives_badge_desc()}>
+        <Specimen caption={d.catalogue_primitives_variants()}>
           {BADGE_VARIANTS.map((variant) => (
             <Badge key={variant} variant={variant}>
               {variant}
@@ -536,22 +535,22 @@ function Display() {
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["Alert", "AlertTitle", "AlertDescription"]} description={m.catalogue_primitives_alert_box_desc()}>
+      <ComponentSection components={["Alert", "AlertTitle", "AlertDescription"]} description={d.catalogue_primitives_alert_box_desc()}>
         <div className="space-y-2">
           {ALERT_VARIANTS.map((variant) => (
             <Specimen key={variant} caption={variant}>
               <Alert variant={variant} className="max-w-md">
                 {variant === "destructive" ? <CircleAlert aria-hidden="true" /> : <Info aria-hidden="true" />}
-                <AlertTitle>{variant === "destructive" ? m.status_offline() : m.catalogue_primitives_alert_box_title()}</AlertTitle>
-                <AlertDescription>{variant === "destructive" ? m.catalogue_primitives_alert_box_offline() : m.catalogue_primitives_alert_box_body()}</AlertDescription>
+                <AlertTitle>{variant === "destructive" ? m.status_offline() : d.catalogue_primitives_alert_box_title()}</AlertTitle>
+                <AlertDescription>{variant === "destructive" ? d.catalogue_primitives_alert_box_offline() : d.catalogue_primitives_alert_box_body()}</AlertDescription>
               </Alert>
             </Specimen>
           ))}
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Kbd", "KbdGroup"]} description={m.catalogue_primitives_kbd_desc()}>
-        <Specimen caption={m.catalogue_primitives_kbd_caption()}>
+      <ComponentSection components={["Kbd", "KbdGroup"]} description={d.catalogue_primitives_kbd_desc()}>
+        <Specimen caption={d.catalogue_primitives_kbd_caption()}>
           <Kbd>{PALETTE_SHORTCUT}</Kbd>
           <KbdGroup>
             <Kbd>{MOD_LABEL}</Kbd>
@@ -560,9 +559,9 @@ function Display() {
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["Separator", "Skeleton"]} description={m.catalogue_primitives_separator_desc()}>
+      <ComponentSection components={["Separator", "Skeleton"]} description={d.catalogue_primitives_separator_desc()}>
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_separator_caption()}>
+          <Specimen caption={d.catalogue_primitives_separator_caption()}>
             <div className="flex h-5 items-center gap-3 text-sm">
               {m.nav_sessions()}
               <Separator orientation="vertical" />
@@ -572,7 +571,7 @@ function Display() {
             </div>
             <Separator className="max-w-md" />
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_skeleton_caption()}>
+          <Specimen caption={d.catalogue_primitives_skeleton_caption()}>
             <div className="w-64 space-y-2" role="status" aria-busy="true" aria-label={m.common_loading()}>
               <Skeleton className="h-4 w-3/4" />
               <Skeleton className="h-4 w-full" />
@@ -582,31 +581,31 @@ function Display() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Progress", "ProgressLabel", "ProgressValue"]} description={m.catalogue_primitives_progress_desc()}>
+      <ComponentSection components={["Progress", "ProgressLabel", "ProgressValue"]} description={d.catalogue_primitives_progress_desc()}>
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_progress_known()}>
+          <Specimen caption={d.catalogue_primitives_progress_known()}>
             <Progress value={42} className="w-64">
-              <ProgressLabel>{m.catalogue_primitives_progress_label()}</ProgressLabel>
+              <ProgressLabel>{d.catalogue_primitives_progress_label()}</ProgressLabel>
               <ProgressValue />
             </Progress>
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_progress_unknown()}>
+          <Specimen caption={d.catalogue_primitives_progress_unknown()}>
             <Progress value={null} className="w-64">
-              <ProgressLabel>{m.catalogue_primitives_progress_label()}</ProgressLabel>
+              <ProgressLabel>{d.catalogue_primitives_progress_label()}</ProgressLabel>
             </Progress>
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Empty", "EmptyHeader", "EmptyMedia", "EmptyDescription", "EmptyContent"]} description={m.catalogue_primitives_empty_desc()}>
-        <Specimen caption={m.catalogue_primitives_empty_caption()}>
+      <ComponentSection components={["Empty", "EmptyHeader", "EmptyMedia", "EmptyDescription", "EmptyContent"]} description={d.catalogue_primitives_empty_desc()}>
+        <Specimen caption={d.catalogue_primitives_empty_caption()}>
           <Empty className="max-w-md border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <Inbox aria-hidden="true" />
               </EmptyMedia>
-              <h3 className="text-sm font-medium">{m.catalogue_primitives_empty_title()}</h3>
-              <EmptyDescription>{m.catalogue_primitives_empty_body()}</EmptyDescription>
+              <h3 className="text-sm font-medium">{d.catalogue_primitives_empty_title()}</h3>
+              <EmptyDescription>{d.catalogue_primitives_empty_body()}</EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
               <Button variant="outline" size="sm" render={<Link to="/import" />}>
@@ -617,8 +616,8 @@ function Display() {
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["Breadcrumb", "BreadcrumbList", "BreadcrumbItem", "BreadcrumbLink", "BreadcrumbSeparator"]} description={m.catalogue_primitives_breadcrumb_desc()}>
-        <Specimen caption={m.catalogue_primitives_breadcrumb_caption()}>
+      <ComponentSection components={["Breadcrumb", "BreadcrumbList", "BreadcrumbItem", "BreadcrumbLink", "BreadcrumbSeparator"]} description={d.catalogue_primitives_breadcrumb_desc()}>
+        <Specimen caption={d.catalogue_primitives_breadcrumb_caption()}>
           <Breadcrumb>
             <BreadcrumbList>
               <BreadcrumbItem>
@@ -627,7 +626,7 @@ function Display() {
               <BreadcrumbSeparator />
               <BreadcrumbItem>
                 <span aria-current="page" className="text-foreground">
-                  {m.catalogue_primitives_sample_name()}
+                  {d.catalogue_primitives_sample_name()}
                 </span>
               </BreadcrumbItem>
             </BreadcrumbList>
@@ -654,7 +653,7 @@ function Structure() {
   const panes: Pane[] = ["sessions", "targets", "calibration"]
   return (
     <>
-      <ComponentSection components={["Tabs", "TabsList", "TabsTrigger", "TabsContent"]} description={m.catalogue_primitives_tabs_desc()}>
+      <ComponentSection components={["Tabs", "TabsList", "TabsTrigger", "TabsContent"]} description={d.catalogue_primitives_tabs_desc()}>
         <div className="space-y-2">
           {TABS_VARIANTS.map((variant) => (
             <Specimen key={variant} caption={variant}>
@@ -668,7 +667,7 @@ function Structure() {
                 </TabsList>
                 {panes.map((value) => (
                   <TabsContent key={value} value={value} className="text-muted-foreground">
-                    {m.catalogue_primitives_tabs_panel({ name: paneLabel(m, value) })}
+                    {d.catalogue_primitives_tabs_panel({ name: paneLabel(m, value) })}
                   </TabsContent>
                 ))}
               </Tabs>
@@ -677,23 +676,23 @@ function Structure() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Collapsible", "CollapsibleTrigger", "CollapsibleContent"]} description={m.catalogue_primitives_collapsible_desc()}>
-        <Specimen caption={m.catalogue_primitives_collapsible_caption()}>
+      <ComponentSection components={["Collapsible", "CollapsibleTrigger", "CollapsibleContent"]} description={d.catalogue_primitives_collapsible_desc()}>
+        <Specimen caption={d.catalogue_primitives_collapsible_caption()}>
           <Collapsible className="w-80 text-sm">
             <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/collapsible" />}>
               <ChevronDown aria-hidden="true" data-icon="inline-start" className="-rotate-90 transition-transform group-data-[panel-open]/collapsible:rotate-0" />
-              {m.catalogue_primitives_collapsible_trigger()}
+              {d.catalogue_primitives_collapsible_trigger()}
             </CollapsibleTrigger>
-            <CollapsibleContent className="pt-1 pl-7 text-muted-foreground">{m.catalogue_primitives_collapsible_body()}</CollapsibleContent>
+            <CollapsibleContent className="pt-1 pl-7 text-muted-foreground">{d.catalogue_primitives_collapsible_body()}</CollapsibleContent>
           </Collapsible>
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["ListDetail"]} description={m.catalogue_primitives_list_detail_desc()}>
+      <ComponentSection components={["ListDetail"]} description={d.catalogue_primitives_list_detail_desc()}>
         <div className="flex h-48 flex-col overflow-hidden rounded-lg border bg-background">
           <ListDetail
             list={
-              <ul aria-label={m.catalogue_primitives_list_detail_label()} className="p-1">
+              <ul aria-label={d.catalogue_primitives_list_detail_label()} className="p-1">
                 {panes.map((value) => (
                   <li key={value}>
                     <Button variant="ghost" size="sm" className="w-full justify-start" aria-current={pane === value ? "true" : undefined} onClick={() => setPane(value)}>
@@ -703,7 +702,7 @@ function Structure() {
                 ))}
               </ul>
             }
-            detail={<p className="p-4 text-sm text-muted-foreground">{m.catalogue_primitives_tabs_panel({ name: paneLabel(m, pane) })}</p>}
+            detail={<p className="p-4 text-sm text-muted-foreground">{d.catalogue_primitives_tabs_panel({ name: paneLabel(m, pane) })}</p>}
           />
         </div>
       </ComponentSection>
@@ -720,52 +719,51 @@ function Value({ children }: { children: ReactNode }) {
 }
 
 function SmallParts() {
-  const m = useMessages()
   const [lines, setLines] = useState<readonly OperationView[]>(OPERATION_LINES)
   const now = () => new Date().toISOString()
   const update = (id: string, next: (op: OperationView) => OperationView) => setLines((all) => all.map((op) => (op.id === id ? next(op) : op)))
   return (
     <>
-      <ComponentSection components={["HelpTip", "NoteMarker"]} description={m.catalogue_primitives_tips_desc()}>
+      <ComponentSection components={["HelpTip", "NoteMarker"]} description={d.catalogue_primitives_tips_desc()}>
         <div className="space-y-2">
-          <Specimen caption={m.catalogue_primitives_help_tip()}>
+          <Specimen caption={d.catalogue_primitives_help_tip()}>
             <span className="inline-flex items-center gap-1 text-sm">
-              {m.catalogue_primitives_help_subject()}
-              <HelpTip>{m.catalogue_primitives_help_body()}</HelpTip>
+              {d.catalogue_primitives_help_subject()}
+              <HelpTip>{d.catalogue_primitives_help_body()}</HelpTip>
             </span>
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_note_rows()}>
+          <Specimen caption={d.catalogue_primitives_note_rows()}>
             <Value>
               {"2.41″"}
               <NoteMarker
-                label={m.catalogue_primitives_note_fwhm()}
+                label={d.catalogue_primitives_note_fwhm()}
                 rows={[
-                  { label: m.catalogue_primitives_note_method(), value: m.catalogue_primitives_note_method_value() },
-                  { label: m.catalogue_primitives_note_basis(), value: m.catalogue_primitives_note_basis_value({ count: 42 }) },
-                  { label: m.catalogue_primitives_note_time(), value: "2026-09-14 23:10" },
+                  { label: d.catalogue_primitives_note_method(), value: d.catalogue_primitives_note_method_value() },
+                  { label: d.catalogue_primitives_note_basis(), value: d.catalogue_primitives_note_basis_value({ count: 42 }) },
+                  { label: d.catalogue_primitives_note_time(), value: "2026-09-14 23:10" },
                 ]}
               />
             </Value>
           </Specimen>
-          <Specimen caption={m.catalogue_primitives_note_line()}>
+          <Specimen caption={d.catalogue_primitives_note_line()}>
             <Value>
               {"–"}
-              <NoteMarker n={2}>{m.catalogue_primitives_note_absent()}</NoteMarker>
+              <NoteMarker n={2}>{d.catalogue_primitives_note_absent()}</NoteMarker>
             </Value>
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["LiveAnnouncer"]} description={m.catalogue_primitives_announcer_desc()}>
-        <Specimen caption={m.catalogue_primitives_announcer_caption()}>
-          <Button variant="outline" size="sm" onClick={() => announce(m.catalogue_primitives_announced())}>
+      <ComponentSection components={["LiveAnnouncer"]} description={d.catalogue_primitives_announcer_desc()}>
+        <Specimen caption={d.catalogue_primitives_announcer_caption()}>
+          <Button variant="outline" size="sm" onClick={() => announce(d.catalogue_primitives_announced())}>
             <Telescope aria-hidden="true" data-icon="inline-start" />
-            {m.catalogue_primitives_announce_action()}
+            {d.catalogue_primitives_announce_action()}
           </Button>
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["OperationLine"]} description={m.catalogue_primitives_operation_desc()}>
+      <ComponentSection components={["OperationLine"]} description={d.catalogue_primitives_operation_desc()}>
         <div className="w-full max-w-xl space-y-2">
           {lines.map((op) => (
             <Specimen key={op.id} caption={op.status}>

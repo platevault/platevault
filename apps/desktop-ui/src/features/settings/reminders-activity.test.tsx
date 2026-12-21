@@ -333,13 +333,21 @@ describe("Running work reads", () => {
   it(
     "does not poll the full feed or the reminder plans while Activity is open",
     async () => {
-      const host = serve({ feed: [operation({})] })
-      renderAt("/activity")
-      await screen.findByText(m.op_archive_title({ name: "NGC 7000" }), undefined, { timeout: 10_000 })
-      const count = (command: string) => host.calls.filter((c) => c.command === command).length
-      const before = [count("activity_list_operations"), count("planning_reminder_status")]
-      await new Promise((resolve) => setTimeout(resolve, 7000))
-      expect([count("activity_list_operations"), count("planning_reminder_status")]).toEqual(before)
+      // Fake clock from the start so the status bar's 3 s poll timers are fake too; the poll of running work is the control that the clock moved.
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const host = serve({ feed: [operation({})] })
+        renderAt("/activity")
+        await screen.findByText(m.op_archive_title({ name: "NGC 7000" }), undefined, { timeout: 10_000 })
+        const count = (command: string) => host.calls.filter((c) => c.command === command).length
+        const before = [count("activity_list_operations"), count("planning_reminder_status")]
+        const runningBefore = count("activity_running_operations")
+        await vi.advanceTimersByTimeAsync(7000)
+        expect(count("activity_running_operations")).toBeGreaterThan(runningBefore)
+        expect([count("activity_list_operations"), count("planning_reminder_status")]).toEqual(before)
+      } finally {
+        vi.useRealTimers()
+      }
     },
     TEST_MS,
   )

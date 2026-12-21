@@ -21,7 +21,6 @@ use contracts_core::lifecycle::{
     ProjectState, ProjectTransitionRequest, TransitionActor, TransitionRequest, TransitionStatus,
 };
 use contracts_core::projects_v2::{ProjectSourceAddRequest, ProjectTool};
-use persistence_core::Database;
 use persistence_plans::repositories::projects as repo;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -32,8 +31,7 @@ use uuid::Uuid;
 /// paths anchor portably on every platform (see [`support::TEST_PROJECT_ROOT`]
 /// for why leading-slash paths are not used).
 async fn setup() -> (SqlitePool, EventBus) {
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     let pool = db.pool().clone();
     support::register_project_root(&pool, support::TEST_PROJECT_ROOT).await;
@@ -431,8 +429,7 @@ async fn relative_project_path_without_registered_root_is_rejected() {
     use contracts_core::projects_v2::ProjectCreateRequest;
 
     // Fresh DB WITHOUT a registered project folder (bypass the `setup` helper).
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
 
     let req = ProjectCreateRequest {

@@ -22,11 +22,6 @@ pub enum IdentityValue<T> {
 
 impl<T> IdentityValue<T> {
     #[must_use]
-    pub const fn is_absent(&self) -> bool {
-        matches!(self, Self::Absent)
-    }
-
-    #[must_use]
     pub const fn as_ref(&self) -> IdentityValue<&T> {
         match self {
             Self::Known(value) => IdentityValue::Known(value),
@@ -368,37 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn absent_capture_values_match_only_the_same_absence() {
-        let absent = CaptureDiscriminators {
-            gain: "100".to_owned(),
-            offset: IdentityValue::Absent,
-            binning_x: IdentityValue::Absent,
-            binning_y: IdentityValue::Absent,
-            readout_mode: IdentityValue::Absent,
-            raster: RasterDimensions::new(positive(6_000), positive(4_000)),
-        };
-
-        assert_eq!(absent, absent.clone());
-        assert!(absent.offset.is_absent());
-
-        let mut known_offset = absent.clone();
-        known_offset.offset = IdentityValue::Known(0);
-        assert_ne!(absent, known_offset);
-
-        let mut known_x = absent.clone();
-        known_x.binning_x = IdentityValue::Known(positive(1));
-        assert_ne!(absent, known_x);
-
-        let mut known_y = absent.clone();
-        known_y.binning_y = IdentityValue::Known(positive(1));
-        assert_ne!(absent, known_y);
-
-        let mut known_readout = absent.clone();
-        known_readout.readout_mode = IdentityValue::Known("default".to_owned());
-        assert_ne!(absent, known_readout);
-    }
-
-    #[test]
     fn dark_identity_includes_recipe_fields_but_not_actual_temperature() {
         let baseline = DarkSessionDiscriminators {
             camera_id: id(40),
@@ -491,12 +455,5 @@ mod tests {
         let mut no_filter = flat.clone();
         no_filter.filter_label_id = IdentityValue::Absent;
         assert_ne!(flat, no_filter);
-    }
-
-    #[test]
-    fn dark_flat_is_not_a_supported_session_kind() {
-        let supported =
-            [SessionKind::Light, SessionKind::Dark, SessionKind::Bias, SessionKind::Flat];
-        assert_eq!(supported.len(), 4);
     }
 }

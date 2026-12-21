@@ -20,6 +20,7 @@ import { type CriteriaDraft, type CriteriaField, criteriaErrors, draftOf } from 
 import { PlanCriteriaFields } from "@/components/domain/plan-criteria-fields"
 import { Button } from "@/components/ui/button"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 
@@ -68,12 +69,12 @@ export function PlanningFieldsCatalogue() {
   const [open, setOpen] = useState(false)
   const [criteriaOpen, setCriteriaOpen] = useState(false)
   return (
-    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance"]} description={m.catalogue_planning_fields_desc()}>
+    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance"]} description={d.catalogue_planning_fields_desc()}>
       <div className="grid max-w-3xl gap-4">
-        <Specimen caption={m.catalogue_planning_fields_empty()}>
+        <Specimen caption={d.catalogue_planning_fields_empty()}>
           <Criteria initial={draftOf(null)} showErrors={false} />
         </Specimen>
-        <Specimen caption={m.catalogue_planning_fields_set()}>
+        <Specimen caption={d.catalogue_planning_fields_set()}>
           <Criteria initial={draftOf({ minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "min_separation", minSeparationDeg: 45 }, minDurationMinutes: 60 })} showErrors />
         </Specimen>
         <Specimen caption={m.targets_filter_criteria()}>
@@ -85,7 +86,7 @@ export function PlanningFieldsCatalogue() {
           </Button>
           <PlanCriteriaDialog record={LIBRARY_CRITERIA} open={criteriaOpen} onOpenChange={setCriteriaOpen} save={async () => ({ ok: true, data: null })} />
         </Specimen>
-        <Specimen caption={m.catalogue_planning_fields_moon()}>
+        <Specimen caption={d.catalogue_planning_fields_moon()}>
           <Button variant="outline" onClick={() => setOpen(true)}>
             {m.tonight_moon_limits()}
           </Button>

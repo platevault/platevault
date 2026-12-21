@@ -263,8 +263,7 @@ mod tests {
     /// Real migrated DB — `resolve_project_dependents_hook` needs the actual
     /// `processing_artifact`/`prepared_source_view` tables (migration 0002).
     async fn migrated_test_bus() -> (persistence_core::Database, EventBus) {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory db");
-        db.migrate().await.expect("migrate");
+        let db = persistence_core::test_support::setup_db().await;
         let bus = EventBus::with_pool(db.pool().clone());
         (db, bus)
     }
@@ -668,35 +667,5 @@ mod tests {
             "the second lag must replay only the row added since the first (2 + 1), \
              not the whole table again; got {total}"
         );
-    }
-
-    #[tokio::test]
-    async fn resolve_project_dependents_hook_is_a_noop_without_project_id() {
-        let (db, bus) = migrated_test_bus().await;
-        let propagator =
-            StalePropagator::new().with_hook(resolve_project_dependents_hook(db.pool().clone()));
-        let handle = propagator.spawn(&bus);
-
-        // No project_id resolvable (e.g. a FileRecord transition) — must not
-        // panic or error the dispatch loop.
-        bus.publish(
-            TOPIC_LIFECYCLE_TRANSITION_APPLIED,
-            Source::System,
-            LifecycleTransitionApplied {
-                entity_type: EntityType::FileRecord,
-                entity_id: "fr-unrelated".to_owned(),
-                from_state: "observed".to_owned(),
-                to_state: "changed".to_owned(),
-                actor: "system".to_owned(),
-                at: Timestamp::now_utc(),
-                project_id: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        tokio::task::yield_now().await;
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        handle.abort();
     }
 }

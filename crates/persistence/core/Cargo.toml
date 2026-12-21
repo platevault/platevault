@@ -13,6 +13,7 @@ domain_core = { path = "../../domain/core" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
@@ -20,13 +21,15 @@ uuid.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
+# The integration tests build a migrated database through `test_support`.
+persistence_core = { path = ".", features = ["test-fixture"] }
 sea-query.workspace = true
 tempfile.workspace = true
 
 [features]
 # Enables `test_support` helpers for crates that depend on persistence_core
 # in their dev-dependencies. Must NOT be enabled in production builds.
-test-fixture = []
+test-fixture = ["dep:tempfile"]
 
 [[bench]]
 name = "catalog_queries"

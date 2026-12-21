@@ -9,6 +9,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use strum::EnumString;
 
 use crate::ids::{EntityId, Timestamp};
 
@@ -26,8 +27,10 @@ use crate::ids::{EntityId, Timestamp};
     Deserialize,
     JsonSchema,
     Type,
+    EnumString,
 )]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum ProvenanceTag {
     /// Extracted directly from a FITS/XISF keyword or filesystem attribute.
     Observed,

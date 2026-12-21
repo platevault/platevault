@@ -395,8 +395,7 @@ mod tests {
     /// `write_audit` needs the actual `audit_log_entry` table (migration
     /// 0063 adds `reason_code`).
     async fn make_migrated_bus() -> (persistence_core::Database, EventBus) {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory db");
-        db.migrate().await.expect("migrate");
+        let db = persistence_core::test_support::setup_db().await;
         let bus = EventBus::with_pool(db.pool().clone());
         (db, bus)
     }

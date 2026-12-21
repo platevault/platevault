@@ -4817,6 +4817,7 @@ dependencies = [
  "audit_types",
  "codspeed-divan-compat",
  "domain_core",
+ "persistence_core",
  "sea-query",
  "serde",
  "serde_json",

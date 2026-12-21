@@ -24,7 +24,7 @@ running, and the notifications history. Done means:
 - An offline drive, interrupted work and a duplicates result raise their issue. Reconnecting the drive and retrying the work clear it without any other action.
 - Running work shows with its progress, and "Idle" shows when nothing runs. Cancel appears on hover or keyboard focus.
 - With no issues the bar shows only a muted ✓. A counter never reads 0.
-- Dismissing an issue (×) on its row hides it from the counts until it changes, and leaves the state behind it unchanged. Show dismissed on the owning page lists it with Restore. Home's Dismiss on a settled failed or partial import is the exception. It is final, with no Restore and no Show dismissed entry. A new import run is the way back (063 FR-032-AC-01, owner's answer 2026-12-10). Every issue has a row-level Dismiss action, except the "N in View (previous)" issue, which settles only through Keep, Move or Trash (P-ISS1; owner's answer, 2026-11-02).
+- Dismissing an issue on its row, with `Dismiss issue: …` in the row's ⋯ menu (there is no × on the row), hides it from the counts until it changes, and leaves the state behind it unchanged. Show dismissed on the owning page lists it with Restore. Home's Dismiss on a settled failed or partial import is the exception. It is final, with no Restore and no Show dismissed entry. A new import run is the way back (063 FR-032-AC-01, owner's answer 2026-12-10). Every issue has a row-level Dismiss action, except the "N in View (previous)" issue, which settles only through Keep, Move or Trash (P-ISS1; owner's answer, 2026-11-02).
 - Choosing a counter or opening the notification history changes no file, catalog record or Project.
 
 ## Preconditions
@@ -106,9 +106,9 @@ running, and the notifications history. Done means:
 
 ### S5a — Dismiss two issues on their rows and restore them {#S5a}
 
-- **Do:** On the affected rows, read which issues have an ×. Dismiss `1 to stack` on the 2 Oct Ha flat process row and `1 master offered` on `M 31 OSC`'s Output row. Read the counters. Then turn on **Show dismissed** on the Calibration library, choose Restore on the flat process row, and do the same on the Project's Output step.
+- **Do:** On the affected rows, open the row's ⋯ menu and read which issues offer `Dismiss issue: …`. Dismiss `1 to stack` on the 2 Oct Ha flat process row and `1 master offered` on `M 31 OSC`'s Output row. Read the counters. Then turn on **Show dismissed** on the Calibration library, choose Restore on the flat process row, and do the same on the Project's Output step.
 - **Expect:**
-  - Every issue has an × with the tooltip "Dismiss", except an "N in View (previous)" issue, which has none.
+  - Every issue has a `Dismiss issue: …` item in its row's ⋯ menu, except an "N in View (previous)" issue, which has none.
   - After both dismissals, ℹ reads 1, while ⛔ 1 and ⚠ 3 are unchanged, and the ℹ counter opens Sessions filtered to `4 Oct M 33` directly.
   - The rows keep their state: the 2 Oct Ha flat process still awaits Stack, and `M 31 OSC`'s Output step still shows its pending master offer with Add to calibration library and Hide actions.
   - With Show dismissed on, each page lists its dismissed issue on its row with **Restore**. After the first Restore ℹ reads 2, and after the second it reads 3.
@@ -121,7 +121,7 @@ running, and the notifications history. Done means:
 - **Expect:**
   - After the dismissal, ⚠ reads 3. The left of the bar still reads `2 of 3 online`, and the `Cold-1 captures` row in Settings › Locations still reads Offline.
   - After the mount, the bar reads `3 of 3 online` and ⚠ reads 3.
-  - After the second eject, the `Cold-1 captures` row shows `Cold-1 captures offline` again with its ×, and ⚠ reads 4.
+  - After the second eject, the `Cold-1 captures` row shows `Cold-1 captures offline` again with `Dismiss issue: …` in its row menu, and ⚠ reads 4.
   - After the final mount, the bar reads `3 of 3 online` and ⚠ reads 3.
 - **Expect (negative):** Dismissing the issue marks no location online. No `12 Sep` frame reads Missing, and no session is removed.
 - **Trace:** HARNESS-V5-FEEDBACK-R1.md §Round 8 P-ISS1 ("A dismissed issue stays hidden until it changes … a location going offline again brings it back", "its page still shows it") · D-W92 · src/domain/issues.ts location-offline · 063 FR-032, FR-032-AC-01 · D-W158
@@ -209,7 +209,7 @@ running, and the notifications history. Done means:
 - SC4: Running work shows instead of "Idle" while an operation runs (S7, S9, S10). Cancel is visible on hover and on focus only, and after Cancel focus lands on the bell (S10).
 - SC5: The duplicates badge reads exactly `2 copies · 104 MB`, and its review lists 2 groups (S11).
 - SC6: 0 files are moved, trashed or deleted, and the only new files are the 12 imported lights (S13).
-- SC7: All 7 of the 7 issues have an × (S5a). Dismissing 2 lowers the counters' total from 7 to 5, and Restore on each row returns it to 7, with no Project, master offer, calibration process or file changed (S5a). The dismissed offline issue returns on the next eject with 0 user actions on the dismissed entry (S5b).
+- SC7: All 7 of the 7 issues offer Dismiss in the row menu (S5a). Dismissing 2 lowers the counters' total from 7 to 5, and Restore on each row returns it to 7, with no Project, master offer, calibration process or file changed (S5a). The dismissed offline issue returns on the next eject with 0 user actions on the dismissed entry (S5b).
 
 ## Known gaps
 

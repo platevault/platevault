@@ -1809,8 +1809,7 @@ mod tests {
 
     #[tokio::test]
     async fn cas_approved_to_applying_happy_path() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p1", 2).await;
 
         cas_approved_to_applying(db.pool(), "p1", "run-1", "test-token", 2, 2).await.unwrap();
@@ -1832,8 +1831,7 @@ mod tests {
     /// the edited plan under the revoked one.
     #[tokio::test]
     async fn cas_rejects_a_token_revoked_by_a_reopen() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-revoked", 1).await;
 
         // The plan is reopened, edited, and approved again under a new token.
@@ -1862,8 +1860,7 @@ mod tests {
     /// by re-reading the plan.
     #[tokio::test]
     async fn cas_reports_a_wrong_state_separately_from_a_stale_token() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-state", 1).await;
         plans_repo::update_plan_state(db.pool(), "p-state", "applying").await.unwrap();
 
@@ -1883,8 +1880,7 @@ mod tests {
     /// `plan_apply::callbacks` passes down when `rollback_attempted` is set.
     #[tokio::test]
     async fn append_event_persists_rollback_attempt() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-rollback", 1).await;
         cas_approved_to_applying(db.pool(), "p-rollback", "run-rb", "test-token", 1, 1)
             .await
@@ -1935,8 +1931,7 @@ mod tests {
     /// reader can distinguish "no rollback was needed" from "rollback failed".
     #[tokio::test]
     async fn append_event_without_rollback_leaves_columns_null() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-norb", 1).await;
         cas_approved_to_applying(db.pool(), "p-norb", "run-norb", "test-token", 1, 1)
             .await
@@ -1974,8 +1969,7 @@ mod tests {
 
     #[tokio::test]
     async fn cas_fails_if_not_approved() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         plans_repo::insert_plan(
             db.pool(),
             &plans_repo::InsertPlan {
@@ -2003,8 +1997,7 @@ mod tests {
     /// skip impossible, so the row is kept (astro_plan-x21gg PR-B).
     #[tokio::test]
     async fn stale_flush_after_terminal_changes_no_row() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-ls", 2).await;
         cas_approved_to_applying(db.pool(), "p-ls", "run-ls", "test-token", 2, 2).await.unwrap();
         assert_eq!(
@@ -2089,8 +2082,7 @@ mod tests {
     /// limit, however many outcomes are still unsaved.
     #[tokio::test]
     async fn start_journal_never_exceeds_the_claim_limit() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-cl", 40).await;
         cas_approved_to_applying(db.pool(), "p-cl", "run-cl", "test-token", 40, 40).await.unwrap();
         fail_item(&db, "p-cl", "run-cl", "p-cl-item-39", "ev-f1").await;
@@ -2132,8 +2124,7 @@ mod tests {
     /// Retry may queue.
     #[tokio::test]
     async fn retry_is_a_cas_on_the_observed_failure() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-rq", 1).await;
         cas_approved_to_applying(db.pool(), "p-rq", "run-rq", "test-token", 1, 1).await.unwrap();
         let item = "p-rq-item-0";
@@ -2185,8 +2176,7 @@ mod tests {
     /// all never matches.
     #[tokio::test]
     async fn retry_matches_only_a_failure_outcome() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-rf", 4).await;
         cas_approved_to_applying(db.pool(), "p-rf", "run-rf", "test-token", 4, 4).await.unwrap();
         for (i, outcome) in [(0, "refused"), (1, "stale"), (2, "skipped")] {
@@ -2228,8 +2218,7 @@ mod tests {
     /// is claimed, skipped or closed once.
     #[tokio::test]
     async fn queued_retry_writes_match_the_exact_queued_event() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p-qe", 1).await;
         cas_approved_to_applying(db.pool(), "p-qe", "run-qe", "test-token", 1, 1).await.unwrap();
         let item = "p-qe-item-0";
@@ -2294,8 +2283,7 @@ mod tests {
 
     #[tokio::test]
     async fn item_state_transitions() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p3", 1).await;
         cas_approved_to_applying(db.pool(), "p3", "run-3", "test-token", 1, 1).await.unwrap();
 
@@ -2326,8 +2314,7 @@ mod tests {
 
     #[tokio::test]
     async fn batch_cancel_pending_items_test() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p4", 3).await;
         cas_approved_to_applying(db.pool(), "p4", "run-4", "test-token", 3, 3).await.unwrap();
 
@@ -2360,8 +2347,7 @@ mod tests {
 
     #[tokio::test]
     async fn recover_crashed_plan_pauses_and_interrupts_applying_items() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "pc1", 3).await;
         cas_approved_to_applying(db.pool(), "pc1", "run-c1", "test-token", 3, 3).await.unwrap();
         sqlx::query("UPDATE plan_items SET item_state = 'applying' WHERE id = 'pc1-item-0'")
@@ -2421,8 +2407,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_ignores_already_paused_and_terminal_plans() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         // A plan in 'paused' state should not be affected.
         setup_with_approved_plan(&db, "pp1", 1).await;
         cas_approved_to_applying(db.pool(), "pp1", "run-pp1", "test-token", 1, 1).await.unwrap();
@@ -2442,8 +2427,7 @@ mod tests {
 
     #[tokio::test]
     async fn complete_run_updates_plan_and_run() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "p6", 2).await;
         cas_approved_to_applying(db.pool(), "p6", "run-6", "test-token", 2, 2).await.unwrap();
 
@@ -2465,8 +2449,7 @@ mod tests {
     /// get_last_stale_item can find them (required by revalidate_pause_condition).
     #[tokio::test]
     async fn batch_flush_sets_item_stale_flag() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         setup_with_approved_plan(&db, "ps1", 2).await;
         cas_approved_to_applying(db.pool(), "ps1", "run-ps1", "test-token", 2, 2).await.unwrap();
 
@@ -2517,8 +2500,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_crash_interrupted_is_order_independent_with_sweep() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
 
         // pc: crashed mid-apply. pn: paused for a non-crash reason.
         setup_with_approved_plan(&db, "pc", 1).await;

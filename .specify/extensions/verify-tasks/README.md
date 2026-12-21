@@ -128,13 +128,7 @@ specs/
     quickstart.md
     checklists/
     contracts/
-tests/
-  fixtures/
-    phantom-tasks/             # 10 tasks, 5 genuine + 5 planted phantoms
-    genuine-tasks/             # 10 tasks, all genuinely implemented
-    edge-cases/                # Behavioral-only, malformed, and glob tasks
-    scalability/               # 50-task synthetic fixture (session overflow test)
-  expected-verdicts.md         # Expected evidence level for every fixture task
+tests/                         # upstream only: fixtures and expected-verdicts.md, not vendored here
 .specify/
   memory/constitution.md       # Design principles governing the extension
   templates/                   # spec-kit templates
@@ -146,7 +140,7 @@ tests/
 
 ## Testing with fixtures
 
-See `tests/expected-verdicts.md` for step-by-step instructions on running fixtures, expected verdicts for every task, and pass/fail criteria.
+The fixtures and `tests/expected-verdicts.md` (step-by-step instructions, expected verdicts, pass/fail criteria) are not vendored in this repository. Use the upstream checkout (https://github.com/datastone-inc/spec-kit-verify-tasks).
 
 ## Design principles
 

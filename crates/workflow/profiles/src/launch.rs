@@ -310,33 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn fake_spawner_records_calls() {
-        let spawner = FakeSpawner::ok();
-        let req = sample_req();
-        let result = spawner.spawn(req.clone());
-        assert!(result.is_ok());
-        let calls = spawner.drain();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].executable, req.executable);
-    }
-
-    #[test]
-    fn fake_spawner_returns_pid() {
-        let spawner = FakeSpawner::ok();
-        let result = spawner.spawn(sample_req()).unwrap();
-        assert_eq!(result.pid, Some(1234));
-    }
-
-    #[test]
-    fn fake_spawner_failing_returns_error() {
-        let spawner = FakeSpawner::failing(LaunchError::SpawnFailed("test".to_owned()));
-        let result = spawner.spawn(sample_req());
-        assert!(result.is_err());
-        // Call still recorded even on failure
-        assert_eq!(spawner.drain().len(), 1);
-    }
-
-    #[test]
     fn fake_spawner_quarantine_error() {
         let spawner = FakeSpawner::failing(LaunchError::MacOsQuarantine);
         let result = spawner.spawn(sample_req()).unwrap_err();
@@ -384,12 +357,5 @@ mod tests {
         let root = fs_pathsafe::test_support::abs_path("/mnt/library");
         let cwd = fs_pathsafe::test_support::abs_path("/mnt/library/project/_source_view");
         assert!(verify_cwd_containment(&cwd, &[root.as_path()]).is_ok());
-    }
-
-    #[test]
-    fn launch_error_display() {
-        let e = LaunchError::SpawnFailed("io error".to_owned());
-        assert!(e.to_string().contains("spawn failed"));
-        assert!(LaunchError::MacOsQuarantine.to_string().contains("quarantined"));
     }
 }

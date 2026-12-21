@@ -51,7 +51,7 @@ jobs:
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('bench-rust-pr-{0}', github.event.pull_request.number) || format('bench-rust-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@f4bef53e66ebc4acc0145ebb5ab1a8a236478963 # test-pin from ci-workflows#133; re-pin to the merge commit or release before landing
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@457e991bf9830f60a947b665b385bbd8af46a424 # v2.1.0 + #133 merge; re-pin to v3.0.0 on release
     permissions:
       contents: read
       id-token: write
@@ -84,7 +84,7 @@ jobs:
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('bench-ui-pr-{0}', github.event.pull_request.number) || format('bench-ui-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@f4bef53e66ebc4acc0145ebb5ab1a8a236478963 # test-pin from ci-workflows#133; re-pin to the merge commit or release before landing
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@457e991bf9830f60a947b665b385bbd8af46a424 # v2.1.0 + #133 merge; re-pin to v3.0.0 on release
     permissions:
       contents: read
       id-token: write

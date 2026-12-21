@@ -19,33 +19,3 @@
 //! Constitution §III: this is identity metadata only (no image processing).
 
 pub use simbad_resolver::caldwell::{caldwell_to_designation, entry_count, parse_caldwell_number};
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn has_full_caldwell_catalogue() {
-        assert_eq!(entry_count(), 109);
-    }
-
-    #[test]
-    fn known_mappings() {
-        assert_eq!(caldwell_to_designation(1), Some("NGC 188"));
-        assert_eq!(caldwell_to_designation(14), Some("NGC 869")); // Double Cluster
-        assert_eq!(caldwell_to_designation(41), Some("Mel 25")); // Hyades
-        assert_eq!(caldwell_to_designation(109), Some("NGC 3195"));
-    }
-
-    #[test]
-    fn coalsack_has_no_designation() {
-        assert_eq!(caldwell_to_designation(99), None);
-    }
-
-    #[test]
-    fn parse_caldwell_number_recognizes_forms() {
-        assert_eq!(parse_caldwell_number("C 14"), Some(14));
-        assert_eq!(parse_caldwell_number("C14"), Some(14));
-        assert_eq!(parse_caldwell_number("Caldwell 14"), Some(14));
-    }
-}

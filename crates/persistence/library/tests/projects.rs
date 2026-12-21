@@ -1176,6 +1176,33 @@ async fn project_write_changes_no_file_quality_or_membership() {
     reopened.close().await.unwrap();
 }
 
+/// The Projects list returns every open Project under a large limit, and a
+/// limit and offset page through them in name order: a silent cap would drop
+/// Projects from the list.
+#[tokio::test]
+async fn the_project_list_returns_every_open_project_and_pages_them() {
+    let world = world().await;
+    let catalog = &world.catalog;
+    let mut names = Vec::new();
+    for index in 0..12 {
+        let name = format!("Project {index:02}");
+        catalog.create_project(&ProjectInput { name: name.clone(), ..hoo(&world) }).await.unwrap();
+        names.push(name);
+    }
+    let listed = |offset, limit| {
+        let query = ProjectQuery { offset, limit, ..ProjectQuery::default() };
+        async move {
+            let rows = catalog.list_projects(&query).await.unwrap();
+            rows.into_iter().map(|row| row.name).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(listed(0, 1000).await, names, "a large limit lists all 12");
+    assert_eq!(listed(0, 0).await, names, "no limit lists all 12");
+    assert_eq!(listed(0, 5).await, names[..5], "the first page");
+    assert_eq!(listed(10, 5).await, names[10..], "the last, short page");
+    world.catalog.close().await.unwrap();
+}
+
 /// Retire location review (R19) reads a Project through the copies of the
 /// captures it holds, at its Project revision; a suggestion holds nothing.
 #[tokio::test]

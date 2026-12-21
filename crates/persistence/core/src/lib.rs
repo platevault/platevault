@@ -15,7 +15,6 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 
-pub mod operation_state;
 /// Reference pattern for sea-query + sqlx 0.9 binding. Compiled only under `cfg(test)`.
 #[cfg(test)]
 mod query_builder_example;
@@ -25,7 +24,7 @@ mod schema_cache;
 #[cfg(any(test, feature = "test-fixture"))]
 pub mod test_support;
 
-pub const CRATE_NAME: &str = "persistence_core";
+pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 /// How long a writer waits for the SQLite write lock before `SQLITE_BUSY`.
 ///
@@ -74,6 +73,16 @@ pub trait Repository {
     fn repository_name(&self) -> &'static str;
 }
 
+/// The durability and integrity settings every [`Database`] connection carries,
+/// documented on [`Database::connect`].
+fn production_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
+    options
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(BUSY_TIMEOUT)
+}
+
 /// Production SQLite connection pool.
 ///
 /// Callers use `Database::connect` for a file-backed store or
@@ -115,11 +124,7 @@ impl Database {
     ///
     /// Returns `persistence_core::DbError::Database` if the pool cannot connect to the given URL.
     pub async fn connect(connection_string: &str) -> DbResult<Self> {
-        let options = SqliteConnectOptions::from_str(connection_string)?
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .foreign_keys(true)
-            .busy_timeout(BUSY_TIMEOUT);
+        let options = production_options(SqliteConnectOptions::from_str(connection_string)?);
         let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await?;
         Ok(Self { pool })
     }
@@ -273,13 +278,6 @@ pub fn migration_divergence_detail(error: &DbError) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::CRATE_NAME;
-
-    #[test]
-    fn exposes_crate_name() {
-        assert_eq!(CRATE_NAME, "persistence_core");
-    }
-
     #[test]
     fn divergence_detail_names_the_offending_migration() {
         for error in [
