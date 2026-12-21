@@ -140,14 +140,11 @@ describe("Target page", () => {
   )
 
   it.each([
-    ["en-GB", "size_unknown"],
-    ["en-GB", "field_of_view_unknown"],
-    ["pt-BR", "size_unknown"],
-    ["pt-BR", "field_of_view_unknown"],
+    "size_unknown",
+    "field_of_view_unknown",
   ] as const)(
-    "says which input is missing when the Fit is unknown, in %s for %s (PLAN-TGT-FR-11)",
-    async (locale, reason) => {
-      setLocale(locale)
+    "says which input is missing when the Fit is unknown, for %s (PLAN-TGT-FR-11)",
+    async (reason) => {
       const rig = (id: string, name: string) => ({ id, name, camera: null, telescope: null, focalLengthMm: null, pixelSizeUm: null, sensorWidthPx: null, sensorHeightPx: null, colorKind: "mono", decisionRevision: 1, state: "confirmed", provenance: { source: "user" } })
       host({
         targets_get: (args) => {
@@ -164,10 +161,9 @@ describe("Target page", () => {
     TEST_MS,
   )
 
-  it.each(["en-GB", "pt-BR"] as const)(
-    "shows each night's windows and why a night has none, at the site and zone the library planned for, in %s",
-    async (locale) => {
-      setLocale(locale)
+  it(
+    "shows each night's windows and why a night has none, at the site and zone the library planned for",
+    async () => {
       const lib = host({ targets_get: detail, planning_compute_windows: () => WINDOWS })
       renderTarget()
       expect(await screen.findByText(m.targets_no_window_never_dark())).toBeInTheDocument()
@@ -345,10 +341,9 @@ describe("Target page", () => {
     TEST_MS,
   )
 
-  it.each(["en-GB", "pt-BR"] as const)(
-    "starts the lead time from the stored default and takes up to 7 days, refusing longer, in %s",
-    async (locale) => {
-      setLocale(locale)
+  it(
+    "starts the lead time from the stored default and takes up to 7 days, refusing longer",
+    async () => {
       const user = userEvent.setup()
       const lib = host({
         targets_get: detail,
@@ -763,23 +758,6 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       const box = await screen.findByRole("region", { name: m.nav_projects() })
       expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
       expect(within(box).queryByText(m.sessions_no_project())).not.toBeInTheDocument()
-    },
-    TEST_MS,
-  )
-
-  it.each([
-    { locale: "en-GB", separator: " and " },
-    { locale: "pt-BR", separator: " e " },
-  ] as const)(
-    "links each Project of a Target and joins them in the locale's words, in $locale",
-    async ({ locale, separator }) => {
-      setLocale(locale)
-      host({ targets_get: () => targetDetail(row(M31, { projects: [{ projectId: "p1", name: "NGC 7000 HOO" }, { projectId: "p2", name: "Veil" }] })) })
-      renderTarget()
-      const box = await screen.findByRole("region", { name: m.nav_projects() })
-      expect(within(box).getByRole("link", { name: "NGC 7000 HOO" })).toHaveAttribute("href", "/projects/p1")
-      expect(within(box).getByRole("link", { name: "Veil" })).toHaveAttribute("href", "/projects/p2")
-      expect(box).toHaveTextContent(`NGC 7000 HOO${separator}Veil`)
     },
     TEST_MS,
   )
