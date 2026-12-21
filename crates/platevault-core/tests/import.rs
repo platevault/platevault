@@ -1001,6 +1001,7 @@ fn crash_after_step(_: &str) {
     assert_ne!(step, CRASH_AT.load(Ordering::Acquire), "crash after step {step}");
 }
 
+// PR-justified: a run cut off at any step (power cut, crash) must reopen as a normal return does; nightly is too late for a step boundary that loses an import.
 /// #2407 r8 review: a run stopped at any step boundary of `advance_import`
 /// (k = 1..N), then the catalog opened again by a new `Library`, reads as a
 /// run that returned normally does (k = 0): Interrupted, so Retry is
@@ -5958,6 +5959,7 @@ async fn accepted_flat_copy(stop_at: usize) -> (Fixture, Uuid, Uuid, Vec<String>
     (fixture, started.id, f1, steps_taken())
 }
 
+// PR-justified: recovery cut off at any step must keep every user decision (ADR-0010 crash recovery); nightly is too late for a lost decision.
 /// #2407 r9 review, and the class: recovery advances only from what is
 /// recorded and never rewrites a user decision, so it is idempotent. The
 /// accepted-flat Copy stops after its copy landed, before indexing. Then
@@ -7675,6 +7677,7 @@ async fn matrix_cell(kind: Kind, shown: usize, now: usize) {
     }
 }
 
+// PR-justified: each decision kind must refuse a stale view (Conflict) and accept a current one, the contract of the review gate; nightly is too late for a stale decision applied.
 /// The four cells of `kind`, one after another: the seven kind tests run
 /// side by side, so at most seven matrix fixtures are open at once.
 async fn matrix_kind(kind: Kind) {
@@ -8386,6 +8389,7 @@ async fn model_named_sequences() {
     check_all(named).await;
 }
 
+// PR-justified: the import model must agree with the catalog on a fixed sample of depth 3 and 4 sequences; nightly is too late for a diverging transition.
 /// A fixed sample of the depth-3 and depth-4 sequences.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn model_sampled_sequences() {
@@ -10350,6 +10354,7 @@ enum Place {
     New,
 }
 
+// PR-justified: a master's digest alone decides its camera whatever the records and path spelling; nightly is too late for a wrong camera adoption.
 /// r7 matrix (the 19:56Z ruling): (same or changed bytes) x (same path,
 /// case-only path, new path) x (Chosen, Conflict, None). Only the digest
 /// decides: the same bytes adopt on A, refuse on a conflict, or adopt with
@@ -10835,6 +10840,7 @@ async fn no_fault(library: bool) -> (Outcome, Vec<String>, Vec<String>) {
     (control, steps, writes)
 }
 
+// PR-justified: an accepted flat survives a fault at any run step; nightly is too late for a lost user answer.
 /// #2407 r11: a crash after, or a failed write at, every step of the run
 /// (transfer, indexing, applying the answer), then an open and two Retries,
 /// ends as the run with no fault did: the same statuses, decisions and
@@ -10863,6 +10869,7 @@ async fn every_run_fault_ends_as_no_fault(library: bool) {
     }
 }
 
+// PR-justified: an accepted flat survives a fault at any recovery step; nightly is too late for a lost user answer.
 /// #2407 r11: the run stops before indexing; then a crash after, or a
 /// failed write at, every step of the recovery the next open runs, then two
 /// more opens and two Retries, ends as the run with no fault did.
@@ -11608,6 +11615,7 @@ async fn run_schedule(pair: Pair, schedule: Vec<RaceStep>) -> Result<(), String>
     Ok(())
 }
 
+// PR-justified: two overlapping imports must end at the newer answer in every order, ordinary concurrency under ADR-0010; nightly is too late for a stale answer applied.
 /// #2407 r13 proof: every order of start A, start B, run A, run B, lift the
 /// refusal and Retry, for (No, Later), (No, Accept) and (Later, Accept),
 /// ends at the newer answer, the target.
@@ -11740,12 +11748,14 @@ async fn run_decided(pair: Pair, schedule: Vec<RaceStep>) -> Result<(), String> 
     Ok(())
 }
 
+// PR-justified: a user decision made between or after two started imports must end every schedule (named orders kept in the sample); nightly is too late for an overwritten decision.
 /// #2407 r13 proof, rule 2: a user's decision newer than both answers ends
 /// every order of start A, start B, run A, run B and the decision (made once
 /// a run has formed the session), for each pair of answers.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_newer_user_decision_ends_every_schedule() {
+    use RaceStep::{Retry, RunA, RunB, StartA, StartB};
     let orders: Vec<Vec<RaceStep>> = schedules()
         .into_iter()
         .filter(|order| order[0] == RaceStep::Lift)
@@ -11755,14 +11765,24 @@ async fn a_newer_user_decision_ends_every_schedule() {
             order[..decided].iter().any(|step| matches!(step, RaceStep::RunA | RaceStep::RunB))
         })
         .collect();
+    let named = [
+        vec![StartA, StartB, RunA, Retry, RunB],
+        vec![StartA, StartB, RunB, Retry, RunA],
+        vec![StartA, StartB, RunA, RunB, Retry],
+    ];
+    for order in &named {
+        assert!(orders.contains(order), "{order:?} is one of the orders");
+    }
     let mut runs = tokio::task::JoinSet::new();
     // Each run holds a catalog and its files open: a few at a time.
     let gate = Arc::new(tokio::sync::Semaphore::new(4));
     let mut count = 0;
     for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
         for (at, order) in orders.iter().enumerate() {
-            // Sampled lane: every 6th order under each pair.
-            if !support::exhaustive() && at % 6 != 0 {
+            // Sampled lane: both imports started, the user's decision between
+            // the two runs (in each order of the runs), the decision after both
+            // runs, and every 6th order, each under every pair.
+            if !support::exhaustive() && at % 6 != 0 && !named.contains(order) {
                 continue;
             }
             count += 1;

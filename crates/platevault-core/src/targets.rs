@@ -18,7 +18,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -442,17 +442,24 @@ impl TargetIndex {
 
     /// [`Self::bundled`], parsed once per process and shared: the index is
     /// never changed after it is built, and each [`crate::library::Library`]
-    /// open in a process reads the same embedded seed.
+    /// open in a process reads the same embedded seed. Concurrent first calls
+    /// wait for one parse; a failed parse is not kept, so the next call tries
+    /// again.
     ///
     /// # Errors
     /// As [`Self::bundled`].
     pub fn bundled_shared() -> Result<Arc<Self>, LibraryError> {
-        static BUNDLED: OnceLock<Arc<TargetIndex>> = OnceLock::new();
-        if let Some(index) = BUNDLED.get() {
-            return Ok(Arc::clone(index));
-        }
-        let index = Arc::new(Self::bundled()?);
-        Ok(Arc::clone(BUNDLED.get_or_init(|| index)))
+        static BUNDLED: Mutex<Option<Arc<TargetIndex>>> = Mutex::new(None);
+        let mut slot = BUNDLED.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = if let Some(index) = slot.as_ref() {
+            Arc::clone(index)
+        } else {
+            let index = Arc::new(Self::bundled()?);
+            *slot = Some(Arc::clone(&index));
+            index
+        };
+        drop(slot);
+        Ok(index)
     }
 
     fn from_seed_json(bytes: &[u8]) -> Result<Self, LibraryError> {

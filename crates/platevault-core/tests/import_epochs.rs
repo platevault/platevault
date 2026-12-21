@@ -570,6 +570,7 @@ fn cases() -> usize {
     std::env::var("PV_EPOCH_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(default)
 }
 
+// PR-justified: the epoch rules must match their model on generated sequences; nightly is too late for a wrong epoch ending.
 /// STO-IMP-FR-06: generated sequences of up to six operations on two sources
 /// show what the model says, step for step. Four sequences run at a time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -873,6 +874,7 @@ async fn cell(timing: Timing, form: Form) -> Result<Cell, String> {
     Ok(Cell::Current)
 }
 
+// PR-justified: a loss at any point of the probe window, through any spelling of the folder, must leave no preview showing a digest of bytes that are gone; nightly is too late for a stale digest accepted.
 /// STO-IMP-FR-06, review r4 of #2407: a loss seen at any point of A's probe
 /// window, through any spelling of the folder, leaves no preview showing a
 /// digest of bytes that are no longer there. The oracle hashes the files

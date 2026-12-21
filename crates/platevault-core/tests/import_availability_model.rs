@@ -712,6 +712,7 @@ async fn check_depth(depth: usize) {
     assert!(differ.is_empty(), "{} sequences differ from the spec model", differ.len());
 }
 
+// PR-justified: availability must match the spec model for every sequence of three events; nightly is too late for a wrong availability.
 /// Every sequence of three events matches the spec model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn every_sequence_of_three_events_matches_the_spec_model() {
