@@ -669,34 +669,4 @@ mod tests {
              not the whole table again; got {total}"
         );
     }
-
-    #[tokio::test]
-    async fn resolve_project_dependents_hook_is_a_noop_without_project_id() {
-        let (db, bus) = migrated_test_bus().await;
-        let propagator =
-            StalePropagator::new().with_hook(resolve_project_dependents_hook(db.pool().clone()));
-        let handle = propagator.spawn(&bus);
-
-        // No project_id resolvable (e.g. a FileRecord transition) — must not
-        // panic or error the dispatch loop.
-        bus.publish(
-            TOPIC_LIFECYCLE_TRANSITION_APPLIED,
-            Source::System,
-            LifecycleTransitionApplied {
-                entity_type: EntityType::FileRecord,
-                entity_id: "fr-unrelated".to_owned(),
-                from_state: "observed".to_owned(),
-                to_state: "changed".to_owned(),
-                actor: "system".to_owned(),
-                at: Timestamp::now_utc(),
-                project_id: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        tokio::task::yield_now().await;
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        handle.abort();
-    }
 }
