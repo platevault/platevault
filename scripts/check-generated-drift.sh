@@ -23,6 +23,7 @@ else
     "specs/*/contracts/*.generated.json"
     "apps/desktop/src/bindings/"
     "packages/contracts/src/generated/"
+    "apps/desktop/src/styles/tokens.d.ts"
   )
 fi
 
