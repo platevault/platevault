@@ -606,9 +606,7 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
 
 type ReadState = "initial" | "refetch" | "held" | "error" | "success"
 type PickerAct = "select-matching" | "select-all" | "add"
-const READ_STATES: ReadState[] = ["initial", "refetch", "held", "error", "success"]
-const ACTS: PickerAct[] = ["select-matching", "select-all", "add"]
-/** The session whose detail read the matrix drives; `add` selects it and s-19-oiii first. */
+/** The session whose detail read the cases drive; `add` selects it and s-19-oiii first. */
 const DETAIL = "s-18-ha"
 
 /**
@@ -632,17 +630,28 @@ async function perform(user: ReturnType<typeof userEvent.setup>, dialog: HTMLEle
   await flush()
 }
 
-const MATRIX = READ_STATES.flatMap((list) => READ_STATES.flatMap((detail) => [false, true].flatMap((filtered) => ACTS.map((act) => ({ list, detail, filtered, act })))))
+/** Each read state, each action and both filter states appear at least once; the state-by-state gate is in session-picker-model.test.ts. */
+const CASES: { list: ReadState; detail: ReadState; filtered: boolean; act: PickerAct }[] = [
+  { list: "initial", detail: "initial", filtered: false, act: "add" },
+  { list: "initial", detail: "success", filtered: true, act: "select-all" },
+  { list: "refetch", detail: "refetch", filtered: true, act: "add" },
+  { list: "held", detail: "success", filtered: false, act: "select-matching" },
+  { list: "success", detail: "held", filtered: false, act: "add" },
+  { list: "success", detail: "held", filtered: true, act: "select-all" },
+  { list: "error", detail: "success", filtered: false, act: "select-matching" },
+  { list: "success", detail: "error", filtered: true, act: "add" },
+  { list: "success", detail: "success", filtered: true, act: "select-matching" },
+]
 
 /**
- * Every action against every state of the picker read and of one session read (VSEL-FR-06, 09): initial (the
+ * Each action against the states of the picker read and of one session read (VSEL-FR-06, 09): initial (the
  * first read held open), refetch (a replacement read held open, then the same answer), held (a replacement
  * read held open, then a changed answer), error (a replacement read fails, then Retry) and success. Each
  * case acts while the read is in that state, then once it settles. Whatever Add sends must be in the last
  * picker read, at its basis, with both reads settled; while any read is in flight or failed it sends nothing.
  */
 describe("Add sessions… across read states", { timeout: TEST_MS }, () => {
-  it.each(MATRIX)("picker $list × session $detail × filter changed $filtered × $act sends only settled, visible sessions", async ({ list, detail, filtered, act }) => {
+  it.each(CASES)("picker $list × session $detail × filter changed $filtered × $act sends only settled, visible sessions", async ({ list, detail, filtered, act }) => {
     host()
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     if (list === "initial") hold("picker")

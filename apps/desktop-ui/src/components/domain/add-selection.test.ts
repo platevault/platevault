@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * The selection state machine (PRJ-FR-19, VSEL-AC-16): the state table of
  * `addState` and the transitions of `addReducer`, as the slot-xv7s9 r5

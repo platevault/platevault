@@ -28,7 +28,7 @@ describe("nativeQuitCopy", () => {
   it("asks without naming the work when the host could not read it", () => {
     expect(nativeQuitCopy(m, null)).toEqual({
       title: "Quit PlateVault?",
-      summary: "PlateVault couldn't read what is running. If you quit, any import, scan or Apply is interrupted, and the next launch offers Retry.",
+      summary: "PlateVault can't tell what is running. Quitting interrupts any import, scan or Apply; the next launch offers Retry.",
     })
   })
 

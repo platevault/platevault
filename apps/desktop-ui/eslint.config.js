@@ -9,7 +9,8 @@ import pv from "./eslint-rules/no-user-string.js"
 
 // Only test and fixture literals sit outside the user-visible copy scan. The census mock host
 // (scripts/census-host.ts) is a fixture: it serves seeded records, as the __fixtures__ hosts do.
-export const I18N_IGNORES = ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}", "**/__fixtures__/**", "scripts/census-host.ts"]
+// The design-system specimen copy (src/app/catalogue/dev-copy.ts) is English only and ships in dev builds only.
+export const I18N_IGNORES = ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}", "**/__fixtures__/**", "scripts/census-host.ts", "src/app/catalogue/dev-copy.ts"]
 
 // Production source plus the census mock host, which the dev server loads into the page.
 const SOURCE = ["src/**/*.{ts,tsx}", "scripts/census-host.ts", "scripts/census-host.test.ts"]

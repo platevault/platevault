@@ -31,6 +31,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { formatBytes, formatCount, formatDuration, formatExposure, formatNight } from "@/lib/format"
 import { SUCCEEDED } from "./fixtures/results"
 import { SAMPLE_LIBRARY, type SampleFrame, type SampleSession } from "./fixtures/sessions"
+import { d } from "./dev-copy"
 
 type Session = SampleSession
 
@@ -115,7 +116,7 @@ export function DataTableCatalogue() {
   ]
   const presets: SavedPreset[] = [
     ...builtIn,
-    ...saved.map((preset): SavedPreset => ({ id: preset.id, label: preset.name ?? m.catalogue_datatable_preset_long(), source: "custom", filters: preset.filters })),
+    ...saved.map((preset): SavedPreset => ({ id: preset.id, label: preset.name ?? d.catalogue_datatable_preset_long(), source: "custom", filters: preset.filters })),
   ]
   const activePreset = presets.find((preset) => preset.unavailable === undefined && sameFilters(preset.filters, filters))?.id ?? null
   const onFacets = (patch: FacetPatch) =>
@@ -207,31 +208,31 @@ export function DataTableCatalogue() {
 
   return (
     <>
-      <Section title={m.catalogue_datatable_title()} description={m.catalogue_datatable_description()}>
+      <Section title={d.catalogue_datatable_title()} description={d.catalogue_datatable_description()}>
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-3 text-sm">
-            <ToggleGroup aria-label={m.catalogue_datatable_state()} variant="outline" size="sm" spacing={0} value={[state]} onValueChange={(value) => value[0] && setState(value[0] as TableState)}>
-              <ToggleGroupItem value="rows">{m.catalogue_datatable_state_rows()}</ToggleGroupItem>
-              <ToggleGroupItem value="loading">{m.catalogue_datatable_state_loading()}</ToggleGroupItem>
-              <ToggleGroupItem value="empty">{m.catalogue_datatable_state_empty()}</ToggleGroupItem>
-              <ToggleGroupItem value="error">{m.catalogue_datatable_state_error()}</ToggleGroupItem>
+            <ToggleGroup aria-label={d.catalogue_datatable_state()} variant="outline" size="sm" spacing={0} value={[state]} onValueChange={(value) => value[0] && setState(value[0] as TableState)}>
+              <ToggleGroupItem value="rows">{d.catalogue_datatable_state_rows()}</ToggleGroupItem>
+              <ToggleGroupItem value="loading">{d.catalogue_datatable_state_loading()}</ToggleGroupItem>
+              <ToggleGroupItem value="empty">{d.catalogue_datatable_state_empty()}</ToggleGroupItem>
+              <ToggleGroupItem value="error">{d.catalogue_datatable_state_error()}</ToggleGroupItem>
             </ToggleGroup>
             <Toggle variant="outline" size="sm" pressed={wide} onPressedChange={setWide}>
-              {m.catalogue_datatable_wide()}
+              {d.catalogue_datatable_wide()}
             </Toggle>
             <Button variant="outline" size="sm" onClick={() => setTrashed([])} disabled={trashed.length === 0}>
-              {m.catalogue_datatable_restore()}
+              {d.catalogue_datatable_restore()}
             </Button>
           </div>
           <div className="space-y-1 text-xs text-muted-foreground">
-            <p data-catalogue-shift={shift}>{m.catalogue_datatable_shift({ px: String(shift) })}</p>
-            <p>{lastAction ? m.catalogue_datatable_last_run({ action: lastAction.action, count: lastAction.count, n: formatCount(lastAction.count) }) : m.catalogue_datatable_no_action()}</p>
-            <p>{m.catalogue_datatable_notes()}</p>
-            <p>{m.catalogue_datatable_hover()}</p>
+            <p data-catalogue-shift={shift}>{d.catalogue_datatable_shift({ px: String(shift) })}</p>
+            <p>{lastAction ? d.catalogue_datatable_last_run({ action: lastAction.action, count: lastAction.count, n: formatCount(lastAction.count) }) : d.catalogue_datatable_no_action()}</p>
+            <p>{d.catalogue_datatable_notes()}</p>
+            <p>{d.catalogue_datatable_hover()}</p>
           </div>
           <div ref={host}>
             <DataTable
-              label={m.catalogue_datatable_label()}
+              label={d.catalogue_datatable_label()}
               rows={state === "empty" ? [] : shown}
               columns={columns}
               getRowId={(s) => s.id}
@@ -286,10 +287,10 @@ export function DataTableCatalogue() {
         </div>
       </Section>
       {/* scroll="fill": the table takes a fixed-height flex column and scrolls inside it; the toolbar's one labelled select. */}
-      <Section title={m.catalogue_datatable_fill()}>
+      <Section title={d.catalogue_datatable_fill()}>
         <div className="flex h-72 flex-col">
           <DataTable
-            label={m.catalogue_datatable_fill()}
+            label={d.catalogue_datatable_fill()}
             rows={live}
             columns={columns.slice(0, 4)}
             getRowId={(s) => s.id}
@@ -299,8 +300,8 @@ export function DataTableCatalogue() {
                 label: m.wrapup_destination(),
                 value: destination,
                 options: [
-                  { value: "nas", label: m.catalogue_datatable_destination_nas() },
-                  { value: "cold", label: m.catalogue_datatable_destination_cold() },
+                  { value: "nas", label: d.catalogue_datatable_destination_nas() },
+                  { value: "cold", label: d.catalogue_datatable_destination_cold() },
                 ],
                 onChange: setDestination,
               },
@@ -309,9 +310,9 @@ export function DataTableCatalogue() {
           />
         </div>
       </Section>
-      <Section title={m.catalogue_datatable_columns_title()} description={m.catalogue_datatable_columns_description()}>
+      <Section title={d.catalogue_datatable_columns_title()} description={d.catalogue_datatable_columns_description()}>
         <DataTable
-          label={m.catalogue_datatable_columns_title()}
+          label={d.catalogue_datatable_columns_title()}
           rows={live}
           columns={columns
             .slice(0, 6)
@@ -323,7 +324,7 @@ export function DataTableCatalogue() {
           scroll="none"
         />
       </Section>
-      <Section title={m.catalogue_datatable_filter_bar_title()} description={m.catalogue_datatable_filter_bar_description()}>
+      <Section title={d.catalogue_datatable_filter_bar_title()} description={d.catalogue_datatable_filter_bar_description()}>
         <FilterBar
           search={{ label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: setQuery }}
           facets={{ items: facets, onChange: onFacets }}
