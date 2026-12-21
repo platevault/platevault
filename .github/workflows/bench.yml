@@ -59,10 +59,12 @@ permissions: {}
 
 jobs:
   # The packages a pull request modifies and their dependents, per language. `merge_group` mode
-  # is the one that adds the dependents and, with `unmapped` left at `auto`, selects everything
-  # for a path no package owns; it only names the selection, and a pull request is compared with
-  # its own base. A path is skipped only when it is known not to be a benchmark input (`ignore`).
-  # Any other path outside every package runs both sets. Two build inputs sit outside every
+  # is the one that adds the dependents; it only names the selection, and a pull request is
+  # compared with its own base. `unmapped: all` selects everything for a path no package owns, so
+  # a path is skipped only when it is known not to be a benchmark input (`ignore`): any other path
+  # outside every package runs both sets. The per-language outputs `rust` and `typescript` carry
+  # the selection (v3 has no `ui` output; `selection` is keyed by the entry ids, which default to
+  # the language names). Two build inputs sit outside every
   # package and are owned by a language instead: `assets/seed/` is embedded by
   # `platevault_core` (`include_bytes!` in crates/platevault-core/src/targets.rs), and
   # `tsconfig.base.json` is extended by apps/desktop/tsconfig.json. The shared inputs replace the
@@ -75,6 +77,7 @@ jobs:
     with:
       languages: '[{"language": "rust", "owns": ["assets/seed/**"]}, {"language": "typescript", "owns": ["tsconfig.base.json"]}]'
       mode: merge_group
+      unmapped: all
       # Known non-inputs: documentation, licence text, and the CI files and scripts that
       # bench.yml does not read. bench.yml itself is a shared input, so it is not listed.
       ignore: |

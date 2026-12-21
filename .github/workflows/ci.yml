@@ -1002,7 +1002,7 @@ jobs:
       # extra runner is allocated for a seconds-long check. A failed or skipped
       # shard leaves no counts; the gate step above already fails for it.
       - if: ${{ !cancelled() && needs.rust-tests.result == 'success' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: rust-count-*
           path: counts
