@@ -1248,7 +1248,10 @@ mod tests {
         assert_eq!(kept(&read), kept(&order), "each session listed throughout, once, in order");
     }
 
+    // The walk uses `crate::test_support`, which is built on unix only
+    // (`lib.rs`), so the walk and its test are unix-only too.
     /// How a browse walk reads its next page.
+    #[cfg(unix)]
     #[derive(Clone, Copy, Debug)]
     enum Pager {
         Keyset,
@@ -1260,6 +1263,7 @@ mod tests {
     /// (inserted, ahead of or behind the cursor) between pages. Returns why it
     /// broke the contract, or `None`: each session listed for the whole walk
     /// read exactly once, none read twice.
+    #[cfg(unix)]
     async fn walk(pager: Pager, seed: u64, sort: SessionSort) -> Option<String> {
         let mut rng = crate::test_support::Rng(seed);
         let dir = tempfile::tempdir().unwrap();
@@ -1336,6 +1340,7 @@ mod tests {
 
     /// The keyset contract under random interleavings, over the default order
     /// and a descending column; the offset control breaks it on the same seeds.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_browse_walk_reads_each_session_listed_throughout_exactly_once() {
         let sorts = [
