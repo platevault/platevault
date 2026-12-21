@@ -33,6 +33,7 @@ members = [
   "crates/fs/inventory",
   "crates/fs/noreplace-windows",
   "crates/fs/pathsafe",
+  "crates/fs/volume-macos",
   "crates/fs/volume-windows",
   "crates/metadata/core",
   "crates/metadata/fits",
