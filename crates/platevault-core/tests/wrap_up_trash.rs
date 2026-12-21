@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use apply_support::{catalogued, world, World, HA, OIII};
 use cleanup_support::ScopedTrash;
 use platevault_core::apply::Unattended;
-use platevault_core::custody::trash::{HeldEntry, MoveRefused, OsTrash};
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::projects::SessionToAdd;
 use platevault_core::*;
 use uuid::Uuid;
@@ -332,7 +332,7 @@ impl OsTrash for LateImmediate {
     fn move_to_trash(
         &self,
         entry: &Path,
-        reviewed: &dyn Fn(&HeldEntry) -> bool,
+        reviewed: &dyn Fn(&Path) -> bool,
     ) -> Result<(), MoveRefused> {
         self.inner.move_to_trash(entry, reviewed)
     }
@@ -892,7 +892,7 @@ impl OsTrash for Refuses {
     fn move_to_trash(
         &self,
         entry: &Path,
-        reviewed: &dyn Fn(&HeldEntry) -> bool,
+        reviewed: &dyn Fn(&Path) -> bool,
     ) -> Result<(), MoveRefused> {
         self.inner.move_to_trash(entry, reviewed)
     }

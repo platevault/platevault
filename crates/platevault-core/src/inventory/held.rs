@@ -48,13 +48,6 @@ impl HeldFile {
         Ok(Self { handle, meta, shown: path.to_path_buf() })
     }
 
-    /// An entry another holder opened without following a link, with `meta`
-    /// read through `handle`; `name` only names it.
-    #[cfg(any(target_os = "linux", test))]
-    pub fn adopt(name: &Path, handle: fs::File, meta: Metadata) -> Self {
-        Self { handle, meta, shown: name.to_path_buf() }
-    }
-
     /// One read through the handle, proving the file it holds can be read.
     ///
     /// # Errors

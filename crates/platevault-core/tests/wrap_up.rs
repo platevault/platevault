@@ -556,7 +556,7 @@ impl platevault_core::custody::trash::OsTrash for StrandingTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         std::fs::write(&self.stranded, b"stranger").unwrap();
@@ -3179,7 +3179,7 @@ impl platevault_core::custody::trash::OsTrash for DiesAtRetire {
     fn move_to_trash(
         &self,
         _entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         panic!("the app stopped during the move")
     }

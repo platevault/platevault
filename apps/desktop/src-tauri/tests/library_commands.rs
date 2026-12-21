@@ -50,7 +50,7 @@ impl OsTrash for NoTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), MoveRefused> {
         Err(format!("test Trash refuses {}", entry.display()).into())
     }

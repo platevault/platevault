@@ -308,9 +308,10 @@ fn destination(placing: &Placing) -> TransferDestination {
 }
 
 /// A clone where the volume makes one, else a verified copy (PREP-FR-04).
-/// Both read the original through a handle reached from its root without
-/// following a link (astro-plan-nlewt): a folder swapped for a link after
-/// the snapshot refuses the entry before any byte is cloned or copied.
+/// Both read the original after its path is checked from its root, without
+/// following a link, against the snapshot (astro-plan-nlewt): an original
+/// that changed or was replaced since the snapshot refuses the entry before
+/// any byte is cloned or copied.
 fn plain_copy(placing: &Placing, path: &Path) -> Result<Written, ItemReason> {
     let snapshot = &placing.snapshot;
     let original = open_source(snapshot)?;
