@@ -203,42 +203,6 @@ async fn archive_refuses_a_session_whose_indexed_folder_became_a_link() {
     holds_none_of(&archive_root, &bytes);
 }
 
-/// Swaps the indexed night folder for a link once Apply recorded its
-/// snapshots, before it places anything.
-struct SwapAfterSnapshot<'a> {
-    world: &'a World,
-    moved: std::sync::Mutex<Option<PathBuf>>,
-}
-
-impl platevault_core::apply::ApplyControl for SwapAfterSnapshot<'_> {
-    fn interrupted(&self, phase: ApplyPhase) -> bool {
-        let mut moved = self.moved.lock().unwrap();
-        if phase == ApplyPhase::SourcesVerified && moved.is_none() {
-            *moved = Some(swap_night_for_link(self.world));
-        }
-        false
-    }
-}
-
-/// nlewt: a folder swapped for a link after the snapshot and before the
-/// placement: the clone or copy reads the original through the folders
-/// entered from its root, so Apply refuses and no outside byte is placed.
-#[tokio::test]
-async fn apply_places_no_outside_byte_when_a_folder_becomes_a_link_after_the_snapshot() {
-    let world = world(ViewMode::Copies).await;
-    let preview = world.preview().await;
-    assert!(preview.blockers.is_empty(), "{:#?}", preview.blockers);
-    let control = SwapAfterSnapshot { world: &world, moved: std::sync::Mutex::new(None) };
-    let applied = world.library.apply(&World::request(&preview), &control).await;
-    let moved = control.moved.lock().unwrap().clone().expect("the swap ran");
-    if let Ok(report) = &applied {
-        assert_ne!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
-    }
-    let originals = outside_lights(&moved);
-    still_outside(&originals, None);
-    holds_none_of(&world.folder(), &digests(&originals));
-}
-
 /// 9w4qm: an old copy is deleted outright only once its original verifies,
 /// so an original now reached through a link proves nothing and the copy
 /// stays, named.

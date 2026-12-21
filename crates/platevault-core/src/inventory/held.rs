@@ -17,8 +17,7 @@
 //!   `GetVolumeInformationByHandleW` on the handle.
 //!
 //! The name the entry was opened by is kept only to name it in errors; after
-//! [`HeldFile::open`] nothing here looks a path up. `tests/held_handle_guard.rs`
-//! fails the build when this file reaches anything outside its allowlist.
+//! [`HeldFile::open`] nothing here looks a path up.
 
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};

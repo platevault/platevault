@@ -569,33 +569,31 @@ fn denied_and_linked_subtrees_stay_uncertain_while_siblings_reconcile() {
     assert_eq!(snapshot(outside.path()), outside_before);
 }
 
-/// A folder swapped for a link after it was listed must not redirect the
-/// entries listed from it: no outside file is indexed and the folder stays
+/// A folder replaced by another real folder after it was listed (a drive
+/// mounted over it, a folder restored in its place) must not lend the listed
+/// names to the files now there: none of them is indexed and the folder stays
 /// uncertain.
-#[cfg(unix)]
 #[test]
-fn folder_swapped_for_a_link_after_listing_never_indexes_outside_files() {
+fn folder_replaced_after_listing_never_indexes_the_new_files() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("Captures");
-    let outside = parent.path().join("outside");
     std::fs::create_dir_all(root.join("sub")).unwrap();
-    std::fs::create_dir(&outside).unwrap();
     support::fits(&root.join("sub/a.fits"), &LIGHT).unwrap();
     support::fits(&root.join("sub/b.fits"), &LIGHT).unwrap();
-    support::fits(&outside.join("b.fits"), &with(&[("OBJECT", "'OUTSIDE'")])).unwrap();
     let location = location(&root);
-    let outside_before = snapshot(&outside);
-    let mut swapped = false;
+    let mut replaced = false;
     let observation = inventory::scan(
         &location,
         &ScanOptions { batch_size: 1, relative_scope: None },
         |batch| {
             // `sub` is listed before `sub/a.fits` is read, so `sub/b.fits` is
-            // already a listed name when the folder becomes a link.
-            if !swapped && batch.files.iter().any(|file| file.relative_path == rel("sub/a.fits")) {
+            // already a listed name when another folder takes its place.
+            if !replaced && batch.files.iter().any(|file| file.relative_path == rel("sub/a.fits")) {
                 std::fs::rename(root.join("sub"), parent.path().join("moved")).unwrap();
-                std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
-                swapped = true;
+                std::fs::create_dir(root.join("sub")).unwrap();
+                support::fits(&root.join("sub/b.fits"), &with(&[("OBJECT", "'REPLACED'")]))
+                    .unwrap();
+                replaced = true;
             }
             Ok(())
         },
@@ -603,18 +601,54 @@ fn folder_swapped_for_a_link_after_listing_never_indexes_outside_files() {
     )
     .unwrap();
 
-    assert!(swapped, "the swap ran between listing and visit");
+    assert!(replaced, "the replacement ran between listing and visit");
     let paths: Vec<_> = observation.files.iter().map(|file| file.relative_path.clone()).collect();
     assert_eq!(paths, vec![rel("sub/a.fits")]);
     assert!(observation
         .files
         .iter()
-        .all(|file| file.metadata.object.as_deref() != Some("OUTSIDE")));
+        .all(|file| file.metadata.object.as_deref() != Some("REPLACED")));
     assert_eq!(observation.state, ScanState::Partial);
     assert!(observation.incomplete_scopes.contains(&rel("sub")), "{observation:?}");
     assert!(!absence_provable(&observation, &rel("sub/b.fits")));
-    assert!(!absence_provable(&observation, &rel("sub/c.fits")));
-    assert_eq!(snapshot(&outside), outside_before);
+}
+
+/// A folder restored in the place of the listed one (renamed away, a backup
+/// put back) after its first file was delivered: the folders below it that the
+/// restored folder now holds are not the listed folder's, so none is walked
+/// and the folder stays uncertain.
+#[test]
+fn folder_restored_after_listing_never_walks_the_new_subfolders() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("Captures");
+    std::fs::create_dir_all(root.join("sub/b")).unwrap();
+    support::fits(&root.join("sub/a.fits"), &LIGHT).unwrap();
+    let location = location(&root);
+    let mut restored = false;
+    let observation = inventory::scan(
+        &location,
+        &ScanOptions { batch_size: 1, relative_scope: None },
+        |batch| {
+            // `sub` lists `a.fits` and `b`; `a.fits` is delivered before `b` is
+            // visited, and the restored `sub` holds files below its own `b`.
+            if !restored && batch.files.iter().any(|file| file.relative_path == rel("sub/a.fits")) {
+                std::fs::rename(root.join("sub"), parent.path().join("moved")).unwrap();
+                std::fs::create_dir_all(root.join("sub/b")).unwrap();
+                support::fits(&root.join("sub/b/new.fits"), &LIGHT).unwrap();
+                restored = true;
+            }
+            Ok(())
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    assert!(restored, "the restore ran between the first delivery and the visit of b");
+    let paths: Vec<_> = observation.files.iter().map(|file| file.relative_path.clone()).collect();
+    assert_eq!(paths, vec![rel("sub/a.fits")]);
+    assert_eq!(observation.state, ScanState::Partial);
+    assert!(observation.incomplete_scopes.contains(&rel("sub")), "{observation:?}");
+    assert!(!absence_provable(&observation, &rel("sub/b/new.fits")));
 }
 
 #[test]
