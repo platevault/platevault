@@ -23,6 +23,18 @@ cd "$(git rev-parse --show-toplevel)"
 # Test packages keeping their test targets at the package root.
 PACKAGES=(tests/contract)
 
+# Paths declared under `[[test]]` tables of a manifest, one per line.
+declared_test_paths() {
+  awk '
+    /^\[\[test\]\]/ { in_test = 1; next }
+    /^\[/           { in_test = 0 }
+    in_test && /^[[:space:]]*path[[:space:]]*=/ {
+      match($0, /"[^"]+"/)
+      print substr($0, RSTART + 1, RLENGTH - 2)
+    }
+  ' "$1"
+}
+
 # Crates whose integration tests are modules of tests/it.rs.
 AGGREGATED=(crates/platevault-core crates/persistence/library)
 
@@ -35,14 +47,28 @@ for crate in "${AGGREGATED[@]}"; do
     fail=1
     continue
   fi
-  # `#[path = "x.rs"]` lines name the files this binary builds.
-  # Files that keep their own `[[test]]` entry (a crate-root requirement, say) are
-  # accounted for too.
+  # The aggregate root itself has to be a declared target: with `autotests =
+  # false`, dropping the entry would disable every integration test of the crate.
+  if ! declared_test_paths "$crate/Cargo.toml" | grep -qx "tests/it.rs"; then
+    echo "ERROR: $crate/Cargo.toml has no [[test]] entry with path = \"tests/it.rs\"."
+    echo "       With autotests = false, no integration test of the crate would build."
+    fail=1
+  fi
+  # `#[path = "x.rs"]` lines name the files this binary builds. Files that keep
+  # their own `[[test]]` entry (a crate-root requirement, say) are accounted for too.
   listed=$({
     sed -n 's|^#\[path = "\([^"]*\)\.rs"\]$|\1|p' "$root"
-    sed -n '/^\[\[test\]\]/,/^$/s|^path = "tests/\([^"/]*\)\.rs"$|\1|p' "$crate/Cargo.toml"
+    declared_test_paths "$crate/Cargo.toml" | sed -n 's|^tests/\([^/]*\)\.rs$|\1|p'
   } | grep -vx it | sort -u)
   found=$(find "$crate/tests" -maxdepth 1 -name '*.rs' -type f ! -name it.rs -exec basename {} .rs \; | sort)
+  # A `tests/<dir>/main.rs` is a target Cargo would have found by itself; with
+  # autotests off it is never built, so these crates may not use that layout.
+  nested=$(find "$crate/tests" -mindepth 2 -maxdepth 2 -name main.rs -type f | sort)
+  if [ -n "$nested" ]; then
+    echo "ERROR: $crate uses tests/<dir>/main.rs, which autotests = false never builds:"
+    echo "$nested" | sed 's/^/         /'
+    fail=1
+  fi
   unlisted=$(comm -23 <(echo "$found") <(echo "$listed") || true)
   gone=$(comm -13 <(echo "$found") <(echo "$listed") || true)
   if [ -n "$unlisted" ]; then
