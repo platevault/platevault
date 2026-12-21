@@ -18,33 +18,20 @@ import { renderHook, act } from '@testing-library/react';
 
 // ── Mock the generated bindings surface before any module imports it ─────────
 
-const {
-  mockUpdateSettings,
-  mockSettingsRestoreDefaults,
-  mockSettingsSourceOverrideSet,
-  mockSettingsGet,
-} = vi.hoisted(() => ({
+const { mockUpdateSettings, mockSettingsGet } = vi.hoisted(() => ({
   mockUpdateSettings: vi.fn(),
-  mockSettingsRestoreDefaults: vi.fn(),
-  mockSettingsSourceOverrideSet: vi.fn(),
   mockSettingsGet: vi.fn(),
 }));
 
 vi.mock('@/bindings/index', () => ({
   commands: {
     settingsUpdate: mockUpdateSettings,
-    settingsRestoreDefaults: mockSettingsRestoreDefaults,
-    settingsSourceOverrideSet: mockSettingsSourceOverrideSet,
     settingsGet: mockSettingsGet,
   },
 }));
 
 import { useAutoSave } from './useAutoSave';
-import {
-  getSettingsTyped,
-  settingsRestoreDefaults,
-  settingsSourceOverrideSet,
-} from './settingsIpc';
+import { getSettingsTyped } from './settingsIpc';
 import {
   AdvancedSettingsSchema,
   CleanupSettingsSchema,
@@ -196,86 +183,6 @@ describe('useAutoSave', () => {
     expect(mockUpdateSettings).toHaveBeenCalledWith('advanced', {
       logLevel: 'warn',
     });
-  });
-});
-
-// ── settingsRestoreDefaults wrapper ───────────────────────────────────────────
-
-describe('settingsRestoreDefaults', () => {
-  beforeEach(() => {
-    mockSettingsRestoreDefaults.mockResolvedValue({
-      status: 'ok',
-      data: {
-        status: 'success',
-        restored: ['logLevel'],
-        alreadyAtDefault: [],
-      },
-    });
-  });
-
-  afterEach(() => {
-    mockSettingsRestoreDefaults.mockReset();
-  });
-
-  it('calls the generated command with a { keys } object', async () => {
-    await settingsRestoreDefaults(['logLevel', 'rememberFollowLogs']);
-    expect(mockSettingsRestoreDefaults).toHaveBeenCalledWith({
-      keys: ['logLevel', 'rememberFollowLogs'],
-    });
-  });
-
-  it('passes an empty array to restore all keys', async () => {
-    await settingsRestoreDefaults([]);
-    expect(mockSettingsRestoreDefaults).toHaveBeenCalledWith({ keys: [] });
-  });
-
-  it('returns the RestoreDefaultsResponse from the backend', async () => {
-    const result = await settingsRestoreDefaults(['logLevel']);
-    expect(result).toEqual({
-      status: 'success',
-      restored: ['logLevel'],
-      alreadyAtDefault: [],
-    });
-  });
-});
-
-// ── settingsSourceOverrideSet wrapper ─────────────────────────────────────────
-
-describe('settingsSourceOverrideSet', () => {
-  beforeEach(() => {
-    mockSettingsSourceOverrideSet.mockResolvedValue({
-      status: 'ok',
-      data: {
-        sourceId: 'root-uuid-1',
-        key: 'hashOnScan',
-      },
-    });
-  });
-
-  afterEach(() => {
-    mockSettingsSourceOverrideSet.mockReset();
-  });
-
-  it('calls the generated command with camelCase sourceId, key, value', async () => {
-    await settingsSourceOverrideSet({
-      sourceId: 'root-uuid-1',
-      key: 'hashOnScan',
-      value: true,
-    });
-    expect(mockSettingsSourceOverrideSet).toHaveBeenCalledWith({
-      sourceId: 'root-uuid-1',
-      key: 'hashOnScan',
-      value: true,
-    });
-  });
-
-  it('returns the SetSourceOverrideResponse from the backend', async () => {
-    const result = await settingsSourceOverrideSet({
-      sourceId: 'root-uuid-1',
-      key: 'hashOnScan',
-      value: false,
-    });
-    expect(result).toEqual({ sourceId: 'root-uuid-1', key: 'hashOnScan' });
   });
 });
 
