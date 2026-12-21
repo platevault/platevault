@@ -11598,12 +11598,12 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
         [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept].into_iter().enumerate()
     {
         for (at, schedule) in schedules().into_iter().enumerate() {
-            count += 1;
             // Sampled lane: each schedule runs under one pair, a third of the
             // 540 runs. The full product runs when PV_EXHAUSTIVE is set.
             if !support::exhaustive() && at % 3 != pair_at {
                 continue;
             }
+            count += 1;
             let gate = Arc::clone(&gate);
             runs.spawn(async move {
                 let _permit = gate.acquire_owned().await.unwrap();
@@ -11612,7 +11612,9 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
             });
         }
     }
-    assert_eq!(count, 3 * 180, "every schedule of the six steps");
+    // The six steps have 180 orders. The sampled lane runs each under one pair.
+    let expected = if support::exhaustive() { 3 * 180 } else { 180 };
+    assert_eq!(count, expected, "every schedule of the six steps");
     let mut failed = Vec::new();
     while let Some(done) = runs.join_next().await {
         let (shown, result) = done.unwrap();

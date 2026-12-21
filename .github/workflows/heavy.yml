@@ -221,6 +221,31 @@ jobs:
     with:
       suite: smoke
 
+  # Workspace clippy on main, nightly and for every release candidate. The merge
+  # queue and main no longer lint (ci.yml `clippy` runs on pull requests only), so
+  # this is where a lint that slipped past a semantic conflict shows up. It uses the
+  # same rust-cache key as the pull-request job and runs on main's ref, so it keeps
+  # the cache that new pull requests restore.
+  clippy-full:
+    name: Clippy (workspace + dev-tools)
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-clippy-v1
+          system-deps: 'true'
+          components: clippy
+      - name: Clippy (workspace, all targets, deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
+        run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
+
   # The enumerating Rust tests at their full size. The merge queue and main run a
   # fixed sample of them (crates/platevault-core/tests/support/mod.rs `exhaustive`,
   # `sampled`): every fourth fault point, a third of the race schedules, a quarter
@@ -286,7 +311,7 @@ jobs:
   # the smoke call may be skipped, and only when the caller turned it off.
   heavy-gate:
     if: ${{ always() }}
-    needs: [release-check, mcp-bridge, perf-gate, exhaustive-tests, eslint-full, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
+    needs: [release-check, mcp-bridge, perf-gate, clippy-full, exhaustive-tests, eslint-full, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

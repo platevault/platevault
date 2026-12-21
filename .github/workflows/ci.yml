@@ -1097,6 +1097,7 @@ jobs:
       - frontend-typecheck
       - frontend-tests
       - frontend-workspace-tests
+      - catalog-copy
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

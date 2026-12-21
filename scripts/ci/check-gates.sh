@@ -96,7 +96,7 @@ expected() {
       [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
       [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
-    frontend-lint)
+    frontend-lint | catalog-copy)
       [ "$FRONTEND" = true ] && [ "${HEAVY:-}" != true ] ;;
     frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
@@ -156,7 +156,7 @@ fi
 # it has to see.
 case "$GATE" in
   integration)
-    must_need="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
+    must_need="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
   ui) must_need="heavy release-scripts" ;;
 esac
 for job in $must_need; do
