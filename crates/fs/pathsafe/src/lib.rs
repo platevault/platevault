@@ -233,7 +233,7 @@ fn real_dirs(root: &Path, mut enters: impl FnMut(&Metadata) -> bool) -> Vec<Path
                 continue;
             }
         };
-        dirs.push(dir);
+        let mut children = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -242,8 +242,19 @@ fn real_dirs(root: &Path, mut enters: impl FnMut(&Metadata) -> bool) -> Vec<Path
             if is_link_or_junction_metadata(&meta) || !meta.is_dir() || !enters(&meta) {
                 continue;
             }
-            stack.push(path);
+            children.push(path);
         }
+        // The open listing outlives a rename of the folder, so its entries
+        // are named under a path that no longer exists: check again before
+        // committing the folder and what was found in it.
+        if !is_root
+            && !fs::symlink_metadata(&dir)
+                .is_ok_and(|now| !is_link_or_junction_metadata(&now) && now.is_dir())
+        {
+            continue;
+        }
+        dirs.push(dir);
+        stack.extend(children);
     }
 
     dirs
@@ -552,6 +563,28 @@ mod tests {
 
         assert_eq!(offered, 2, "both children were queued before the rename");
         assert_eq!(dirs, [root.clone(), root.join("c")]);
+    }
+
+    /// A user moves a folder out of the tree while the walk lists its
+    /// contents: the listing succeeds, but the folder is no longer there, so
+    /// neither it nor anything found in it is returned.
+    #[test]
+    fn real_dirs_leaves_out_a_folder_renamed_while_it_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        let mut offered = 0;
+
+        let dirs = real_dirs(&root, |_| {
+            offered += 1;
+            if offered == 2 {
+                fs::rename(root.join("a"), dir.path().join("moved")).unwrap();
+            }
+            true
+        });
+
+        assert_eq!(offered, 2, "`a` and then `b` were offered");
+        assert_eq!(dirs, [root]);
     }
 
     #[test]
