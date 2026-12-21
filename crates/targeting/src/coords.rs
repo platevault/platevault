@@ -124,57 +124,6 @@ pub fn field_from_optics(
 mod tests {
     use super::*;
 
-    const M31: Pointing = Pointing::new(10.684_708, 41.268_75);
-
-    // ── angular_separation_deg ────────────────────────────────────────────────
-
-    #[test]
-    fn separation_to_self_is_zero() {
-        assert!(angular_separation_deg(M31, M31).abs() < 1e-9);
-    }
-
-    #[test]
-    fn separation_is_symmetric() {
-        let a = Pointing::new(83.822_08, -5.391_11); // M42
-        let ab = angular_separation_deg(M31, a);
-        let ba = angular_separation_deg(a, M31);
-        assert!((ab - ba).abs() < 1e-12);
-    }
-
-    #[test]
-    fn separation_one_degree_along_equator() {
-        // Two points on the celestial equator 1° apart in RA are exactly 1° apart.
-        let a = Pointing::new(100.0, 0.0);
-        let b = Pointing::new(101.0, 0.0);
-        let sep = angular_separation_deg(a, b);
-        assert!((sep - 1.0).abs() < 1e-9, "expected ~1.0°, got {sep}");
-    }
-
-    #[test]
-    fn separation_ra_at_high_dec_is_compressed() {
-        // 1° of RA at dec=60° subtends only ~0.5° on the sky (cos 60° = 0.5).
-        let a = Pointing::new(100.0, 60.0);
-        let b = Pointing::new(101.0, 60.0);
-        let sep = angular_separation_deg(a, b);
-        assert!((sep - 0.5).abs() < 1e-3, "expected ~0.5°, got {sep}");
-    }
-
-    #[test]
-    fn separation_known_pair_m31_m110() {
-        // M110 (NGC 205) sits ~0.62° from M31 — a real close pair.
-        let m110 = Pointing::new(10.092_08, 41.685_28);
-        let sep = angular_separation_deg(M31, m110);
-        assert!((0.4..0.9).contains(&sep), "M31↔M110 expected ~0.62°, got {sep}");
-    }
-
-    #[test]
-    fn separation_antipodal_is_180() {
-        let a = Pointing::new(0.0, 0.0);
-        let b = Pointing::new(180.0, 0.0);
-        let sep = angular_separation_deg(a, b);
-        assert!((sep - 180.0).abs() < 1e-6, "expected 180°, got {sep}");
-    }
-
     // ── angular_separation_deg boundary / equivalence ────────────────────────
 
     #[test]

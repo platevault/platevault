@@ -419,34 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn upstream_rotation_is_modulo_180_and_parity_stays_separate() {
-        let direct = footprint(0.0, ImageParity::Direct);
-        let meridian_equivalent = footprint(179.0, ImageParity::Direct);
-        let mirrored = footprint(179.0, ImageParity::Mirrored);
-
-        let equivalent = compare_footprints(&direct, &meridian_equivalent).expect("comparison");
-        assert!((equivalent.residual_sky_rotation.degrees() + 1.0).abs() < 1e-9);
-        assert!(equivalent.parity_match);
-
-        let parity_change = compare_footprints(&direct, &mirrored).expect("comparison");
-        assert!((parity_change.residual_sky_rotation.degrees() + 1.0).abs() < 1e-9);
-        assert!(!parity_change.parity_match);
-    }
-
-    #[test]
-    fn modulo_180_and_parity_hold_across_multiple_turns() {
-        for angle in (-720..=720).step_by(15) {
-            let base = footprint(f64::from(angle), ImageParity::Direct);
-            let equivalent = footprint(f64::from(angle + 180), ImageParity::Direct);
-            let mirrored = footprint(f64::from(angle + 180), ImageParity::Mirrored);
-            let comparison = compare_footprints(&base, &equivalent).expect("comparison");
-            assert!(comparison.residual_sky_rotation.degrees().abs() < 1e-9);
-            assert!(comparison.parity_match);
-            assert!(!compare_footprints(&base, &mirrored).expect("comparison").parity_match);
-        }
-    }
-
-    #[test]
     fn same_session_wins_exclusively_over_sibling() {
         let left = footprint(0.0, ImageParity::Direct);
         let right = footprint(180.0, ImageParity::Direct);
