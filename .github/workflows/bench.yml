@@ -44,10 +44,17 @@ jobs:
     with:
       # The toolchain comes from rust-toolchain.toml, installed by `rustup` in the build step.
       setup: '{"tools": "node", "install": "none"}'
-      # Keep equal to codspeed-divan-compat in Cargo.lock.
-      cargo-codspeed: 6.2.0
+      # cargo-codspeed 6.2.0 equals codspeed-divan-compat in Cargo.lock. The block's
+      # `cargo-codspeed` input fails: taiki-e/install-action has no cargo-codspeed entry
+      # ("does not support cargo-codspeed@6.2.0"), so the release binary is fetched here, by digest.
       build: >-
         rustup toolchain install --profile minimal &&
+        mkdir -p "$HOME/.cargo/bin" &&
+        curl --fail --silent --show-error --location
+        --output "$HOME/.cargo/bin/cargo-codspeed"
+        https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v6.2.0/cargo-codspeed-x86_64-unknown-linux-musl &&
+        echo "3b1863f95f05e5285c01e23d078fdc22eee3479e0e39a57e129cd22bdbf26c4f  $HOME/.cargo/bin/cargo-codspeed" | sha256sum --check &&
+        chmod +x "$HOME/.cargo/bin/cargo-codspeed" &&
         cargo codspeed build -m simulation
         -p metadata_fits -p metadata_xisf -p sessions -p patterns -p persistence_core
       command: cargo codspeed run
