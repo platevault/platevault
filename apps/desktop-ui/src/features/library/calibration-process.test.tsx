@@ -54,12 +54,12 @@ interface Call {
   args: Record<string, unknown>
 }
 
-function open(row: unknown, calls: Call[], readyTools: string[] = [PIX]) {
+function open(row: unknown, calls: Call[], readyTools: string[] = [PIX], entry = "/calibration", rows: unknown[] = [row]) {
   mockIPC((command, args) => {
     const fields = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return fields.handler
     if (command === "calibration_list_inputs") return []
-    if (command === "calibration_processes") return [row]
+    if (command === "calibration_processes") return rows
     if (command === "calibration_raws_retirement") return { processId: ID, revision: 4, handed: 20, stackCount: 20, blockers: [] }
     if (command === "prepare_profiles") return [profile(PIX, "PixInsight", "wbpp"), profile(SIRIL, "Siril", "siril")]
     if (command === "prepare_profile_check") return { profileId: fields.profileId, executable: readyTools.includes(fields.profileId as string) ? "ready" : "not_configured" }
@@ -71,8 +71,8 @@ function open(row: unknown, calls: Call[], readyTools: string[] = [PIX]) {
     return null
   })
   const root = createRootRoute()
-  const route = createRoute({ getParentRoute: () => root, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch })
-  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ["/calibration"] }) })
+  const route = createRoute({ getParentRoute: () => root, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch("/calibration") })
+  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [entry] }) })
   render(
     <QueryClientProvider client={createQueryClient()}>
       <RouterProvider router={router} />
@@ -162,5 +162,12 @@ describe("Process rows", () => {
     await userEvent.click(await screen.findByRole("button", { name: m.actions_for({ name: m.calibration_kind_dark() }) }))
     await userEvent.click(await screen.findByRole("menuitem", { name: `${m.calibration_stack_again()}…` }))
     expect(await screen.findByRole("dialog")).toBeTruthy()
+  })
+  it("opens on the raw sets that wait to stack from the status bar's Calibration entry (J19 S7a)", async () => {
+    const finished = { ...process({ stack: done, detect: done, import: done, register: done, raws: done }), id: "33333333-3333-3333-3333-333333333333", kind: "flat" }
+    open(toStack, [], [PIX], "/calibration?view=raws&filter=to-stack", [toStack, finished])
+    expect(await screen.findByText(m.status_to_stack())).toBeTruthy()
+    expect(screen.queryByText(m.status_done())).toBeNull()
+    expect(screen.queryByText(m.calibration_kind_flat())).toBeNull()
   })
 })

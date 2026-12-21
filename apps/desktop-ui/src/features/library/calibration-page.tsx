@@ -108,11 +108,11 @@ function availabilityValue(a: Master["state"]["availability"]) {
 export function CalibrationPage() {
   const m = useMessages()
   const navigate = useNavigate()
-  const search = useSearch({ strict: false }) as { master?: string }
+  const search = useSearch({ strict: false }) as { master?: string; view?: "raws"; filter?: "to-stack" }
   const client = useQueryClient()
   const masters = useQuery(allMastersQuery(client))
   const hiddenMasters = useQuery(allHiddenMastersQuery(client))
-  const [view, setView] = useState<"masters" | "hidden" | "raws" | "candidates">("masters")
+  const [view, setView] = useState<"masters" | "hidden" | "raws" | "candidates">(search.view === "raws" ? "raws" : "masters")
   const [refusal, setRefusal] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [versionOf, setVersionOf] = useState<VersionTarget | null>(null)
@@ -232,7 +232,7 @@ export function CalibrationPage() {
       { id: "raws", label: m.calibration_raw_sets() },
     ],
   }
-  if (view === "raws") return <RawSetsPage views={views} />
+  if (view === "raws") return <RawSetsPage views={views} toStackOnly={search.filter === "to-stack"} />
   if (view === "candidates") return <CandidatesPage views={views} />
   const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : importNotice ? { tone: "info", title: importNotice } : null
   const importMasters: Action = { id: "import-masters", label: m.calibration_import_masters(), opensDialog: true, run: () => { setImportNotice(null); setImporting(true) } }
