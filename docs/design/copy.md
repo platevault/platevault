@@ -11,6 +11,7 @@ Spec: `specs/043-ui-redesign-platevault/spec.md` (section 3).
 - Reassurance: "Your library and its files are unchanged", "Nothing was written".
 - Hints that restate the label, such as a search placeholder that lists the sources it searches.
 - Notes that explain how a number is built or how a layout works.
+- Startup stage names on the splash, and tour text that restates a navigation label.
 
 ## Keep
 

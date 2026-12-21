@@ -342,7 +342,7 @@ describe.each(LOCALES)("Home planning in %s", (locale) => {
     const m31 = row(t, goalName(M31_L))
     expect(within(m31).getByRole("img", { name: gradeStripLabel(m, [{ band: "L", grade: "marginal" }]) })).toBeInTheDocument()
     expect(within(m31).getByText(siteTimeRange(WINDOW.startUtc, WINDOW.endUtc, ZONE))).toBeInTheDocument()
-    expect(within(row(t, goalName(NO_BAND))).getByText(`${m.home_not_graded()} · ${m.home_ungraded_no_band()}`)).toBeInTheDocument()
+    expect(within(row(t, goalName(NO_BAND))).getByText(m.home_not_graded())).toBeInTheDocument()
     expect(within(row(t, goalName(NO_POSITION))).getByText(`${m.home_not_graded()} · ${m.tonight_no_coordinates()}`)).toBeInTheDocument()
     expect(within(row(t, goalName(ODD_FRAME))).getByText(`${m.home_not_graded()} · ${m.targets_reason_unsupported_frame()}`)).toBeInTheDocument()
   })

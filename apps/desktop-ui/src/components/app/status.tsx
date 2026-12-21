@@ -205,7 +205,7 @@ export const STATUS = {
   processing: {
     pending: s(m.status_pending, "muted", Clock),
     written: s(m.status_written, "neutral", Check),
-    unknown: s(m.status_state_unknown, "muted", CircleHelp),
+    unknown: s(m.status_unknown, "muted", CircleHelp),
   },
   content: {
     unchanged: s(m.status_unchanged, "muted", Check),
