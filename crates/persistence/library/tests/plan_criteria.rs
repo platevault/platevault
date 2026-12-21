@@ -323,6 +323,57 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
     assert!(refused.is_err(), "the floor stays below 90");
 }
 
+/// A library table without a required column is a broken schema: the reads
+/// report it as a persistence failure, never as values to repair.
+#[tokio::test]
+async fn a_missing_library_column_is_an_error() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx.db).await;
+    sqlx::query(
+        "ALTER TABLE library_plan_criteria RENAME COLUMN min_duration_minutes TO renamed_minutes",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    for error in [
+        catalog.library_plan_criteria().await.unwrap_err(),
+        catalog.library_criteria_corrupt().await.unwrap_err(),
+    ] {
+        assert_eq!(kind(&error), "persistence_failure", "{error:?}");
+    }
+}
+
+/// A query that fails while the library row is read is an error, never a row
+/// to repair.
+#[tokio::test]
+async fn a_failed_library_query_is_an_error() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let mut conn = raw(&fx.db).await;
+    // The view fails only when the values are read: the revision alone
+    // still reads.
+    sqlx::raw_sql(
+        "ALTER TABLE library_plan_criteria RENAME TO library_plan_criteria_real; \
+         CREATE VIEW library_plan_criteria AS SELECT id, min_altitude_deg, darkness, \
+         abs(-9223372036854775808) AS moon, min_duration_minutes, revision, updated_at \
+         FROM library_plan_criteria_real;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    for error in [
+        catalog.library_plan_criteria().await.unwrap_err(),
+        catalog.library_criteria_corrupt().await.unwrap_err(),
+    ] {
+        assert_eq!(kind(&error), "persistence_failure", "{error:?}");
+    }
+}
+
 /// A read pairs one revision with that same save's values, never another's,
 /// while saves land.
 #[tokio::test]

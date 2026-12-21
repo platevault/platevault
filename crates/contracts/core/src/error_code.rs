@@ -604,3 +604,92 @@ pub enum ErrorCode {
     #[serde(rename = "internal.error")]
     InternalError,
 }
+
+#[cfg(test)]
+mod tests {
+    // Pins each variant to its wire string. The generated TypeScript union only
+    // lists the strings, so swapping two Rust variant names while leaving the
+    // `serde(rename)` attributes in place would not change the bindings.
+    use super::ErrorCode;
+
+    fn wire(v: ErrorCode) -> String {
+        serde_json::to_string(&v).expect("serialize")
+    }
+
+    #[test]
+    fn exact_wire_strings_for_matching_settings() {
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsRevisionNotFound),
+            r#""matching_settings.revision_not_found""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsOutOfBounds),
+            r#""matching_settings.out_of_bounds""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsCrossConstraint),
+            r#""matching_settings.cross_constraint""#
+        );
+        assert_eq!(
+            wire(ErrorCode::MatchingSettingsWarningUnacknowledged),
+            r#""matching_settings.warning_unacknowledged""#
+        );
+        assert_eq!(wire(ErrorCode::ConcurrencyStaleRevision), r#""concurrency.stale_revision""#);
+        assert_eq!(
+            wire(ErrorCode::IdempotencyPayloadMismatch),
+            r#""idempotency.payload_mismatch""#
+        );
+    }
+
+    #[test]
+    fn exact_wire_strings_for_relation_proposals() {
+        assert_eq!(wire(ErrorCode::RelationProposalNotFound), r#""relation_proposal.not_found""#);
+        assert_eq!(
+            wire(ErrorCode::RelationProposalNotPending),
+            r#""relation_proposal.not_pending""#
+        );
+        assert_eq!(
+            wire(ErrorCode::RelationProposalManualEvidenceDisclosureIncomplete),
+            r#""relation_proposal.manual_evidence_disclosure_incomplete""#
+        );
+        assert_eq!(wire(ErrorCode::RelationProposalStale), r#""relation_proposal.stale""#);
+        assert_eq!(
+            wire(ErrorCode::RelationProposalInvalidMembership),
+            r#""relation_proposal.invalid_membership""#
+        );
+        assert_eq!(
+            wire(ErrorCode::RelationProposalLineageCycle),
+            r#""relation_proposal.lineage_cycle""#
+        );
+    }
+
+    #[test]
+    fn exact_wire_strings_for_required_subset() {
+        // The task mandates these exact strings.
+        assert_eq!(wire(ErrorCode::InternalDatabase), r#""internal.database""#);
+        assert_eq!(wire(ErrorCode::InternalAudit), r#""internal.audit""#);
+        assert_eq!(wire(ErrorCode::PlanRequired), r#""plan.required""#);
+        assert_eq!(wire(ErrorCode::PlanNotFound), r#""plan.not_found""#);
+        assert_eq!(wire(ErrorCode::TransitionRefused), r#""transition.refused""#);
+        assert_eq!(wire(ErrorCode::AliasDuplicate), r#""alias.duplicate""#);
+        assert_eq!(wire(ErrorCode::TargetNotFound), r#""target.not_found""#);
+        assert_eq!(wire(ErrorCode::PanelGroupNotFound), r#""panel_group.not_found""#);
+        assert_eq!(
+            wire(ErrorCode::PanelGroupRevisionNotFound),
+            r#""panel_group.revision_not_found""#
+        );
+        assert_eq!(wire(ErrorCode::MosaicNotFound), r#""mosaic.not_found""#);
+        assert_eq!(wire(ErrorCode::MosaicRevisionNotFound), r#""mosaic.revision_not_found""#);
+        assert_eq!(wire(ErrorCode::PaginationCursorInvalid), r#""pagination.cursor_invalid""#);
+        assert_eq!(
+            wire(ErrorCode::PaginationSnapshotUnavailable),
+            r#""pagination.snapshot_unavailable""#
+        );
+        assert_eq!(wire(ErrorCode::ValidationPayloadTooLarge), r#""validation.payload_too_large""#);
+        assert_eq!(wire(ErrorCode::ValidationRequestInvalid), r#""validation.request_invalid""#);
+        assert_eq!(wire(ErrorCode::ResourceUnavailable), r#""resource.unavailable""#);
+        assert_eq!(wire(ErrorCode::LaunchFailed), r#""launch.failed""#);
+        assert_eq!(wire(ErrorCode::ProjectNotFound), r#""project.not_found""#);
+        assert_eq!(wire(ErrorCode::ViewNotFound), r#""view.not_found""#);
+    }
+}

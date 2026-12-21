@@ -357,6 +357,11 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
 mod tests {
     use super::*;
 
+    // `registry_is_non_empty` removed: `!reg.is_empty()` has no discriminating
+    // power (any non-empty registry passes regardless of content) and is
+    // fully subsumed by `required_r13_keys_present` below, which already
+    // implies non-emptiness while also verifying every mandated key exists.
+
     #[test]
     fn all_keys_are_unique() {
         let reg = property_registry();
@@ -364,5 +369,57 @@ mod tests {
         for entry in &reg {
             assert!(seen.insert(entry.key.clone()), "duplicate key in registry: {}", entry.key);
         }
+    }
+
+    #[test]
+    fn required_r13_keys_present() {
+        let reg = property_registry();
+        let keys: std::collections::HashSet<&str> = reg.iter().map(|e| e.key.as_str()).collect();
+
+        for required in &[
+            "frameType",
+            "target",
+            "filter",
+            "exposureS",
+            "gain",
+            "offset",
+            "temperatureC",
+            "binning",
+            "camera",
+            "telescope",
+            "opticTrain",
+            "rotatorAngleDeg",
+            "rotatorName",
+            "skyRotationDeg",
+            "raDeg",
+            "decDeg",
+            "readoutMode",
+            "focalLengthMm",
+            "observerLat",
+            "observerLong",
+            "observerElev",
+            "observingNight",
+            "obsTimeUtc",
+            "dateEnd",
+        ] {
+            assert!(keys.contains(required), "missing required registry key: {required}");
+        }
+    }
+
+    #[test]
+    fn frame_type_applies_to_all_frame_types() {
+        let reg = property_registry();
+        let entry = reg.iter().find(|e| e.key == "frameType").unwrap();
+        assert!(entry.applies_to.contains(&"light".to_owned()), "frameType must apply to light");
+        assert!(entry.applies_to.contains(&"dark".to_owned()), "frameType must apply to dark");
+        assert!(entry.applies_to.contains(&"bias".to_owned()), "frameType must apply to bias");
+        assert!(entry.applies_to.contains(&"flat".to_owned()), "frameType must apply to flat");
+    }
+
+    #[test]
+    fn target_applies_only_to_light() {
+        let reg = property_registry();
+        let entry = reg.iter().find(|e| e.key == "target").unwrap();
+        assert_eq!(entry.applies_to, vec!["light".to_owned()]);
     }
 }

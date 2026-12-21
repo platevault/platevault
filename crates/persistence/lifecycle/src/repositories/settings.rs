@@ -664,6 +664,16 @@ mod settings_state_shape {
     use super::*;
     use persistence_core::Database;
 
+    /// The default is handwritten, not derived: `cleanup_type_overrides` must
+    /// start as an empty object under the camelCase key, so no type begins with
+    /// a seeded `Delete` override (data-model.md §E2 — absent id ⇒ that type's
+    /// built-in default action applies).
+    #[test]
+    fn cleanup_type_overrides_wire_key_and_default() {
+        let value = serde_json::to_value(domain_core::settings::SettingsState::default()).unwrap();
+        assert_eq!(value["cleanupTypeOverrides"], serde_json::json!({}));
+    }
+
     /// Round-trip through the real `settings` SQL table: write each known key,
     /// reload via `load_settings`, and assert the hydrated state equals the
     /// values we stored. Proves the column mapping is unchanged end-to-end.

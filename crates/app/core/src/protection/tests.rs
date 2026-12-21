@@ -95,6 +95,12 @@ async fn get_source_protection_inherits_when_no_override() {
 async fn set_and_get_source_protection_round_trip() {
     let (db, bus, _lock) = setup().await;
     let source_id = "src-001";
+    let get_req = SourceProtectionGetRequest { source_id: Some(source_id.to_owned()) };
+
+    // Prime the per-source cache with the inherited policy: the set below must
+    // evict this source's entry, or the user keeps seeing the old policy.
+    let before = get_source_protection(db.pool(), &get_req).await.unwrap();
+    assert!(before.inherits_default);
 
     let set_req = SourceProtectionSetRequest {
         source_id: source_id.to_owned(),
@@ -104,7 +110,6 @@ async fn set_and_get_source_protection_round_trip() {
     };
     set_source_protection(db.pool(), &bus, &set_req).await.unwrap();
 
-    let get_req = SourceProtectionGetRequest { source_id: Some(source_id.to_owned()) };
     let resp = get_source_protection(db.pool(), &get_req).await.unwrap();
 
     assert_eq!(resp.level, ProtectionLevel::Unprotected);
