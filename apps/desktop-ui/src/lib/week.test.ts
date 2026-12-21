@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import { dayInWeek, dayOfWeek, shiftNight, startOfWeek, WEEK_START } from "./week"
 

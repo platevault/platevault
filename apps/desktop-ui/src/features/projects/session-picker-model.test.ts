@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * The picker's rows, filters and selection (066 VSEL-FR-03 to 06, J21
  * S3-S8), from the Library's picker read and session reads.
