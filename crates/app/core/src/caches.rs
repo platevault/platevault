@@ -161,3 +161,18 @@ pub fn project_block_debounce() -> &'static DebounceCache<DebounceKey> {
 // needs to invalidate it, and `app_core` depends on `app_core_settings`, so
 // keeping it in this crate would create a cycle. See `protection.rs` for the
 // read-through wiring.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_root_cache_hit_then_invalidate_misses() {
+        let cache = library_root();
+        cache.insert("root-1".to_owned(), "/mnt/d/astro".to_owned());
+        assert_eq!(cache.get(&"root-1".to_owned()), Some("/mnt/d/astro".to_owned()));
+
+        invalidate_library_root("root-1");
+        assert_eq!(cache.get(&"root-1".to_owned()), None);
+    }
+}

@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Layer-1 integration tests for target identity (US #13) — feature
+//! Layer-1 integration tests for target identity (US #12 / US #13) — feature
 //! 037 (T008).
 //!
 //! Uses the real in-memory SQLite backend (all migrations applied) via the
@@ -15,10 +15,15 @@
 
 use crate::support;
 use app_core::target_management;
-use contracts_core::targets::{TargetAliasAddRequest, TargetAliasRemoveRequest, TargetGetRequest};
-use targeting_resolver::{
-    cache, AliasKind, ObjectType, ResolvedAlias, ResolvedIdentity, TargetSource,
+use app_core::target_resolve::resolve;
+use contracts_core::targets::{
+    TargetAliasAddRequest, TargetAliasRemoveRequest, TargetGetRequest, TargetResolveSimbadRequest,
+    TargetResolveStatus,
 };
+use targeting_resolver::{
+    cache, AliasKind, FakeResolver, ObjectType, ResolvedAlias, ResolvedIdentity, TargetSource,
+};
+use uuid::Uuid;
 
 // ── Seed helpers ──────────────────────────────────────────────────────────────
 
@@ -47,6 +52,142 @@ async fn seed_target(
     let (id, _outcome) =
         cache::upsert_resolved(pool, &identity).await.expect("seed_target: upsert_resolved failed");
     id.to_string()
+}
+
+// ── US #12: target lookup / resolve ──────────────────────────────────────────
+
+/// TC-12.1: `target.resolve` resolves an exact query to a seeded target and
+/// returns `Resolved` status when the resolver returns the identity.
+#[tokio::test]
+async fn resolve_exact_query_returns_resolved() {
+    let (db, _repo, _bus) = support::setup().await;
+
+    // Seed M31 via FakeResolver so the resolve call populates the cache.
+    let resolver = FakeResolver::new().with_response(
+        "M 31",
+        ResolvedIdentity {
+            simbad_oid: Some(1_575_544),
+            primary_designation: "M 31".to_owned(),
+            common_name: Some("Andromeda Galaxy".to_owned()),
+            object_type: ObjectType::Galaxy,
+            ra_deg: 10.684_708,
+            dec_deg: 41.268_75,
+            v_mag: None,
+            aliases: vec![
+                ResolvedAlias::new("M 31", AliasKind::Designation),
+                ResolvedAlias::new("NGC 224", AliasKind::Designation),
+            ],
+            source: TargetSource::Resolved,
+        },
+    );
+
+    let req = TargetResolveSimbadRequest {
+        contract_version: "1.0".to_owned(),
+        request_id: Uuid::new_v4().to_string(),
+        query: "M 31".to_owned(),
+        override_target: None,
+    };
+
+    let resp = resolve(db.pool(), &resolver, &req).await.unwrap();
+
+    assert_eq!(
+        resp.status,
+        TargetResolveStatus::Resolved,
+        "expected Resolved, got {:?}; unresolved_reason: {:?}",
+        resp.status,
+        resp.unresolved_reason
+    );
+    let target = resp.target.expect("Resolved response must carry a target");
+    assert_eq!(target.primary_designation, "M 31");
+    assert_eq!(target.simbad_oid, Some(1_575_544));
+}
+
+/// TC-12.2: Cross-catalog resolve — "NGC 224" maps to the same target as
+/// "M 31" because `FakeResolver` returns the same `simbad_oid`.
+#[tokio::test]
+async fn resolve_cross_catalog_alias_returns_same_target() {
+    let (db, _repo, _bus) = support::setup().await;
+
+    let m31_identity = ResolvedIdentity {
+        simbad_oid: Some(1_575_544),
+        primary_designation: "M 31".to_owned(),
+        common_name: Some("Andromeda Galaxy".to_owned()),
+        object_type: ObjectType::Galaxy,
+        ra_deg: 10.684_708,
+        dec_deg: 41.268_75,
+        v_mag: None,
+        aliases: vec![
+            ResolvedAlias::new("M 31", AliasKind::Designation),
+            ResolvedAlias::new("NGC 224", AliasKind::Designation),
+        ],
+        source: TargetSource::Resolved,
+    };
+
+    let resolver = FakeResolver::new()
+        .with_response("M 31", m31_identity.clone())
+        .with_response("NGC 224", m31_identity);
+
+    let m31_resp = resolve(
+        db.pool(),
+        &resolver,
+        &TargetResolveSimbadRequest {
+            contract_version: "1.0".to_owned(),
+            request_id: Uuid::new_v4().to_string(),
+            query: "M 31".to_owned(),
+            override_target: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let ngc_resp = resolve(
+        db.pool(),
+        &resolver,
+        &TargetResolveSimbadRequest {
+            contract_version: "1.0".to_owned(),
+            request_id: Uuid::new_v4().to_string(),
+            query: "NGC 224".to_owned(),
+            override_target: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(m31_resp.status, TargetResolveStatus::Resolved, "M31 must resolve");
+    assert_eq!(ngc_resp.status, TargetResolveStatus::Resolved, "NGC 224 must resolve");
+    assert_eq!(
+        m31_resp.target.unwrap().target_id,
+        ngc_resp.target.unwrap().target_id,
+        "M31 and NGC 224 resolved to different target IDs; expected the same target"
+    );
+}
+
+/// TC-12.3: An unknown query returns `Unresolved` status (non-blocking).
+#[tokio::test]
+async fn resolve_unknown_query_returns_unresolved() {
+    let (db, _repo, _bus) = support::setup().await;
+    let resolver = FakeResolver::new(); // default: NotFound for everything
+
+    let resp = resolve(
+        db.pool(),
+        &resolver,
+        &TargetResolveSimbadRequest {
+            contract_version: "1.0".to_owned(),
+            request_id: Uuid::new_v4().to_string(),
+            query: "XYZZY-UNKNOWN-9999".to_owned(),
+            override_target: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        resp.status,
+        TargetResolveStatus::Unresolved,
+        "junk query must yield Unresolved, got {:?}",
+        resp.status
+    );
+    assert!(resp.target.is_none(), "Unresolved response must not carry a target");
 }
 
 // ── US #13: target identity / alias management ────────────────────────────────

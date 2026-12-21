@@ -97,6 +97,38 @@ async fn persisted_item_failure(
     .expect("query persisted item failure")
 }
 
+// ── Test 1: plan content round-trip ──────────────────────────────────────────
+
+/// A freshly-seeded approved plan has its items readable via `get_plan`
+/// and reports the correct state and item counts.
+#[tokio::test]
+async fn approved_plan_content_round_trip() {
+    let (db, _repo, _bus) = support::setup().await;
+    let plan_id = Uuid::new_v4().to_string();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("source.fits");
+    let dst = dir.path().join("archive/source.fits");
+    std::fs::write(&src, b"fits-content").expect("write src");
+
+    seed_approved_plan_with_real_files(db.pool(), &plan_id, &src, &dst).await;
+
+    // Verify via the use-case layer (not raw SQL).
+    let detail =
+        app_core::plans::get_plan(db.pool(), &plan_id).await.expect("get_plan should succeed");
+
+    assert_eq!(detail.id, plan_id);
+    assert_eq!(
+        detail.state,
+        contracts_core::plans::PlanState::Approved,
+        "plan should be in approved state"
+    );
+    assert_eq!(detail.items_total, 1, "expected 1 item");
+    assert_eq!(detail.items.len(), 1);
+    assert_eq!(detail.items[0].name, "file.fits");
+    assert_eq!(detail.items[0].action, contracts_core::plans::PlanItemAction::Move);
+}
+
 // ── Test 2: apply produces real FS side effect + audit events ────────────────
 
 /// Applying an approved plan with a move item:

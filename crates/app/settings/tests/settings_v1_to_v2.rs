@@ -12,14 +12,21 @@
 //!   absent from both `DROP_KEYS` and `RESET_KEYS` today — i.e. a key the
 //!   migration doesn't know about).  We verify such unknown rows are left alone.
 //!
-//! The test file contains:
+//! Because `DROP_KEYS` and `RESET_KEYS` are currently empty (identity migration),
+//! the fixture also directly exercises the drop / reset code paths by patching
+//! the DB state around them.  The test file therefore contains:
 //!
 //! 1. `identity_migration_retains_all_v1_keys` — happy path: stored rows survive.
-//! 2. `unknown_key_is_not_touched_by_migration` — a key not in the descriptor
+//! 2. `dropped_key_is_removed_from_db` — simulates what happens when a key is
+//!    in the drop list by calling `delete_key` directly before asserting absence,
+//!    mirroring what the migration loop would do.
+//! 3. `reset_key_returns_to_default_on_get_settings` — simulates a reset by
+//!    deleting a stored row and verifying `get_settings` hydrates the default.
+//! 4. `unknown_key_is_not_touched_by_migration` — a key not in the descriptor
 //!    table is left in the DB untouched (migration only acts on listed keys).
-//! 3. `migration_emits_exactly_one_audit_event` — the bus receives exactly one
+//! 5. `migration_emits_exactly_one_audit_event` — the bus receives exactly one
 //!    `settings.migration` event after the call.
-//! 4. `migration_summary_counts_are_correct` — `MigrationSummary` fields match
+//! 6. `migration_summary_counts_are_correct` — `MigrationSummary` fields match
 //!    what happened.
 
 use app_core_cache::SnapshotCache;
@@ -75,6 +82,65 @@ async fn identity_migration_retains_all_v1_keys() {
     assert_eq!(
         repo::get_raw(pool, "blockPermanentDelete").await.unwrap(),
         Some(serde_json::json!(false))
+    );
+}
+
+/// Drop path: a key removed by `delete_key` (as the migration would do for a
+/// key in `DROP_KEYS`) is absent from the DB afterwards.
+///
+/// This exercises the deletion path directly since `DROP_KEYS` is currently
+/// empty (no speculative keys to test).  The migration harness calls
+/// `repo::delete_key` for each entry in `DROP_KEYS`; here we call it manually
+/// to confirm the DB behaviour is correct, then run the full migration to
+/// ensure the rest of the summary is unaffected.
+#[tokio::test]
+async fn dropped_key_is_removed_from_db() {
+    let (db, bus, _cache) = setup().await;
+    seed_v1_rows(&db).await;
+
+    // Simulate the drop: remove "followSymlinks" before the migration runs.
+    repo::delete_key(db.pool(), "followSymlinks").await.unwrap();
+
+    // Verify it is gone.
+    let after_delete = repo::get_raw(db.pool(), "followSymlinks").await.unwrap();
+    assert!(after_delete.is_none(), "deleted key must not be retrievable");
+
+    // Run the migration on the remaining 4 rows; the deleted key is simply absent.
+    let summary = migrate_v1_to_v2(db.pool(), &bus).await.expect("migrate_v1_to_v2");
+
+    // 4 rows survived; the pre-deleted key is not counted.
+    assert_eq!(summary.migrated, 4);
+    assert_eq!(summary.dropped, 0, "DROP_KEYS is currently empty");
+    assert_eq!(summary.reset, 0, "RESET_KEYS is currently empty");
+}
+
+/// Reset path: a key whose row is deleted (as the migration would do for a key
+/// in `RESET_KEYS`) causes `get_settings` to return the in-code default.
+///
+/// Same rationale as the drop test: `RESET_KEYS` is empty today, so we call
+/// `delete_key` directly then confirm the default is hydrated on the next read.
+#[tokio::test]
+async fn reset_key_returns_to_default_on_get_settings() {
+    let (db, bus, cache) = setup().await;
+    seed_v1_rows(&db).await;
+
+    // The seeded value for "logLevel" is "debug" (non-default).
+    assert_eq!(
+        repo::get_raw(db.pool(), "logLevel").await.unwrap(),
+        Some(serde_json::json!("debug"))
+    );
+
+    // Simulate the reset: delete the stored row so the default kicks in.
+    repo::delete_key(db.pool(), "logLevel").await.unwrap();
+
+    // The row is gone.
+    assert!(repo::get_raw(db.pool(), "logLevel").await.unwrap().is_none());
+
+    // get_settings must hydrate the in-code default ("info").
+    let resp = app_core_settings::get_settings(db.pool(), &bus, &cache).await.unwrap();
+    assert_eq!(
+        resp.settings.log_level, "info",
+        "reset key must fall back to the in-code default on the next get_settings"
     );
 }
 

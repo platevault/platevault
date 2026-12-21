@@ -297,3 +297,60 @@ async fn manifest_write_list_get_round_trip() {
     assert_eq!(get_resp.manifest.project_id, *project_id);
     assert_eq!(get_resp.manifest.body.lifecycle_state, "setup_incomplete");
 }
+
+/// Write a manifest with notes pre-loaded; assert the notes snapshot is
+/// embedded in the manifest body (A8 requirement from spec 024).
+#[tokio::test]
+async fn manifest_embeds_notes_snapshot_from_db() {
+    let (db, _repo, bus) = setup().await;
+
+    let name = unique_name("Horsehead");
+    let req = make_create_req(&name, ProjectTool::Siril);
+    let created = project_setup::create(db.pool(), &bus, &empty_cache(), &req)
+        .await
+        .expect("create must succeed");
+    let project_id = &created.project_id;
+
+    // Persist a note before writing the manifest.
+    let note_req = ProjectNoteUpdateRequest {
+        project_id: project_id.clone(),
+        content: "Ha filter: 120s subs, 30 lights.".to_owned(),
+    };
+    project_notes::update_note(db.pool(), &bus, note_req, None)
+        .await
+        .expect("note upsert must succeed");
+
+    let dir = tempfile::tempdir().expect("tempdir must succeed");
+    project_manifests::write(
+        db.pool(),
+        &bus,
+        WriteManifestParams {
+            project_id,
+            reason: ManifestReason::SourceChange,
+            project_root: dir.path(),
+            lifecycle_state: "ready",
+            source_map: None,
+            calibration: None,
+            workflow_profile: None,
+        },
+    )
+    .await
+    .expect("manifest write with notes must succeed");
+
+    // Read the raw body_json from the manifests table and check notes field.
+    let (body_json,): (String,) =
+        sqlx::query_as("SELECT body_json FROM manifests WHERE project_id = ? LIMIT 1")
+            .bind(project_id)
+            .fetch_one(db.pool())
+            .await
+            .expect("manifests row must exist");
+
+    let body: serde_json::Value =
+        serde_json::from_str(&body_json).expect("body_json must be valid JSON");
+    let notes = body.get("notes").and_then(|v| v.as_str());
+    assert_eq!(
+        notes,
+        Some("Ha filter: 120s subs, 30 lights."),
+        "notes snapshot must be embedded in manifest body (A8)"
+    );
+}
