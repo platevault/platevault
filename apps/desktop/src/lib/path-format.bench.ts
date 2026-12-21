@@ -4,7 +4,8 @@
 /**
  * CodSpeed benchmarks for the path helpers (`path.ts`) and the value
  * formatters (`format.ts`) that every list row calls. The inputs are fixed
- * values built before any benchmark runs.
+ * values built before any benchmark runs, so each timed callback only calls
+ * the function it names.
  */
 
 import { bench, describe } from 'vitest';
@@ -34,6 +35,31 @@ const relativePaths = Array.from(
 const posixPaths = relativePaths.map((path) => `${posixRoot}${path}`);
 const windowsPaths = relativePaths.map(
   (path) => `${windowsRoot}${path.replaceAll('/', '\\')}`,
+);
+
+const FORMATTED = 1000;
+const byteSizes = Array.from(
+  { length: FORMATTED },
+  (_, index) => index * 7_654_321,
+);
+const integrationSeconds = Array.from(
+  { length: FORMATTED },
+  (_, index) => index * 97,
+);
+const exposures = Array.from(
+  { length: FORMATTED },
+  (_, index) => 300 + index / 7,
+);
+const temperatures = Array.from(
+  { length: FORMATTED },
+  (_, index) => -10 - index / 300,
+);
+const gains = Array.from(
+  { length: FORMATTED },
+  (_, index) => 100 + (index % 50),
+);
+const binnings = Array.from({ length: FORMATTED }, (_, index) =>
+  index % 2 === 0 ? '1x1' : '2x2',
 );
 
 describe('path helpers', () => {
@@ -69,23 +95,19 @@ describe('path helpers', () => {
 
 describe('value formatters', () => {
   bench('formatBytes, 1000 sizes', () => {
-    for (let index = 0; index < 1000; index += 1) {
-      formatBytes(index * 7_654_321);
-    }
+    for (const size of byteSizes) formatBytes(size);
   });
 
   bench('formatIntegration, 1000 durations', () => {
-    for (let index = 0; index < 1000; index += 1) {
-      formatIntegration(index * 97);
-    }
+    for (const seconds of integrationSeconds) formatIntegration(seconds);
   });
 
   bench('capture detail formatters, 1000 frames', () => {
-    for (let index = 0; index < 1000; index += 1) {
-      formatExposureSeconds(300 + index / 7);
-      formatTempC(-10 - index / 300);
-      formatGain(100 + (index % 50));
-      formatBinning(index % 2 === 0 ? '1x1' : '2x2');
+    for (let index = 0; index < FORMATTED; index += 1) {
+      formatExposureSeconds(exposures[index]);
+      formatTempC(temperatures[index]);
+      formatGain(gains[index]);
+      formatBinning(binnings[index]);
     }
   });
 });

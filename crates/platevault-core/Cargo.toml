@@ -106,6 +106,10 @@ name = "grouping"
 harness = false
 
 [[bench]]
+name = "import_plan"
+harness = false
+
+[[bench]]
 name = "observing_windows"
 harness = false
 

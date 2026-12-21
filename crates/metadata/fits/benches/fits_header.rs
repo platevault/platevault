@@ -76,10 +76,22 @@ fn fixture(cards: &[[u8; CARD]]) -> Vec<u8> {
     bytes
 }
 
+/// Parse `bytes` once, outside any measured closure, and check that the
+/// fixture reads as a `expected` frame. A header that fails to parse would
+/// otherwise be timed as an error path.
+fn check_frame_type(file: &str, bytes: &[u8], expected: &str) {
+    let metadata = FitsExtractor
+        .extract_from_prefix(Path::new(file), bytes)
+        .expect("fixture parses")
+        .expect("fixture has metadata");
+    assert_eq!(metadata.image_typ.as_deref(), Some(expected));
+}
+
 /// A light frame header in one 2880-byte block.
 #[divan::bench]
 fn light_frame_one_block(bencher: divan::Bencher) {
     let bytes = fixture(&frame_cards("LIGHT"));
+    check_frame_type("light.fits", &bytes, "LIGHT");
     bencher.bench_local(|| {
         FitsExtractor.extract_from_prefix(black_box(Path::new("light.fits")), black_box(&bytes))
     });
@@ -89,6 +101,7 @@ fn light_frame_one_block(bencher: divan::Bencher) {
 #[divan::bench]
 fn flat_frame_one_block(bencher: divan::Bencher) {
     let bytes = fixture(&frame_cards("FLAT"));
+    check_frame_type("flat.fits", &bytes, "FLAT");
     bencher.bench_local(|| {
         FitsExtractor.extract_from_prefix(black_box(Path::new("flat.fits")), black_box(&bytes))
     });
@@ -100,6 +113,7 @@ fn light_frame_with_history(bencher: divan::Bencher, history: usize) {
     let mut cards = frame_cards("LIGHT");
     cards.extend((0..history).map(|n| note("HISTORY", &format!("calibration step {n} applied"))));
     let bytes = fixture(&cards);
+    check_frame_type("history.fits", &bytes, "LIGHT");
     bencher.bench_local(|| {
         FitsExtractor.extract_from_prefix(black_box(Path::new("history.fits")), black_box(&bytes))
     });

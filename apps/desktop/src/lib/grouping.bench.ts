@@ -40,28 +40,28 @@ const accessors: Record<string, DimensionAccessor<Frame>> = {
   exposure: (frame) => frame.exposureSeconds,
 };
 
+const oneDimension = ['target'];
+const threeDimensions = ['target', 'filter', 'night'];
+const fourDimensions = ['target', 'filter', 'night', 'exposure'];
 const small = frames(200);
 const large = frames(5000);
-const tree = groupByDimensions(large, ['target', 'filter', 'night'], accessors);
+const tree = groupByDimensions(large, threeDimensions, accessors);
 const someCollapsed = new Set(
   tree.map((node) => `root/${node.dimension}:${node.key}`),
 );
+const noneCollapsed = new Set<string>();
 
 describe('groupByDimensions', () => {
   bench('one dimension, 200 items', () => {
-    groupByDimensions(small, ['target'], accessors);
+    groupByDimensions(small, oneDimension, accessors);
   });
 
   bench('three dimensions, 5000 items', () => {
-    groupByDimensions(large, ['target', 'filter', 'night'], accessors);
+    groupByDimensions(large, threeDimensions, accessors);
   });
 
   bench('four dimensions, 5000 items', () => {
-    groupByDimensions(
-      large,
-      ['target', 'filter', 'night', 'exposure'],
-      accessors,
-    );
+    groupByDimensions(large, fourDimensions, accessors);
   });
 });
 
@@ -71,7 +71,7 @@ describe('group tree flattening', () => {
   });
 
   bench('flattenVisibleGroups, all expanded', () => {
-    flattenVisibleGroups(tree, new Set());
+    flattenVisibleGroups(tree, noneCollapsed);
   });
 
   bench('flattenVisibleGroups, top level collapsed', () => {

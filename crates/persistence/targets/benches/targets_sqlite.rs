@@ -7,7 +7,8 @@
 //! Each case builds its database before the measured closure: a migrated
 //! `Database::in_memory` seeded with synthetic Targets. A run needs no file, no
 //! network and no clock. Every measured closure leaves the rows as it found
-//! them, so each iteration does the same work.
+//! them, except the notes case: its untimed per-sample setup resets the notes,
+//! so each sample does the same work.
 
 use divan::black_box;
 use persistence_core::test_support::{insert_target, setup_db};
@@ -28,7 +29,13 @@ fn runtime() -> Runtime {
 }
 
 /// A migrated in-memory database with `TARGETS` Targets, of which the first
-/// `FAVOURITES` are favourited at distinct times.
+/// `FAVOURITES` are favourited at distinct times. Every connection the pool can
+/// hold is open before it returns, so no measured closure opens one.
+///
+/// A dropped `PoolConnection` returns to the idle queue from a spawned task,
+/// and an `acquire` that finds the queue empty opens a new connection while the
+/// pool is below its maximum. Acquiring all of them at once and releasing them
+/// together leaves the pool full (`perf-bench`'s `support::fill_pool`).
 fn seeded(runtime: &Runtime) -> Database {
     runtime.block_on(async {
         let db = setup_db().await;
@@ -39,6 +46,12 @@ fn seeded(runtime: &Runtime) -> Database {
             let at = format!("2026-07-05T00:{:02}:{:02}Z", n / 60, n % 60);
             add_favourite(db.pool(), &format!("t-{n:04}"), &at).await.expect("seed favourite");
         }
+        let pool = db.pool();
+        let mut held = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            held.push(pool.acquire().await.expect("acquire pool connection"));
+        }
+        drop(held);
         db
     })
 }
@@ -79,19 +92,26 @@ fn favourite_then_unfavourite(bencher: divan::Bencher) {
     });
 }
 
-/// Update a Target's notes, then read them back.
+/// Update a Target's notes, then read them back. Each sample starts from NULL
+/// notes, so the write changes the row instead of rewriting the same text.
 #[divan::bench]
 fn notes_write_then_read(bencher: divan::Bencher) {
     let runtime = runtime();
     let db = seeded(&runtime);
-    bencher.bench_local(|| {
-        runtime.block_on(async {
-            set_target_notes(db.pool(), black_box("t-0042"), Some("Reshoot the Ha frames."))
-                .await
-                .expect("write notes");
-            get_target_notes(db.pool(), black_box("t-0042")).await.expect("read notes")
+    bencher
+        .with_inputs(|| {
+            runtime.block_on(async {
+                set_target_notes(db.pool(), "t-0042", None).await.expect("reset notes");
+            });
         })
-    });
+        .bench_local_values(|()| {
+            runtime.block_on(async {
+                set_target_notes(db.pool(), black_box("t-0042"), Some("Reshoot the Ha frames."))
+                    .await
+                    .expect("write notes");
+                get_target_notes(db.pool(), black_box("t-0042")).await.expect("read notes")
+            })
+        });
 }
 
 fn main() {

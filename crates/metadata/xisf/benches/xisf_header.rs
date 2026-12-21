@@ -70,10 +70,22 @@ fn container(keywords: &[(String, String)], properties: usize) -> Vec<u8> {
     out
 }
 
+/// Parse `bytes` once, outside any measured closure, and check that the
+/// fixture reads as a `expected` frame. A header that fails to parse would
+/// otherwise be timed as an error path.
+fn check_frame_type(file: &str, bytes: &[u8], expected: &str) {
+    let metadata = XisfExtractor
+        .extract_from_prefix(Path::new(file), bytes)
+        .expect("fixture parses")
+        .expect("fixture has metadata");
+    assert_eq!(metadata.image_typ.as_deref(), Some(expected));
+}
+
 /// A light frame header with FITS keywords only.
 #[divan::bench]
 fn light_frame_keywords(bencher: divan::Bencher) {
     let bytes = container(&frame_keywords("LIGHT"), 0);
+    check_frame_type("light.xisf", &bytes, "LIGHT");
     bencher.bench_local(|| {
         XisfExtractor.extract_from_prefix(black_box(Path::new("light.xisf")), black_box(&bytes))
     });
@@ -83,6 +95,7 @@ fn light_frame_keywords(bencher: divan::Bencher) {
 #[divan::bench]
 fn flat_frame_keywords(bencher: divan::Bencher) {
     let bytes = container(&frame_keywords("FLAT"), 0);
+    check_frame_type("flat.xisf", &bytes, "FLAT");
     bencher.bench_local(|| {
         XisfExtractor.extract_from_prefix(black_box(Path::new("flat.xisf")), black_box(&bytes))
     });
@@ -92,6 +105,7 @@ fn flat_frame_keywords(bencher: divan::Bencher) {
 #[divan::bench(args = [50, 400])]
 fn light_frame_with_properties(bencher: divan::Bencher, properties: usize) {
     let bytes = container(&frame_keywords("LIGHT"), properties);
+    check_frame_type("props.xisf", &bytes, "LIGHT");
     bencher.bench_local(|| {
         XisfExtractor.extract_from_prefix(black_box(Path::new("props.xisf")), black_box(&bytes))
     });
