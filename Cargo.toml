@@ -206,6 +206,32 @@ rstest = "0.26"
 [patch.crates-io]
 tauri-plugin-webdriver = { git = "https://github.com/Choochmeque/tauri-plugin-webdriver", rev = "d5ab2865b00160852d6341c247d0f7942f3d17fc" }
 
+# Dev and test profile: optimise the dependencies that parse, hash and
+# normalise the 7.7 MB embedded target seed. Library::open parses it in every
+# test process (nextest runs one process per test), and unoptimised serde_json
+# and sha2 cost about 1 s of that per open. Workspace crates stay unoptimised, so edit-compile and
+# debuggability of our own code do not change.
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.serde]
+opt-level = 3
+[profile.dev.package.uuid]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.unicode-normalization]
+opt-level = 3
+[profile.dev.package.simbad-resolver]
+opt-level = 3
+[profile.dev.package.target-match]
+opt-level = 3
+[profile.dev.package.regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+
 # Release profile: thin LTO reduces binary size and cross-crate inlining cost
 # without the full-program ThinLTO latency of lto="fat". codegen-units=1 lets
 # LLVM see the whole crate at once, which recovers missed inlining opportunities
