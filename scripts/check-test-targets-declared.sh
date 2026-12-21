@@ -23,13 +23,15 @@ cd "$(git rev-parse --show-toplevel)"
 # Test packages keeping their test targets at the package root.
 PACKAGES=(tests/contract)
 
-# Paths declared under `[[test]]` tables of a manifest, one per line.
+# Paths declared under `[[test]]` tables of a manifest, one per line. The first
+# quoted string after `path =` is the value, in single or double quotes, so a
+# trailing comment cannot stand in for it.
 declared_test_paths() {
   awk '
     /^\[\[test\]\]/ { in_test = 1; next }
     /^\[/           { in_test = 0 }
     in_test && /^[[:space:]]*path[[:space:]]*=/ {
-      match($0, /"[^"]+"/)
+      match($0, /["\047][^"\047]+["\047]/)
       print substr($0, RSTART + 1, RLENGTH - 2)
     }
   ' "$1"
@@ -49,7 +51,7 @@ for crate in "${AGGREGATED[@]}"; do
   fi
   # The aggregate root itself has to be a declared target: with `autotests =
   # false`, dropping the entry would disable every integration test of the crate.
-  if ! declared_test_paths "$crate/Cargo.toml" | grep -qx "tests/it.rs"; then
+  if ! declared_test_paths "$crate/Cargo.toml" | grep -Fxq "tests/it.rs"; then
     echo "ERROR: $crate/Cargo.toml has no [[test]] entry with path = \"tests/it.rs\"."
     echo "       With autotests = false, no integration test of the crate would build."
     fail=1
