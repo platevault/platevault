@@ -91,6 +91,10 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 # The kernel file handle in a Linux file ID (astro-plan-yju9s).
 fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The macOS volume UUID without spawning diskutil (astro-plan-ocyuc.8).
+fs_volume_macos = { path = "../fs/volume-macos" }
+
 [dev-dependencies]
 parking_lot = "0.12.5"
 # Turns on `test-volumes` for this crate's own unit and integration tests, so

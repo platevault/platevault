@@ -1,0 +1,35 @@
+[package]
+name = "fs_volume_macos"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# astro-plan-ocyuc.8: the UUID of the volume holding a path, read natively on
+# macOS (`getattrlist` `ATTR_VOL_UUID`) so a scan reuses one volume probe
+# instead of spawning `diskutil` per batch, behind a safe API. It is one FFI
+# call, so this crate alone allows `unsafe` at that call site and
+# `platevault_core` keeps the workspace `forbid`. On every other target the
+# function is a safe stub that reports `Unsupported`.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Owner-approved direct dependency (astro-plan-ocyuc.8); the version already
+# locked through rustix's dependents and `fs_file_handle_linux`.
+libc = "0.2.189"
+
+# The workspace table with `unsafe_code` at `deny` instead of `forbid`, so the
+# FFI call site can allow it. Keep the rest in step with the workspace
+# `[workspace.lints]`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+disallowed_methods = "allow"
+use_self = "warn"
+redundant_pub_crate = "warn"
+derive_partial_eq_without_eq = "warn"
+redundant_clone = "warn"
+needless_collect = "warn"
+significant_drop_tightening = "warn"
+or_fun_call = "warn"
+cognitive_complexity = "warn"

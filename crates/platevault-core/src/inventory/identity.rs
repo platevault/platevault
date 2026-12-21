@@ -216,8 +216,9 @@ impl VolumeProbe for RealVolumes {
     /// when `path` is no longer that entry, or the kernel reports only a
     /// mount id it may hand to a later mount: every lookup then probes). A
     /// device number alone is reused by the next
-    /// disk in the slot, its UUID is not. macOS has no such read yet
-    /// (astro-plan-ocyuc.8).
+    /// disk in the slot, its UUID is not. macOS reads the UUID
+    /// `getattrlist` reports for the entry's volume (`mac_handle`,
+    /// astro-plan-ocyuc.8).
     fn handle_volume(&self, path: &Path, meta: &Metadata) -> Option<HandleVolume> {
         #[cfg(windows)]
         {
@@ -234,7 +235,11 @@ impl VolumeProbe for RealVolumes {
             let id = host_uuid_of(meta.dev()).ok().flatten()?;
             linux_handle(seen, id)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            mac_handle(path, meta)
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _ = (path, meta);
             None
@@ -280,8 +285,9 @@ impl VolumeProbe for RealVolumes {
 /// afresh, and the caller's comparison with the registered identity refuses
 /// it before a read or write is trusted. A key comes from the probe's own
 /// observation, so a volume swapped during the probe is never recorded under
-/// the old key. Where no native id exists (macOS, a Linux volume with no UUID
-/// link, or a Linux mount id that could name another mount later) every
+/// the old key. Where no native id exists (a macOS volume with no UUID, a
+/// Linux volume with no UUID link, or a Linux mount id that could name
+/// another mount later) every
 /// lookup probes: Unix device numbers are session-local, so they cannot stand
 /// in for the volume UUID. A filesystem UUID names a filesystem, not a
 /// physical disk: two clones share it, which is why a Linux hit also needs
@@ -856,6 +862,25 @@ fn mac_volume(
         },
         kind: mac_disk_kind(&info),
     })
+}
+
+/// The lookup handle for the entry at `path`, whose no-follow metadata is
+/// `meta`: the volume UUID `getattrlist` reports for it, which a swapped disk
+/// does not keep, on the device number it was read on, which a clone with the
+/// same UUID is unlikely to be given as well. `None` when the volume reports
+/// no UUID or `path` is no longer the entry `meta` describes, so every lookup
+/// probes. The probe's `diskutil` `VolumeUUID` is the same text; a key is kept
+/// only when the two agree (`VolumeProbe::probe_keyed`).
+// shortcut: macOS has no never-reused mount id, so the device number stands
+// in; a clone with the same UUID that is handed the same device number would
+// share a key. Upgrade if macOS gains a unique mount id.
+#[cfg(target_os = "macos")]
+fn mac_handle(path: &Path, meta: &Metadata) -> Option<HandleVolume> {
+    use std::os::unix::fs::MetadataExt;
+    let id = fs_volume_macos::volume_uuid(path).ok()?;
+    let now = fs::symlink_metadata(path).ok()?;
+    (now.dev() == meta.dev() && now.ino() == meta.ino())
+        .then(|| HandleVolume { id, mount: format!("dev {}", meta.dev()) })
 }
 
 /// A share macOS mounted, identified by the server and share it came from.
@@ -2555,6 +2580,35 @@ mod tests {
     #[ignore = "real volume probe: platform-tests and release-candidate"]
     fn real_volume_linux_handle_agrees_with_the_probe_on_the_temp_folder() {
         handle_agrees_with_probe(None);
+    }
+
+    /// macOS: the `getattrlist` volume UUID is the `diskutil` `VolumeUUID` the
+    /// probe records, so the handle names the probed id and the cache reuses
+    /// one probe for the folder and an entry below it (astro-plan-ocyuc.8).
+    /// A local volume whose two reads differ gets no key and is probed afresh,
+    /// which this test reports instead of hiding. Needs a Mac: not run on CI
+    /// Linux.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "real volume probe: platform-tests and release-candidate"]
+    fn real_volume_macos_handle_agrees_with_the_probe_on_the_temp_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let frame = folder.path().join("light_001.fits");
+        fs::write(&frame, [0_u8; 2880]).unwrap();
+        let meta = fs::symlink_metadata(folder.path()).unwrap();
+        let probed = RealVolumes.probe(folder.path(), &meta).expect("the temp volume qualifies");
+        let handle = RealVolumes.handle_volume(folder.path(), &meta);
+        if probed.kind == VolumeKind::Network {
+            assert_eq!(handle, None, "a share has no native id: {probed:?}");
+            return;
+        }
+        let handle = handle.expect("a local volume reports a UUID");
+        assert_eq!(Some(handle.id), probed.volume.stable_id, "{probed:?}");
+        let cache = VolumeCache::over(RealVolumes);
+        let frame_meta = fs::symlink_metadata(&frame).unwrap();
+        cache.probe(folder.path(), &meta).unwrap();
+        cache.probe(&frame, &frame_meta).unwrap();
+        assert_eq!(cache.roots.lock().unwrap().len(), 1, "one probe serves the folder and a frame");
     }
 
     /// The real probe of this host's temp folder, on any OS: it qualifies the
