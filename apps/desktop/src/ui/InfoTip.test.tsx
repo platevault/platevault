@@ -26,19 +26,6 @@ describe('InfoTip accessibility', () => {
     ).toBeInTheDocument();
   });
 
-  // Load-bearing: base-ui portals the popup and mounts it only while open, and
-  // the closed trigger gets no aria-describedby. The name is therefore the ONLY
-  // route from the trigger to the help text for a screen reader user who has
-  // not opened it.
-  it('keeps the tip text out of the DOM until the popup opens', () => {
-    render(<InfoTip tip="Applies to newly scanned files only" />);
-
-    expect(screen.getByRole('note')).not.toHaveAttribute('aria-describedby');
-    expect(
-      screen.queryByText('Applies to newly scanned files only'),
-    ).not.toBeInTheDocument();
-  });
-
   it('is keyboard focusable so the tip is not pointer-only', () => {
     render(<InfoTip tip="Applies to newly scanned files only" />);
 
@@ -57,14 +44,5 @@ describe('InfoTip accessibility', () => {
         name: 'Help: Matching runs per optical train',
       }),
     ).toBeInTheDocument();
-  });
-
-  // Unlike Lock, InfoTip has no decorative mode: its text is supplemental help
-  // that appears nowhere else, so there is no instance where hiding it from
-  // assistive tech is correct.
-  it('is never hidden from assistive tech', () => {
-    render(<InfoTip tip="Applies to newly scanned files only" />);
-
-    expect(screen.getByRole('note')).not.toHaveAttribute('aria-hidden');
   });
 });

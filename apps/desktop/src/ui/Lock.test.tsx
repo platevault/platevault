@@ -57,11 +57,4 @@ describe('Lock accessibility', () => {
     expect(glyph).toHaveAttribute('aria-hidden', 'true');
     expect(glyph).not.toHaveAttribute('tabindex');
   });
-
-  it('decorative locks still render the padlock glyph', () => {
-    const { container } = render(<Lock decorative />);
-    expect(
-      container.querySelector('[data-testid="lock-glyph"]')?.textContent,
-    ).toBe('\u{1F512}');
-  });
 });

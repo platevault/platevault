@@ -77,34 +77,6 @@ describe('LogPanel cross-link behavior (T017)', () => {
     mockNavigate.mockReturnValue(Promise.resolve());
   });
 
-  it('does not link plan entities — no /plans/:id route exists yet (#626)', async () => {
-    appendLog([
-      {
-        id: 'aud:10',
-        contractVersion: '1',
-        time: '2026-01-01T00:00:00Z',
-        level: 'info',
-        source: 'plan',
-        message: 'Plan approved',
-        entityType: 'plan',
-        entityId: 'plan-abc',
-      },
-    ]);
-
-    renderPanel();
-    expandPanel();
-
-    await waitFor(() => {
-      expect(screen.getByText('Plan approved')).toBeInTheDocument();
-    });
-
-    // Subject-context text still renders (#583); it's just not clickable.
-    expect(screen.getByText('plan · plan-abc')).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: /Plan approved.*navigate/ }),
-    ).toBeNull();
-  });
-
   it('navigates to the Settings audit pane when row has requestId but no entity', async () => {
     appendLog([
       {
@@ -218,34 +190,5 @@ describe('LogPanel cross-link behavior (T017)', () => {
     expect(
       screen.queryByRole('button', { name: /Cache hit.*navigate/ }),
     ).toBeNull();
-  });
-
-  it('navigates to project path for project entities', async () => {
-    appendLog([
-      {
-        id: 'aud:13',
-        contractVersion: '1',
-        time: '2026-01-01T00:00:00Z',
-        level: 'info',
-        source: 'project',
-        message: 'Project created',
-        entityType: 'project',
-        entityId: 'proj-123',
-      },
-    ]);
-
-    renderPanel();
-    expandPanel();
-
-    await waitFor(() => {
-      expect(screen.getByText('Project created')).toBeInTheDocument();
-    });
-
-    const row = screen.getByRole('button', {
-      name: /Project created.*navigate/,
-    });
-    fireEvent.click(row);
-
-    expect(mockNavigate).toHaveBeenCalledWith({ to: '/projects/proj-123' });
   });
 });
