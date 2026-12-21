@@ -28,6 +28,13 @@
 # a known non-input.
 name: bench
 
+# A pull request run is replaced as soon as the next push to the same pull request arrives, whether
+# or not the new head selects a benchmark set. Every other run has a group of its own and is never
+# cancelled: a push to main is the baseline.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('bench-pr-{0}', github.event.pull_request.number) || format('bench-{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   push:
     branches: [main]
@@ -124,11 +131,6 @@ jobs:
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'sessions')
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'platevault_core')
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'persistence_core')) }}
-    # A pull request run is replaced by the next push to the same pull request. Other runs are
-    # never cancelled: a push to main is the baseline.
-    concurrency:
-      group: ${{ github.event_name == 'pull_request' && format('bench-rust-pr-{0}', github.event.pull_request.number) || format('bench-rust-{0}', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
     permissions:
       contents: read
@@ -166,9 +168,6 @@ jobs:
       || needs.affected.result != 'success'
       || fromJSON(needs.affected.outputs.typescript || '{"all": true}').all
       || contains(fromJSON(needs.affected.outputs.typescript || '{"packages": []}').packages, '@astro-plan/desktop')) }}
-    concurrency:
-      group: ${{ github.event_name == 'pull_request' && format('bench-ui-pr-{0}', github.event.pull_request.number) || format('bench-ui-{0}', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
     permissions:
       contents: read
