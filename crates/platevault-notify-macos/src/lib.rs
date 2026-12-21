@@ -79,9 +79,24 @@ pub struct Settings {
 }
 
 /// The main bundle's identifier; `None` for an unbundled process.
+///
+/// An identifier alone does not make a bundle: a Tauri dev binary embeds an
+/// `Info.plist`, so `bundleIdentifier` answers, yet the process is not inside
+/// an `.app` and the notification center aborts it (`bundleProxyForCurrentProcess
+/// is nil`). The main bundle must be an app bundle too.
 #[must_use]
 pub fn bundle_identifier() -> Option<String> {
-    NSBundle::mainBundle().bundleIdentifier().map(|identifier| identifier.to_string())
+    let bundle = NSBundle::mainBundle();
+    let identifier = bundle.bundleIdentifier()?;
+    is_app_bundle(&bundle.bundlePath().to_string()).then(|| identifier.to_string())
+}
+
+/// Whether `bundle_path` names an app bundle (`Foo.app`), as opposed to the
+/// folder holding an unbundled executable such as `target/debug`.
+fn is_app_bundle(bundle_path: &str) -> bool {
+    std::path::Path::new(bundle_path.trim_end_matches('/'))
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
 }
 
 /// The process's notification center.
@@ -286,7 +301,18 @@ fn error_text(error: *mut NSError) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::in_category;
+    use super::{in_category, is_app_bundle};
+
+    #[test]
+    fn only_a_dot_app_folder_is_a_bundle_whatever_the_plist_says() {
+        assert!(is_app_bundle("/Applications/PlateVault.app"));
+        assert!(is_app_bundle("/Applications/PlateVault.app/"));
+        assert!(is_app_bundle("/Users/x/Desktop/PlateVault.APP"));
+        assert!(!is_app_bundle("/Users/runner/work/platevault/target/debug"));
+        assert!(!is_app_bundle("/Users/runner/work/platevault/target/debug/"));
+        assert!(!is_app_bundle("/Applications/PlateVault.app/Contents/MacOS"));
+        assert!(!is_app_bundle(""));
+    }
 
     #[test]
     fn withdrawing_a_category_picks_its_notifications_but_the_one_about_to_be_posted() {
