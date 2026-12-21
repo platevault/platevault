@@ -16,11 +16,9 @@ use contracts_core::projects_v2::{
     ProjectChannelsDismissDriftRequest, ProjectChannelsReinferRequest, ProjectCreateRequest,
     ProjectSourceAddRequest, ProjectSourceRemoveRequest, ProjectTool, ProjectUpdateRequest,
 };
-use persistence_core::Database;
 
 async fn setup() -> (SqlitePool, EventBus) {
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     let pool = db.pool().clone();
     // Register a project-kind source so relative request paths have an
@@ -227,8 +225,7 @@ async fn create_absolute_path_stored_as_is() {
 #[tokio::test]
 async fn create_relative_path_without_project_root_rejected() {
     // Fresh DB WITHOUT a registered project folder.
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     let req = make_create_req("No Root", ProjectTool::PixInsight);
     let err = create(db.pool(), &bus, &empty_cache(), &req).await.unwrap_err();

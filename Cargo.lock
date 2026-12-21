@@ -4697,6 +4697,7 @@ version = "0.1.0"
 dependencies = [
  "audit_types",
  "domain_core",
+ "persistence_core",
  "sea-query",
  "serde",
  "serde_json",

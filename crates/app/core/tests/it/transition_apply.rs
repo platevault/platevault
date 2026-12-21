@@ -29,8 +29,7 @@ use persistence_lifecycle::repositories::lifecycle::SqliteLifecycleRepository;
 use uuid::Uuid;
 
 async fn setup() -> (Database, SqliteLifecycleRepository, EventBus) {
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     let repo = SqliteLifecycleRepository::new(db.pool().clone(), bus.clone());
     (db, repo, bus)

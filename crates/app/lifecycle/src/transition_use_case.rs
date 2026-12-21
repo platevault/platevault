@@ -1014,8 +1014,7 @@ mod tests {
     /// refused, and the caller's transaction has nothing of it to commit.
     #[tokio::test]
     async fn apply_transition_conn_refuses_a_plan_required_edge_and_writes_nothing() {
-        let db = persistence_core::Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let project_id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO projects \
@@ -1065,8 +1064,7 @@ mod tests {
     /// `current → stale` write would go through.
     #[tokio::test]
     async fn apply_transition_conn_refuses_a_non_project_entity() {
-        let db = persistence_core::Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let now = "2026-01-01T00:00:00Z";
         sqlx::query(
             "INSERT INTO library_root (id, label, current_path, kind, state, created_at) \

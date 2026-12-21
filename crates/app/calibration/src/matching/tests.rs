@@ -11,8 +11,7 @@ use crate::caches;
 use crate::caches::cache_test_lock;
 
 async fn test_db() -> Database {
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     db
 }
 

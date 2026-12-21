@@ -942,8 +942,7 @@ mod tests {
     /// from a prior app version) is copied into a freshly-opened redb cache.
     #[tokio::test]
     async fn warm_from_canonical_target_backfills_durable_rows() {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         let identity = crate::ResolvedIdentity {
             simbad_oid: Some(1_575_544),
             primary_designation: "M 31".to_owned(),
@@ -974,8 +973,7 @@ mod tests {
     /// holds: SQLite lacks them, and the equal-source upsert replaces the row.
     #[tokio::test]
     async fn warm_from_canonical_target_preserves_cached_galaxy_dimensions() {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         let identity = crate::ResolvedIdentity {
             simbad_oid: Some(1_575_544),
             primary_designation: "M 31".to_owned(),
@@ -1023,8 +1021,7 @@ mod tests {
     /// must still find that row by designation and keep its dimensions.
     #[tokio::test]
     async fn warm_from_canonical_target_preserves_galaxy_dimensions_on_oid_miss() {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         let identity = crate::ResolvedIdentity {
             simbad_oid: Some(1_575_544),
             primary_designation: "M 31".to_owned(),
@@ -1074,8 +1071,7 @@ mod tests {
     /// that object's dimensions.
     #[tokio::test]
     async fn warm_from_canonical_target_ignores_dimensions_of_a_different_oid() {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         let identity = crate::ResolvedIdentity {
             simbad_oid: Some(1_575_544),
             primary_designation: "M 31".to_owned(),

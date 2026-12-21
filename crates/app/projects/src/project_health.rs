@@ -444,15 +444,13 @@ async fn write_auto_transition_audit(
 mod tests {
     use audit::bus::EventBus;
     use contracts_core::projects_v2::{ProjectCreateRequest, ProjectSourceAddRequest};
-    use persistence_core::Database;
     use sqlx::SqlitePool;
 
     use super::*;
     use crate::project_setup;
 
     async fn setup() -> (SqlitePool, EventBus) {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let bus = EventBus::with_pool(db.pool().clone());
         (db.pool().clone(), bus)
     }

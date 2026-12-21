@@ -134,8 +134,7 @@ mod tests {
     use super::*;
 
     async fn setup_db_with_session() -> (sqlx::SqlitePool, i64) {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool().clone();
         let ts = "2026-07-22T00:00:00.000000Z";
 

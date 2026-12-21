@@ -23,5 +23,8 @@ time.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 tracing.workspace = true
 
+[dev-dependencies]
+persistence_core = { path = "../persistence/core", features = ["test-fixture"] }
+
 [lints]
 workspace = true
