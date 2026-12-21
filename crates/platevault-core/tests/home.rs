@@ -657,6 +657,12 @@ async fn running_work_lists_scan_measurement_import_project_storage() {
 /// The Projects list returns every one of 50 open Projects. The persistence
 /// page test lists 12 through the catalog, so this pins the `Library` wrapper
 /// over its own default page.
+///
+/// PR-justified: a page cap in `Library::project_rows` (25 rows) silently hides
+/// Projects from the Home list, and only the 50-row case at this wrapper can
+/// show it. The catalog page test never calls the wrapper. The cost (about 1 s)
+/// is the disk-backed library fixture, so nightly would leave the cap undetected
+/// for a day of merges that touch `home.rs`.
 #[tokio::test]
 async fn project_rows_lists_fifty_open_projects() {
     let temp = tempfile::tempdir().unwrap();
