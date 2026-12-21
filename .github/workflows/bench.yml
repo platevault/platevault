@@ -1,0 +1,69 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+---
+# CodSpeed benchmarks (docs/development/benchmarks.md). Report-only: CodSpeed posts its own check,
+# "CodSpeed Performance Analysis", and a PR comment. No ruleset requires it, no ci-gate needs it,
+# and it never runs in the merge queue (the CodSpeed runner rejects `merge_group`,
+# CodSpeedHQ/action#126).
+#
+#   push to main       records the baseline the pull requests compare with
+#   pull_request       the report
+#   schedule           nightly, so the baseline follows main when a push run failed
+#   workflow_dispatch  CodSpeed backtests
+#   workflow_call      release-candidate.yml runs the same benchmarks on a candidate
+#
+# Two sets of benchmarks, one job each. Both are CPU-bound, run in simulation mode on the shared
+# block's fixed hosted runner (ubuntu-24.04, x64): the simulation counts instructions, so it
+# needs a deterministic runner and the pool selectors do not apply. The block's repository is
+# public, so the upload uses OIDC (`id-token: write`) and no secret.
+name: bench
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "47 3 * * *" # off the hour, and after nightly.yml's 03:17, UTC
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  # Header parsers, session clustering, import destination planning and the
+  # in-memory SQLite query layer: the `benches/` targets of five crates.
+  rust:
+    # A pull request run is replaced by the next push to the same pull request. Other runs are
+    # never cancelled: a push to main is the baseline.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('bench-rust-pr-{0}', github.event.pull_request.number) || format('bench-rust-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@323f81349b90b100ba91c9b8b1c1ee91a775f18d # test-pin from ci-workflows#133; re-pin to the release tag before landing
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      # The toolchain comes from rust-toolchain.toml, installed by `rustup` in the build step.
+      setup: '{"tools": "node", "install": "none"}'
+      # Keep equal to codspeed-divan-compat in Cargo.lock.
+      cargo-codspeed: 6.2.0
+      build: >-
+        rustup toolchain install --profile minimal &&
+        cargo codspeed build -m simulation
+        -p metadata_fits -p metadata_xisf -p sessions -p patterns -p persistence_core
+      command: cargo codspeed run
+
+  # Grouping, date sorting and cell formatting of the desktop UI, with
+  # @codspeed/vitest-plugin (apps/desktop/vitest.bench.config.ts).
+  ui:
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('bench-ui-pr-{0}', github.event.pull_request.number) || format('bench-ui-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@323f81349b90b100ba91c9b8b1c1ee91a775f18d # test-pin from ci-workflows#133; re-pin to the release tag before landing
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      setup: '{"tools": "node"}'
+      root: apps/desktop
+      build: pnpm run i18n:compile
+      command: pnpm exec vitest bench -c vitest.bench.config.ts --run

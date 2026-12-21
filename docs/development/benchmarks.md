@@ -1,0 +1,61 @@
+# Benchmarks
+
+CodSpeed runs a small set of CPU-bound benchmarks and reports the change of a pull request against main. The report is advisory: the check "CodSpeed Performance Analysis" and the PR comment come from CodSpeed, and no ruleset, merge queue or `ci-gate` depends on them.
+
+## What the benchmarks cover
+
+| Where | Benchmark | Measures |
+| --- | --- | --- |
+| `crates/metadata/fits/benches/header_parse.rs` | `light_frame_one_block` | FITS header extraction from an embedded header |
+| `crates/metadata/xisf/benches/header_parse.rs` | `light_frame_header` | XISF header extraction from an embedded container |
+| `crates/sessions/benches/clustering.rs` | `cluster_unframed_sessions`, `cluster_against_existing_framings` | Grouping sessions into framings, with and without existing framings |
+| `crates/patterns/benches/destination_planning.rs` | `plan_light_batch` | Resolving the import folder template for 1,000 frames, without the file system |
+| `crates/persistence/core/benches/catalog_queries.rs` | `list_sessions_first_page`, `search_targets_by_alias` | Two query-layer reads on an in-memory SQLite database |
+| `apps/desktop/src/lib/grouping.bench.ts` | `group 5,000 frames by target, filter and night` | The list-page grouping tree |
+| `apps/desktop/src/lib/datetime.bench.ts` | `sort 5,000 timestamps newest first` | The newest-first date comparator |
+| `apps/desktop/src/lib/format.bench.ts` | `format the cells of 2,000 frame rows` | The per-row cell formatters |
+
+Each benchmark builds its input before the measured closure and never asserts a time. A benchmark is not a test: `cargo test`, `cargo nextest` and `vitest run` do not build or run it.
+
+The Rust benchmarks use `codspeed-divan-compat` (the workspace dependency `divan`, dev-dependencies only). Under plain `cargo bench` it runs as an ordinary divan harness, and `cargo codspeed` runs the same code under CodSpeed. It needs fewer dependencies than the criterion layer and keeps the input setup (`with_inputs`) apart from the measured closure.
+
+## Run them locally
+
+```sh
+cargo bench -p metadata_fits -p metadata_xisf -p sessions -p patterns -p persistence_core
+pnpm --filter @astro-plan/desktop bench
+```
+
+To run them as CodSpeed does, install `cargo-codspeed` first, at the version of `codspeed-divan-compat` in `Cargo.lock`:
+
+```sh
+cargo install cargo-codspeed --locked --version 6.2.0
+```
+
+Then build and run:
+
+```sh
+cargo codspeed build -m simulation -p metadata_fits -p metadata_xisf -p sessions -p patterns -p persistence_core
+cargo codspeed run
+```
+
+## In CI
+
+`.github/workflows/bench.yml` calls the shared `codspeed.yml` block twice, once for the Rust benchmarks and once for the UI benchmarks. It runs on these events:
+
+- a push to main, which records the baseline,
+- a pull request, which produces the report,
+- the nightly schedule,
+- `workflow_dispatch`, which starts a CodSpeed backtest,
+- `release-candidate.yml`, which calls it on a candidate.
+
+It has no `merge_group` trigger, because the CodSpeed runner rejects that event.
+
+Simulation runs on the block's fixed `ubuntu-24.04` runner and counts instructions. It does not use the runner pool: a deterministic machine matters more than routing. The UI benchmarks run through `apps/desktop/vitest.bench.config.ts`, which is separate from `vitest.config.ts` so the CodSpeed plugin and the `*.bench.ts` files stay out of `vitest run`.
+
+## Add a benchmark
+
+- Keep it deterministic, CPU-bound and free of network, file system and clock reads.
+- Build the input outside the measured closure (`with_inputs` in Rust, module scope in TypeScript).
+- Return or `black_box` the result, so the optimizer keeps the work.
+- Check once, during setup, that the input takes the intended path, so a broken fixture does not measure an error.
