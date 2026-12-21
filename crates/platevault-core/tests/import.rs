@@ -1014,6 +1014,14 @@ async fn a_run_stopped_at_any_step_reopens_as_a_normal_return_does() {
     let mut steps = None;
     let mut k = 0;
     while steps.is_none_or(|steps| k <= steps) {
+        // k = 0, the run that returns normally, always runs; the sampled
+        // lane stops at a spread of the other step boundaries.
+        if let Some(total) = steps {
+            if !support::sampled(k, total) {
+                k += 1;
+                continue;
+            }
+        }
         let fixture = Fixture::new().await;
         let card = fixture.card.clone();
         for (name, at) in FILES.iter().zip(["22:00", "22:05", "22:10"]) {
@@ -5989,6 +5997,9 @@ async fn a_recovery_stopped_at_any_step_keeps_every_user_decision() {
 
     // Each arm: recovery stops after step k.
     for k in 1..=recovery.len() {
+        if !support::sampled(k, recovery.len()) {
+            continue;
+        }
         let (fixture, import, f1, _) = accepted_flat_copy(indexing).await;
         let catalog = fixture.temp.path().join("catalog.sqlite");
         let check = recorded_steps(k);
@@ -7667,11 +7678,14 @@ async fn matrix_cell(kind: Kind, shown: usize, now: usize) {
 /// The four cells of `kind`, one after another: the seven kind tests run
 /// side by side, so at most seven matrix fixtures are open at once.
 async fn matrix_kind(kind: Kind) {
-    let cells = [(0, 0), (0, 1), (1, 0), (1, 1)];
-    for (shown, now) in cells {
+    // Sampled lane: the view unchanged (taken at once) and moved (Conflict,
+    // then taken at the read's revision). The other two cells are these at
+    // the other margin; they run when PV_EXHAUSTIVE is set.
+    let cells: &[(usize, usize)] =
+        if support::exhaustive() { &[(0, 0), (0, 1), (1, 0), (1, 1)] } else { &[(0, 0), (0, 1)] };
+    for &(shown, now) in cells {
         Box::pin(matrix_cell(kind, shown, now)).await;
     }
-    assert_eq!(cells.len(), 4);
 }
 
 // One test per kind, so the harness runs the 28 cells side by side.
@@ -8375,7 +8389,9 @@ async fn model_named_sequences() {
 /// A fixed sample of the depth-3 and depth-4 sequences.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn model_sampled_sequences() {
-    assert_eq!(check_all(sampled(2399, 11)).await, 30);
+    // 30 of the 69,632 sequences of depth 3 and 4 under PV_EXHAUSTIVE, 8 otherwise.
+    let (stride, count) = if support::exhaustive() { (2399, 30) } else { (8999, 8) };
+    assert_eq!(check_all(sampled(stride, 11)).await, count);
 }
 
 /// Every depth-3 sequence and every 21st of depth 4. Long: `cargo test --
@@ -10343,9 +10359,16 @@ enum Place {
 // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn the_digest_alone_decides_the_camera_in_every_cell() {
-    for records in [Records::Chosen, Records::Conflict, Records::None] {
-        for place in [Place::Same, Place::CaseOnly, Place::New] {
+    let places = [Place::Same, Place::CaseOnly, Place::New];
+    for (at, records) in [Records::Chosen, Records::Conflict, Records::None].into_iter().enumerate()
+    {
+        for (place_at, place) in places.into_iter().enumerate() {
             for changed in [false, true] {
+                // Sampled lane: each (records, changed) pair under one place,
+                // the place rotating, 6 of the 18 cells.
+                if !support::exhaustive() && (at + usize::from(changed)) % 3 != place_at {
+                    continue;
+                }
                 let cell = format!("{records:?} {place:?} changed={changed}");
                 Box::pin(master_matrix_cell(records, place, changed, &cell)).await;
             }
@@ -11598,9 +11621,9 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
         [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept].into_iter().enumerate()
     {
         for (at, schedule) in schedules().into_iter().enumerate() {
-            // Sampled lane: each schedule runs under one pair, a third of the
-            // 540 runs. The full product runs when PV_EXHAUSTIVE is set.
-            if !support::exhaustive() && at % 3 != pair_at {
+            // Sampled lane: every 45th schedule under one pair each, 12 of
+            // the 540 runs. The full product runs when PV_EXHAUSTIVE is set.
+            if !support::exhaustive() && at % 45 != pair_at * 15 {
                 continue;
             }
             count += 1;
@@ -11612,8 +11635,8 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
             });
         }
     }
-    // The six steps have 180 orders. The sampled lane runs each under one pair.
-    let expected = if support::exhaustive() { 3 * 180 } else { 180 };
+    // The six steps have 180 orders. The sampled lane runs 4 under each pair.
+    let expected = if support::exhaustive() { 3 * 180 } else { 12 };
     assert_eq!(count, expected, "every schedule of the six steps");
     let mut failed = Vec::new();
     while let Some(done) = runs.join_next().await {
@@ -11737,7 +11760,11 @@ async fn a_newer_user_decision_ends_every_schedule() {
     let gate = Arc::new(tokio::sync::Semaphore::new(4));
     let mut count = 0;
     for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
-        for order in &orders {
+        for (at, order) in orders.iter().enumerate() {
+            // Sampled lane: every 6th order under each pair.
+            if !support::exhaustive() && at % 6 != 0 {
+                continue;
+            }
             count += 1;
             let order = order.clone();
             let gate = Arc::clone(&gate);

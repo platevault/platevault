@@ -666,7 +666,11 @@ impl World {
 /// benches at once, and fail on the shortest one where they differ.
 async fn check_depth(depth: usize) {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let all = Arc::new(sequences(depth));
+    // Sampled lane: every 5th sequence of depth 3; the rest run when
+    // PV_EXHAUSTIVE is set (nightly, release candidate). The ignored depth-5
+    // run is not sampled.
+    let stride = if support::exhaustive() || depth != 3 { 1 } else { 5 };
+    let all = Arc::new(sequences(depth).into_iter().step_by(stride).collect::<Vec<_>>());
     let taken = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
     let workers: Vec<_> = (0..16)

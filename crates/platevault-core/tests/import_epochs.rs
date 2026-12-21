@@ -565,8 +565,8 @@ async fn shrink(mut steps: Vec<Step>) -> Vec<Step> {
 }
 
 fn cases() -> usize {
-    // 400 sequences when PV_EXHAUSTIVE is set (nightly, release candidate), 100 otherwise.
-    let default = if support::exhaustive() { 400 } else { 100 };
+    // 400 sequences when PV_EXHAUSTIVE is set (nightly, release candidate), 32 otherwise.
+    let default = if support::exhaustive() { 400 } else { 32 };
     std::env::var("PV_EPOCH_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(default)
 }
 
@@ -882,9 +882,10 @@ async fn every_timing_and_spelling_of_a_loss_rereads() {
     let mut failures = Vec::new();
     for (timing_at, timing) in TIMINGS.into_iter().enumerate() {
         for (form_at, form) in FORMS.into_iter().enumerate() {
-            // Sampled lane: a checkerboard of the 32 cells; the r4 probes below pin
-            // the busy and mid-pass cells by name. PV_EXHAUSTIVE runs all 32.
-            if !support::exhaustive() && (timing_at + form_at) % 2 != 0 {
+            // Sampled lane: a diagonal of 8 of the 32 cells, each timing under two
+            // spellings; the r4 probes below pin the busy and mid-pass cells by
+            // name. PV_EXHAUSTIVE runs all 32.
+            if !support::exhaustive() && (timing_at + form_at) % 4 != 0 {
                 continue;
             }
             let outcome = cell(timing, form).await;
