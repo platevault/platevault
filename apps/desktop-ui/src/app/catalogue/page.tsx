@@ -12,16 +12,17 @@ import { ScrollRegion } from "@/components/app/scroll-region"
 import { Button } from "@/components/ui/button"
 import { formatCount } from "@/lib/format"
 import { ComponentSection } from "./specimen"
+import { d } from "./dev-copy"
 
 export function PageCatalogue() {
   const m = useMessages()
   return (
-    <ComponentSection components={["PageBody", "Section", "ScrollRegion"]} description={m.catalogue_page_desc()}>
+    <ComponentSection components={["PageBody", "Section", "ScrollRegion"]} description={d.catalogue_page_desc()}>
       <div className="rounded-md border border-border">
         <PageBody>
           <Section
             title={m.nav_sessions()}
-            description={m.catalogue_page_caption()}
+            description={d.catalogue_page_caption()}
             actions={
               <Button size="sm" variant="outline">
                 {m.verb_review()}

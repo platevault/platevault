@@ -14,6 +14,7 @@ import { AppFrame, type AppFrameSidebar, SetupFrame } from "@/components/templat
 import { SplashFrame } from "@/components/templates/splash-frame"
 import { ChevronLeft } from "lucide-react"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 function useSidebar(): AppFrameSidebar {
   const m = useMessages()
@@ -55,31 +56,31 @@ function Frame({ narrow = false, startCollapsed = false }: { narrow?: boolean; s
 export function AppFrameCatalogue() {
   const m = useMessages()
   return (
-    <ComponentSection components={["AppFrame", "SetupFrame", "MainArea", "SplashFrame"]} description={m.catalogue_app_frame_desc()}>
+    <ComponentSection components={["AppFrame", "SetupFrame", "MainArea", "SplashFrame"]} description={d.catalogue_app_frame_desc()}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_frame_wide()}>
+        <Specimen caption={d.catalogue_frame_wide()}>
           <div className="w-full">
             <Frame />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_frame_rail()}>
+        <Specimen caption={d.catalogue_frame_rail()}>
           <div className="w-full">
             <Frame startCollapsed />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_frame_narrow()}>
+        <Specimen caption={d.catalogue_frame_narrow()}>
           <div className="w-96">
             <Frame narrow />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_frame_setup()}>
+        <Specimen caption={d.catalogue_frame_setup()}>
           <div className="w-full">
             <SetupFrame specimen brand={{ name: m.app_name(), icon: Aperture }}>
               <p className="m-auto text-sm text-muted-foreground">{m.onboarding_getting_started()}</p>
             </SetupFrame>
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_frame_splash()}>
+        <Specimen caption={d.catalogue_frame_splash()}>
           <SplashFrame specimen brand={{ name: m.app_name(), icon: Aperture }} />
         </Specimen>
       </div>

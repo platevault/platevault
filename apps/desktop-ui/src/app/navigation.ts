@@ -69,7 +69,7 @@ function settingsDestination(to: string, name: () => string, keywords: string): 
   return { to, get label() { return m.palette_settings_destination({ name: name() }) }, keywords }
 }
 
-/** Palette destinations beyond the source list: each Settings section, then the design-system reference. */
+/** Palette destinations beyond the source list: each Settings section. */
 export const STATIC_DESTINATIONS: Destination[] = [
   settingsDestination("/settings/appearance", () => m.settings_appearance(), "theme dark light language locale"),
   settingsDestination("/settings/help", () => m.settings_help(), "help shortcuts keyboard tips guide walk"),
@@ -82,7 +82,6 @@ export const STATIC_DESTINATIONS: Destination[] = [
   settingsDestination("/settings/goal-templates", () => m.settings_goal_templates(), "goals hoo sho lrgb osc dual-band template"),
   settingsDestination("/settings/applications", () => m.settings_applications(), "pixinsight siril profile executable"),
   settingsDestination("/settings/about", () => m.settings_about(), "version about"),
-  { to: "/design-system", get label() { return m.nav_design_system() }, keywords: "tokens components states foundation" },
 ]
 
 /** Whether the router registers `to`, a route pattern such as `/projects/$projectId`. */

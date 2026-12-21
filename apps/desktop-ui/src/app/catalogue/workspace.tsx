@@ -24,6 +24,7 @@ import { renderWindow, starField } from "./fixtures/raster"
 import { Workspace, type WorkspaceListHeight, type WorkspacePane } from "@/components/templates/workspace"
 import { formatCount } from "@/lib/format"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const TRUTH = { fwhmPx: 3.2, eccentricity: 0.32, starCount: 260, background: 820, saturatedStars: 3, invalidSamples: 0, trailed: false }
 
@@ -48,7 +49,7 @@ function Specimens() {
   const [fullscreen, setFullscreen] = useState(false)
   const columns: Column<Row>[] = [
     { id: "name", header: m.review_col_frame(), rowHeader: true, sortValue: (r) => r.name, cell: (r) => r.name },
-    { id: "n", header: m.catalogue_workspace_col_number(), align: "right", sortValue: (r) => r.n, cell: (r) => formatCount(r.n) },
+    { id: "n", header: d.catalogue_workspace_col_number(), align: "right", sortValue: (r) => r.n, cell: (r) => formatCount(r.n) },
   ]
   const list = (rows: Row[]) => <DataTable label={m.review_frames_in_review()} rows={rows} columns={columns} getRowId={(r) => r.id} activeRowId={current} onRowClick={(r) => setCurrent(r.id)} scroll="fill" />
   const name = ROWS.find((r) => r.id === current)?.name ?? ""
@@ -57,7 +58,7 @@ function Specimens() {
     <div className="flex h-[32rem] w-full min-w-0 rounded-md border">
       <Workspace
         label={m.review_workspace_label()}
-        toolbar={{ start: m.catalogue_workspace_toolbar(), end: <ActionButton action={{ id: "fullscreen", label: m.review_cmd_fullscreen(), run: () => setFullscreen(true) }} /> }}
+        toolbar={{ start: d.catalogue_workspace_toolbar(), end: <ActionButton action={{ id: "fullscreen", label: m.review_cmd_fullscreen(), run: () => setFullscreen(true) }} /> }}
         list={list(height === "strip" ? ROWS.filter((r) => r.id === current) : ROWS)}
         listHeight={height}
         rowsPx={rowsPx}
@@ -74,18 +75,18 @@ function Specimens() {
   )
   return (
     <div className="space-y-3">
-      <Specimen caption={m.catalogue_workspace_rows()}>{frame("rows", "rows", [pane("current", name)], { fullscreen: true })}</Specimen>
-      <Specimen caption={m.catalogue_workspace_compare()}>{frame("compare", "strip", [pane("current", name), pane("reference", ROWS[1]!.name)])}</Specimen>
-      <Specimen caption={m.catalogue_workspace_full()}>{frame("full", "full", [])}</Specimen>
-      <Specimen caption={m.catalogue_workspace_empty()}>{frame("empty", "rows", [])}</Specimen>
-      <Specimen caption={m.catalogue_workspace_overlay()}>{frame("overlay", "rows", [pane("current", name)], { overlay: true })}</Specimen>
+      <Specimen caption={d.catalogue_workspace_rows()}>{frame("rows", "rows", [pane("current", name)], { fullscreen: true })}</Specimen>
+      <Specimen caption={d.catalogue_workspace_compare()}>{frame("compare", "strip", [pane("current", name), pane("reference", ROWS[1]!.name)])}</Specimen>
+      <Specimen caption={d.catalogue_workspace_full()}>{frame("full", "full", [])}</Specimen>
+      <Specimen caption={d.catalogue_workspace_empty()}>{frame("empty", "rows", [])}</Specimen>
+      <Specimen caption={d.catalogue_workspace_overlay()}>{frame("overlay", "rows", [pane("current", name)], { overlay: true })}</Specimen>
     </div>
   )
 }
 
 export function WorkspaceCatalogue() {
   return (
-    <ComponentSection components={["Workspace"]} description={useMessages().catalogue_workspace_desc()}>
+    <ComponentSection components={["Workspace"]} description={d.catalogue_workspace_desc()}>
       <Specimens />
     </ComponentSection>
   )
