@@ -144,12 +144,33 @@ test.describe('onboarding find-it spotlight (spec 056 US4)', () => {
     await page.clock.install();
     await landOnMockRoute(page, '/#/projects');
     await openChecklist(page);
+    // `clock.install()` leaves time flowing, so a slow runner can pass the
+    // 2.5 s pulse window before the assertion below looks. Record the `on`
+    // transition from inside the page before the click instead of sampling it.
+    await page.evaluate(() => {
+      const w = window as unknown as { __pulseSeen: boolean };
+      w.__pulseSeen = false;
+      new MutationObserver(() => {
+        if (
+          document.documentElement.getAttribute('data-onb-spotlight-pulse') ===
+          'on'
+        ) {
+          w.__pulseSeen = true;
+        }
+      }).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-onb-spotlight-pulse'],
+      });
+    });
     await findBtn(page, 'projects.create_first').click();
     await expect(page.locator(OVERLAY)).toBeVisible();
-    await expect(page.locator('html')).toHaveAttribute(
-      'data-onb-spotlight-pulse',
-      'on',
-    );
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { __pulseSeen: boolean }).__pulseSeen,
+        ),
+      )
+      .toBe(true);
 
     // Run the page's timers for a minute, far past the pulse window (2.5s).
     // The pulse timer has fired (the outline settles static) but the

@@ -6,8 +6,7 @@
  * Framing settings pane — clustering tolerance mount-race regression (spec
  * 008 Q27 F-Framing-11).
  *
- * Covers the failure mode of the former `tests/e2e/settings_framing.spec.ts`
- * (flaky, deleted: it only proved the mock round trip): a
+ * Covers the flaky `tests/e2e/settings_framing.spec.ts` failure mode: a
  * two-phase input (onChange updates local state; blur commits + persists)
  * has a race window the Cleanup-style "edit before mount fetch resolves"
  * guard did not cover — the mount fetch can resolve in the gap between
