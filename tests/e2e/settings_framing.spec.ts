@@ -74,7 +74,7 @@ test.describe('Settings · Framing clustering tolerances (spec 008 Q27 F-Framing
     // has genuinely persisted the edit before navigating away (otherwise this
     // proves nothing about backend persistence, just lingering component
     // state).
-    await expect(page.locator('.pv-settings__saved-indicator')).toBeVisible();
+    await expect(page.getByText('Saved ✓', { exact: true })).toBeVisible();
 
     // Round-trip proof: leave the pane (Framing unmounts) and return (it
     // re-mounts and re-fetches via `settings_get('framing')`). The value must
