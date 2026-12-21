@@ -248,7 +248,7 @@ impl Library {
         check: crate::import::ImportCheck,
     ) -> Result<Arc<Self>, LibraryError> {
         let catalog = Arc::new(Catalog::open(path).await?);
-        let targets = blocking(TargetIndex::bundled).await?;
+        let targets = blocking(TargetIndex::bundled_shared).await?;
         // Admission reads a saved Target's footprint as the scan does.
         persistence_library::footprint::register_seed_extents(targets.seed_extents());
         let launch_endpoint = provider.is_some();
@@ -271,7 +271,7 @@ impl Library {
         let library = Arc::new(Self {
             patched_entry_refusals: Mutex::new(PatchedEntryRefusalCache::new()),
             catalog,
-            targets: Arc::new(targets),
+            targets,
             simbad,
             sesame,
             launch_endpoint,

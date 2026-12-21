@@ -18,6 +18,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -437,6 +438,21 @@ impl TargetIndex {
     /// cross-ID names no seed object or repeats a number.
     pub fn bundled() -> Result<Self, LibraryError> {
         Self::from_seed_json(SEED_JSON)
+    }
+
+    /// [`Self::bundled`], parsed once per process and shared: the index is
+    /// never changed after it is built, and each [`crate::library::Library`]
+    /// open in a process reads the same embedded seed.
+    ///
+    /// # Errors
+    /// As [`Self::bundled`].
+    pub fn bundled_shared() -> Result<Arc<Self>, LibraryError> {
+        static BUNDLED: OnceLock<Arc<TargetIndex>> = OnceLock::new();
+        if let Some(index) = BUNDLED.get() {
+            return Ok(Arc::clone(index));
+        }
+        let index = Arc::new(Self::bundled()?);
+        Ok(Arc::clone(BUNDLED.get_or_init(|| index)))
     }
 
     fn from_seed_json(bytes: &[u8]) -> Result<Self, LibraryError> {
