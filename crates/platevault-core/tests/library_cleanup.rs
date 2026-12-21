@@ -451,6 +451,7 @@ struct StrandingTrash {
     calls: std::sync::atomic::AtomicUsize,
 }
 
+#[cfg(unix)]
 impl OsTrash for StrandingTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
