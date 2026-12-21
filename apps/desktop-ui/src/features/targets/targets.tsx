@@ -679,7 +679,8 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "sessions", header: m.nav_sessions(), align: "right", hideable: true, sortValue: order, cell: (v) => (v.row.sessions > 0 ? formatCount(v.row.sessions) : "–") },
     { id: "captured", header: m.coverage_captured(), truncate: true, hideable: true, sortValue: order, cell: (v) => capturedText(m, v.row.captured) ?? "–" },
   )
-  return columns
+  // shortcut: tighter cell padding (px-2, not the table's px-3) fits Lunar and Opposition with Captured in view at 1280 px; a wider default set needs a column-width budget or the Columns menu.
+  return columns.map((column) => ({ ...column, className: "px-2" }))
 }
 
 /** The row's altitude across the page's night from the library's samples, darkness shaded and the criteria's altitude limit dashed; unknown with the row's reason without them. */
