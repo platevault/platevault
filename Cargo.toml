@@ -217,6 +217,17 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# Dev and test profiles keep file and line tables. Panic backtraces still show
+# `file:line` for workspace code. They drop type and variable debuginfo.
+# Dependencies get no debuginfo. Omit dependency debug info to reduce the test archive.
+# CI sets the same line-tables-only for the workspace. `test` inherits `dev`.
+# cargo-llvm-cov reads its own coverage mapping, not DWARF.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
