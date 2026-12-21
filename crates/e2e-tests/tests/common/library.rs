@@ -293,11 +293,39 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
     ipc(app, "library_associate_target", json!({ "expected": expected, "targetId": target_id }))
         .await?;
 
+    // A Project needs a rig: the one the FITS headers name (camera, telescope).
+    let rig = ipc(
+        app,
+        "library_save_equipment",
+        json!({ "equipment": { "id": null, "name": "RedCat + ASI294MC", "camera": "ASI294MC",
+                    "telescope": "RedCat", "focalLengthMm": 250.0, "pixelSizeUm": 4.63,
+                    "sensorWidthPx": 4144, "sensorHeightPx": 2822, "colorKind": "osc" },
+                "expectedRevision": null, "submissionId": uuid::Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    let rig_id = rig["id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("save_equipment answered no id: {rig}"))?
+        .to_owned();
+    let listed = list_sessions(app).await?;
+    let expected: Vec<Value> = listed
+        .iter()
+        .map(|s| {
+            json!({
+                "sessionId": s["session"]["id"],
+                "groupingRevision": s["session"]["groupingRevision"],
+                "decisionRevision": s["session"]["decisionRevision"],
+            })
+        })
+        .collect();
+    ipc(app, "library_confirm_equipment", json!({ "expected": expected, "equipmentId": rig_id }))
+        .await?;
+
     let project = ipc(
         app,
         "project_create",
         json!({ "name": project_name, "notes": null,
-                "subjects": [{ "targetId": target_id }], "rigIds": [],
+                "subjects": [{ "targetId": target_id }], "rigIds": [rig_id],
                 "goals": [], "goalTemplateId": null }),
     )
     .await?;
