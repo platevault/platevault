@@ -121,8 +121,8 @@ env:
   # part that actually matters when a test or journey fails -- while dropping
   # the type and variable debuginfo that dominates the size. A full strip would
   # be smaller still but loses backtrace line numbers, a bad trade for a test
-  # suite. Set here rather than as a `[profile.*]` in Cargo.toml so local
-  # developer builds keep full debuginfo. See issue #1250.
+  # suite. The root Cargo.toml sets the same `line-tables-only` for local
+  # dev and test builds and none for dependencies. See issue #1250.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
