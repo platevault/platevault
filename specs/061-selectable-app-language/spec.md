@@ -159,10 +159,8 @@ in Portuguese.
 - **FR-012**: Keys that share an English value but differ in meaning MUST
   remain separate keys and MUST NOT be consolidated on the basis that their
   English text matches.
-- **FR-013**: Each shipped locale MUST declare a review status. A translation
-  that has not been reviewed by a fluent speaker MUST be marked as
-  machine-generated or otherwise unreviewed, so review status is a known
-  quantity rather than an assumption.
+- **FR-013**: Removed. The owner decided on 2026-12-21 that the app shows no
+  translation-status note. The number stays so FR-014 onward keep theirs.
 - **FR-014**: Each shipped locale MUST contain exactly the base locale's
   message-key set. The CI locale-drift check MUST fail when a locale is missing
   a base key or contains a key absent from the base locale.
@@ -202,8 +200,7 @@ in Portuguese.
 - Portuguese (Brazil) is the second locale because it was explicitly requested;
   no other locale is in scope for this feature.
 - Initial Portuguese translations will be machine-generated and are expected to
-  need native review. Shipping them is preferable to shipping nothing, provided
-  their review status is explicit (FR-013).
+  need native review. Shipping them is preferable to shipping nothing.
 - The existing appearance preferences (theme, density, font size) establish the
   pattern for live-apply and persistence; language follows that pattern rather
   than inventing a new one.

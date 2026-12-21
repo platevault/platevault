@@ -14,8 +14,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 
-use super::transfer::{self, Moved};
-use super::{is_link, same_entry, unavailable, Check};
+use super::{is_link, unavailable, Check};
 
 /// Check that every folder from `root` down to the folder of `path`'s entry
 /// is a real folder, never a link or junction. The entry itself is not
@@ -69,49 +68,8 @@ fn not_a_folder(path: &Path) -> Check {
     ))
 }
 
-#[cfg(unix)]
-fn open_entry(folder: &File, path: &Path) -> Result<File, Check> {
-    use rustix::fs::{openat, Mode, OFlags};
-    use rustix::io::Errno;
-    let name = path.file_name().ok_or_else(|| not_a_folder(path))?;
-    // Non-blocking, so an entry swapped for a FIFO cannot hang the open; a
-    // regular file reads as it would otherwise.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    match openat(folder, name, flags, Mode::empty()) {
-        Ok(entry) => Ok(File::from(entry)),
-        Err(Errno::LOOP) => {
-            Err(Check::Changed(format!("{} is a link; links are not followed", path.display())))
-        }
-        Err(errno) => Err(unavailable(path, &std::io::Error::from(errno))),
-    }
-}
-
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-/// The entry, opened by its path through the held folders, as itself.
-#[cfg(windows)]
-fn open_entry(_folder: &File, path: &Path) -> Result<File, Check> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let entry = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|error| unavailable(path, &error))?;
-    let metadata = entry.metadata().map_err(|error| unavailable(path, &error))?;
-    if is_link(&metadata) {
-        return Err(Check::Changed(format!(
-            "{} is a link; links are not followed",
-            path.display()
-        )));
-    }
-    Ok(entry)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_entry(_folder: &File, path: &Path) -> Result<File, Check> {
-    Err(Check::Unavailable(format!("{}: no rooted lookup on this platform", path.display())))
-}
 
 // ── Folders walked through their handles ────────────────────────────────────
 
@@ -121,13 +79,6 @@ pub enum Unentered {
     /// A link, a junction or no folder: nothing below it is read.
     NotAFolder,
     Io(std::io::Error),
-}
-
-/// One entry a [`Folder`] lists: its name and whether it was a real folder,
-/// never a link or junction, when it was listed.
-pub struct Listed {
-    pub name: std::ffi::OsString,
-    pub folder: bool,
 }
 
 /// A folder opened as itself, never through a link. It is listed through
@@ -210,115 +161,6 @@ impl Folder {
     #[cfg(unix)]
     pub(crate) fn handle(&self) -> &File {
         &self.handle
-    }
-
-    /// Every entry of this folder but `.` and `..`, as listed now.
-    ///
-    /// # Errors
-    /// The folder or an entry of it can't be read.
-    #[cfg(unix)]
-    pub fn list(&self) -> std::io::Result<Vec<Listed>> {
-        use std::os::unix::ffi::OsStrExt as _;
-
-        use rustix::fs::{statat, AtFlags, Dir, FileType};
-        let mut listed = Vec::new();
-        for entry in Dir::read_from(&self.handle)? {
-            let entry = entry?;
-            let name = OsStr::from_bytes(entry.file_name().to_bytes());
-            if name == "." || name == ".." {
-                continue;
-            }
-            let kind = match entry.file_type() {
-                FileType::Unknown => {
-                    match statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW) {
-                        Ok(stat) => FileType::from_raw_mode(stat.st_mode),
-                        // Gone since it was listed: nothing to account for.
-                        Err(rustix::io::Errno::NOENT) => continue,
-                        Err(errno) => return Err(errno.into()),
-                    }
-                }
-                kind => kind,
-            };
-            listed.push(Listed { name: name.to_os_string(), folder: kind == FileType::Directory });
-        }
-        Ok(listed)
-    }
-
-    /// Every entry of this folder, listed by its path while its handle keeps
-    /// it from being renamed or replaced.
-    ///
-    /// # Errors
-    /// The folder or an entry of it can't be read.
-    #[cfg(not(unix))]
-    pub fn list(&self) -> std::io::Result<Vec<Listed>> {
-        let mut listed = Vec::new();
-        for entry in std::fs::read_dir(&self.path)? {
-            let entry = entry?;
-            let folder = match std::fs::symlink_metadata(entry.path()) {
-                Ok(metadata) => metadata.is_dir() && !is_link(&metadata),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            listed.push(Listed { name: entry.file_name(), folder });
-        }
-        Ok(listed)
-    }
-
-    /// Whether the regular file `name` of this folder begins with `magic`;
-    /// a link is never opened.
-    pub fn file_starts_with(&self, name: &OsStr, magic: &[u8]) -> bool {
-        use std::io::Read as _;
-        let path = self.path.join(name);
-        let Ok(mut file) = open_entry(&self.handle, &path) else { return false };
-        let mut head = vec![0_u8; magic.len()];
-        file.metadata().is_ok_and(|metadata| metadata.is_file())
-            && file.read_exact(&mut head).is_ok()
-            && head == magic
-    }
-
-    /// Move this folder's entry `name` to `to` without replacing anything
-    /// ([`transfer::move_noreplace`]), the entry named through this folder.
-    /// On macOS and Linux the no-replace rename is made relative to its
-    /// handle, so a folder above it swapped for a link meanwhile is never
-    /// followed. Where the volume has no no-replace rename (macOS exFAT) the
-    /// move goes by path once the path still names this folder, which
-    /// leaves the moment between that check and the move; on Windows the
-    /// caller holds every folder from the root down to this one, none of
-    /// which can be renamed or replaced meanwhile.
-    ///
-    /// # Errors
-    /// `AlreadyExists` when `to` is taken; `NotADirectory` when this
-    /// folder's path no longer names it; the platform's rename error.
-    pub fn move_entry(&self, name: &OsStr, to: &Path) -> std::io::Result<Moved> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            use rustix::fs::{renameat_with, RenameFlags, CWD};
-            use rustix::io::Errno;
-            match renameat_with(&self.handle, name, CWD, to, RenameFlags::NOREPLACE) {
-                Ok(()) => return Ok(Moved::Renamed),
-                // As `transfer::move_noreplace` classifies a volume without it.
-                Err(errno)
-                    if [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS]
-                        .contains(&errno) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if !self.named_by_its_path() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotADirectory,
-                format!("{} is no longer the folder entered", self.path.display()),
-            ));
-        }
-        transfer::move_noreplace(&self.path.join(name), to)
-    }
-
-    /// Whether this folder's path, observed without following its last
-    /// component, names the folder this handle holds.
-    fn named_by_its_path(&self) -> bool {
-        match (self.handle.metadata(), std::fs::symlink_metadata(&self.path)) {
-            (Ok(held), Ok(named)) => same_entry(&held, &named) && !is_link(&named),
-            _ => false,
-        }
     }
 }
 

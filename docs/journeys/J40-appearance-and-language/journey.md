@@ -64,8 +64,8 @@ The user chooses how PlateVault looks and reads: they set its appearance mode, c
 ### S6 — Read the language picker {#S6}
 
 - **Do:** Read the Language section.
-- **Expect:** The language is a select that offers exactly two languages, each named in its own language: English (UK) and Português (Brasil). Português (Brasil) is marked machine-generated. English (UK) is selected.
-- **Trace:** LIB-FR-21 · D-W143 · Feedback §Shell 6 · IA §Screens S16 ("pt-BR marked machine-generated") · I18N.md §pt-BR · i18n.ts LOCALE_META
+- **Expect:** The language is a select that offers exactly two languages, each named in its own language: English (UK) and Português (Brasil). English (UK) is selected.
+- **Trace:** LIB-FR-21 · D-W143 · Feedback §Shell 6 · I18N.md §pt-BR · i18n.ts LOCALE_META
 
 ### S7 — Switch to Português (Brasil) {#S7}
 
@@ -75,7 +75,7 @@ The user chooses how PlateVault looks and reads: they set its appearance mode, c
   - The source list reads Início, Projetos, Alvos, Sessões, Calibração and Atividade.
   - The Settings section list reads Aparência, Locais, Nomenclatura, Modelos de metas and Aplicativos.
   - Appearance has one density across screens and no density setting, and its button reads Restaurar padrões.
-  - The machine-generated pill reads "Tradução automática", and the idle status bar reads "Ocioso".
+  - The idle status bar reads "Ocioso".
   - Observing nights use pt-BR month names ("18 set", "30 set"), and decimal numbers and sizes use a decimal comma ("12,4 GB"). Activity's earlier entry reads `Projeto criado: NGC 7000 HOO`.
   - Every button, heading, column header, status word, tooltip, empty state and refusal on the visited screens is in Portuguese. Proper names stay as written: PlateVault, theme names, Target, rig, Project and file names, paths, header values, filter names and palette names (HOO, SHO, LRGB).
 - **Expect (negative):** No English UI word remains on any visited screen. No reload, re-index or rescan starts. Session names, Project names and file paths are not translated or changed.

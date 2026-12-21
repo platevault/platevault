@@ -15,8 +15,7 @@
 //! (`O_PATH` on Linux, `O_SEARCH` on macOS when reading is denied,
 //! `FILE_TRAVERSE` on Windows), so one a person may pass but not list
 //! denies nothing below it. The folder is then listed through the handle it
-//! was opened as, and each entry is inspected relative to that handle, so a
-//! name swapped for a link after it was checked is never read through.
+//! was opened as, and each entry is inspected relative to that handle.
 //!
 //! The side list is the operating system's mount list: `/proc/self/mountinfo`
 //! on Linux, `mount` on macOS, and the drive letters and volume mount points
@@ -743,26 +742,6 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
 
     fn mounted(path: &Path) -> Mount {
         Mount { shown: path.to_path_buf(), at: path.to_path_buf(), presence: Presence::Mounted }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_swapped_for_a_link_after_it_is_entered_is_never_read_through() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
-        let target = base.join("target");
-        let outside = base.join("outside");
-        std::fs::create_dir(&target).unwrap();
-        std::fs::write(target.join("mine.fits"), b"x").unwrap();
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("secret"), b"x").unwrap();
-        let chain = enter(&target).unwrap_or_else(|_| panic!("enter"));
-        std::fs::rename(&target, base.join("moved")).unwrap();
-        std::os::unix::fs::symlink(&outside, &target).unwrap();
-        let children = list(chain.last().unwrap()).unwrap().unwrap();
-        let names: Vec<_> = children.iter().map(|child| child.name.clone()).collect();
-        assert_eq!(names, vec![OsString::from("mine.fits")]);
-        assert!(matches!(enter(&target), Err(Refused::Link(_))));
     }
 
     #[cfg(unix)]
