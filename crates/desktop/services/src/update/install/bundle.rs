@@ -31,8 +31,9 @@
 //! taken. The error is [`UpdateError::PreviousAppNotRestored`].
 //!
 //! An app the user may not rename is installed by [`PrivilegedInstall`], a
-//! root script that checks again, on its own copy, everything the user
-//! context checked (astro-plan-ryj83), under a prompt worded by the app
+//! root script that unpacks the verified archive and checks again, as root,
+//! that the app is the one launched and that the bundle satisfies its
+//! designated requirement, under a prompt worded by the app
 //! (astro-plan-dwwup).
 //!
 //! Compiled on every Unix for tests; only macOS installs through it.
