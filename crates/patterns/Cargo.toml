@@ -13,13 +13,8 @@ serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-divan.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
-
-[[bench]]
-name = "destination_planning"
-harness = false
 
 [lints]
 workspace = true

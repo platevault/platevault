@@ -99,6 +99,11 @@ platevault_core = { path = ".", features = ["test-volumes"] }
 persistence_library = { path = "../persistence/library", features = ["test-counters"] }
 platevault_pixels = { path = "../platevault-pixels", features = ["fixtures"] }
 proptest.workspace = true
+divan.workspace = true
+
+[[bench]]
+name = "import_planning"
+harness = false
 
 [lints]
 workspace = true

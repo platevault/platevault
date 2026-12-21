@@ -11,7 +11,9 @@ import {
 } from './format';
 
 // CodSpeed benchmark for the cell formatters a frame table runs per row. The
-// rows are built once at module load, outside the measured callback.
+// rows are built once at module load, outside the measured callback. The
+// length of every formatted cell is kept in `sink`, so the runtime cannot drop
+// the work.
 
 interface Row {
   bytes: number;
@@ -29,14 +31,19 @@ const rows: Row[] = Array.from({ length: 2000 }, (_, i) => ({
   binning: i % 3 === 0 ? '2x2' : '1x1',
 }));
 
+const sink = { characters: 0 };
+
 describe('format', () => {
   bench('format the cells of 2,000 frame rows', () => {
+    let characters = 0;
     for (const row of rows) {
-      formatBytes(row.bytes);
-      formatIntegration(row.integrationSeconds);
-      formatExposureSeconds(row.exposureSeconds);
-      formatTempC(row.tempC);
-      formatBinning(row.binning);
+      characters +=
+        formatBytes(row.bytes).length +
+        formatIntegration(row.integrationSeconds).length +
+        formatExposureSeconds(row.exposureSeconds).length +
+        formatTempC(row.tempC).length +
+        formatBinning(row.binning).length;
     }
+    sink.characters += characters;
   });
 });

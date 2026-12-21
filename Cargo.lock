@@ -1387,7 +1387,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.3",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4746,7 +4746,6 @@ checksum = "17359afc20d7ab31fdb42bb844c8b3bb1dabd7dcf7e68428492da7f16966fcef"
 name = "patterns"
 version = "0.1.0"
 dependencies = [
- "codspeed-divan-compat",
  "proptest",
  "safe-filename",
  "serde",
@@ -5051,6 +5050,7 @@ dependencies = [
  "base64 0.22.1",
  "calibration_master_detect",
  "camino",
+ "codspeed-divan-compat",
  "csv",
  "fs4",
  "fs_dir_handle_windows",

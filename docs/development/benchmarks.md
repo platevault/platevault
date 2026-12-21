@@ -8,11 +8,11 @@ CodSpeed runs a small set of CPU-bound benchmarks and reports the change of a pu
 | --- | --- | --- |
 | `crates/metadata/fits/benches/header_parse.rs` | `light_frame_one_block` | FITS header extraction from an embedded header |
 | `crates/metadata/xisf/benches/header_parse.rs` | `light_frame_header` | XISF header extraction from an embedded container |
-| `crates/sessions/benches/clustering.rs` | `cluster_unframed_sessions`, `cluster_against_existing_framings` | Grouping sessions into framings, with and without existing framings |
-| `crates/patterns/benches/destination_planning.rs` | `plan_light_batch` | Resolving the import folder template for 1,000 frames, without the file system |
+| `crates/sessions/benches/clustering.rs` | `cluster_unframed_sessions`, `cluster_against_existing_framings` | Grouping sessions into framings, with and without existing framings (each seeded with half of its members, so the rest join by tolerance matching) |
+| `crates/platevault-core/benches/import_planning.rs` | `plan_answers_of_an_import` | `import::plan` over 1,000 fixed session kinds, with no catalog. Setup checks that the steps include `Wait` and `Write` |
 | `crates/persistence/core/benches/catalog_queries.rs` | `list_sessions_first_page`, `search_targets_by_alias` | Two query-layer reads on an in-memory SQLite database |
 | `apps/desktop/src/lib/grouping.bench.ts` | `group 5,000 frames by target, filter and night` | The list-page grouping tree |
-| `apps/desktop/src/lib/datetime.bench.ts` | `sort 5,000 timestamps newest first` | The newest-first date comparator |
+| `apps/desktop/src/lib/datetime.bench.ts` | `compare 60,000 timestamp pairs newest first` | The newest-first date comparator, over prebuilt pairs |
 | `apps/desktop/src/lib/format.bench.ts` | `format the cells of 2,000 frame rows` | The per-row cell formatters |
 
 Each benchmark builds its input before the measured closure and never asserts a time. A benchmark is not a test: `cargo test`, `cargo nextest` and `vitest run` do not build or run it.
@@ -22,7 +22,7 @@ The Rust benchmarks use `codspeed-divan-compat` (the workspace dependency `divan
 ## Run them locally
 
 ```sh
-cargo bench -p metadata_fits -p metadata_xisf -p sessions -p patterns -p persistence_core
+cargo bench -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
 pnpm --filter @astro-plan/desktop bench
 ```
 
@@ -35,7 +35,7 @@ cargo install cargo-codspeed --locked --version 6.2.0
 Then build and run:
 
 ```sh
-cargo codspeed build -m simulation -p metadata_fits -p metadata_xisf -p sessions -p patterns -p persistence_core
+cargo codspeed build -m simulation -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
 cargo codspeed run
 ```
 
@@ -57,5 +57,5 @@ Simulation runs on the block's fixed `ubuntu-24.04` runner and counts instructio
 
 - Keep it deterministic, CPU-bound and free of network, file system and clock reads.
 - Build the input outside the measured closure (`with_inputs` in Rust, module scope in TypeScript).
-- Return or `black_box` the result, so the optimizer keeps the work.
+- Return or `black_box` the result in Rust, and add it to a module-level `sink` object in TypeScript, so the optimizer keeps the work. Keep any copy or reset of the input out of the measured callback.
 - Check once, during setup, that the input takes the intended path, so a broken fixture does not measure an error.

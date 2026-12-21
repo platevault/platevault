@@ -4,8 +4,9 @@
 import { bench, describe } from 'vitest';
 import { groupByDimensions, type DimensionAccessor } from './grouping';
 
-// CodSpeed benchmarks for the list-page grouping tree. The frames are built
-// once at module load, outside the measured callbacks.
+// CodSpeed benchmark for the list-page grouping tree. The frames are built
+// once at module load, outside the measured callback. The size of the tree is
+// kept in `sink`, so the runtime cannot drop the work.
 
 interface Frame {
   target: string;
@@ -29,8 +30,16 @@ const accessors: Record<string, DimensionAccessor<Frame>> = {
   night: (f) => f.night,
 };
 
+const sink = { groups: 0, items: 0 };
+
 describe('grouping', () => {
   bench('group 5,000 frames by target, filter and night', () => {
-    groupByDimensions(frames, ['target', 'filter', 'night'], accessors);
+    const tree = groupByDimensions(
+      frames,
+      ['target', 'filter', 'night'],
+      accessors,
+    );
+    sink.groups += tree.length;
+    sink.items += tree.reduce((total, group) => total + group.count, 0);
   });
 });
