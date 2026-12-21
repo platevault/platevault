@@ -16,9 +16,6 @@
 //! thin wrapper so every caller of `targeting::normalize` gets that same,
 //! single implementation.
 //!
-//! The permanent cross-crate drift guard lives in
-//! `crates/app/targets/tests/normalize_equivalence.rs`.
-//!
 //! The catalog prefix table is simbad-resolver's extensible
 //! [`PrefixTable`] (spec 050 spec.md:41-42). [`prefix_table`] is the single
 //! place to register PlateVault-only prefixes; none are registered yet, so the
@@ -56,9 +53,7 @@ mod tests {
     use super::*;
 
     // These are sanity checks on the public wrapper. The exhaustive
-    // prefix/unicode corpus lives in `simbad_resolver`'s own test suite; the
-    // cross-crate drift guard lives in
-    // `crates/app/targets/tests/normalize_equivalence.rs`.
+    // prefix/unicode corpus lives in `simbad_resolver`'s own test suite.
 
     #[test]
     fn normalize_casefolds() {

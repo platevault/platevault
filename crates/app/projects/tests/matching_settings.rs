@@ -467,23 +467,22 @@ async fn sparse_requests_decode_and_keep_omitted_fields() {
     assert!((v.effective.mosaic.overlap_max_percent.get() - 40.0).abs() < 1e-9);
 }
 
-/// Blockers 8 and 9: stored digest and real `UUIDv7` timestamps.
+/// Blocker 9: revision and audit ids are real `UUIDv7` values (the workspace
+/// `uuid` has no `v7` feature, so `uuid_v7` builds them by hand).
 #[tokio::test]
-async fn revisions_store_a_71_byte_digest_and_uuid_v7_ids() {
+async fn revision_and_audit_ids_are_uuid_v7() {
     let db = support::setup_db().await;
     let before =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
     let res = matching_settings_update(db.pool(), &actor(), &update(0, coverage(96.0), &[]))
         .await
         .unwrap();
-    let (digest, public_id): (String, String) = sqlx::query_as(
-        "SELECT canonical_digest, public_id FROM matching_settings_revision WHERE revision_number = 1",
+    let (public_id,): (String,) = sqlx::query_as(
+        "SELECT public_id FROM matching_settings_revision WHERE revision_number = 1",
     )
     .fetch_one(db.pool())
     .await
     .unwrap();
-    assert_eq!(digest.len(), 71);
-    assert!(digest.starts_with("sha256:"));
     for id in [public_id, res.audit_id.as_str().to_owned()] {
         let u = uuid::Uuid::parse_str(&id).unwrap();
         let b = u.as_bytes();

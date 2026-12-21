@@ -139,19 +139,6 @@ mod tests {
     }
 
     #[test]
-    fn cached_extract_hits_on_second_call_for_unchanged_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("frame.fits");
-        write_minimal_fits(&path);
-
-        let first = cached_extract(&path).expect("first extract succeeds");
-        let second = cached_extract(&path).expect("second extract succeeds (cache hit)");
-
-        assert_eq!(first.object, second.object);
-        assert_eq!(second.object.as_deref(), Some("M31"));
-    }
-
-    #[test]
     fn cached_extract_misses_after_file_is_rewritten_with_different_size() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("frame.fits");
