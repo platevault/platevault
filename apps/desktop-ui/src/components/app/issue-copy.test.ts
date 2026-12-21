@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * issueCopy words each issue kind as its own label and its one action, and
  * keeps drift in a session's frames apart from drift on an adopted master.

@@ -1,3 +1,4 @@
+// @vitest-environment node
 /** The picker's summary (066 VSEL-FR-08/09, J21 S6/S8): verified usable frames only. */
 import { describe, expect, it } from "vitest"
 import { pickerSummary } from "./picker-summary"

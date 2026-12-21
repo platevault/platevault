@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import { admitted, afterHeightKey, countOf, countsOf, currentAfterMark, currentIn, listHeightOf, NO_SELECTION, selectionAfter, stepFrom, type TableHeight } from "./model"
 
