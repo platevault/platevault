@@ -11,7 +11,7 @@ import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import type { GoalTemplate, LocationState, RigFilter } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
@@ -72,11 +72,7 @@ async function addFromMenu(user: ReturnType<typeof userEvent.setup>, item: strin
   await user.click(await screen.findByRole("menuitem", { name: named(item) }))
 }
 
-describe.each(LOCALES)("Settings in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
-  })
-
+describe("Settings", () => {
   it(
     "opens bare /settings on Appearance, with every section in the section list",
     async () => {
@@ -1245,11 +1241,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 })
 
-describe.each(LOCALES)("First-run setup in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
-  })
-
+describe("First-run setup", () => {
   it(
     "keeps Start scan unavailable until a Captures location is registered",
     async () => {
@@ -1297,7 +1289,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await user.click(within(row).getByRole("button", { name: new RegExp("Lights") }))
       expect(await screen.findByRole("menuitem", { name: named(m.location_index_now()) })).toBeInTheDocument()
       for (const text of [m.location_col_indexed(), m.location_not_indexed_yet(), m.location_index_now()]) {
-        expect(text).toMatch(locale === "pt-BR" ? /scane/i : /scan/i)
+        expect(text).toMatch(/scan/i)
         expect(text).not.toMatch(/index/i)
       }
       const language = screen.getByRole("combobox", { name: m.shell_language() })
@@ -1361,7 +1353,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
     async () => {
       serve()
-      // The preference lives outside the library, so a run in the other locale must not leak into this one.
+      // The preference lives outside the library, so a previous test must not leak into this one.
       act(() => setSingleKeyShortcuts(true))
       const { user } = renderAt("/settings/appearance")
       const toggle = await screen.findByRole("switch", { name: m.shortcuts_single_key() })

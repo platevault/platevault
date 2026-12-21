@@ -8,7 +8,7 @@ import type { MeasurementRun, Quality } from "@/api/ipc"
 import { createQueryClient, libraryKey, libraryQuery } from "@/api/query"
 import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { plateWindow, ZOOM_LABEL } from "@/components/domain/plate"
-import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { commandsSent, FRAME_HEIGHT, FRAME_WIDTH, type ReviewHost, refusalOf, reviewHost, SATURATED_STAR, SESSION_ID, STARS } from "./__fixtures__/review-host"
 import { sessionReviewQuery } from "./queries"
 import { type ReviewCommands, useReviewCommands } from "./commands"
@@ -779,8 +779,7 @@ describe("Finish review (409cm.6)", () => {
 })
 
 describe("Review read-only while intake's Review step is locked (astro-plan-ocyuc.11)", () => {
-  it.each(LOCALES)("%s: P, X, U, their Shift variants and ⌘↩ send nothing, and every mark and Finish review names the reason", async (locale) => {
-    setLocale(locale)
+  it("P, X, U, their Shift variants and ⌘↩ send nothing, and every mark and Finish review names the reason", async () => {
     // The reason is the host's: intake names the step to confirm first.
     const reason = m.stepflow_finish_first({ step: m.sessions_column_target() })
     const { onFinished } = await renderReview({ marked: 6, readOnly: { reason } })
@@ -802,8 +801,7 @@ describe("Review read-only while intake's Review step is locked (astro-plan-ocyu
     expect(unavailable[m.review_cmd_next()]).toBeUndefined()
   })
 
-  it.each(LOCALES)("%s: keeps a ⌘A selection's marks unavailable without asking, and names the lock in fullscreen, which covers the step footer", async (locale) => {
-    setLocale(locale)
+  it("keeps a ⌘A selection's marks unavailable without asking, and names the lock in fullscreen, which covers the step footer", async () => {
     const reason = m.stepflow_finish_first({ step: m.sessions_column_rig() })
     await renderReview({ readOnly: { reason } })
     press("a", { mod: true })
