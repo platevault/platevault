@@ -2145,18 +2145,12 @@ export const commands = {
 	 *  recognised has no `layout`: a generic device.
 	 */
 	importDevicesList: () => __TAURI_INVOKE<RemovableDevice[]>("import_devices_list"),
-	/**
-	 *  The backend's status. The UI reads it again while it downloads.
-	 */
+	/**  The backend's status. The UI reads it again while it downloads. */
 	plateSolveStatus: () => __TAURI_INVOKE<PlateSolveStatus>("plate_solve_status"),
-	/**
-	 *  Start (or after a failure, restart) the catalogue download.
-	 */
-	plateSolvePrepare: () => __TAURI_INVOKE<null>("plate_solve_prepare"),
-	/**
-	 *  Stop the catalogue download.
-	 */
-	plateSolveCancel: () => __TAURI_INVOKE<null>("plate_solve_cancel"),
+	/**  Start (or after a failure, restart) the catalogue download. */
+	plateSolvePrepare: () => __TAURI_INVOKE<void>("plate_solve_prepare"),
+	/**  Stop the catalogue download. */
+	plateSolveCancel: () => __TAURI_INVOKE<void>("plate_solve_cancel"),
 	/**
 	 *  Plate-solve the lights among `asset_ids` that have no sky angle. A frame
 	 *  that cannot be solved stays unknown.

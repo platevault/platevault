@@ -24,21 +24,25 @@ pub enum PlateSolveStatus {
     /// Not prepared, or the download was cancelled.
     Idle,
     /// The catalogue is downloading; `total` is unknown until the server says.
-    Downloading { received: f64, total: Option<f64> },
+    Downloading { received: u32, total: Option<u32> },
     /// Ready to solve.
     Ready,
     /// The catalogue could not be fetched or opened.
     Failed { message: String },
 }
 
-#[allow(clippy::cast_precision_loss)] // a 25 MB catalogue is far below 2^53
+/// Bytes as a JSON number: specta refuses `u64`, and `f64` would type as `number | null`.
+/// The catalogue is 25 MB, far below `u32::MAX`; a larger count saturates.
+fn bytes(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 fn wire(status: Status) -> PlateSolveStatus {
     match status {
         Status::Idle => PlateSolveStatus::Idle,
-        Status::Downloading { received, total } => PlateSolveStatus::Downloading {
-            received: received as f64,
-            total: total.map(|t| t as f64),
-        },
+        Status::Downloading { received, total } => {
+            PlateSolveStatus::Downloading { received: bytes(received), total: total.map(bytes) }
+        }
         Status::Ready => PlateSolveStatus::Ready,
         Status::Failed(message) => PlateSolveStatus::Failed { message },
     }
