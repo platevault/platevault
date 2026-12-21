@@ -17,7 +17,7 @@ old one `Superseded`.
 | [0007](0007-home-dashboard.md) | Home dashboard without duplicating other pages | Accepted | 2026-10-13 |
 | [0008](0008-goal-conditions.md) | Goal conditions beyond time or frames | Accepted | 2026-10-13 |
 | [0009](0009-production-typeface-system-ui.md) | The production frontend uses the system UI font | Accepted | 2026-10-26 |
-| [0010](0010-threat-model.md) | Threat model, honest mistakes and not deliberate local attackers | Accepted | 2026-12-21 |
+| [0010](0010-threat-model.md) | Threat model, honest mistakes and not deliberate local races | Accepted | 2026-12-21 |
 
 ## Status values
 
