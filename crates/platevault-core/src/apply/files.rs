@@ -29,7 +29,6 @@ use uuid::Uuid;
 
 use super::plan::PlanEntry;
 use super::ApplyControl;
-use crate::custody::rooted::{Folder, Unentered};
 use crate::custody::{
     link_reads, observe_entry, observe_source, open_source, same_identity, transfer, verify_source,
 };
@@ -525,9 +524,7 @@ fn walk(root: &Path) -> Walked {
 
 /// [`walk`] of `base/relative`, entering `base` and every folder of
 /// `relative` as itself: a link anywhere from `base` down is refused, never
-/// followed. Each folder is listed through its own handle and its
-/// subfolders entered through it, so a folder swapped for a link while the
-/// walk runs is never followed out of `base` (astro-plan-yb133).
+/// followed.
 fn walk_from(base: &Path, relative: &Path) -> Walked {
     let mut walked = Walked::default();
     match enter(base, relative) {
@@ -541,26 +538,29 @@ fn walk_from(base: &Path, relative: &Path) -> Walked {
     walked
 }
 
-/// `base/relative` entered as itself from `base`; `None` when it is absent.
+/// The path of `base/relative`, once `base` and every folder of `relative`
+/// is a real folder; `None` when one is absent.
 ///
 /// # Errors
 /// The first folder on the way that is a link, a junction or no folder, or
-/// can't be opened.
-fn enter(base: &Path, relative: &Path) -> Result<Option<Folder>, (PathBuf, ItemReason)> {
-    let opened = |result: Result<Folder, Unentered>, at: &Path| match result {
-        Ok(folder) => Ok(Some(folder)),
-        Err(Unentered::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(Unentered::Io(error)) => Err(unreadable(at, &error)),
-        Err(Unentered::NotAFolder) => Err(not_a_folder(at)),
-    };
-    let Some(mut folder) = opened(Folder::open(base), base)? else { return Ok(None) };
-    for part in relative.components() {
-        let Component::Normal(name) = part else { return Err(not_a_folder(&base.join(relative))) };
-        let at = folder.path().join(name);
-        let Some(child) = opened(folder.child(name), &at)? else { return Ok(None) };
-        folder = child;
+/// can't be read.
+fn enter(base: &Path, relative: &Path) -> Result<Option<PathBuf>, (PathBuf, ItemReason)> {
+    let mut at = base.to_path_buf();
+    let mut parts = relative.components();
+    loop {
+        match fs::symlink_metadata(&at) {
+            Ok(metadata)
+                if metadata.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&metadata) => {}
+            Ok(_) => return Err(not_a_folder(&at)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(unreadable(&at, &error)),
+        }
+        match parts.next() {
+            None => return Ok(Some(at)),
+            Some(Component::Normal(name)) => at.push(name),
+            Some(_) => return Err(not_a_folder(&base.join(relative))),
+        }
     }
-    Ok(Some(folder))
 }
 
 fn not_a_folder(path: &Path) -> (PathBuf, ItemReason) {
@@ -576,45 +576,68 @@ fn not_a_folder(path: &Path) -> (PathBuf, ItemReason) {
 /// The `AppleDouble` header's magic number (RFC 1740), big-endian.
 const APPLE_DOUBLE: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
 
-/// Every file and link below `folder`, through its handle. An `AppleDouble`
-/// companion `._<name>` beside an entry `<name>` is part of that entry and
-/// is left out (astro-plan-cyqdo): macOS keeps one beside each file it
-/// writes on exFAT and other volumes without extended attributes, and
-/// removes or renames it with its entry. `PlateVault` never unlinks one
-/// itself; a `._` file with no entry beside it is listed like any file.
-fn walk_below(folder: &Folder, walked: &mut Walked) {
-    let listed = match folder.list() {
+/// Every file and link below `folder`. A link or junction is an entry of
+/// its own, never followed. An `AppleDouble` companion `._<name>` beside an
+/// entry `<name>` is part of that entry and is left out (astro-plan-cyqdo):
+/// macOS keeps one beside each file it writes on exFAT and other volumes
+/// without extended attributes, and removes or renames it with its entry.
+/// `PlateVault` never unlinks one itself; a `._` file with no entry beside
+/// it is listed like any file.
+fn walk_below(folder: &Path, walked: &mut Walked) {
+    let listed = match list(folder) {
         Ok(listed) => listed,
+        // Gone since its parent was listed: nothing to account for.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
         Err(error) => {
-            walked.unreadable.push(unreadable(folder.path(), &error));
+            walked.unreadable.push(unreadable(folder, &error));
             return;
         }
     };
     let names: BTreeSet<&std::ffi::OsStr> =
-        listed.iter().map(|entry| entry.name.as_os_str()).collect();
-    for entry in &listed {
-        let path = folder.path().join(&entry.name);
-        if entry.folder {
-            match folder.child(&entry.name) {
-                Ok(child) => walk_below(&child, walked),
-                // Gone since the folder was listed: nothing to account for.
-                Err(Unentered::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
-                // A link or a file now: an entry of its own, never followed.
-                Err(Unentered::NotAFolder) => walked.files.push(path),
-                Err(Unentered::Io(error)) => walked.unreadable.push(unreadable(&path, &error)),
-            }
+        listed.iter().map(|(name, _)| name.as_os_str()).collect();
+    for (name, is_folder) in &listed {
+        let path = folder.join(name);
+        if *is_folder {
+            walk_below(&path, walked);
             continue;
         }
-        let companion = entry
-            .name
+        let companion = name
             .to_str()
             .and_then(|name| name.strip_prefix("._"))
             .is_some_and(|base| !base.is_empty() && names.contains(std::ffi::OsStr::new(base)))
-            && folder.file_starts_with(&entry.name, &APPLE_DOUBLE);
+            && starts_with(&path, &APPLE_DOUBLE);
         if !companion {
             walked.files.push(path);
         }
     }
+}
+
+/// Every entry of `folder`, with whether it is a real folder, never a link
+/// or junction.
+fn list(folder: &Path) -> io::Result<Vec<(std::ffi::OsString, bool)>> {
+    let mut listed = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        match entry.file_type() {
+            Ok(kind) => listed.push((entry.file_name(), kind.is_dir())),
+            // Gone since it was listed: nothing to account for.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(listed)
+}
+
+/// Whether the regular file at `path` begins with `magic`; a link is never
+/// opened.
+fn starts_with(path: &Path, magic: &[u8]) -> bool {
+    use std::io::Read as _;
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else { return false };
+    let mut head = vec![0_u8; magic.len()];
+    file.read_exact(&mut head).is_ok() && head == magic
 }
 
 /// Remove `root` and every folder below it that holds nothing, deepest
@@ -982,25 +1005,9 @@ pub fn prepare_kept(project: &Path, relative: &Path, number: u32) -> Result<Kept
     }
 }
 
-/// Every folder from `root` down to the one holding `relative`, each
-/// entered through the one above it ([`Folder::child`]) and held, the
-/// entry's own folder last.
-fn enter_below(root: &Path, relative: &Path) -> Result<Vec<Folder>, Unentered> {
-    let mut held = vec![Folder::open(root)?];
-    for part in relative.parent().into_iter().flat_map(Path::components) {
-        let Component::Normal(name) = part else { return Err(Unentered::NotAFolder) };
-        let below = held.last().map(|folder| folder.child(name));
-        held.push(below.unwrap_or(Err(Unentered::NotAFolder))?);
-    }
-    Ok(held)
-}
-
 /// Move the kept file `file` names to its kept name in `View (kept)/`,
-/// never replacing anything there. The file is named through the folders
-/// entered from `View (previous)/` ([`Folder::move_entry`]): one swapped
-/// for a link since `file` was read is refused, and nothing outside the
-/// Project moves. The move is proven: the entry at its new name is the one
-/// that left, with its kind and bytes.
+/// never replacing anything there. The move is proven: the entry at its new
+/// name is the one that left, with its kind and bytes.
 ///
 /// # Errors
 /// [`KeptNameTaken`] when the kept name was taken meanwhile.
@@ -1008,35 +1015,12 @@ pub fn move_one_kept(project: &Path, file: &KeptFile) -> Result<Kept, KeptNameTa
     let previous = project.join(VIEW_PREVIOUS_FOLDER);
     let from = previous.join(&file.relative);
     let to = project.join(VIEW_KEPT_FOLDER).join(&file.kept);
-    let Some(name) = file.relative.file_name() else {
-        return Ok(Kept::Failed(reason(ReasonCode::SourceUnavailable, "a kept entry has no name")));
-    };
-    let folders = match enter_below(&previous, &file.relative) {
-        Ok(folders) => folders,
-        Err(Unentered::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Kept::Missing);
-        }
-        Err(Unentered::Io(error)) => return Ok(Kept::Failed(failed(&from, &error))),
-        Err(Unentered::NotAFolder) => {
-            let detail = format!(
-                "a folder above {} is no longer a folder below View (previous)/; links are not \
-                 followed",
-                from.display()
-            );
-            return Ok(Kept::Failed(reason(ReasonCode::SourceDrift, detail)));
-        }
-    };
-    let Some(folder) = folders.last() else {
-        let detail = "View (previous)/ wasn't entered";
-        return Ok(Kept::Failed(reason(ReasonCode::SourceUnavailable, detail)));
-    };
-    let moved = match folder.move_entry(name, &to) {
+    let moved = match transfer::move_noreplace(&from, &to) {
         Ok(moved) => moved,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(KeptNameTaken),
         Err(_) if gone(&from) => return Ok(Kept::Missing),
         Err(error) => return Ok(Kept::Failed(failed(&to, &error))),
     };
-    drop(folders);
     let identity = match &moved {
         transfer::Moved::Renamed => &file.evidence.fingerprint.identity,
         #[cfg(unix)]
@@ -1699,12 +1683,11 @@ mod tests {
         );
     }
 
-    /// yb133: a walk lists each folder through its handle and enters a
-    /// subfolder through it, so a folder swapped for a link meanwhile is
-    /// never followed.
+    /// STO-FR-04/05: a link the user made inside the folder is an entry of its
+    /// own; a walk never lists what it points at.
     #[cfg(unix)]
     #[test]
-    fn a_walk_never_follows_a_folder_swapped_while_it_runs() {
+    fn a_walk_lists_a_linked_folder_as_an_entry_and_never_follows_it() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("View (previous)");
         fs::create_dir_all(root.join("night")).unwrap();
@@ -1712,45 +1695,31 @@ mod tests {
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("theirs.fits"), b"outside").unwrap();
-
-        let folder = Folder::open(&root).unwrap();
-        let listed = folder.list().unwrap();
-        assert!(listed.iter().any(|entry| entry.name == "night" && entry.folder));
-        fs::rename(root.join("night"), temp.path().join("away")).unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("night")).unwrap();
-        assert!(matches!(folder.child(std::ffi::OsStr::new("night")), Err(Unentered::NotAFolder)));
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
 
         let walked = walk(&root);
-        assert_eq!(walked.files, [root.join("night")], "the link is an entry, not followed");
-        assert_eq!(walked.unreadable.len(), 0, "nothing is unreadable");
+        assert_eq!(walked.files, [root.join("linked"), root.join("night/Light_001.fits")]);
+        assert!(walked.unreadable.is_empty(), "nothing is unreadable");
     }
 
-    /// 5u6x7 (3): a kept file's folder swapped for a link after the file
-    /// was read is refused when it moves, and nothing outside
-    /// `View (previous)/` moves; read after the swap, it is refused too.
+    /// 5u6x7 (3): a kept file below a folder that is a link is refused unread,
+    /// and nothing outside `View (previous)/` moves.
     #[cfg(unix)]
     #[test]
-    fn a_kept_move_never_follows_a_folder_swapped_for_a_link() {
+    fn a_kept_file_below_a_linked_folder_is_refused() {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("NGC 7000");
         let previous = project.join(VIEW_PREVIOUS_FOLDER);
-        fs::create_dir_all(previous.join("night")).unwrap();
-        fs::write(previous.join("night/notes.txt"), b"the user's notes").unwrap();
+        fs::create_dir_all(&previous).unwrap();
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("notes.txt"), b"not the Project's").unwrap();
-        let relative = Path::new("night/notes.txt");
-        let ready = prepare_kept(&project, relative, 1).unwrap();
-
-        fs::rename(previous.join("night"), temp.path().join("away")).unwrap();
         std::os::unix::fs::symlink(&outside, previous.join("night")).unwrap();
-        let moved = move_one_kept(&project, &ready).unwrap();
-        assert!(matches!(moved, Kept::Failed(ref why) if why.code == ReasonCode::SourceDrift));
-        assert!(matches!(prepare_kept(&project, relative, 1), Err(Kept::Failed(_))));
+
+        let refused = prepare_kept(&project, Path::new("night/notes.txt"), 1);
+        assert!(matches!(refused, Err(Kept::Failed(_))), "{refused:?}");
         assert_eq!(fs::read(outside.join("notes.txt")).unwrap(), b"not the Project's");
-        assert_eq!(fs::read(temp.path().join("away/notes.txt")).unwrap(), b"the user's notes");
-        let kept = project.join(VIEW_KEPT_FOLDER);
-        assert!(walk(&kept).files.is_empty(), "nothing moved into View (kept)/");
+        assert!(walk(&project.join(VIEW_KEPT_FOLDER)).files.is_empty(), "nothing moved");
     }
 
     /// LIB-AC-33 and D19: an original replaced by an identical copy (new

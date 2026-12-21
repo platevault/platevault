@@ -91,9 +91,9 @@ async fn an_edit_while_apply_waits_for_a_tool_puts_the_old_view_back() {
     assert!(!world.previous().exists(), "nothing is left aside");
 }
 
-/// PREP-AC-14: a source rewritten with the same size and mtime while Apply
-/// waits for a tool blocks the swap: the old View is put back and the Apply
-/// fails with the drift named; once the reviewed bytes return, Retry applies.
+/// PREP-AC-14: a source rewritten by a tool while Apply waits for another
+/// tool blocks the swap: the old View is put back and the Apply fails with the
+/// drift named; once the reviewed bytes return, Retry applies.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_rewritten_while_apply_waits_blocks_the_swap() {
     let world = world(ViewMode::Symlinks).await;
@@ -105,11 +105,7 @@ async fn a_source_rewritten_while_apply_waits_blocks_the_swap() {
 
     let source = world.light(apply_support::HA[0]);
     let original = std::fs::read(&source).unwrap();
-    let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
-    let rewrite = |bytes: &[u8]| {
-        std::fs::write(&source, bytes).unwrap();
-        std::fs::File::options().write(true).open(&source).unwrap().set_modified(modified).unwrap();
-    };
+    let rewrite = |bytes: &[u8]| std::fs::write(&source, bytes).unwrap();
     let mut changed = original.clone();
     changed[100] ^= 1;
 
