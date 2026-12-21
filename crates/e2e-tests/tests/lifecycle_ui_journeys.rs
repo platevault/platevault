@@ -249,6 +249,26 @@ async fn run_wizard_to_create(app: &E2eApp, name: &str) -> anyhow::Result<()> {
     app.click_button_text("Next: source views →").await?;
     app.click_button_text("Next: naming →").await?;
     app.click_button_text("Next: review →").await?;
+
+    // Spec 024 FR-006: Create stays disabled while the existing-manifest probe
+    // runs, and, when the folder already holds `notes/manifest-*.md` (the second
+    // create reuses the first project's folder), until the user keeps them.
+    // Clicking a disabled Create is a silent no-op, so wait for it to enable
+    // and answer the manifest prompt when it shows up.
+    let deadline = tokio::time::Instant::now() + UI_TIMEOUT;
+    loop {
+        if app.is_enabled_testid("wizard-create-btn").await.unwrap_or(false) {
+            break;
+        }
+        if app.testid_exists("wizard-manifests-keep").await? {
+            app.click_testid("wizard-manifests-keep").await?;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the wizard's Create button never enabled on the review step"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     app.click_testid("wizard-create-btn").await
 }
 
