@@ -4,7 +4,7 @@
 #
 # Scripted cases for scripts/ci/rust-junit-count.py and
 # scripts/ci/check-rust-selection.sh (the `rust-tests` count step and the
-# `rust-selection` job in ci.yml). Offline. Needs bash and python3.
+# `integration` gate in ci.yml). Offline. Needs bash and python3.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -92,7 +92,7 @@ expect "selection: the shards disagree on the scope" 1 - -- sel "$tmp/k"
 # ci.yml runs three shards: the matrix, both SHARDS values and the shard
 # denominators it prints must name the same number. The cases below run the
 # selection check with that many reports.
-rust_tests_block=$(sed -n '/^  rust-tests:/,/^  rust-selection:/p' .github/workflows/ci.yml)
+rust_tests_block=$(sed -n '/^  rust-tests:/,/^  rust-doctests:/p' .github/workflows/ci.yml)
 matrix_line=$(printf '%s\n' "$rust_tests_block" | grep -m1 -E '^\s+shard: \[[0-9, ]+\]$' | sed -E 's/.*\[(.*)\]/\1/')
 matrix_count=$(printf '%s' "$matrix_line" | tr ',' '\n' | grep -c '[0-9]')
 shards_values=$(sed -n '/^  rust-tests:/,/^  rust-doctests:/p' .github/workflows/ci.yml | grep -E "^\s+SHARDS: '[0-9]+'$" | sed -E "s/.*'([0-9]+)'/\1/" | sort -u)

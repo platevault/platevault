@@ -19,7 +19,7 @@ CodSpeed runs a small set of benchmarks and reports the change of a pull request
 
 Every benchmark runs on two free instruments on a hosted `ubuntu-24.04` runner: CPU simulation (instruction counts) and Memory (heap allocations and peak memory). Rust builds use `cargo codspeed build -m simulation -m memory`, and one build serves both.
 
-Walltime runs on a CodSpeed Gen 1 macro runner (arm64) and costs CodSpeed credits. A benchmark goes there only when it carries a `walltime-justified:` comment that names the syscall, I/O or process cost the simulation cannot see. Only `catalog_queries` carries one. Walltime runs on the nightly schedule, on a release candidate, on a pull request with the label `bench:macro`, and on `workflow_dispatch` with `macro_test`. The simulation jobs run the full suite on every event, so the baseline CodSpeed fills from stays complete.
+Walltime runs on a CodSpeed Gen 1 macro runner (arm64) and costs CodSpeed credits. A benchmark goes there only when it carries a `walltime-justified:` comment that names the syscall, I/O or process cost the simulation cannot see. Only `catalog_queries` carries one. Walltime runs on the nightly schedule, on a release candidate, and on `workflow_dispatch` with `macro_test`. It never runs on a pull request. A pull request runs only the benchmark set its change can affect (see In CI). Every other event runs the full suite, so the baseline CodSpeed fills from stays complete.
 
 Each benchmark builds its input before the measured closure and never asserts a time. A benchmark is not a test: `cargo test`, `cargo nextest` and `vitest run` do not build or run it.
 
@@ -50,12 +50,14 @@ cargo codspeed run
 `.github/workflows/bench.yml` calls the shared `codspeed.yml` block twice, once for the Rust benchmarks and once for the UI benchmarks. It runs on these events:
 
 - a push to main, which records the baseline,
-- a pull request, which produces the report,
+- a pull request, which produces the report for the set its change can affect,
 - the nightly schedule, which also runs the walltime benchmarks,
 - `workflow_dispatch`, which starts a CodSpeed backtest (with `macro_test` it also runs walltime),
 - `release-candidate.yml`, which calls it on a candidate with walltime.
 
 It has no `merge_group` trigger, because the CodSpeed runner rejects that event.
+
+On a pull request, the shared `affected.yml` block first selects the workspace packages the change modifies and everything that depends on them. The Rust set runs when the selection names `metadata_fits`, `metadata_xisf`, `sessions`, `platevault_core` or `persistence_core`, and the UI set runs when it names `@astro-plan/desktop`. A set the change cannot affect is skipped before any setup, and CodSpeed fills its benchmarks from the last result on main. A change to a shared input (the Cargo and pnpm manifests and lockfiles, `rust-toolchain.toml`, `.cargo/`, `mise.toml`, `scripts/vitest-paraglide-single-module.mjs`, `bench.yml`) selects both sets, and so does a selection that failed. Add a new input that a set reads and the package graph cannot see to the `shared-inputs` list in `bench.yml`.
 
 The CodSpeed check on a pull request lists the Rust benchmarks. The UI benchmarks upload from the `ui / codspeed simulation,memory (x64)` job; read their results in that job's log and on the CodSpeed dashboard.
 

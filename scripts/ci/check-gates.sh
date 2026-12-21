@@ -103,7 +103,7 @@ expected() {
     # `${HEAVY:-}` because the drift test sources this function alone.
     clippy)
       [ "$RUST" = true ] && [ "${HEAVY:-}" != true ] ;;
-    rust-tests | rust-selection | rust-doctests | catalog-xvfb)
+    rust-tests | rust-doctests | catalog-xvfb)
       [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
       { [ "$RUST" != true ] || [ "${DRIFT_CARGO:-true}" = false ]; } \
@@ -168,7 +168,7 @@ fi
 # it has to see.
 case "$GATE" in
   integration)
-    must_need="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
+    must_need="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
   ui) must_need="heavy release-scripts" ;;
 esac
 for job in $must_need; do

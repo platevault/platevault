@@ -6,25 +6,32 @@
 # CodSpeedHQ/action#126).
 #
 #   push to main       records the baseline the pull requests compare with
-#   pull_request       the report
+#   pull_request       the report, for the benchmarks the change can affect (below)
 #   schedule           nightly: the full suite, so the baseline follows main when a push run
 #                      failed, and the walltime benchmarks on a Gen 1 macro runner
 #   workflow_dispatch  CodSpeed backtests; `macro_test: true` also runs walltime
 #   workflow_call      release-candidate.yml runs the same benchmarks on a candidate, walltime included
-#   pull_request       with the label `bench:macro`, walltime too
+#
+# Walltime never runs on a pull request: the Rust job passes `macro: none` there.
 #
 # Two sets of benchmarks, one job each. Both run on the shared block's fixed hosted runner
 # (ubuntu-24.04, x64) with the CPU simulation and Memory instruments: the simulation counts
 # instructions, so it needs a deterministic runner and the pool selectors do not apply. The
 # block's repository is public, so the upload uses OIDC (`id-token: write`) and no secret.
-# A pull request always runs the full suite here, so the baseline stays complete.
+#
+# A pull request runs only the set its change can affect: the `affected` job selects the
+# workspace packages the change modifies and everything that depends on them, and a set none of
+# whose packages is selected is skipped before any setup. CodSpeed fills a benchmark a run
+# leaves out with the last result on main (partial runs). Every other event runs both sets in
+# full, so the baseline stays complete. A change to a shared input (the lockfiles, the toolchain,
+# this file) selects both sets.
 name: bench
 
 on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, labeled] # `labeled` for bench:macro
+    types: [opened, synchronize, reopened]
   schedule:
     - cron: "47 3 * * *" # off the hour, and after nightly.yml's 03:17, UTC
   workflow_dispatch:
@@ -43,15 +50,53 @@ on:
 permissions: {}
 
 jobs:
+  # The packages a pull request modifies and their dependents, per language. `merge_group` mode
+  # is the one that adds the dependents; it only names the selection, and a pull request is
+  # compared with its own base. A path no package owns is ignored. The shared inputs replace the
+  # default list, which would select everything for any `.github/**` edit.
+  affected:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    uses: sjors-agentic/ci-workflows/.github/workflows/affected.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
+    with:
+      languages: '["rust", {"id": "ui", "language": "typescript"}]'
+      mode: merge_group
+      unmapped: ignore
+      shared-inputs: |
+        Cargo.toml
+        Cargo.lock
+        rust-toolchain.toml
+        .cargo/**
+        package.json
+        pnpm-lock.yaml
+        pnpm-workspace.yaml
+        mise.toml
+        scripts/vitest-paraglide-single-module.mjs
+        .github/workflows/bench.yml
+
   # Header parsers, session clustering, import answer planning and the
   # in-memory SQLite query layer: the `benches/` targets of five crates.
   rust:
+    needs: affected
+    # Every event but a pull request runs the set. A pull request runs it when the selection names
+    # one of the five crates built below, selects everything, or is missing (the job failed).
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request'
+      || needs.affected.result != 'success'
+      || fromJSON(needs.affected.outputs.rust || '{"all": true}').all
+      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'metadata_fits')
+      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'metadata_xisf')
+      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'sessions')
+      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'platevault_core')
+      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'persistence_core')) }}
     # A pull request run is replaced by the next push to the same pull request. Other runs are
     # never cancelled: a push to main is the baseline.
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('bench-rust-pr-{0}', github.event.pull_request.number) || format('bench-rust-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@457e991bf9830f60a947b665b385bbd8af46a424 # v2.1.0 + #133 merge; re-pin to v3.0.0 on release
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
     permissions:
       contents: read
       id-token: write
@@ -68,8 +113,8 @@ jobs:
         -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
       command: cargo codspeed run
       # Walltime runs only catalog_queries (persistence_core), whose justification sits above its
-      # benchmarks. Everything else stays on simulation and Memory.
-      macro: gen1
+      # benchmarks. Everything else stays on simulation and Memory. Never on a pull request.
+      macro: ${{ github.event_name == 'pull_request' && 'none' || 'gen1' }}
       macro-schedule: "47 3 * * *"
       # The macro runner's rustup is older and needs the toolchain named: keep 1.99.0 equal to rust-toolchain.toml.
       macro-build: >-
@@ -81,10 +126,17 @@ jobs:
   # Grouping, date comparison and cell formatting of the desktop UI, with
   # @codspeed/vitest-plugin (apps/desktop/vitest.bench.config.ts).
   ui:
+    needs: affected
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request'
+      || needs.affected.result != 'success'
+      || fromJSON(needs.affected.outputs.ui || '{"all": true}').all
+      || contains(fromJSON(needs.affected.outputs.ui || '{"packages": []}').packages, '@astro-plan/desktop')) }}
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('bench-ui-pr-{0}', github.event.pull_request.number) || format('bench-ui-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@457e991bf9830f60a947b665b385bbd8af46a424 # v2.1.0 + #133 merge; re-pin to v3.0.0 on release
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
     permissions:
       contents: read
       id-token: write
