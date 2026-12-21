@@ -32,7 +32,7 @@ import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
-import { SelectField, TextField } from "@/components/app/fields"
+import { SelectField, SwitchField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { reversible } from "@/components/app/reversible"
 import { readFailureMessage } from "@/components/app/run-result"
@@ -47,6 +47,7 @@ import { type FrameChoice, HeldCaptures, overrides, type SetFrameChoices, trashe
 import { HeldStatusCell } from "./held-status-cell"
 import { usePendingSection } from "./pending-panel"
 import { hasPanelMap, PanelMap } from "./panel-map"
+import { PickerSky } from "./picker-sky"
 import { SessionPicker } from "./session-picker"
 import type { PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
@@ -99,6 +100,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
   }
   const pendingSection = usePendingSection(header)
   const [dialog, setDialog] = useState<Dialog | null>(null)
+  const [sky, setSky] = useState(false)
   const writes = useWrites(header.id, desired?.revision ?? 0)
   const details = useQueries({ queries: members.map((s) => libraryQuery("librarySession", s.sessionId)) })
   const liveBySession = new Map<string, (capture: ProjectCapture_Serialize) => LiveQuality>()
@@ -136,7 +138,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
         : [],
     )
   )
-  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality }
+  const ctx: SectionContext = { m, header, desired, heldFrames: inputs.heldFrames, locked, record, rigName, rigKnown, sessionName, sessionSummary, groupName, writes, open: setDialog, liveQuality, sky, setSky }
 
   const sections: DetailSection[] = [
     goalsSection(ctx, progress.data?.goals ?? [], progress.data?.subjects ?? [], subjectName, progressNotes, Boolean(progress.error), progress.data?.deadlines ?? []),
@@ -161,6 +163,8 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
           projectName={header.name}
           unavailable={locked ? m.project_closed() : missingInputs(m, header)}
           add={writes.addSessions}
+          sky={sky}
+          onSky={setSky}
           onClose={() => setDialog(null)}
         />
       ) : dialog?.kind === "frames" ? (
@@ -278,6 +282,9 @@ interface SectionContext {
   open: (dialog: Dialog) => void
   /** The Library's live quality per light of one session, or undefined while that session's read has not arrived. */
   liveQuality: (sessionId: string) => ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined
+  /** Sky coverage, shared with the Add sessions picker. */
+  sky: boolean
+  setSky: (on: boolean) => void
 }
 
 function lockedReason(ctx: SectionContext, label: string): Action["unavailable"] {
@@ -410,7 +417,23 @@ function placementText(m: Messages, member: ProjectSessionMember): string {
 }
 
 function heldSection(ctx: SectionContext): DetailSection {
-  return { id: "held", title: ctx.m.nav_sessions(), count: ctx.desired.sessions.length, flush: true, content: <HeldTable ctx={ctx} /> }
+  return { id: "held", title: ctx.m.nav_sessions(), count: ctx.desired.sessions.length, flush: true, content: <HeldBody ctx={ctx} /> }
+}
+
+function HeldBody({ ctx }: { ctx: SectionContext }) {
+  const [highlighted, setHighlighted] = useState<string | null>(null)
+  const placed = ctx.desired.sessions.map((s) => {
+    const framing = ctx.sessionSummary(s.sessionId)?.session.framing
+    const pointing = framing && framing.raDeg != null && framing.decDeg != null ? { ra: framing.raDeg, dec: framing.decDeg } : null
+    return { sessionId: s.sessionId, label: ctx.sessionName(s.sessionId), pointing, footprint: null }
+  })
+  return (
+    <>
+      <SwitchField label={ctx.m.project_add_sky()} checked={ctx.sky} onChange={ctx.setSky} />
+      {ctx.sky ? <PickerSky rows={placed} centre={null} selected={[]} highlighted={highlighted} onHighlight={setHighlighted} /> : null}
+      <HeldTable ctx={ctx} />
+    </>
+  )
 }
 
 function HeldTable({ ctx }: { ctx: SectionContext }) {

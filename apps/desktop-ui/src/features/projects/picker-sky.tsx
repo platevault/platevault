@@ -13,7 +13,7 @@ const raDelta = (a: number, b: number) => ((((a - b) % 360) + 540) % 360) - 180
 const cosDec = (dec: number) => Math.max(0.1, Math.cos((dec * Math.PI) / 180))
 
 export interface PickerSkyProps {
-  rows: readonly PickerRow[]
+  rows: readonly Pick<PickerRow, "sessionId" | "label" | "pointing" | "footprint">[]
   /** The Target's position; without it the view centres on the pointings. */
   centre: { ra: number; dec: number } | null
   selected: readonly string[]

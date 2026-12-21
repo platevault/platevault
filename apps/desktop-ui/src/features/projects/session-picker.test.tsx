@@ -10,6 +10,7 @@ import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Availability, NativePathWire, ProjectInputs_Serialize, ProjectSuggestion, ProjectSummary } from "@/api/ipc"
 import { createQueryClient, libraryKey } from "@/api/query"
@@ -313,7 +314,10 @@ function renderPicker() {
     return Promise.resolve({ ok: true as const, data: null })
   }
   const history = createMemoryHistory({ initialEntries: ["/picker"] })
-  const Page = () => <SessionPicker projectId={P} projectName="NGC 7000 HOO" unavailable={null} add={add} onClose={() => {}} />
+  const Page = () => {
+    const [sky, onSky] = useState(false)
+    return <SessionPicker projectId={P} projectName="NGC 7000 HOO" unavailable={null} add={add} sky={sky} onSky={onSky} onClose={() => {}} />
+  }
   const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/picker", component: Page })]
   client = createQueryClient()
   render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
@@ -408,6 +412,23 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByRole("button", { name: /18 Sep/, pressed: true })).toBeInTheDocument()
     const row = within(dialog).getByRole("rowheader", { name: /18 Sep/ }).closest("tr")!
     expect(row).toHaveAttribute("aria-current")
+  })
+
+  it("shares Sky coverage between the Sessions step and the picker (VSEL-FR-07)", async () => {
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    const onStep = await screen.findByRole("switch", { name: m.project_add_sky() })
+    expect(onStep).not.toBeChecked()
+    await user.click(onStep)
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const inPicker = within(dialog).getByRole("switch", { name: m.project_add_sky() })
+    expect(inPicker).toBeChecked()
+    await user.click(inPicker)
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(screen.getByRole("switch", { name: m.project_add_sky() })).not.toBeChecked()
   })
 
   it("leaves offline last-observed frames out of the total and names them", async () => {
