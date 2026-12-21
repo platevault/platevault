@@ -22,7 +22,7 @@ import { ListPage } from "@/components/templates/list-page"
 import type { PageViews } from "@/components/templates/parts"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { processActions, processStatusText, processStepsText, StackDialog } from "./calibration-process"
+import { processActions, processState, processStatusText, processStepsText, StackDialog } from "./calibration-process"
 import { readError } from "./parts"
 import { homeWrite, invalidateLibraryReads } from "./queries"
 
@@ -68,11 +68,11 @@ function blockerText(m: Messages, blocker: RetirementBlocker): string {
 /** The sets offering Trash raws: the raws wait for review, or an earlier Trash left some. */
 const offersTrash = (process: CalibrationProcess) => process.raws === "pending_review" || process.raws === "partial"
 
-export function RawSetsPage({ views }: { views: PageViews }) {
+export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; toStackOnly?: boolean }) {
   const m = useMessages()
   const client = useQueryClient()
   const processes = useQuery(libraryQuery("calibrationProcesses"))
-  const rows = processes.data ?? []
+  const rows = (processes.data ?? []).filter((p) => !toStackOnly || processState(p) === "to_stack")
   const eligible = rows.filter(offersTrash)
   const reads = useQueries({ queries: eligible.map((row) => libraryQuery("calibrationRawsRetirement", row.id)) })
   const retirementOf = new Map<string, { read?: RawsRetirement; error: unknown }>(eligible.map((row, i) => [row.id, { read: reads[i]?.data, error: reads[i]?.error }]))
