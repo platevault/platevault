@@ -150,7 +150,7 @@ export function blockText(m: Messages, block: ImportBlock, locationName: (id: st
 export function reasonText(m: Messages, code: ReasonCode): string {
   const words: Record<ReasonCode, () => string> = {
     trash_unsupported: m.import_reason_trash_unsupported,
-    trash_failed: m.import_reason_trash_failed,
+    trash_failed: m.reason_trash_failed,
     source_drift: m.import_reason_source_drift,
     source_unavailable: m.import_reason_source_unavailable,
     kept_copy_unproven: m.import_reason_kept_copy_unproven,
