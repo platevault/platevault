@@ -16,7 +16,12 @@ xisf-header = "0.4.5"
 sha2.workspace = true
 
 [dev-dependencies]
+divan.workspace = true
 tempfile = { workspace = true }
+
+[[bench]]
+name = "header_parse"
+harness = false
 
 [lints]
 workspace = true
