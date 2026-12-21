@@ -50,6 +50,7 @@ members = [
   "crates/project/structure",
   "crates/safe-filename",
   "crates/sessions",
+  "crates/solver/seiza",
   "crates/targeting",
   "crates/targeting/resolver",
   "crates/testing/fits-fixtures",

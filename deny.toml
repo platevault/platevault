@@ -29,6 +29,15 @@ allow = [
   "LGPL-2.1-or-later",
 ]
 
+# Per-crate exceptions: a licence allowed for one named crate only.
+exceptions = [
+  # seiza declares "Apache-2.0 AND CC-BY-4.0 AND BSD-3-Clause". The CC-BY-4.0
+  # part is embedded constellation figures: attribution only, no copyleft, and
+  # AGPL-compatible. Scoped to this crate so no other dependency can use it.
+  # Optional plate-solver backend, crates/solver/seiza (bead astro_plan-lfi1y.1).
+  { name = "seiza", allow = ["CC-BY-4.0"] },
+]
+
 [bans]
 # Tauri and its plugin ecosystem pull in multiple generations of the same crates
 # (objc2, windows-*, toml, schemars, thiserror, …) because different plugins pin
