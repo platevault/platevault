@@ -1,5 +1,5 @@
 // Type declarations for gen-token-types.mjs, consumed by
-// src/styles/tokens.types-drift.test.ts under tsc's strict mode.
+// src/styles/gen-token-types.test.ts under tsc's strict mode.
 
 export const SRC: string;
 export const FOUNDATION_SRC: string;
