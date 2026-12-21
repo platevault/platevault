@@ -5,12 +5,15 @@
 //! asset byte for byte, and rebinding rows to the new root.
 
 use super::{
-    conflict, current_digest, current_session_of, db_revision, db_size, fingerprint_matches,
-    from_json, from_text, hash_contained, issues, kind_text, load_associations, now, parse_uuid,
-    path_from_key, path_key, require_unchanged_contained, revision, same_volume, scoped, to_json,
-    to_text, Asset, Availability, BTreeMap, BTreeSet, DigestEvidence, FileIdentity, HashMap,
-    LibraryError, Location, NativePath, ObservationFingerprint, Path, RemapBlock, RemapBlockReason,
-    RemapItem, RemapReview, Result, Row, SourceProbe, SourceRoot, SqliteConnection, Uuid,
+    blocking, conflict, current_digest, current_session_of, db_revision, db_size,
+    fingerprint_matches, from_json, from_text, hash_contained, issues, kind_text,
+    load_associations, load_location, location_assets, now, parse_uuid, path_from_key, path_key,
+    recheck_overlap, require_absolute, require_active, require_revision, require_root_identity,
+    require_unchanged_contained, revision, same_volume, scoped, search_again, settings_audit,
+    to_json, to_text, Asset, Availability, BTreeMap, BTreeSet, Catalog, DigestEvidence,
+    FileIdentity, HashMap, LibraryError, Location, NativePath, ObservationFingerprint, Path,
+    RemapBlock, RemapBlockReason, RemapItem, RemapReview, Result, Revision, Row, SourceProbe,
+    SourceRoot, SqliteConnection, Uuid, VolumeKind,
 };
 
 pub fn block(asset_id: Uuid, reason: RemapBlockReason, message: String) -> RemapBlock {
@@ -359,4 +362,160 @@ pub async fn rebind_association_bases(
         }
     }
     Ok(())
+}
+
+impl Catalog {
+    /// Durably review moving a location to another verified copy. Writes no images.
+    ///
+    /// Readable originals and candidates are hashed; an offline original uses its
+    /// fingerprint-bound digest or is blocked with `NoByteProof`.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale location revision; `InvalidInput` for a relative root
+    /// or a retired location.
+    pub async fn review_remap<P>(
+        &self,
+        location_id: Uuid,
+        expected_revision: Revision,
+        proposed_root: &NativePath,
+        proposed_identity: &FileIdentity,
+        proposed_volume_kind: VolumeKind,
+        probe: P,
+    ) -> Result<RemapReview>
+    where
+        P: SourceProbe,
+    {
+        require_absolute(proposed_root)?;
+        let (location, assets) = {
+            let mut conn = self.reader().await?;
+            let location = load_location(&mut conn, location_id).await?;
+            require_active(&location, "remapped")?;
+            require_revision(location_id, location.decision_revision, expected_revision)?;
+            let assets = location_assets(&mut conn, location_id).await?;
+            (location, assets)
+        };
+        let mut blocked = self.remap_root_blocks(&location, proposed_root, proposed_identity).await;
+        let roots = RemapRoots::new(&location, proposed_root, proposed_identity)?;
+        let (items, asset_blocks) =
+            blocking(move || Ok(assess_remap(&roots, &assets, &probe))).await?;
+        blocked.extend(asset_blocks);
+        let review = RemapReview {
+            id: Uuid::new_v4(),
+            location_id,
+            expected_revision,
+            proposed_root: proposed_root.clone(),
+            proposed_identity: proposed_identity.clone(),
+            proposed_volume_kind,
+            items,
+            blocked,
+        };
+        write_txn!(self, |conn| insert_review(conn, &review).await?);
+        Ok(review)
+    }
+
+    /// # Errors
+    /// `NotFound` for an unknown review.
+    pub async fn remap_review(&self, id: Uuid) -> Result<RemapReview> {
+        let mut conn = self.reader().await?;
+        Ok(load_review(&mut conn, id).await?.0)
+    }
+
+    /// Apply a clean review atomically: every asset is rehashed and revalidated, then
+    /// the root and all fingerprints change together. Any refusal changes nothing.
+    ///
+    /// # Errors
+    /// `NoByteProof`/`IdentityConflict` for blocked or drifted items; `Conflict` for a
+    /// stale revision or changed asset set; `InvalidInput` for an applied review or a
+    /// retired location.
+    pub async fn apply_remap<P>(
+        &self,
+        review_id: Uuid,
+        expected_revision: Revision,
+        probe: P,
+    ) -> Result<Location>
+    where
+        P: SourceProbe,
+    {
+        let (review, location, assets) = {
+            let mut conn = self.reader().await?;
+            let (review, state) = load_review(&mut conn, review_id).await?;
+            require_reviewed(&state)?;
+            let location = load_location(&mut conn, review.location_id).await?;
+            require_active(&location, "remapped")?;
+            let assets = location_assets(&mut conn, review.location_id).await?;
+            (review, location, assets)
+        };
+        if !review.blocked.is_empty() {
+            return Err(blocked_error(&review));
+        }
+        require_revision(location.id, review.expected_revision, expected_revision)?;
+        require_revision(location.id, location.decision_revision, expected_revision)?;
+        require_same_assets(&review, &assets)?;
+        let roots = RemapRoots::new(&location, &review.proposed_root, &review.proposed_identity)?;
+        let checked = review.items.clone();
+        blocking(move || verify_remap(&roots, &checked, &assets, &probe)).await?;
+        let new_root =
+            RemapRoots::new(&location, &review.proposed_root, &review.proposed_identity)?.candidate;
+        let mut attempt = 1;
+        loop {
+            let searched = self
+                .search_stale_roots(
+                    Some(location.id),
+                    &review.proposed_root,
+                    &review.proposed_identity,
+                )
+                .await?;
+            let applied = audited_write!(
+                self,
+                &settings_audit::LOCATIONS,
+                settings_audit::locations_snapshot,
+                |conn| {
+                    let current = load_location(conn, location.id).await?;
+                    require_active(&current, "remapped")?;
+                    require_revision(current.id, current.decision_revision, expected_revision)?;
+                    require_reviewed(&load_review(conn, review_id).await?.1)?;
+                    let assets = location_assets(conn, location.id).await?;
+                    require_same_assets(&review, &assets)?;
+                    if let Some(stale) = recheck_overlap(
+                        conn,
+                        Some(location.id),
+                        &review.proposed_root,
+                        &review.proposed_identity,
+                        &searched,
+                    )
+                    .await?
+                    {
+                        Err(stale)
+                    } else {
+                        apply_remap_rows(conn, &review, &assets, &new_root).await?;
+                        Ok(load_location(conn, location.id).await?)
+                    }
+                }
+            );
+            match applied {
+                Ok(location) => return Ok(location),
+                Err(stale) => search_again(&mut attempt, &stale)?,
+            }
+        }
+    }
+
+    /// Blocks on the proposed root itself: an unqualified identity, or overlap with
+    /// another registered root, stale roots searched for off the writer lock.
+    async fn remap_root_blocks(
+        &self,
+        location: &Location,
+        proposed_root: &NativePath,
+        proposed_identity: &FileIdentity,
+    ) -> Vec<RemapBlock> {
+        let (reason, error) = if let Err(error) = require_root_identity(proposed_identity) {
+            (RemapBlockReason::IdentityConflict, error)
+        } else if let Err(error) =
+            self.search_stale_roots(Some(location.id), proposed_root, proposed_identity).await
+        {
+            (RemapBlockReason::Collision, error)
+        } else {
+            return Vec::new();
+        };
+        vec![RemapBlock { asset_id: None, reason, message: error.to_string() }]
+    }
 }
