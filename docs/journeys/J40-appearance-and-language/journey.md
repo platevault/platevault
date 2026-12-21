@@ -102,9 +102,9 @@ The user chooses how PlateVault looks and reads: they set its appearance mode, c
 
 ### S11 — Restore the defaults {#S11}
 
-- **Do:** In Aparência click **Restaurar padrões**, read the confirmation, and confirm.
-- **Expect:** After confirming, PlateVault reads English (UK) in PlateVault Dark with single-key shortcuts on, and **Restore defaults** is disabled again with "Already at the defaults". Cancelling the confirmation instead changes nothing.
-- **Trace:** LIB-FR-21 · LIB-AC-45 · D-W143 (the theme pair) · appearance-page.tsx (Restore defaults, ConfirmDialog)
+- **Do:** In Aparência click **Restaurar padrões**. It applies at once, with no dialog, and shows a toast with **Undo**.
+- **Expect:** PlateVault reads English (UK) in PlateVault Dark with single-key shortcuts on, and **Restore defaults** is disabled again with "Already at the defaults". **Undo** in the toast brings back the previous theme, language and shortcut setting.
+- **Trace:** LIB-FR-21 · LIB-AC-45 · D-W143 (the theme pair) · appearance-page.tsx (Restore defaults, undoable)
 
 ### S12 — Confirm the library is untouched {#S12}
 
