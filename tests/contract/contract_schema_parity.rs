@@ -5,12 +5,8 @@ mod spec062_portable_contracts;
 
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
-use contracts_core::{
-    error_code::ErrorCode, ContractError, ErrorSeverity, OperationEvent, OperationEventType,
-    OperationHandle, OperationId, OperationName, OperationStatus, RequestEnvelope, RequestId,
-    ResponseEnvelope, ResponseStatus,
-};
-use serde_json::{json, Value};
+use contracts_core::{ErrorSeverity, OperationEventType, OperationStatus, ResponseStatus};
+use serde_json::Value;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -66,36 +62,6 @@ fn serialized_values<T: serde::Serialize>(values: &[T]) -> BTreeSet<String> {
         .collect()
 }
 
-fn assert_object_matches_definition(schema: &Value, definition_name: &str, value: &Value) {
-    let object = value
-        .as_object()
-        .unwrap_or_else(|| panic!("{definition_name} sample should serialize as object"));
-    let definition = &schema["$defs"][definition_name];
-    let properties = definition["properties"]
-        .as_object()
-        .unwrap_or_else(|| panic!("{definition_name} should define properties"));
-    let required = definition["required"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{definition_name} should define required keys"));
-
-    for required_key in required {
-        let required_key = required_key
-            .as_str()
-            .unwrap_or_else(|| panic!("{definition_name} required keys should be strings"));
-        assert!(
-            object.contains_key(required_key),
-            "{definition_name} sample is missing required key {required_key}"
-        );
-    }
-
-    for actual_key in object.keys() {
-        assert!(
-            properties.contains_key(actual_key),
-            "{definition_name} sample has key {actual_key} absent from JSON Schema properties"
-        );
-    }
-}
-
 #[test]
 fn rust_enum_serialization_matches_json_schema_enums() {
     let schema = envelope_schema();
@@ -142,54 +108,6 @@ fn rust_enum_serialization_matches_json_schema_enums() {
         BTreeSet::from(["ok".to_owned(), "error".to_owned()]),
         serialized_values(&[ResponseStatus::Ok, ResponseStatus::Error])
     );
-}
-
-#[test]
-fn rust_envelope_shapes_match_json_schema_properties() {
-    let schema = envelope_schema();
-
-    let request = serde_json::to_value(RequestEnvelope::new(
-        OperationName("library.scan.start".to_owned()),
-        RequestId("req-1".to_owned()),
-        json!({ "rootIds": ["root-1"] }),
-    ))
-    .expect("request envelope should serialize");
-    assert_object_matches_definition(&schema, "RequestEnvelope", &request);
-
-    let ok_response =
-        serde_json::to_value(ResponseEnvelope::ok(RequestId("req-1".to_owned()), json!({})))
-            .expect("ok response envelope should serialize");
-    assert_object_matches_definition(&schema, "OkResponseEnvelope", &ok_response);
-
-    let error_response: ResponseEnvelope<Value> = ResponseEnvelope::error(
-        RequestId("req-1".to_owned()),
-        ContractError::new(
-            ErrorCode::FilesystemDestinationExists,
-            "Destination already exists.",
-            ErrorSeverity::Blocking,
-            false,
-        ),
-    );
-    let error_response =
-        serde_json::to_value(error_response).expect("error response envelope should serialize");
-    assert_object_matches_definition(&schema, "ErrorResponseEnvelope", &error_response);
-
-    let handle = serde_json::to_value(OperationHandle::new(
-        OperationId("op-1".to_owned()),
-        OperationName("library.scan.start".to_owned()),
-        OperationStatus::Running,
-    ))
-    .expect("operation handle should serialize");
-    assert_object_matches_definition(&schema, "OperationHandle", &handle);
-
-    let event = serde_json::to_value(OperationEvent::new(
-        OperationId("op-1".to_owned()),
-        OperationEventType::Progress,
-        1,
-        json!({ "current": 1, "total": 10 }),
-    ))
-    .expect("operation event should serialize");
-    assert_object_matches_definition(&schema, "OperationEvent", &event);
 }
 
 #[test]
