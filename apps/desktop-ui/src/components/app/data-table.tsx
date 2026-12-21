@@ -1008,6 +1008,7 @@ export function DataTable<T>({
                 data-column-kind={column.static ? "static" : undefined}
                 className={cn(
                   column.align === "right" && "text-right",
+                  column.wrapHeader && "whitespace-normal leading-tight",
                   column.className,
                   // The header text lines up with the cell text after the disclosure.
                   columnIndex === 0 && expand && "pl-10",

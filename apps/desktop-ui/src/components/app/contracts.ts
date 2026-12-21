@@ -237,6 +237,8 @@ interface ColumnBase<T> {
   hideable?: boolean
   /** A hideable column that starts hidden, until the user shows it from the Columns menu. */
   defaultHidden?: boolean
+  /** The header may wrap onto a second line, so a long label over short values does not widen the column. */
+  wrapHeader?: boolean
 }
 
 /**

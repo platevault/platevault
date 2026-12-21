@@ -654,9 +654,9 @@ function targetColumns(m: Messages, state: TargetsState, data: TargetsPage_Seria
     { id: "type", header: m.targets_type(), truncate: true, sortValue: order, cell: (v) => v.row.target.objectType },
     // The library sorts Altitude by the peak, as Max alt.
     { id: "altitude", header: m.tonight_altitude(), sortValue: order, cell: (v) => altitudeCell(basis, data?.criteria.values.minAltitudeDeg ?? null, darkness, v.row) },
-    { id: "max_alt", header: m.targets_max_alt(), align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
-    { id: "lunar", header: m.tonight_lunar(), align: "right", hideable: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
-    { id: "img_time", header: m.tonight_img_time(), align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
+    { id: "max_alt", header: m.targets_max_alt(), wrapHeader: true, align: "right", sortValue: order, cell: (v) => (v.row.maxAltitudeDeg === null ? unknown(v.row) : formatDegrees(v.row.maxAltitudeDeg, 0)) },
+    { id: "lunar", header: m.tonight_lunar(), wrapHeader: true, align: "right", hideable: true, sortValue: order, cell: (v) => (v.row.lunarSeparationDeg === null ? unknown(v.row) : formatDegrees(v.row.lunarSeparationDeg, 0)) },
+    { id: "img_time", header: m.tonight_img_time(), wrapHeader: true, align: "right", sortValue: order, cell: (v) => imgTimeText(m, v.row) ?? unknown(v.row) },
     // shortcut: the badge strip clips at 1280 px so Projects, Sessions and Captured stay in view; wrap or a chip count if clipped grades matter.
     { id: "filters", header: m.domain_suitable_filters(), truncate: true, sortValue: order, cell: (v) => filtersCell(m, v.row, data, curves) },
   )
