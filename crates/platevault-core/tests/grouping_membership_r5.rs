@@ -398,11 +398,15 @@ fn a_scan_dithered_by_four_arcmin_regroups_inside_its_bound() {
 }
 
 #[test]
+#[ignore = "perf guard: 4000 frames, 63 regroups, 11 s in a debug build; nightly (heavy.yml), and \
+            the 1000-frame field-dither test below keeps the measured-pair path in the PR lane"]
 fn a_scan_dithered_by_seven_arcmin_regroups_inside_its_bound() {
     scan_of_four_thousand_dithered_frames(0.12, 1, 1, [15.0, 120.0]);
 }
 
 #[test]
+#[ignore = "perf guard: 4000 frames, 63 regroups, 67 s in a debug build; nightly (heavy.yml), and \
+            the 1000-frame field-dither test below keeps the measured-pair path in the PR lane"]
 fn a_scan_dithered_past_the_certain_separation_regroups_inside_its_bound() {
     scan_of_four_thousand_dithered_frames(0.3, 1, 1, [30.0, 300.0]);
 }
