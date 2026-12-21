@@ -34,6 +34,8 @@ const REMOVED = [
   "No units or PlateVault equivalent",
   "the export fitted a circular PSF",
   "The profile may extend beyond the frame",
+  "Reopening this Project is off for now.",
+  "Reabrir este projeto está desativado por enquanto.",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")
