@@ -68,6 +68,9 @@ fn not_a_folder(path: &Path) -> Check {
     ))
 }
 
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
 // ── Folders walked through their handles ────────────────────────────────────
 
 /// Why a folder could not be entered as itself.
