@@ -1709,9 +1709,10 @@ mod tests {
 
     /// STO-FR-04/05 on Windows: a junction the user made inside the folder
     /// is an entry of its own, like a symlink; a walk never lists what it
-    /// points at. The reparse-point attribute decides, so a directory reparse
-    /// point Rust does not classify as a symlink (a cloud placeholder) is
-    /// refused the same way.
+    /// points at. Rust already classifies a junction as no folder, so this
+    /// holds without the reparse-point guards; the non-name-surrogate case
+    /// they exist for (a cloud placeholder) cannot be built without unsafe
+    /// code and is covered on the attribute predicate in `fs_pathsafe`.
     #[cfg(windows)]
     #[test]
     fn a_walk_lists_a_junction_as_an_entry_and_never_follows_it() {

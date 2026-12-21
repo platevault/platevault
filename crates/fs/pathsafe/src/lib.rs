@@ -71,12 +71,21 @@ pub fn is_link_or_junction_metadata(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if has_reparse_attribute(meta.file_attributes()) {
             return true;
         }
     }
     false
+}
+
+/// Whether Windows file attributes carry the reparse-point bit, whatever the
+/// reparse tag. Rust's `is_symlink` is true only for name-surrogate tags (a
+/// symlink or junction); a cloud placeholder or a deduplicated file has
+/// another tag and is caught here alone.
+#[cfg(any(windows, test))]
+fn has_reparse_attribute(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 /// Why a root cannot be walked by [`real_files_under_reporting`] /
@@ -551,6 +560,20 @@ pub fn wire_file_name(wire: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reparse bit alone marks a link, with or without the directory or
+    /// file bit: the case `is_symlink` misses for a non-name-surrogate tag.
+    #[test]
+    fn the_reparse_attribute_marks_any_tag_as_a_link() {
+        const DIRECTORY: u32 = 0x0010;
+        const ARCHIVE: u32 = 0x0020;
+        const REPARSE_POINT: u32 = 0x0400;
+        assert!(has_reparse_attribute(REPARSE_POINT));
+        assert!(has_reparse_attribute(DIRECTORY | REPARSE_POINT));
+        assert!(has_reparse_attribute(ARCHIVE | REPARSE_POINT));
+        assert!(!has_reparse_attribute(DIRECTORY));
+        assert!(!has_reparse_attribute(ARCHIVE));
+    }
 
     #[test]
     fn plain_directory_is_not_a_link() {
