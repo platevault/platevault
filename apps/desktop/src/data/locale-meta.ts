@@ -30,8 +30,8 @@ export interface LocaleMeta {
   /** Decorative only — never the accessible name (research D6). */
   flag: string;
   /**
-   * FR-013: an unreviewed translation must be identifiable as such, so review
-   * status is a known quantity rather than an assumption.
+   * Whether the catalogue was reviewed by a fluent speaker. Metadata only,
+   * never shown in the UI.
    *
    * This lives here, not in `messages/{locale}.json`, because the inlang
    * message-format file has no inert metadata slot — every non-`$schema`
@@ -68,13 +68,4 @@ export const LOCALE_META: Record<Locale, LocaleMeta> = {
 export function localeDisplayLabel(id: Locale): string {
   const meta = LOCALE_META[id];
   return `${meta.flag} ${meta.nativeName}`;
-}
-
-/**
- * Whether a locale should carry a "not yet reviewed by a fluent speaker"
- * notice in the UI (FR-013). Only `machine-generated` qualifies — `source`
- * and `reviewed` are both trustworthy, for different reasons.
- */
-export function needsReviewNotice(id: Locale): boolean {
-  return LOCALE_META[id].reviewStatus === 'machine-generated';
 }
