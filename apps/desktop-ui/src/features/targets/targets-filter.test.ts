@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import { EFFECTIVE, targetsPage } from "./__fixtures__/targets-host"
 import { initialCriteria, sameCriteria } from "./targets-filter"

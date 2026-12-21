@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * The dialog's text rules against the writer's: `writer-text-rules.json` is
  * written by `platevault-model`'s `writer_text_rules` test from the Rust rules
