@@ -24,7 +24,6 @@
 use app_core::artifact::complete_run;
 use app_core::project_manifests::spawn_workflow_run_subscriber;
 use audit::bus::EventBus;
-use persistence_core::Database;
 use persistence_plans::repositories::manifests::list_manifests_for_project;
 
 async fn insert_project_row(pool: &sqlx::SqlitePool, id: &str, path: &str) {
@@ -55,8 +54,7 @@ async fn insert_tool_launch_row(pool: &sqlx::SqlitePool, id: &str, project_id: &
 
 #[tokio::test]
 async fn real_tool_launch_completion_persists_a_workflow_run_manifest() {
-    let db = Database::in_memory().await.expect("in-memory database");
-    db.migrate().await.expect("run migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let pool = db.pool().clone();
     let bus = EventBus::with_pool(pool.clone());
 

@@ -105,8 +105,7 @@ fn descriptor_keys_are_canonical_camel_case_wire_names() {
 /// Returns a fresh per-instance `SnapshotCache` so tests never share state
 /// through the process-global slot and can run in parallel without a mutex.
 async fn setup() -> (Database, EventBus, SnapshotCache<SettingsState>) {
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     (db, bus, SnapshotCache::new())
 }

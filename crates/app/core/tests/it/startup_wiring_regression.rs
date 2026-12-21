@@ -45,8 +45,7 @@ use crate::support;
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async fn setup_db() -> Database {
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     db
 }
 

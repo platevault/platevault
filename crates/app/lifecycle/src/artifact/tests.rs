@@ -6,8 +6,7 @@ use domain_core::ids::Timestamp;
 use persistence_plans::repositories::artifacts as repo;
 
 async fn make_pool() -> SqlitePool {
-    let db = persistence_core::Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     db.pool().clone()
 }
 

@@ -25,8 +25,7 @@ async fn setup() -> (Database, EventBus, std::sync::MutexGuard<'static, ()>) {
     let lock =
         PROTECTION_DEFAULTS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     app_core_cache::invalidate_protection_defaults();
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     (db, bus, lock)
 }

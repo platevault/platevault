@@ -45,8 +45,7 @@ async fn setup() -> (Database, EventBus, std::sync::MutexGuard<'static, ()>) {
     // intermittently zeroing `protected_item_count` here. Mirrors
     // `protection.rs`'s own `setup()`, which already does this.
     app_core_cache::invalidate_protection_defaults();
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     (db, bus, lock)
 }
