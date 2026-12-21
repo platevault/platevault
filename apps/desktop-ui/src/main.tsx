@@ -17,6 +17,11 @@ const stop = router.subscribe("onRendered", () => {
   announceBootReady()
 })
 
+// Real-webview journeys only: a build without VITE_PV_E2E=1 folds this to false and drops the bridge (e2e-bridge/index.ts).
+if (import.meta.env.VITE_PV_E2E === "1") {
+  void import("@/e2e-bridge").then(({ installE2eBridge }) => installE2eBridge(router))
+}
+
 createRoot(root).render(
   <StrictMode>
     <AppRoot router={router} client={createQueryClient()} />
