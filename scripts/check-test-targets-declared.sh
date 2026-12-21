@@ -31,8 +31,11 @@ declared_test_paths() {
     /^\[\[test\]\]/ { in_test = 1; next }
     /^\[/           { in_test = 0 }
     in_test && /^[[:space:]]*path[[:space:]]*=/ {
-      match($0, /["\047][^"\047]+["\047]/)
-      print substr($0, RSTART + 1, RLENGTH - 2)
+      # Whichever quoted string starts first; the closing quote matches the opener.
+      match($0, /"[^"]+"/); ds = RSTART; dl = RLENGTH
+      match($0, /\047[^\047]+\047/); ss = RSTART; sl = RLENGTH
+      if (ds > 0 && (ss == 0 || ds < ss)) print substr($0, ds + 1, dl - 2)
+      else print substr($0, ss + 1, sl - 2)
     }
   ' "$1"
 }
