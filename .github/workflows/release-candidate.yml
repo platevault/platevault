@@ -123,7 +123,7 @@ jobs:
 
   # The real Linux volume probe (mountinfo, /dev/disk/by-uuid, fs kind) on a
   # hosted runner with real disks. The `real_volume_*` tests are #[ignore]d, so
-  # the pool-routed L1+L2 shards skip them (docs/development/real-volume-tests.md).
+  # the L1+L2 shards skip them (docs/development/real-volume-tests.md).
   real-volume-probe:
     name: Real volume probe (Linux)
     needs: candidate

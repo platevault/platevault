@@ -65,9 +65,9 @@ def job_conditions(path):
 def strip_routing_guard(expr):
     """Drop the `${{ }}` wrapper and a leading `!cancelled() &&` from an `if:`.
 
-    Every job that reads a runner selector runs under `!cancelled()`, so a failed
-    or skipped selector still lets it run while a cancelled run does not. For the
-    evaluation a run is never cancelled, which makes the guard `true`. It is only
+    A job whose `if:` starts with `!cancelled()` still runs when an upstream job
+    failed or was skipped, while a cancelled run does not. For the evaluation a
+    run is never cancelled, which makes the guard `true`. It is only
     stripped in front position; `cancelled()` anywhere else still fails to translate.
     """
     out = expr.strip()
