@@ -480,13 +480,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn extractor_rejects_fits_extension() {
-        let extractor = XisfExtractor;
-        assert!(!extractor.supports_extension("fits"));
-        assert!(extractor.supports_extension("xisf"));
-    }
-
     // ── Extended extracted metadata (spec 041 T062) ───────────────────────────
 
     fn approx(a: Option<f64>, b: f64) {

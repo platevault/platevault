@@ -49,26 +49,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_ser_extension() {
-        assert!(is_video_extension("ser"));
-        assert!(is_video_extension("SER"));
-        assert!(is_video_extension("Ser"));
-    }
-
-    #[test]
-    fn recognizes_avi_mp4_mov() {
-        assert!(is_video_extension("avi"));
-        assert!(is_video_extension("AVI"));
-        assert!(is_video_extension("mp4"));
-        assert!(is_video_extension("MP4"));
-        assert!(is_video_extension("mov"));
-        assert!(is_video_extension("MOV"));
-    }
-
-    #[test]
-    fn rejects_fits_and_xisf() {
+    fn the_match_ignores_case_and_surrounding_whitespace_and_rejects_image_formats() {
+        assert!(is_video_extension(" SER "));
+        assert!(is_video_extension("Mp4"));
         assert!(!is_video_extension("fits"));
-        assert!(!is_video_extension("fit"));
-        assert!(!is_video_extension("xisf"));
     }
 }

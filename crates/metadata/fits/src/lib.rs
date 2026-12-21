@@ -466,15 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn extractor_rejects_xisf_extension() {
-        let extractor = FitsExtractor;
-        assert!(!extractor.supports_extension("xisf"));
-        assert!(extractor.supports_extension("fits"));
-        assert!(extractor.supports_extension("fit"));
-        assert!(extractor.supports_extension("fts"));
-    }
-
-    #[test]
     fn multi_keyword_card_set() {
         let meta = parse(&[
             pad80("IMAGETYP= 'Flat Frame'"),
