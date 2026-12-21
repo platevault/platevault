@@ -77,7 +77,7 @@ jobs:
 
       # R-3: startup wiring regression (inbox plan listener + log forwarder in run_app)
       - name: R-3 regression · startup wiring
-        run: cargo test -p app_core --test startup_wiring_regression
+        run: cargo test -p app_core --test it startup_wiring_regression::
 
   # ── Job 3: Frontend lint + typecheck ─────────────────────────────────────
   frontend-lint:
