@@ -34,7 +34,10 @@ pub struct Service {
     sha256: String,
     install: Install,
     status: Mutex<Status>,
-    cancel: AtomicBool,
+    /// The running download's own flag. Each `prepare` makes a new one, so an
+    /// older download that is still winding down can neither be revived nor
+    /// write the status of the newer one.
+    cancel: Mutex<Arc<AtomicBool>>,
 }
 
 impl Service {
@@ -57,7 +60,7 @@ impl Service {
             sha256: sha256.to_owned(),
             install,
             status: Mutex::new(Status::Idle),
-            cancel: AtomicBool::new(false),
+            cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         })
     }
 
@@ -67,8 +70,12 @@ impl Service {
         self.status.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn set(&self, status: Status) {
-        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    /// Set the status, unless a newer download has replaced `run`'s.
+    fn set(&self, run: &Arc<AtomicBool>, status: Status) {
+        let current = self.cancel.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::ptr_eq(&current, run) {
+            *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+        }
     }
 
     /// Start preparing on a worker thread. Does nothing while downloading or
@@ -81,31 +88,38 @@ impl Service {
             }
             *status = Status::Downloading { received: 0, total: None };
         }
-        self.cancel.store(false, Ordering::Relaxed);
+        let run = Arc::new(AtomicBool::new(false));
+        *self.cancel.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&run);
         let this = Arc::clone(self);
-        std::thread::spawn(move || this.run());
+        std::thread::spawn(move || this.run(&run));
     }
 
-    /// Stop a running download. The status returns to [`Status::Idle`].
+    /// Stop a running download. The status returns to [`Status::Idle`] at once.
     pub fn cancel_download(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.lock().unwrap_or_else(PoisonError::into_inner).store(true, Ordering::Relaxed);
+        // At once, so a retry starts a new download instead of waiting for this one to wind down.
+        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*status, Status::Downloading { .. }) {
+            *status = Status::Idle;
+        }
     }
 
-    fn run(&self) {
-        let mut progress = |received, total| self.set(Status::Downloading { received, total });
+    fn run(&self, cancel: &Arc<AtomicBool>) {
+        let mut progress =
+            |received, total| self.set(cancel, Status::Downloading { received, total });
         let source = Source { url: &self.url, sha256: &self.sha256 };
-        let outcome = ensure_catalog(&self.data_dir, source, &mut progress, &self.cancel)
+        let outcome = ensure_catalog(&self.data_dir, source, &mut progress, cancel)
             .map_err(|error| error.to_string())
             .and_then(|path| SeizaSolver::open(&path).map_err(|error| error.to_string()));
         match outcome {
+            _ if cancel.load(Ordering::Relaxed) => self.set(cancel, Status::Idle),
             Ok(solver) => {
                 (self.install)(Arc::new(solver));
-                self.set(Status::Ready);
+                self.set(cancel, Status::Ready);
             }
-            Err(_) if self.cancel.load(Ordering::Relaxed) => self.set(Status::Idle),
             Err(message) => {
                 tracing::warn!(%message, "plate solver not ready");
-                self.set(Status::Failed(message));
+                self.set(cancel, Status::Failed(message));
             }
         }
     }
@@ -160,6 +174,45 @@ mod tests {
         service.prepare();
         assert!(matches!(settled(&service), Status::Failed(_)));
         assert!(!installed.load(Ordering::Relaxed));
+    }
+
+    /// Answers the n-th connection after `delays[n]`, each with the body `abc`.
+    fn serve_abc_after(delays: [u64; 2]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for delay in delays {
+                let Ok((mut s, _)) = listener.accept() else { return };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 1024];
+                    let _ = std::io::Read::read(&mut s, &mut buf);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",
+                    );
+                    std::thread::sleep(Duration::from_millis(delay));
+                    let _ = s.write_all(b"abc");
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}/f.bin")
+    }
+
+    #[test]
+    fn a_cancelled_download_that_ends_late_does_not_touch_the_retry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = Service::with_source(
+            dir.path().to_path_buf(),
+            &serve_abc_after([400, 1500]),
+            ABC,
+            Box::new(|_| {}),
+        );
+        service.prepare();
+        std::thread::sleep(Duration::from_millis(100));
+        service.cancel_download();
+        service.prepare();
+        // The first download ends at ~400 ms; the retry is still waiting for its body.
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(matches!(service.status(), Status::Downloading { .. }), "{:?}", service.status());
     }
 
     #[test]

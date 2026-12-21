@@ -102,7 +102,15 @@ fn fetch_verified(
 ) -> Result<(), CatalogError> {
     let net = |e: reqwest::Error| CatalogError::Download(e.to_string());
     let io = |e: std::io::Error| CatalogError::Download(e.to_string());
-    let mut resp = reqwest::blocking::get(url).map_err(net)?.error_for_status().map_err(net)?;
+    // shortcut: one overall deadline, since blocking reqwest has no per-read
+    // timeout; 10 minutes covers 25 MB at about 50 kB/s. Upgrade to a streaming
+    // client with a read timeout if slower links matter.
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+        .map_err(net)?;
+    let mut resp = client.get(url).send().map_err(net)?.error_for_status().map_err(net)?;
     let total = resp.content_length();
     let mut received = 0_u64;
     let mut file = std::fs::File::create(partial).map_err(io)?;
