@@ -236,8 +236,7 @@ test.describe('inbox ingest · classify / reclassify / confirm (spec 041)', () =
 
     // NOTE: this mock's `inbox_list` fixture is STATIC (does not transition
     // the confirmed item's `state` to `plan_open`, mirroring the same
-    // documented limitation `lifecycle_transitions.spec.ts` already notes for
-    // `projects.list`), and the plan-approval overlay is unreachable in mock
+    // same limitation as `projects.list`), and the plan-approval overlay is unreachable in mock
     // mode (see the file header) — so the post-confirm "item stays visible as
     // planned" (SC-003) and "review the plan in-context" (SC-002) assertions
     // are NOT made here; they need the real backend / additional mocks.
