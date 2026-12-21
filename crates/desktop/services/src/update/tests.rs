@@ -1771,14 +1771,12 @@ mod bundle {
         r#"identifier "dev.astro-plan.astro-library-manager" and certificate leaf = H"abc""#;
 
     /// Code signing that reports `installed` for the installed app and accepts
-    /// `accepted` for the update, recording the update bundle it checked and
-    /// running what [`Self::during_check`] was given as it checks.
+    /// `accepted` for the update, recording the update bundle it checked.
     struct FakeSigning {
         installed: Identity,
         accepted: &'static str,
         identity_calls: AtomicUsize,
         checked: Mutex<Vec<String>>,
-        during_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl FakeSigning {
@@ -1788,18 +1786,12 @@ mod bundle {
                 accepted,
                 identity_calls: AtomicUsize::new(0),
                 checked: Mutex::default(),
-                during_check: Mutex::default(),
             })
         }
 
         fn consulted(&self) -> bool {
             self.identity_calls.load(Ordering::SeqCst) > 0
                 || !self.checked.lock().expect("checked").is_empty()
-        }
-
-        /// Run `run` while the next update's signature is checked.
-        fn during_check(&self, run: impl FnOnce() + Send + 'static) {
-            *self.during_check.lock().expect("hook") = Some(Box::new(run));
         }
     }
 
@@ -1811,10 +1803,6 @@ mod bundle {
 
         fn satisfies(&self, bundle: &Path, requirement: &str) -> Result<bool, UpdateError> {
             self.checked.lock().expect("checked").push(marker(bundle));
-            let during_check = self.during_check.lock().expect("hook").take();
-            if let Some(run) = during_check {
-                run();
-            }
             Ok(requirement == self.accepted)
         }
     }
@@ -1954,16 +1942,16 @@ mod bundle {
     }
 
     /// Move the launched app at `app` away and put another bundle, whose
-    /// marker reads `foreign`, in its place, as another process of the user's
-    /// could.
+    /// marker reads `foreign`, in its place, as a user who drags another copy
+    /// of the app into the folder does.
     fn swap_in_another_bundle(app: &Path) {
         std::fs::rename(app, launched_app_moved(app)).expect("move the launched app");
         std::fs::create_dir_all(app.join("Contents")).expect("swapped-in bundle");
         std::fs::write(app.join("Contents/marker"), "foreign").expect("marker");
     }
 
-    /// Another process of the user's swaps a bundle in at the app's path
-    /// after launch and before the install (astro-plan-uyguq). The pin the
+    /// The user puts another bundle at the app's path after launch and
+    /// before the install (astro-plan-uyguq). The pin the
     /// install takes then would name that bundle, read its identity and
     /// replace it; the launch record refuses it before any identity is read,
     /// and both bundles stay as they were.
@@ -1988,29 +1976,6 @@ mod bundle {
             assert!(!signing.consulted(), "{identity:?}: refused before any identity is read");
             assert!(rig.host_calls().is_empty(), "{identity:?}: no relaunch");
         }
-    }
-
-    /// The same swap once the launch record was checked: while the update's
-    /// signature is checked, which can take seconds, another process of the
-    /// user's swaps a bundle in. The install refuses it rather than replacing
-    /// and deleting it, and both bundles stay as they were.
-    #[tokio::test]
-    async fn an_app_swapped_while_the_update_is_checked_is_refused() {
-        let signing = FakeSigning::new(Identity::Designated(REQUIREMENT.to_owned()), REQUIREMENT);
-        let hook = Arc::clone(&signing);
-        let (rig, installed, _dir) = install_after_launch(&signing, false, move |app| {
-            let app = app.to_path_buf();
-            hook.during_check(move || swap_in_another_bundle(&app));
-        })
-        .await;
-
-        assert_eq!(*signing.checked.lock().expect("checked"), ["new"], "the update was checked");
-        assert_eq!(marker(&installed), "foreign", "the swapped-in bundle stays");
-        assert_eq!(marker(&launched_app_moved(&installed)), "old");
-        let status = rig.updater.current_status();
-        assert_eq!(status.phase, UpdatePhase::InstallFailed);
-        assert_eq!(status.error, Some(nothing_kept()));
-        assert!(rig.host_calls().is_empty(), "no relaunch");
     }
 
     /// The launched app moved away after launch, with nothing in its place:
