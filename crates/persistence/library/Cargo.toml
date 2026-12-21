@@ -3,6 +3,8 @@ name = "persistence_library"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+# One integration-test binary (tests/it.rs): see its header.
+autotests = false
 
 [dependencies]
 platevault_model = { path = "../../platevault-model" }
@@ -21,6 +23,10 @@ target-match = "0.5.1"
 tempfile.workspace = true
 specta = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [features]
 # IPC type derives on the types that cross the library-shell boundary. Off by
