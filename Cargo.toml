@@ -194,6 +194,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # dev-dependencies (referenced via [dev-dependencies] in consuming crates):
 proptest = "1"
 rstest = "0.26"
+# CodSpeed benchmarks (`benches/`, `harness = false`). The compat crate runs
+# as a plain divan harness under `cargo bench` and is measured by CodSpeed in
+# `.github/workflows/bench.yml`. Dev-dependency only.
+divan = { package = "codspeed-divan-compat", version = "6.2.0" }
 
 # tauri-plugin-webdriver (desktop_shell's `e2e` feature). 0.2.3, the latest
 # crates.io release, is on webview2-com 0.38 / windows 0.61 and does not
