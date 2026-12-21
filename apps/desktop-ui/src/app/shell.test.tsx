@@ -229,6 +229,16 @@ describe("boot", () => {
     await waitFor(() => expect(host.calls).toContain("library_list_operations"))
   })
 
+  it("opens /calibration through the app router and reads the masters list", async () => {
+    const host = libraryHost({ calibration_list_inputs: () => [] })
+    const history = createMemoryHistory({ initialEntries: ["/calibration"] })
+    render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
+
+    // An unregistered path lands on the not-found page, which has no such heading.
+    expect(await screen.findByRole("heading", { level: 1, name: m.nav_calibration() })).toBeInTheDocument()
+    await waitFor(() => expect(host.calls).toContain("calibration_list_inputs"))
+  })
+
   it("reads each status query once per refresh", async () => {
     const host = libraryHost()
     renderShell(["/", "/sessions", "/projects"], "/")

@@ -83,7 +83,7 @@ function host(answers: Record<string, Answer> = {}) {
         return null
     }
   })
-  return { sent: (command: string) => calls.filter((c) => c.command === command) }
+  return { sent: (command: string) => calls.filter((c) => c.command === command), commands: () => [...new Set(calls.map((c) => c.command))].sort() }
 }
 
 function renderView(search = "stage=calibrate") {
@@ -149,6 +149,18 @@ function withCapture(): ProjectInputs_Serialize {
 }
 
 describe("Calibrate step", { timeout: TEST_MS }, () => {
+  it("sends no write: every command it sends is a read", async () => {
+    const { commands } = host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
+    renderView()
+    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
+    // The step assigns nothing (068 CAL-FR-02): no project, calibration or pix command carries a write verb (the app-update check is shell chrome).
+    const writes = /(^|_)(apply|assign|reassign|unassign|pin|confirm|decline|hide|restore|trash|import|save|create|update|delete|remove|start|run|add|move|rename|dismiss|write|close|reopen|archive|resolve|accept|reject|replace|edit|adopt|keep|choose|pick)(_|$)/
+    // A preview names the write it previews but changes nothing.
+    expect(commands().filter((command) => /^(calibration|pix|project)_/.test(command) && !command.endsWith("_preview") && writes.test(command))).toEqual([])
+    expect(commands()).toEqual(expect.arrayContaining(["pix_session_intake", "project_apply_preview"]))
+  })
+
   it("shows what each light set gets, from the session's stored pins", async () => {
     const { sent } = host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
     renderView()
