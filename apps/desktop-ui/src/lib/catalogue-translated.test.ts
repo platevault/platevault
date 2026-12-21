@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import enGB from "../../messages/en-GB.json"
 import ptBR from "../../messages/pt-BR.json"

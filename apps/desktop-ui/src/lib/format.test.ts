@@ -1,3 +1,4 @@
+// @vitest-environment node
 // West of UTC: a date-only value read as midnight UTC falls on the day before here.
 process.env.TZ = "America/Los_Angeles"
 import { describe, expect, it } from "vitest"

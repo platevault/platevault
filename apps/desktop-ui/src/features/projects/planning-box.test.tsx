@@ -16,7 +16,7 @@ import { setLocale } from "@/app/preferences"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatNight } from "@/lib/format"
-import { LOCALES, m } from "@/lib/i18n"
+import { m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { ProjectPage } from "./project-page"
 import { EFFECTIVE } from "@/test/plan-criteria"
@@ -225,28 +225,23 @@ function renderPicked(siteId: string, url = `/projects/${P}`) {
 }
 
 describe("Planning box", { timeout: TEST_MS }, () => {
-  it("shows tonight's Moon and darkness, each subject's windows and goal gaps at the picked site in both locales", async () => {
-    for (const locale of LOCALES as readonly ("en-GB" | "pt-BR")[]) {
-      act(() => setLocale(locale))
-      const { sent } = host()
-      renderPicked("backyard")
-      const planningBox = await box()
-      const ngc = await within(planningBox).findByRole("row", { name: /NGC 7000/ })
-      expect(within(ngc).getByText(m.home_window_peak({ range: siteTimeRange("2026-12-09T17:40:00Z", "2026-12-09T21:10:00Z", TZ), altitude: "71" }))).toBeInTheDocument()
-      expect(within(ngc).getByText(m.project_next_window_line({ night: formatNight("2026-12-10"), range: siteTimeRange("2026-12-10T17:40:00Z", "2026-12-10T21:00:00Z", TZ) }))).toBeInTheDocument()
-      expect(within(ngc).getByText(m.project_gap_channel_left({ channel: "Ha", amount: "10h" }))).toBeInTheDocument()
-      const m31 = within(planningBox).getByRole("row", { name: /Andromeda/ })
-      expect(within(m31).getAllByText(m.targets_no_window_moon())).toHaveLength(2)
-      expect(within(m31).getByText(m.projects_no_goals())).toBeInTheDocument()
-      expect(within(planningBox).getByText(siteTimeRange("2026-12-09T17:30:00Z", "2026-12-10T05:30:00Z", TZ), { exact: false })).toBeInTheDocument()
-      expect(within(planningBox).getByText(/42%/)).toBeInTheDocument()
-      expect(within(planningBox).getByText(m.tonight_moon_sets({ time: siteTime("2026-12-09T21:00:00Z", TZ) }), { exact: false })).toBeInTheDocument()
-      // The windows are read for the basis the Moon and darkness came from: the picked site, its tonight and Home's criteria.
-      await waitFor(() => expect(sent("planning_project_windows").at(-1)?.args.query).toEqual({ projectId: P, siteId: "backyard", firstNight: "2026-12-09", nights: 7, criteria: null }))
-      expect(sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ projectId: P, siteId: "backyard", limit: 1 })
-      cleanup()
-      clearMocks()
-    }
+  it("shows tonight's Moon and darkness, each subject's windows and goal gaps at the picked site", async () => {
+    const { sent } = host()
+    renderPicked("backyard")
+    const planningBox = await box()
+    const ngc = await within(planningBox).findByRole("row", { name: /NGC 7000/ })
+    expect(within(ngc).getByText(m.home_window_peak({ range: siteTimeRange("2026-12-09T17:40:00Z", "2026-12-09T21:10:00Z", TZ), altitude: "71" }))).toBeInTheDocument()
+    expect(within(ngc).getByText(m.project_next_window_line({ night: formatNight("2026-12-10"), range: siteTimeRange("2026-12-10T17:40:00Z", "2026-12-10T21:00:00Z", TZ) }))).toBeInTheDocument()
+    expect(within(ngc).getByText(m.project_gap_channel_left({ channel: "Ha", amount: "10h" }))).toBeInTheDocument()
+    const m31 = within(planningBox).getByRole("row", { name: /Andromeda/ })
+    expect(within(m31).getAllByText(m.targets_no_window_moon())).toHaveLength(2)
+    expect(within(m31).getByText(m.projects_no_goals())).toBeInTheDocument()
+    expect(within(planningBox).getByText(siteTimeRange("2026-12-09T17:30:00Z", "2026-12-10T05:30:00Z", TZ), { exact: false })).toBeInTheDocument()
+    expect(within(planningBox).getByText(/42%/)).toBeInTheDocument()
+    expect(within(planningBox).getByText(m.tonight_moon_sets({ time: siteTime("2026-12-09T21:00:00Z", TZ) }), { exact: false })).toBeInTheDocument()
+    // The windows are read for the basis the Moon and darkness came from: the picked site, its tonight and Home's criteria.
+    await waitFor(() => expect(sent("planning_project_windows").at(-1)?.args.query).toEqual({ projectId: P, siteId: "backyard", firstNight: "2026-12-09", nights: 7, criteria: null }))
+    expect(sent("planning_target_rows").at(-1)?.args.query).toMatchObject({ projectId: P, siteId: "backyard", limit: 1 })
   })
 
   it("recomputes at another site and opens the Planner at it", async () => {

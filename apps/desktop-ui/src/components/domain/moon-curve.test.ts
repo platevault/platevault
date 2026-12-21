@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import { curveInvalid, firstInvalidIndex, invalidCells, MOON_BANDS, type MoonAvoidance, rebaseEdits } from "./moon-curve"
 

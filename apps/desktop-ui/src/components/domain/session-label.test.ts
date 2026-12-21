@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import type { Session } from "@/api/ipc"
 import { formatExposure, formatNight } from "@/lib/format"

@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * The Clean up review session as a transition matrix: every way into the review against every outcome of its check.
  * In each cell nothing is selectable until the row's own check in this session passes, and no row or tick from an

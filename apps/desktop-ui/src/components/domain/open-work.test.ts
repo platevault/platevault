@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import type { NextAction } from "@/api/ipc"
 import { OPEN_WORK_SAMPLES } from "@/app/catalogue/fixtures/open-work"

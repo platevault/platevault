@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * The Apply report's corrected-values line (astro_plan-rsact): it counts the
  * values written to patched copies, and does not claim a tool consumed them.

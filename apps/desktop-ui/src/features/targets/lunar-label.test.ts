@@ -1,3 +1,4 @@
+// @vitest-environment node
 /** 047 FR-007: the lunar separation column and field read "Lunar distance". */
 import { describe, expect, it } from "vitest"
 import enGB from "../../../messages/en-GB.json"
