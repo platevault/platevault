@@ -24,7 +24,8 @@
 # whose packages is selected is skipped before any setup. CodSpeed fills a benchmark a run
 # leaves out with the last result on main (partial runs). Every other event runs both sets in
 # full, so the baseline stays complete. A change to a shared input (the lockfiles, the toolchain,
-# this file) selects both sets.
+# this file) selects both sets, and so does a path that no package owns and that is not listed as
+# a known non-input.
 name: bench
 
 on:
@@ -51,8 +52,13 @@ permissions: {}
 
 jobs:
   # The packages a pull request modifies and their dependents, per language. `merge_group` mode
-  # is the one that adds the dependents; it only names the selection, and a pull request is
-  # compared with its own base. A path no package owns is ignored. The shared inputs replace the
+  # is the one that adds the dependents and, with `unmapped` left at `auto`, selects everything
+  # for a path no package owns; it only names the selection, and a pull request is compared with
+  # its own base. A path is skipped only when it is known not to be a benchmark input (`ignore`).
+  # Any other path outside every package runs both sets. Two build inputs sit outside every
+  # package and are owned by a language instead: `assets/seed/` is embedded by
+  # `platevault_core` (`include_bytes!` in crates/platevault-core/src/targets.rs), and
+  # `tsconfig.base.json` is extended by apps/desktop/tsconfig.json. The shared inputs replace the
   # default list, which would select everything for any `.github/**` edit.
   affected:
     if: ${{ github.event_name == 'pull_request' }}
@@ -60,9 +66,36 @@ jobs:
       contents: read
     uses: sjors-agentic/ci-workflows/.github/workflows/affected.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
     with:
-      languages: '["rust", {"id": "ui", "language": "typescript"}]'
+      languages: '[{"language": "rust", "owns": ["assets/seed/**"]}, {"language": "typescript", "owns": ["tsconfig.base.json"]}]'
       mode: merge_group
-      unmapped: ignore
+      # Known non-inputs: documentation, licence text, and the CI files and scripts that
+      # bench.yml does not read. bench.yml itself is a shared input, so it is not listed.
+      ignore: |
+        docs/**
+        **/*.md
+        LICENSE*
+        .github/ISSUE_TEMPLATE/**
+        .github/pull_request_template.md
+        .github/renovate.json5
+        .github/homebrew/**
+        .github/actions/**
+        .github/workflows/build-installers.yml
+        .github/workflows/cache-cleanup.yml
+        .github/workflows/ci.yml
+        .github/workflows/coverage.yml
+        .github/workflows/cut-release-candidate.yml
+        .github/workflows/docs.yml
+        .github/workflows/e2e.yml
+        .github/workflows/heavy.yml
+        .github/workflows/homebrew-bump.yml
+        .github/workflows/merged-pr-path-gate.yml
+        .github/workflows/nightly.yml
+        .github/workflows/platform-tests.yml
+        .github/workflows/release-candidate.yml
+        .github/workflows/release-gate.yml
+        .github/workflows/release-please.yml
+        .github/workflows/signed-build-check.yml
+        scripts/ci/**
       shared-inputs: |
         Cargo.toml
         Cargo.lock
@@ -131,8 +164,8 @@ jobs:
       ${{ !cancelled()
       && (github.event_name != 'pull_request'
       || needs.affected.result != 'success'
-      || fromJSON(needs.affected.outputs.ui || '{"all": true}').all
-      || contains(fromJSON(needs.affected.outputs.ui || '{"packages": []}').packages, '@astro-plan/desktop')) }}
+      || fromJSON(needs.affected.outputs.typescript || '{"all": true}').all
+      || contains(fromJSON(needs.affected.outputs.typescript || '{"packages": []}').packages, '@astro-plan/desktop')) }}
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('bench-ui-pr-{0}', github.event.pull_request.number) || format('bench-ui-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

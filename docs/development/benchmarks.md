@@ -57,7 +57,15 @@ cargo codspeed run
 
 It has no `merge_group` trigger, because the CodSpeed runner rejects that event.
 
-On a pull request, the shared `affected.yml` block first selects the workspace packages the change modifies and everything that depends on them. The Rust set runs when the selection names `metadata_fits`, `metadata_xisf`, `sessions`, `platevault_core` or `persistence_core`, and the UI set runs when it names `@astro-plan/desktop`. A set the change cannot affect is skipped before any setup, and CodSpeed fills its benchmarks from the last result on main. A change to a shared input (the Cargo and pnpm manifests and lockfiles, `rust-toolchain.toml`, `.cargo/`, `mise.toml`, `scripts/vitest-paraglide-single-module.mjs`, `bench.yml`) selects both sets, and so does a selection that failed. Add a new input that a set reads and the package graph cannot see to the `shared-inputs` list in `bench.yml`.
+On a pull request, the shared `affected.yml` block first selects the workspace packages the change modifies and everything that depends on them. The Rust set runs when the selection names `metadata_fits`, `metadata_xisf`, `sessions`, `platevault_core` or `persistence_core`. The UI set runs when it names `@astro-plan/desktop`. A set the change cannot affect does not start, and CodSpeed fills its benchmarks from the last result on main.
+
+Both sets run when the change touches one of these:
+
+- a shared input: the Cargo and pnpm manifests and lockfiles, `rust-toolchain.toml`, `.cargo/`, `mise.toml`, `scripts/vitest-paraglide-single-module.mjs` or `bench.yml`,
+- a path that no package owns and that `bench.yml` does not list as a known non-input (documentation, license text, the other workflows, `scripts/ci/`),
+- a failed selection.
+
+Two inputs outside every package belong to one set. `assets/seed/` (embedded by `platevault_core`) selects the Rust set, and `tsconfig.base.json` selects the UI set. Add an input that the package graph cannot see to the matching `owns` list or to `shared-inputs` in `bench.yml`. Add a path to the ignore list only when it cannot reach a benchmark.
 
 The CodSpeed check on a pull request lists the Rust benchmarks. The UI benchmarks upload from the `ui / codspeed simulation,memory (x64)` job; read their results in that job's log and on the CodSpeed dashboard.
 

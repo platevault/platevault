@@ -75,36 +75,13 @@ on:
   merge_group:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # Cancel superseded runs on branches, but never on `main` (#1203).
-  #
-  # Every main push shares one concurrency group, because `github.ref` is
-  # `refs/heads/main` for all of them. A blanket `true` therefore made each
-  # merge cancel the previous merge's run, and during a merge campaign no main
-  # run survived to report: `6e624adc` and `67f48ee9` landed five minutes apart
-  # and both concluded `cancelled,cancelled`.
-  #
-  # That silently emptied main's gate for unit, integration and mock-mode UI —
-  # the suites this workflow owns. It is worse than a plain outage because it is
-  # merge-rate dependent: when merges space out a run completes and main looks
-  # green, so the gap only opens during periods of highest change velocity,
-  # which is exactly when verification matters most.
-  #
-  # e2e.yml took the same fix in #1268; this is the other half.
-  #
-  # `cancelled` still appears on main, and that is expected — not a regression
-  # of #1203. With `false`, GitHub keeps the in-flight run plus ONE queued run
-  # per group and evicts intermediate pending runs. Measured on main minutes
-  # after this landed: `f3668b86` survived while `89025366`, `b37b072e` and
-  # `30e29bd1` were each evicted while queued.
-  #
-  # So the guarantee is "main always has a recent run that completes", NOT
-  # "every main commit is verified". Individual intermediate commits can still
-  # go unverified when merges land seconds apart. That is the bounded cost that
-  # keeps this from serialising the queue indefinitely.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
-  # Never cancel a merge-queue run either: each group has its own
-  # gh-readonly-queue ref, and the queue itself removes a run it no longer needs.
+  # One group per pull request, so a push replaces the run it supersedes. Every other
+  # event gets a group of its own (event, commit, run id) and is never cancelled, so no
+  # main push or merge-queue entry evicts or cancels another run (#1203: a shared main
+  # group left main with no completed run during a merge campaign, and a pending run in
+  # a shared group is evicted by the next one).
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.event_name, github.sha, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Incremental artifacts are not reusable across CI runs and only bloat the cache.
 env:

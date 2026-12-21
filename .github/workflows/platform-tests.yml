@@ -161,7 +161,7 @@ jobs:
       - name: Rust tests (L1+L2 — real SQLite, real migrations)
         run: cargo nextest run --workspace --profile ci
 
-      # The real OS volume probe (`real_volume_*`, #[ignore]d so the pool-routed
+      # The real OS volume probe (`real_volume_*`, #[ignore]d so the
       # L1+L2 runs never depend on the host's disks). These runners have real
       # volumes. Run locally: docs/development/real-volume-tests.md.
       - name: Rust tests (real volume probe)
