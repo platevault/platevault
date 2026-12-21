@@ -46,6 +46,8 @@
 
 [profile.e2e]
 test-threads = 2
+# Legacy selection: exclude the rebuilt-frontend binary (see the end of this file).
+default-filter = "not binary_id(/library_rebuild_journeys$/)"
 
 # Warn every 60 s; terminate after 5 periods (300 s). Must exceed the
 # harness's LAUNCH_TIMEOUT (240 s — slow/contended debug-build app boot on CI
@@ -147,6 +149,8 @@ retries = 1
 # uses the built-in "default" profile (fail-fast on, no retries, no JUnit).
 # ---------------------------------------------------------------------------
 [profile.ci]
+# Legacy selection: exclude the rebuilt-frontend binary (see the end of this file).
+default-filter = "not binary_id(/library_rebuild_journeys$/)"
 # Report every failing test in one run instead of stopping at the first, so a
 # broken CI matrix leg shows the full failure set (matches the workspace
 # `cargo test` behaviour this profile replaces, which ran all test binaries).
@@ -173,3 +177,23 @@ path = "junit.xml"
 # With both root causes removed, retries are no longer needed here.
 # Unit tests (kind(lib)) are still deliberately NOT retried.
 # See: PR test/replace-timing-race-assertions-with-observable-condition-waits
+
+# ---------------------------------------------------------------------------
+# Rebuilt-frontend selection (astro-plan-sq6d7).
+#
+# `library_rebuild_journeys` (crates/e2e-tests) is the real-UI binary for the
+# rebuilt `apps/desktop-ui` frontend. Until the `astro-plan-qnv6v` cutover the
+# legacy runs must not pick it up, so the default, e2e and ci profiles carry a
+# default-filter that excludes it. Remove the three filters at cutover.
+#
+# The `binary_id(/regex/)` form is deliberate: nextest rejects a config whose
+# exact `binary(...)` or `binary_id(...)` name matches nothing, and the binary
+# does not exist yet.
+#
+# The new binary is selected explicitly, never by profile default:
+#   cargo nextest run -p e2e_tests --profile e2e --run-ignored all \
+#     --ignore-default-filter -E 'binary(library_rebuild_journeys)' --no-tests=fail
+# `--no-tests=fail` makes an empty selection fail the run.
+# ---------------------------------------------------------------------------
+[profile.default]
+default-filter = "not binary_id(/library_rebuild_journeys$/)"
