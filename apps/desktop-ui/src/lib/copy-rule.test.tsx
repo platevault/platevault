@@ -23,6 +23,7 @@ const REMOVED = [
   "In the night folder",
   "Na pasta da noite",
   "mixes versions with the same settings",
+  "Design system reference",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")

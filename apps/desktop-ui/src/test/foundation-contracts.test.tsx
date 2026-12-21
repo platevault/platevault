@@ -117,10 +117,10 @@ describe("frontend foundation contracts", () => {
     expect(opener).toHaveFocus()
   })
 
-  it.each(LOCALES)("renders the controls catalogue in %s with translated messages", async (locale) => {
+  it.each(LOCALES)("renders the controls catalogue in %s: specimen copy stays English, product messages translate", async (locale) => {
     act(() => setLocale(locale))
     const { container } = render(<ControlsCatalogue />)
-    const heading = locale === "en-GB" ? "Buttons" : "Botões"
+    const heading = "Buttons"
     const startScan = locale === "en-GB" ? "Start scan" : "Iniciar varredura"
     expect(within(container).getByRole("heading", { name: heading })).toBeInTheDocument()
     expect(within(container).getByRole("button", { name: startScan })).toBeInTheDocument()

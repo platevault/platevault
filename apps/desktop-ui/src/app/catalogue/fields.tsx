@@ -19,6 +19,7 @@ import { FIXTURE_DISK, FRAME_FILES } from "./fixtures/disk"
 import { BANDS } from "./fixtures/library"
 import { namingTokens } from "./fixtures/naming"
 import { ComponentSection } from "./specimen"
+import { d } from "./dev-copy"
 
 function Caption({ children }: { children: string }) {
   return <p className="text-xs text-muted-foreground">{children}</p>
@@ -28,10 +29,10 @@ function TextFields() {
   const m = useMessages()
   const [name, setName] = useState("Backyard")
   const [empty, setEmpty] = useState("")
-  const [notes, setNotes] = useState<string>(() => m.catalogue_fields_notes_sample())
+  const [notes, setNotes] = useState<string>(() => d.catalogue_fields_notes_sample())
   return (
     <ComponentSection components={["TextField", "TextAreaField"]} level={3}>
-      <Caption>{m.catalogue_fields_text_caption()}</Caption>
+      <Caption>{d.catalogue_fields_text_caption()}</Caption>
       <div className="grid max-w-3xl grid-cols-2 gap-4">
         <TextField label={m.site_name()} value={name} onChange={setName} description={m.settings_default_named({ name: "Backyard" })} />
         <TextField label={m.site_name()} value={empty} onChange={setEmpty} required error={empty ? undefined : m.settings_name_required()} />
@@ -39,7 +40,7 @@ function TextFields() {
         <TextField label={m.settings_lookup_query()} value="" onChange={() => {}} placeholder={m.target_find_placeholder()} disabled />
         <TextField label={m.settings_lookup_query()} value={name} onChange={setName} action={<Button variant="outline">{m.verb_add()}</Button>} />
         <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
-        <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} rows={2} error={m.catalogue_fields_notes_error()} />
+        <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} rows={2} error={d.catalogue_fields_notes_error()} />
         <TextAreaField label={m.newproject_notes()} value={notes} onChange={() => {}} readOnly />
         <TextAreaField label={m.newproject_notes()} value="" onChange={() => {}} disabled />
       </div>
@@ -61,7 +62,7 @@ function NumberAndChoiceFields() {
   const filters = [{ value: "ha", label: "Ha" }, { value: "oiii", label: "OIII" }, { value: "sii", label: "SII" }, { value: "l", label: "L", disabled: true }]
   return (
     <ComponentSection components={["NumberField", "DateField", "SliderField", "Slider", "SelectField", "ComboboxField", "SegmentedField"]} level={3}>
-      <Caption>{m.catalogue_fields_choice_caption()}</Caption>
+      <Caption>{d.catalogue_fields_choice_caption()}</Caption>
       <div className="grid max-w-3xl grid-cols-2 gap-4">
         <NumberField label={m.domain_criterion_exposure()} unit="s" min={0} step={1} value={exposure} onChange={setExposure} />
         <NumberField label={m.domain_criterion_gain()} value={gain} onChange={setGain} error={gain === null ? m.settings_name_required() : undefined} />
@@ -102,7 +103,7 @@ function NumberAndChoiceFields() {
           ]}
         />
       </div>
-      <Caption>{m.catalogue_fields_segmented_narrow()}</Caption>
+      <Caption>{d.catalogue_fields_segmented_narrow()}</Caption>
       <div className="w-28 rounded-md border border-dashed p-2" data-specimen="segmented-narrow">
         <SegmentedField
           label={m.session_filter()}
@@ -124,7 +125,7 @@ function GroupFields() {
   const edit = (channel: string, patch: Partial<{ hours: number | null; frames: number | null }>) => setGoals((list) => list.map((g) => (g.channel === channel ? { ...g, ...patch } : g)))
   return (
     <ComponentSection components={["FieldGroup"]} level={3}>
-      <Caption>{m.catalogue_fields_group_caption()}</Caption>
+      <Caption>{d.catalogue_fields_group_caption()}</Caption>
       <div className="grid max-w-3xl gap-4">
         {goals.map((goal) => (
           <FieldGroup
@@ -152,9 +153,9 @@ function ChoiceListFields() {
   const [none, setNone] = useState<string[]>([])
   return (
     <ComponentSection components={["ChoiceListField"]} level={3}>
-      <Caption>{m.catalogue_fields_choice_list_caption()}</Caption>
+      <Caption>{d.catalogue_fields_choice_list_caption()}</Caption>
       <div className="grid max-w-3xl gap-4">
-        <ChoiceListField label={m.equipment_bands()} value={picked} options={bands} onChange={setPicked} description={m.catalogue_fields_choice_list_help()} />
+        <ChoiceListField label={m.equipment_bands()} value={picked} options={bands} onChange={setPicked} description={d.catalogue_fields_choice_list_help()} />
         <ChoiceListField label={m.equipment_bands()} value={none} options={bands} onChange={setNone} error={none.length > 0 ? undefined : m.equipment_pick_band()} />
         <ChoiceListField label={m.equipment_bands()} value={["L"]} options={bands.map((b) => ({ ...b, disabled: b.value !== "L" }))} onChange={() => {}} />
         <ChoiceListField label={m.equipment_bands()} value={picked} options={bands} onChange={() => {}} disabled />
@@ -175,18 +176,18 @@ function CellFields() {
     { id: "file", header: m.dialog_col_file(), cell: (r) => r.file, sortValue: (r) => r.file, rowHeader: true },
     {
       id: "kind",
-      header: m.catalogue_fields_cell_kind(),
+      header: d.catalogue_fields_cell_kind(),
       static: true,
       cell: (r) => (
-        <SelectField label={m.catalogue_fields_cell_kind_of({ name: r.file })} hideLabel value={r.kind} options={kinds} onChange={(kind) => setRows((list) => list.map((x) => (x.id === r.id ? { ...x, kind } : x)))} />
+        <SelectField label={d.catalogue_fields_cell_kind_of({ name: r.file })} hideLabel value={r.kind} options={kinds} onChange={(kind) => setRows((list) => list.map((x) => (x.id === r.id ? { ...x, kind } : x)))} />
       ),
     },
   ]
   return (
     <ComponentSection components={["Field hideLabel"]} level={3}>
-      <Caption>{m.catalogue_fields_cell_caption()}</Caption>
+      <Caption>{d.catalogue_fields_cell_caption()}</Caption>
       <div className="max-w-xl">
-        <DataTable label={m.catalogue_fields_cell_kind()} rows={rows} columns={columns} getRowId={(r) => r.id} scroll="none" />
+        <DataTable label={d.catalogue_fields_cell_kind()} rows={rows} columns={columns} getRowId={(r) => r.id} scroll="none" />
       </div>
     </ComponentSection>
   )
@@ -201,7 +202,7 @@ function SwitchAndPathFields() {
   const [files, setFiles] = useState<string[]>([])
   return (
     <ComponentSection components={["SwitchField", "PathField", "FilesField"]} level={3}>
-      <Caption>{m.catalogue_fields_switch_caption()}</Caption>
+      <Caption>{d.catalogue_fields_switch_caption()}</Caption>
       <div className="grid max-w-3xl grid-cols-2 gap-4">
         <SwitchField label={m.shortcuts_single_key()} checked={on} onChange={setOn} />
         <SwitchField label={m.shortcuts_single_key()} checked={false} onChange={() => {}} disabled />
@@ -225,7 +226,7 @@ function TemplateFields() {
   const [badArgs, setBadArgs] = useState("--open {project}")
   return (
     <ComponentSection components={["TokenTemplateField", "TokenTable", "ArgumentsField"]} level={3}>
-      <Caption>{m.catalogue_fields_template_caption()}</Caption>
+      <Caption>{d.catalogue_fields_template_caption()}</Caption>
       <div className="grid max-w-3xl gap-6">
         <TokenTemplateField label={m.naming_as_text()} value={template} onChange={setTemplate} tokens={tokens} omitWhenMissing={omit} onOmitWhenMissingChange={setOmit} prefix="/Volumes/Astro/Captures" description={m.settings_default_named({ name: "{target}/{filter}/{date}/light/" })} />
         <TokenTemplateField label={m.naming_as_text()} value={broken} onChange={setBroken} tokens={tokens} />
@@ -234,7 +235,7 @@ function TemplateFields() {
           <ArgumentsField label={m.apps_launch_arguments()} value={badArgs} onChange={setBadArgs} tokens={["folder", "file"]} />
         </div>
       </div>
-      <Caption>{m.catalogue_fields_token_table_caption()}</Caption>
+      <Caption>{d.catalogue_fields_token_table_caption()}</Caption>
       <div className="grid max-w-3xl gap-6">
         <TokenTemplateField label={m.naming_type_lights()} value={template} onChange={setTemplate} tokens={tokens} omitWhenMissing={omit} showTokens={false} />
         <TokenTable tokens={tokens} omitWhenMissing={omit} onOmitWhenMissingChange={setOmit} />
@@ -272,10 +273,9 @@ function SettingsKit() {
 }
 
 export function FieldsCatalogue() {
-  const m = useMessages()
   return (
     // eslint-disable-next-line pv/no-user-string -- the description names the source files
-    <Section title={m.catalogue_fields_title()} description="components/app/fields.tsx · settings.tsx · folder-picker.tsx">
+    <Section title={d.catalogue_fields_title()} description="components/app/fields.tsx · settings.tsx · folder-picker.tsx">
       <TextFields />
       <NumberAndChoiceFields />
       <GroupFields />
@@ -284,7 +284,7 @@ export function FieldsCatalogue() {
       <SwitchAndPathFields />
       <TemplateFields />
       <ComponentSection components={["SettingsSection", "SettingsRow"]} level={3}>
-        <Caption>{m.catalogue_fields_settings_caption()}</Caption>
+        <Caption>{d.catalogue_fields_settings_caption()}</Caption>
         <SettingsKit />
       </ComponentSection>
     </Section>

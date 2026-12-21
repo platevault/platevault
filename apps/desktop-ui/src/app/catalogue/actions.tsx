@@ -24,14 +24,15 @@ import { MOD_LABEL } from "./fixtures/keys"
 import { TARGET_NAMES } from "./fixtures/library"
 import { after, libraryFailure, SUCCEEDED } from "./fixtures/results"
 import { Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 /** Each Button variant with the caption naming its role. */
 const ROLES = [
-  ["default", (m: Messages) => m.catalogue_actions_role_primary()],
-  ["outline", (m: Messages) => m.catalogue_actions_role_standard()],
-  ["ghost", (m: Messages) => m.catalogue_actions_role_quiet()],
-  ["destructive", (m: Messages) => m.catalogue_actions_role_destructive()],
-  ["link", (m: Messages) => m.catalogue_actions_role_link()],
+  ["default", () => d.catalogue_actions_role_primary()],
+  ["outline", () => d.catalogue_actions_role_standard()],
+  ["ghost", () => d.catalogue_actions_role_quiet()],
+  ["destructive", () => d.catalogue_actions_role_destructive()],
+  ["link", () => d.catalogue_actions_role_link()],
 ] as const
 
 const SIZES = ["sm", "default", "xs"] as const
@@ -95,14 +96,14 @@ function Part({ heading, caption }: { heading: string; caption: string }) {
 
 function RoleMatrix() {
   const m = useMessages()
-  const states = [m.catalogue_actions_state_default(), m.catalogue_actions_state_disabled(), m.catalogue_actions_state_loading()]
+  const states = [d.catalogue_actions_state_default(), d.catalogue_actions_state_disabled(), d.catalogue_actions_state_loading()]
   return (
     <div className="space-y-2">
-      <Part heading={m.catalogue_actions_roles_heading()} caption={m.catalogue_actions_roles_caption()} />
+      <Part heading={d.catalogue_actions_roles_heading()} caption={d.catalogue_actions_roles_caption()} />
       <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
         {SIZES.map((size) => (
           <div key={size} className="grid grid-cols-[auto_repeat(3,auto)] items-center gap-x-3 gap-y-2 text-xs">
-            <span className="font-medium">{m.catalogue_actions_size({ size })}</span>
+            <span className="font-medium">{d.catalogue_actions_size({ size })}</span>
             {states.map((state) => (
               <span key={state} className="text-muted-foreground">
                 {state}
@@ -110,7 +111,7 @@ function RoleMatrix() {
             ))}
             {ROLES.map(([variant, role]) => (
               <div key={variant} className="contents">
-                <span className="text-muted-foreground">{role(m)}</span>
+                <span className="text-muted-foreground">{role()}</span>
                 <Button variant={variant} size={size}>
                   {m.newproject_create()}
                 </Button>
@@ -126,10 +127,10 @@ function RoleMatrix() {
           </div>
         ))}
         <div className="grid grid-cols-[auto_repeat(2,auto)] items-center gap-x-3 gap-y-2 text-xs">
-          <span className="font-medium">{m.catalogue_actions_size({ size: "icon-sm" })}</span>
+          <span className="font-medium">{d.catalogue_actions_size({ size: "icon-sm" })}</span>
           <span className="text-muted-foreground">{states[0]}</span>
           <span className="text-muted-foreground">{states[1]}</span>
-          <span className="text-muted-foreground">{m.catalogue_actions_role_icon()}</span>
+          <span className="text-muted-foreground">{d.catalogue_actions_role_icon()}</span>
           <IconButton label={m.targets_night_previous()} icon={ChevronLeft} shortcut={`${MOD_LABEL}←`} />
           <IconButton label={m.targets_night_next()} icon={ChevronRight} shortcut={`${MOD_LABEL}→`} disabled focusableWhenDisabled />
         </div>
@@ -140,7 +141,7 @@ function RoleMatrix() {
 
 function KindMatrix({ actions }: { actions: DemoActions }) {
   const m = useMessages()
-  const caption = m.catalogue_actions_button_caption({
+  const caption = d.catalogue_actions_button_caption({
     archive: actions.archive.label,
     start: actions.start.label,
     rescan: actions.rescan.label,
@@ -149,9 +150,9 @@ function KindMatrix({ actions }: { actions: DemoActions }) {
   })
   return (
     <div className="space-y-2">
-      <Part heading={m.catalogue_actions_button_heading()} caption={caption} />
+      <Part heading={d.catalogue_actions_button_heading()} caption={caption} />
       {SIZES.map((size) => (
-        <Specimen key={size} caption={m.catalogue_actions_size({ size })}>
+        <Specimen key={size} caption={d.catalogue_actions_size({ size })}>
           <ActionButton action={actions.start} size={size} />
           <ActionButton action={actions.rescan} size={size} />
           <ActionButton action={actions.delete} size={size} />
@@ -177,8 +178,8 @@ function Toggles() {
   }
   return (
     <div className="space-y-2">
-      <Part heading={m.catalogue_actions_toggle_heading()} caption={m.catalogue_actions_toggle_caption()} />
-      <Specimen caption={m.catalogue_actions_size({ size: "sm" })}>
+      <Part heading={d.catalogue_actions_toggle_heading()} caption={d.catalogue_actions_toggle_caption()} />
+      <Specimen caption={d.catalogue_actions_size({ size: "sm" })}>
         <ActionToggle label={m.targets_favourite()} pressed={pressed} action={action} icon={Star} pressedIconClassName="fill-warning text-warning" />
       </Specimen>
     </div>
@@ -194,14 +195,14 @@ function QuickModes() {
     label: m.targets_favourite_add(),
     icon: Star,
     run: () => {
-      setLast(m.catalogue_actions_quick_done())
+      setLast(d.catalogue_actions_quick_done())
       return done()
     },
-    quick: { oneClick: { undo: () => ({ message: m.catalogue_actions_quick_done(), run: done }) }, openPage: { link: { to: "/targets" } } },
+    quick: { oneClick: { undo: () => ({ message: d.catalogue_actions_quick_done(), run: done }) }, openPage: { link: { to: "/targets" } } },
   }
   return (
     <div className="space-y-2">
-      <Part heading={m.catalogue_actions_quick_heading()} caption={m.catalogue_actions_quick_caption()} />
+      <Part heading={d.catalogue_actions_quick_heading()} caption={d.catalogue_actions_quick_caption()} />
       {(["one-click", "open-page"] as const).map((mode) => (
         <Specimen key={mode} caption={mode}>
           <QuickActionModeProvider mode={mode}>
@@ -219,12 +220,12 @@ function Bars({ actions }: { actions: DemoActions }) {
   const { start, rename, rescan, copyPath, duplicate, archive, remove, trash } = actions
   return (
     <div className="space-y-3">
-      <Part heading={m.catalogue_actions_bar_heading()} caption={m.catalogue_actions_bar_caption({ more: m.common_more() })} />
+      <Part heading={d.catalogue_actions_bar_heading()} caption={d.catalogue_actions_bar_caption({ more: m.common_more() })} />
       <div className="flex flex-col items-end gap-4 rounded-lg border p-3">
         <ActionBar actions={[rename, rescan, copyPath, duplicate, start, actions.delete]} overflow={[archive, trash, remove]} />
         <ActionBar actions={[rename, start]} overflow={[archive, trash, actions.delete]} menuLabel={m.project_noun()} />
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {m.catalogue_actions_bar_empty()}
+          {d.catalogue_actions_bar_empty()}
           <ActionBar actions={[]} />
         </div>
       </div>
@@ -251,12 +252,12 @@ function Menus({ actions }: { actions: DemoActions }) {
   ]
   return (
     <div className="space-y-2">
-      <Part heading={m.catalogue_actions_menu_heading()} caption={m.catalogue_actions_menu_caption({ delete: actions.delete.label })} />
+      <Part heading={d.catalogue_actions_menu_heading()} caption={d.catalogue_actions_menu_caption({ delete: actions.delete.label })} />
       <div className="flex flex-wrap items-start gap-3">
         <ActionMenu label={m.calibration_master()} items={items} />
         <ContextMenuDemo items={items} />
         <span className="flex items-center gap-2 text-xs text-muted-foreground">
-          {m.catalogue_actions_menu_empty()}
+          {d.catalogue_actions_menu_empty()}
           <ActionMenu label={m.calibration_master()} items={[{ heading: m.calibration_master() }, { separator: true }]} />
         </span>
       </div>
@@ -265,13 +266,12 @@ function Menus({ actions }: { actions: DemoActions }) {
 }
 
 function ContextMenuDemo({ items }: { items: MenuItem[] }) {
-  const m = useMessages()
   const runner = useAction()
   return (
     <>
       <ContextMenu>
-        <ContextMenuTrigger className="flex h-16 w-64 items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground">{m.catalogue_actions_context_target()}</ContextMenuTrigger>
-        <ContextMenuContent aria-label={m.catalogue_actions_context_name()}>
+        <ContextMenuTrigger className="flex h-16 w-64 items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground">{d.catalogue_actions_context_target()}</ContextMenuTrigger>
+        <ContextMenuContent aria-label={d.catalogue_actions_context_name()}>
           <MenuItems items={items} runner={runner} />
         </ContextMenuContent>
       </ContextMenu>
@@ -282,12 +282,11 @@ function ContextMenuDemo({ items }: { items: MenuItem[] }) {
 }
 
 function Rows({ actions, names }: { actions: DemoActions; names: string[] }) {
-  const m = useMessages()
   const runner = useAction()
   const items: MenuItem[] = [actions.rename, actions.copyPath, actions.archive, actions.delete, actions.remove]
   return (
     <div className="space-y-2">
-      <Part heading={m.catalogue_actions_rows_heading()} caption={m.catalogue_actions_rows_caption()} />
+      <Part heading={d.catalogue_actions_rows_heading()} caption={d.catalogue_actions_rows_caption()} />
       <ul className="w-96 divide-y rounded-lg border">
         {names.map((name) => (
           <RowContextMenu key={name} name={name} items={items} runner={runner}>
@@ -298,7 +297,7 @@ function Rows({ actions, names }: { actions: DemoActions; names: string[] }) {
           </RowContextMenu>
         ))}
         <li className="flex items-center justify-between gap-2 px-3 py-1 text-sm text-muted-foreground">
-          <span>{m.catalogue_actions_rows_none()}</span>
+          <span>{d.catalogue_actions_rows_none()}</span>
           <RowActions name="—" items={[{ separator: true }]} />
         </li>
       </ul>
@@ -313,7 +312,7 @@ export function ActionsCatalogue() {
   const names = [...TARGET_NAMES]
   const actions = demoActions(m, names)
   return (
-    <Section title={m.catalogue_actions_heading()} description={m.catalogue_actions_summary()}>
+    <Section title={d.catalogue_actions_heading()} description={d.catalogue_actions_summary()}>
       <div className="space-y-6">
         <RoleMatrix />
         <KindMatrix actions={actions} />

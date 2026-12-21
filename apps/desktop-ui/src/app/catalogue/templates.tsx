@@ -47,6 +47,7 @@ import { formatCount, formatDuration, formatExposure, formatNight } from "@/lib/
 import type { Messages } from "@/lib/i18n"
 import { heldSessions, SAMPLE_LIBRARY, type SampleGroup, type SampleLibrary, type SampleLocationRecord, type SampleSession, type SampleSubject, sessionLabel, targetName } from "./fixtures/sessions"
 import { ComponentSection } from "./specimen"
+import { d } from "./dev-copy"
 
 type WrapUpStepId = "cleanup" | "trash" | "archive"
 /** Wrap up steps in order (PRJ-FR-14); Close project is the last step's final action. */
@@ -150,11 +151,10 @@ function useShift(host: RefObject<HTMLElement | null>, selector: string, key: st
 
 /** The reviewer lines under a frame. */
 function ReviewLines({ shift, last }: { shift?: string; last: string | null }) {
-  const m = useMessages()
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
       {shift ? <p data-catalogue-shift="">{shift}</p> : null}
-      <p>{last ? m.catalogue_templates_last_action({ action: last }) : m.catalogue_datatable_no_action()}</p>
+      <p>{last ? d.catalogue_templates_last_action({ action: last }) : d.catalogue_datatable_no_action()}</p>
     </div>
   )
 }
@@ -208,7 +208,7 @@ function ListDemo() {
     { id: "add", label: m.session_add_to_project(), opensDialog: true, run: ran(m.session_add_to_project()) },
     { id: "review", label: m.verb_review(), run: ran(m.verb_review()) },
     // A fourth standard action and the destructive one go to the object menu.
-    { id: "export", label: m.catalogue_templates_export(), opensDialog: true, run: ran(m.catalogue_templates_export()) },
+    { id: "export", label: d.catalogue_templates_export(), opensDialog: true, run: ran(d.catalogue_templates_export()) },
   ]
   const menu: ObjectMenu = { label: m.nav_sessions(), items: [trash] }
   const rowActions = (s: SampleSession): MenuItem[] => [
@@ -243,10 +243,10 @@ function ListDemo() {
     : null
 
   return (
-    <ComponentSection components={["ListPage", "DetailDock", "DetailPanel", "ViewTabs"]} description={m.catalogue_templates_list_desc()}>
+    <ComponentSection components={["ListPage", "DetailDock", "DetailPanel", "ViewTabs"]} description={d.catalogue_templates_list_desc()}>
       <div className="space-y-2">
         <Toggle variant="outline" size="sm" pressed={notice} onPressedChange={setNotice}>
-          {m.catalogue_templates_notice_toggle()}
+          {d.catalogue_templates_notice_toggle()}
         </Toggle>
         <Frame host={host}>
           <ListPage
@@ -258,7 +258,7 @@ function ListDemo() {
             menu={menu}
             notice={pageNotice}
             views={{
-              label: m.catalogue_templates_views(),
+              label: d.catalogue_templates_views(),
               value: view,
               onChange: (id) => {
                 setView(id === "calibration" ? "calibration" : "lights")
@@ -319,7 +319,7 @@ function ListDemo() {
             detail={detail}
           />
         </Frame>
-        <ReviewLines shift={m.catalogue_templates_list_shift({ px: String(shift) })} last={last} />
+        <ReviewLines shift={d.catalogue_templates_list_shift({ px: String(shift) })} last={last} />
       </div>
     </ComponentSection>
   )
@@ -334,7 +334,7 @@ function ListPathDemo() {
   const sessions = heldSessions(catalog, project)
   const shown = sessions.filter((s) => sessionLabel(catalog, s).toLowerCase().includes(query.trim().toLowerCase()))
   return (
-    <ComponentSection components={["ListPage"]} description={m.catalogue_templates_list_path_desc()}>
+    <ComponentSection components={["ListPage"]} description={d.catalogue_templates_list_path_desc()}>
       <Frame>
         <ListPage
           level={2}
@@ -470,7 +470,7 @@ function DetailDemo() {
     : null
 
   return (
-    <ComponentSection components={["DetailPage", "PageHeader", "Box", "BoxTable"]} description={m.catalogue_templates_detail_desc()}>
+    <ComponentSection components={["DetailPage", "PageHeader", "Box", "BoxTable"]} description={d.catalogue_templates_detail_desc()}>
       <div className="space-y-2">
         <Frame host={host}>
           <DetailPage
@@ -480,7 +480,7 @@ function DetailDemo() {
             status={<StatusBadge kind="project" value={project.state} />}
             actions={[
               { id: "apply", label: m.project_apply(), kind: "primary", opensDialog: true, run: ran(m.project_apply()) },
-              { id: "export", label: m.catalogue_templates_export(), opensDialog: true, run: ran(m.catalogue_templates_export()) },
+              { id: "export", label: d.catalogue_templates_export(), opensDialog: true, run: ran(d.catalogue_templates_export()) },
             ]}
             menu={{
               label: m.project_noun(),
@@ -490,14 +490,14 @@ function DetailDemo() {
               ],
             }}
             views={{
-              label: m.catalogue_templates_project_views(),
+              label: d.catalogue_templates_project_views(),
               value: view,
               onChange: (id) => {
                 setView(id === "groups" ? "groups" : "overview")
                 setOpenId(null)
               },
               items: [
-                { id: "overview", label: m.catalogue_templates_overview() },
+                { id: "overview", label: d.catalogue_templates_overview() },
                 { id: "groups", label: m.project_groups(), count: project.groups.length },
               ],
             }}
@@ -505,7 +505,7 @@ function DetailDemo() {
             detail={detail}
           />
         </Frame>
-        <ReviewLines shift={m.catalogue_templates_list_shift({ px: String(shift) })} last={last} />
+        <ReviewLines shift={d.catalogue_templates_list_shift({ px: String(shift) })} last={last} />
       </div>
     </ComponentSection>
   )
@@ -518,7 +518,7 @@ function DetailAsideDemo() {
   const project = FIRST_PROJECT
   const subjectName = (subject: SampleSubject) => catalog.targets[subject.targetId]?.name ?? "-"
   return (
-    <ComponentSection components={["DetailPage"]} description={m.catalogue_templates_detail_aside_desc()}>
+    <ComponentSection components={["DetailPage"]} description={d.catalogue_templates_detail_aside_desc()}>
       <Frame>
         <DetailPage
           level={2}
@@ -607,7 +607,7 @@ function StepDemo() {
   const editable = stepEditable(flow, viewing)
   const restart: Action = {
     id: "restart",
-    label: m.catalogue_templates_restart(),
+    label: d.catalogue_templates_restart(),
     run: () => {
       setAt(0)
       setFinished(false)
@@ -637,12 +637,12 @@ function StepDemo() {
   const body = fill ? <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">{rows}</div> : rows
 
   return (
-    <ComponentSection components={["StepPage"]} description={m.catalogue_templates_step_desc()}>
+    <ComponentSection components={["StepPage"]} description={d.catalogue_templates_step_desc()}>
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <ActionButton action={restart} />
           <Toggle variant="outline" size="sm" pressed={fill} onPressedChange={setFill}>
-            {m.catalogue_templates_fill_toggle()}
+            {d.catalogue_templates_fill_toggle()}
           </Toggle>
         </div>
         <Frame host={host}>
@@ -663,7 +663,7 @@ function StepDemo() {
             onSelectStep={setViewing}
             stepsLabel={m.wrapup_steps()}
             views={{
-              label: m.catalogue_templates_project_views(),
+              label: d.catalogue_templates_project_views(),
               value: "wrap-up",
               items: PROJECT_TABS.map((id) => ({ id, label: PROJECT_TAB_NAME[id](m) })),
               // The host switches template for another view; the specimen records the choice.
@@ -675,7 +675,7 @@ function StepDemo() {
             step={body}
           />
         </Frame>
-        <ReviewLines shift={m.catalogue_templates_step_shift({ px: String(shift) })} last={last} />
+        <ReviewLines shift={d.catalogue_templates_step_shift({ px: String(shift) })} last={last} />
       </div>
     </ComponentSection>
   )
@@ -698,12 +698,12 @@ function SettingsDemo() {
     { id: "access", header: m.location_access(), cell: (l) => <StatusBadge kind="access" value={l.access} />, sortValue: (l) => l.access },
   ]
   return (
-    <ComponentSection components={["SettingsPage", "ListSection"]} description={m.catalogue_templates_settings_desc()}>
+    <ComponentSection components={["SettingsPage", "ListSection"]} description={d.catalogue_templates_settings_desc()}>
       <div className="space-y-2">
         <div className="max-h-112 overflow-y-auto rounded-lg border bg-background">
           <SettingsPage title={m.nav_library()}>
-            <SettingsSection title={m.catalogue_templates_indexing()}>
-              <SwitchField label={m.catalogue_templates_rescan_on_open()} checked={rescan} onChange={setRescan} />
+            <SettingsSection title={d.catalogue_templates_indexing()}>
+              <SwitchField label={d.catalogue_templates_rescan_on_open()} checked={rescan} onChange={setRescan} />
             </SettingsSection>
             <ListSection
               title={m.common_locations()}
