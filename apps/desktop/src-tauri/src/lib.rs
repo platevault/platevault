@@ -8,6 +8,8 @@
 //! are emitted at test time by `tests/bindings.rs` via tauri-specta.
 
 pub mod build_identity;
+#[cfg(test)]
+mod build_kind;
 pub mod clean_shutdown;
 pub mod commands;
 pub mod data_dir;

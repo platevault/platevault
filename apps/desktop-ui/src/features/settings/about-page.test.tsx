@@ -28,7 +28,7 @@ function showAbout(devBuild: boolean) {
   )
 }
 
-it("shows the commit and the dev marker for a build not made from a release tag", async () => {
+it("shows the commit and the dev marker for a dev build", async () => {
   showAbout(true)
   expect(await screen.findByText("abc123def456")).toBeTruthy()
   expect(screen.getByText(m.about_dev_build())).toBeTruthy()
