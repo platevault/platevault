@@ -47,6 +47,9 @@ export interface SessionPickerProps {
   /** Why nothing can be added now (a Closed Project, no subject or rig), or null. */
   unavailable: string | null
   add: (rows: PickerAdd[]) => Promise<ActionResult<unknown>>
+  /** Sky coverage on or off: one state shared with the Project's Sessions step. */
+  sky: boolean
+  onSky: (on: boolean) => void
   onClose: () => void
 }
 
@@ -104,7 +107,7 @@ export function SessionPicker(props: SessionPickerProps) {
   const [search, setSearch] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [highlighted, setHighlighted] = useState<string | null>(null)
-  const [sky, setSky] = useState(false)
+  const { sky, onSky: setSky } = props
   const [more, setMore] = useState(false)
   const { matching, shown, submit, outside, ...hold } = pickerActions(state, selected, filters, search)
   const summary = pickerSummary(submit)
