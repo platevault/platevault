@@ -1,9 +1,9 @@
 ---
 id: J08
 title: Ingest calibration masters and match them to sessions
-version: 13
+version: 14
 status: draft
-last_reviewed: 2026-07-15
+last_reviewed: 2026-12-21
 actors: [astrophotographer]
 surfaces: [inbox-confirm, calibration]
 interfaces: [desktop-ui, desktop-ui-macos]
@@ -168,24 +168,31 @@ assigned through an explicit, confirmable action — never silently.
   resizable+persistent width, per-page pin).
 
 ### S5 — Use master actions {#S5}
-- **Do:** Trigger "Use in project", "Replace master", and the platform-native
-  reveal-in-file-manager action from master detail.
+- **Do:** Open a master on the Calibration page and read its detail actions:
+  **Hide master**, **Move to Trash**, **Add version**, and the per-session
+  **Assign** (or **Remove** where the session already uses this master).
 - **Expect:** Each performs its documented action with an answer-back, or is
-  absent entirely — a rendered button with no behavior is a failing state.
-  The reveal action opens the master's own folder using the OS-native label
-  (e.g. "Show in File Explorer" on Windows).
+  unavailable with the reason named — a rendered button with no behavior is a
+  failing state. **Hide master** and **Move to Trash** each open a
+  confirmation that names the sessions the action releases, and each is
+  refused while a Project uses the master. **Assign** pins this master on
+  that session only; a cautioned offer opens its review first (S6), and no
+  assignment is written without an explicit confirm.
+- **Expect (negative):** Master detail has no "Use in project" or "Replace
+  master" action. Replacing a master for one session is **Choose** on that
+  session's Calibration box (S6, J23/S6), which changes that session only.
 
 ### S6 — Read a session's matches and why {#S6}
-- **Do:** Open a light session and read its Calibration region, then look for **Why this match** for a pinned or suggested master (see the gap below). Open the session's Project and its Calibrate step.
+- **Do:** Open a light session and read its Calibration region, then expand a kind's row (**Details for** the kind) to read **Why this match** for a pinned or suggested master. Open the session's Project and its Calibrate step.
 - **Expect:** Matching runs at session ingestion, once per kind (dark, flat, bias), and again for a session still waiting when masters are imported later. A match that passes every check inside its window is pinned; any other match stays a suggestion that needs confirmation. A kind with nothing yet reads **waiting**.
 - **Expect:** **Why this match** lists compatible, incompatible and unknown criteria for each pinned and suggested master, with the dates of both sides, and stays available after pinning. Absent context never fabricates a value (no "1x1" binning placeholder, no empty-string camera); absence renders as an explicit unresolved state.
-- **Gap:** Today the session Calibration section renders three values and a pending notice, with no control that opens the explanation (`apps/desktop-ui/src/features/library/session-page.tsx:117-122,135-142`). The Why this match requirement (`068 CAL-FR-03`) stays; the missing entry point is G5.
+- **Expect:** Each kind's row offers **Confirm** for a suggestion, **Choose** to pick another input matching offers (a cautioned choice opens its review first and pins only on **Confirm**), and **No darks**, **No flats** or **No bias**, which needs no reason. A kind with a better-ranked input shows a passive **Better match available** hint and nothing repins. A pinned master reads as plain text, not a link; a raw set links to its session.
 - **Expect:** A Project's Calibrate step is read-only: it shows the calibration each group's nights get and offers no assignment. The Project never matches calibration itself.
 - **Expect:** Camera body identity is compared as its own dimension. Two frames whose headers carry different body serials never match each other — that is a hard exclusion, and forcing the assignment past it (S7) lists it among the violations. When neither side records a body the dimension is skipped and the score is unchanged. When exactly one side records one, the match stays at 0.1 below the confidence it would otherwise have, with a "metadata missing" entry against the camera dimension.
 - **Expect:** The suggestion status summarising a multi-kind request is reduced per kind, so a dark's confidence is never compared against a bias's.
 - **Expect (negative):** No ranked candidate list of Projects or sessions is offered from a master; selection starts at the session. Matching results are unaffected by missing-value display handling — ranking is computed on option-typed session/master info, never on the display DTO.
 - **Expect (negative):** A body serial is claimed only where the header supports one: a `CAMERAID` equal to the `INSTRUME` model, or with an empty trailing segment, or absent, yields no identity, and the dimension is then skipped rather than compared against a fabricated value.
-- **Trace:** `068 CAL-FR-02,03,09,10` (`specs/068-calibration-inputs/spec.md:79-80,86-87`); `apps/desktop-ui/src/features/library/session-page.tsx:117-141`; issue-620, spec-030 FR-135-FR-140; PR #849;
+- **Trace:** `068 CAL-FR-02,03,09,10` (`specs/068-calibration-inputs/spec.md:79-80,86-87`); `apps/desktop-ui/src/features/library/session-calibration.tsx`, `apps/desktop-ui/src/components/domain/calibration-choices.tsx` (evidence expand, Confirm, Choose, No kind), `session-calibration.test.tsx` ("opens Why this match with both sides' dates and every check"), `calibration-page.tsx` (master detail actions); issue-620, spec-030 FR-135-FR-140; PR #849;
   `crates/calibration/core/src/rules/mod.rs:49` (`UNKNOWN_CAMERA_BODY_PENALTY = 0.1`), `:51-61` (`camera_bodies_conflict`), `:63-99` (`optional_camera_rule`), used by `rules/dark.rs:56`, `rules/bias.rs:59`, `rules/flat.rs:67`; `crates/calibration/core/src/assign.rs:113-123`; `crates/calibration/core/src/candidate.rs:72`, `:111-114` (`MismatchReason::MetadataMissing`); PR #1742. Per-kind status reduction: `crates/app/calibration/src/matching/suggest.rs` (`multi_kind_suggest_status`), PR #1730.
 
 ### S7 — Assign a master to a session {#S7}
@@ -251,7 +258,7 @@ assigned through an explicit, confirmable action — never silently.
   `crates/calibration/core/src/lib.rs:39-40` records that `DarkFlat` is
   reserved for forward compatibility and MUST NOT be matched, suggested, or
   assigned in v1, and `:299` returns no evaluation for it.
-- G5: The session page has no control that opens Why this match (S6); CAL-FR-03 is not yet reachable from the UI.
+- G5: (dissolved 2026-12-21): the session Calibration box opens Why this match from each kind's row (S6).
 - G4: The camera-body dimension (S6) is validatable only with fixtures whose
   headers carry a `CAMERAID` with a real serial segment — a vendor-dependent
   shape (Player One writes one, ZWO writes the bare model or an empty trailing
@@ -355,3 +362,7 @@ assigned through an explicit, confirmable action — never silently.
 - **Δ13** 2026-12-11 · S6, SC2, +G5 · behavior-change
   Matching runs per session at ingestion and the Project's Calibrate step is read-only, so S6 reads a session's matches and Why this match instead of ranking candidate sessions for a master. The missing entry point to Why this match is recorded as a gap (G5).
   Evidence: specs/068-calibration-inputs CAL-FR-02,03,09,10; astro_plan-801zg · by: journey-scribe (intent-gated)
+
+- **Δ14** 2026-12-21 · S5, S6, G5 · doc-correction
+  S5 now names the master detail actions that exist (Hide master, Move to Trash, Add version, per-session Assign or Remove). "Use in project", "Replace master" and the reveal action are not in master detail; replacement is Choose on the session (J23/S6). S6 describes the shipped Why this match entry point, Confirm, Choose, No kind and Better match available, and G5 is dissolved.
+  Evidence: PR #2264; `apps/desktop-ui/src/features/library/session-calibration.tsx`, `calibration-page.tsx` · by: astro_plan-k5u1k
