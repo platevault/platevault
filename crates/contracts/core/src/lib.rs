@@ -66,7 +66,6 @@ pub use enums::{Density, ViewMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const CRATE_NAME: &str = "contracts_core";
 pub const CONTRACT_VERSION: &str = "1.0.0";
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -400,16 +399,8 @@ mod tests {
 
     use super::{
         ContractError, ErrorSeverity, OperationEvent, OperationEventType, OperationId,
-        OperationName, RequestEnvelope, RequestId, ResponseEnvelope, ResponseStatus, CRATE_NAME,
+        OperationName, RequestEnvelope, RequestId, ResponseEnvelope, ResponseStatus,
     };
-
-    #[test]
-    fn exposes_crate_name() {
-        // Ties CRATE_NAME to the actual Cargo.toml `name` (the real source of
-        // truth) instead of duplicating the literal, which would pass even if
-        // the two silently drifted apart.
-        assert_eq!(CRATE_NAME, env!("CARGO_PKG_NAME"));
-    }
 
     #[test]
     fn serializes_request_envelope_with_contract_fields() {
