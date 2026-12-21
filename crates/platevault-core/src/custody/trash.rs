@@ -1343,8 +1343,8 @@ mod tests {
 
     /// A reviewed frame and a same-sized stranger that can take its path.
     #[cfg(target_os = "linux")]
-    fn swap_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, EntryEvidence)
-    {
+    fn reviewed_frame_and_stranger(
+    ) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, EntryEvidence) {
         let temp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let entry = root.join("light_001.fits");
@@ -1380,7 +1380,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_move_checks_the_entry_before_it_enters_the_trash() {
-        let (temp, entry, stranger, source) = swap_fixture();
+        let (temp, entry, stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = SystemTrash::with_data_home(root.join("share"));
         std::fs::rename(&stranger, &entry).unwrap();
@@ -1402,7 +1402,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_move_names_an_entry_it_could_not_put_back() {
-        let (temp, entry, stranger, source) = swap_fixture();
+        let (temp, entry, stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = SystemTrash::with_data_home(root.join("share"));
         std::fs::rename(&stranger, &entry).unwrap();
@@ -1447,7 +1447,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_move_never_leaves_an_unchosen_entry_in_the_trash() {
-        let (temp, entry, stranger, source) = swap_fixture();
+        let (temp, entry, stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = SystemTrash::with_data_home(root.join("share"));
         let in_trash = std::cell::Cell::new(false);
@@ -1508,7 +1508,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn retire_reports_a_failed_put_back_as_uncertain_with_the_last_known_path() {
-        let (temp, entry, stranger, source) = swap_fixture();
+        let (temp, entry, stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash =
             SwappedFirst { inner: SystemTrash::with_data_home(root.join("share")), stranger };
@@ -1687,7 +1687,7 @@ mod tests {
                 }
             };
         }
-        let (temp, entry, stranger, source) = swap_fixture();
+        let (temp, entry, stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let aside = root.join("aside.fits");
         if case.swapped {
@@ -1859,7 +1859,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_trash_only_receives_the_checked_entry_and_nothing_leaves_it() {
-        let (temp, entry, _stranger, source) = swap_fixture();
+        let (temp, entry, _stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let identity_before = {
             use std::os::unix::fs::MetadataExt;
@@ -1908,7 +1908,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_refused_move_restores_the_original_path() {
-        let (temp, entry, _stranger, source) = swap_fixture();
+        let (temp, entry, _stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = faulty(&root, |from: &Path, to: &Path| {
             (step_of(from, to) == Step::IntoTrash).then_some(rustix::io::Errno::IO)
@@ -2073,7 +2073,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_move_keeps_the_entry_in_its_staging_folder_when_trash_and_return_fail() {
-        let (temp, entry, _stranger, source) = swap_fixture();
+        let (temp, entry, _stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = faulty(&root, |from: &Path, to: &Path| {
             matches!(step_of(from, to), Step::IntoTrash | Step::OutOfStage)
@@ -2100,7 +2100,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn retire_names_the_staging_path_as_last_known_when_unstaging_fails() {
-        let (temp, _entry, _stranger, source) = swap_fixture();
+        let (temp, _entry, _stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = faulty(&root, |from: &Path, to: &Path| {
             matches!(step_of(from, to), Step::IntoTrash | Step::OutOfStage)
@@ -2126,7 +2126,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn retire_calls_an_unseen_staging_path_last_known_not_current() {
-        let (temp, _entry, _stranger, source) = swap_fixture();
+        let (temp, _entry, _stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = faulty(&root, |from: &Path, to: &Path| match step_of(from, to) {
             Step::IntoTrash => Some(rustix::io::Errno::IO),
@@ -2153,7 +2153,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn retire_refuses_a_volume_without_a_no_replace_rename() {
-        let (temp, entry, _stranger, source) = swap_fixture();
+        let (temp, entry, _stranger, source) = reviewed_frame_and_stranger();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let trash = faulty(&root, |from: &Path, to: &Path| {
             (step_of(from, to) == Step::Stage).then_some(rustix::io::Errno::INVAL)

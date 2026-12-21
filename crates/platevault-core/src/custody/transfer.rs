@@ -9,7 +9,7 @@
 //! match the reviewed SHA-256; it is synced, installed at the destination with
 //! a no-replace rename or link, or, where the volume has neither (macOS exFAT),
 //! as a verified copy onto a file it creates there, and the folder is synced.
-//! Verification re-reads the installed copy through a handle proven to be the
+//! Verification re-reads the installed copy once it is proven to be the
 //! recorded file. An existing entry at the destination is never replaced; the
 //! only files this module ever removes are a partial copy it wrote itself,
 //! while that name still holds the recorded identity, an unfinished copy of
@@ -236,8 +236,8 @@ pub(crate) fn is_partial_name(name: &str) -> bool {
         )
 }
 
-/// Copy the reviewed source into the recorded partial copy through handles
-/// proven to be both, prove the bytes are the snapshot, give the copy the
+/// Copy the reviewed source into the recorded partial copy once the source and
+/// the partial are proven to be the recorded entries, prove the bytes are the snapshot, give the copy the
 /// source's modification time and sync it. A partial that fails is removed.
 pub(crate) fn fill_from_source(
     source: &EntryEvidence,
@@ -264,8 +264,8 @@ pub(crate) fn fill_from_source(
     })
 }
 
-/// Write the recorded partial copy afresh with `fill`, through a handle
-/// proven to be it, then give it the modification time `modified_ns` and
+/// Write the recorded partial copy afresh with `fill`, once it is proven
+/// to be the recorded copy, then give it the modification time `modified_ns` and
 /// sync it. A partial that fails is removed.
 pub(crate) fn fill_partial<T>(
     written: &WrittenCopy,
@@ -286,7 +286,7 @@ pub(crate) fn fill_partial<T>(
 }
 
 /// Give the recorded partial copy the modification time `modified_ns` and
-/// sync it, through a handle proven to be it.
+/// sync it, once the file at its path is proven to be it.
 pub(crate) fn settle_partial(written: &WrittenCopy, modified_ns: i128) -> Result<(), ItemReason> {
     let partial = written.partial.to_path_buf().map_err(|error| changed(error.to_string()))?;
     let out = open_partial(&partial, &written.identity)?;
@@ -361,7 +361,7 @@ fn modified_time(nanos: i128) -> Option<std::time::SystemTime> {
     }
 }
 
-/// `Installed` → `DestinationVerified`: re-read the destination through a handle
+/// `Installed` → `DestinationVerified`: re-read the destination once it is
 /// proven to be the recorded copy and compare its SHA-256 with the snapshot.
 /// Its modification time is not compared: a volume may not keep it exactly.
 pub(crate) fn verify(
@@ -373,7 +373,7 @@ pub(crate) fn verify(
     verify_bytes(destination, written, source.fingerprint.size_bytes, expected)
 }
 
-/// Re-read the destination through a handle proven to be the recorded copy:
+/// Re-read the destination once it is proven to be the recorded copy:
 /// it must hold `size_bytes` bytes whose SHA-256 is `sha256`.
 pub(crate) fn verify_bytes(
     destination: &TransferDestination,
@@ -614,12 +614,11 @@ struct Copied {
 
 /// Copy the regular file `from` onto a file created at `to` with
 /// `create_new`, which fails when anything is there, the way a verified
-/// transfer fills its partial copy: the source is streamed through a handle
-/// proven to be it and hashed as it is written ([`read_unchanged`]), the copy
+/// transfer fills its partial copy: the source is streamed, proven to be the
+/// expected entry, and hashed as it is written ([`read_unchanged`]), the copy
 /// takes the source's own extended attributes ([`carry_xattrs`]) and
 /// modification time and is synced with its folder, and the copy is re-read
-/// through a handle proven to be the created file and must have the
-/// source's SHA-256.
+/// once proven to be the created file and must have the source's SHA-256.
 ///
 /// `from` is read by its path: every caller moves an entry of a folder
 /// `PlateVault` keeps itself (a partial copy, a file of `View (previous)/`),
