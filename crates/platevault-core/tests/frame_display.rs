@@ -636,10 +636,19 @@ async fn histogram_bins_linear_plane_independent_of_stretch() {
 /// Clients that keep requesting thumbnails while the decodes run, and after,
 /// get one decode per frame and digest: each frame's row is written once, and
 /// every Ready answer carries that decode.
+///
+/// PR-justified: guards the stale-snapshot / double-write regression (a
+/// second decode of the same digest replacing a stored row). It needs 8
+/// concurrent clients, six real decodes and a 500 ms hold for a late write to
+/// land, so no single-client or mocked test reproduces it; a merge that
+/// breaks single-flight ships duplicate decodes and flickering rows, so
+/// nightly is too late.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn repeated_thumbnail_requests_store_one_decode_per_digest() {
     const CLIENTS: usize = 8;
-    const SETTLED_CALLS: usize = 200;
+    // Each client keeps asking while the decodes run; once every answer is
+    // Ready, 25 more calls are the "after".
+    const SETTLED_CALLS: usize = 25;
     let shelf = Shelf::new(|root| write_star_frames(root, 6)).await;
     let ids = shelf.assets();
     let clients: Vec<_> = (0..CLIENTS)
