@@ -10,6 +10,9 @@ export default mergeConfig(
     plugins: [paraglideSingleModule()],
     test: {
       environment: "jsdom",
+      // One module graph and one jsdom per worker instead of per file: the React, Mantine and message
+      // catalogue imports are loaded once. Specs clean up through the setup file's `afterEach`.
+      isolate: false,
       // Above the setup's 10 s Testing Library wait, so a find that times out reports its own error.
       testTimeout: 20_000,
       globalSetup: ["./vitest.globalSetup.ts"],
