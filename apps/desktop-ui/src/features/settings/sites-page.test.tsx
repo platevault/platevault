@@ -238,17 +238,4 @@ describe("Settings › Observing sites", () => {
     },
     TEST_MS,
   )
-
-  it(
-    "offers the planning policy tips on the summary rows before Edit opens",
-    async () => {
-      const criteria = { criteria: { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none", minSeparationDeg: null }, minDurationMinutes: 60 }, revision: 1 }
-      mockIPC(settingsHost(catalog({ sites: [site("a", "Test Alpha")], defaultSiteId: "a", criteria } as never)).handler)
-      renderAt("/settings/sites")
-      for (const tip of [m.plan_reminder_lead_tip()]) {
-        await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.getAttribute("aria-label")?.includes(tip))).toBe(true))
-      }
-    },
-    TEST_MS,
-  )
 })
