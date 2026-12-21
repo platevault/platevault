@@ -159,6 +159,8 @@ function pickerRead() {
 
 /** Sessions the next `project_inputs` and picker reads leave out. */
 let withdrawn: string[] = []
+/** Sessions the Project already holds, as the Sessions step lists them. */
+let held: string[] = []
 let client: ReturnType<typeof createQueryClient> | null = null
 
 function inputs(): ProjectInputs_Serialize {
@@ -169,7 +171,7 @@ function inputs(): ProjectInputs_Serialize {
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
       groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: [] }],
-      sessions: [],
+      sessions: held.map((sessionId) => ({ sessionId, groupId: G1, placement: "framing" as const, targetId: "t-ngc7000", groupingRevision: 1, calibrationGeneration: 2, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } })),
       captures: [],
     },
     keywords: { group: "GROUP", panel: "PANEL" },
@@ -277,6 +279,7 @@ afterEach(() => {
   cleanup()
   clearMocks()
   withdrawn = []
+  held = []
   withNewTarget = false
   pickerFails = false
   refuseAdd = false
@@ -429,6 +432,21 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(screen.getByRole("switch", { name: m.project_add_sky() })).not.toBeChecked()
+  })
+
+  it("links a footprint click on the Sessions step to its held row (VSEL-FR-07)", async () => {
+    held = ["s-18-ha", "s-19-oiii"]
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("switch", { name: m.project_add_sky() }))
+    // The suggestions list names the same sessions, so scope to the held table.
+    const table = await screen.findByRole("table", { name: m.common_sessions_of({ name: "NGC 7000 HOO" }) })
+    const row = (await within(table).findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
+    expect(row).not.toHaveAttribute("aria-current")
+    await user.click(await screen.findByRole("button", { name: /18 Sep/, pressed: false }))
+    expect(row).toHaveAttribute("aria-current")
+    expect(within(table).getByRole("rowheader", { name: /19 Sep/ }).closest("tr")).not.toHaveAttribute("aria-current")
   })
 
   it("leaves offline last-observed frames out of the total and names them", async () => {

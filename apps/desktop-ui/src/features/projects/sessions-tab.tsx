@@ -431,12 +431,13 @@ function HeldBody({ ctx }: { ctx: SectionContext }) {
     <>
       <SwitchField label={ctx.m.project_add_sky()} checked={ctx.sky} onChange={ctx.setSky} />
       {ctx.sky ? <PickerSky rows={placed} centre={null} selected={[]} highlighted={highlighted} onHighlight={setHighlighted} /> : null}
-      <HeldTable ctx={ctx} />
+      <HeldTable ctx={ctx} highlighted={highlighted} />
     </>
   )
 }
 
-function HeldTable({ ctx }: { ctx: SectionContext }) {
+/** `highlighted` is the session the sky view marks (VSEL-FR-07): its row carries `aria-current`, as in the picker. */
+function HeldTable({ ctx, highlighted }: { ctx: SectionContext; highlighted: string | null }) {
   const { m } = ctx
   const navigate = useNavigate()
   const [selected, setSelected] = useState<string[]>([])
@@ -544,6 +545,7 @@ function HeldTable({ ctx }: { ctx: SectionContext }) {
       columns={columns}
       getRowId={(r) => r.member.sessionId}
       rowLabel={(r) => r.label}
+      activeRowId={highlighted}
       onRowClick={open}
       rowActions={rowActions}
       selection={ctx.locked ? undefined : { selected: present, onChange: setSelected, rowLabel: (r) => r.label, countLabel: (count) => m.project_sessions_selected({ count }) }}
