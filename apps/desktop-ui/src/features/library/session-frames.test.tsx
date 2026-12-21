@@ -57,8 +57,10 @@ const admission = {
   blockers: [],
 } as unknown as SessionAdmission_Serialize
 
-function renderSession() {
-  mockIPC((command) => {
+function renderSession(extra?: (command: string, args: unknown) => unknown) {
+  mockIPC((command, args) => {
+    const answered = extra?.(command, args)
+    if (answered !== undefined) return answered
     if (command === "library_session") return session
     if (command === "pix_session_intake") return admission
     if (command === "project_holding_session") return []
@@ -158,5 +160,18 @@ describe("Session › Frames evidence", () => {
     await rowOf("plain")
     expect(screen.getAllByRole("columnheader", { name: new RegExp(m.sessions_trashed_observed()) }).length).toBeGreaterThan(0)
     expect(screen.getAllByRole("columnheader", { name: new RegExp(m.session_column_last_verified()) }).length).toBeGreaterThan(0)
+  })
+
+  it("plate-solves the selected frames and says how many were solved", async () => {
+    const sent: unknown[] = []
+    renderSession((command, args) => {
+      if (command !== "plate_solve_frames") return undefined
+      sent.push(args)
+      return { solved: ["plain"], failed: ["fresh"], skipped: [], refused: null }
+    })
+    for (const file of ["plain", "fresh"]) await userEvent.click((await rowOf(file)).getByRole("checkbox"))
+    await userEvent.click(await screen.findByRole("button", { name: m.plate_solve_action() }))
+    expect(await screen.findByText(m.plate_solve_result({ solved: 1, total: 2 }))).toBeTruthy()
+    expect(sent).toEqual([{ assetIds: ["plain", "fresh"] }])
   })
 })

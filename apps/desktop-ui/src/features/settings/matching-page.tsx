@@ -20,6 +20,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { MoonStar, Pencil } from "lucide-react"
 import { useState } from "react"
 import { type LibraryPlanCriteria, library, type WorkflowSettings_Serialize, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column } from "@/components/app/contracts"
@@ -31,13 +32,13 @@ import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDial
 import { Section } from "@/components/app/page"
 import { curveText, MOON_BANDS, MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { SettingsPage } from "@/components/templates/settings-page"
-import { numberText } from "@/lib/format"
+import { formatBytes, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { libraryCriteriaQuery, settingsWrite, workflowQuery } from "./queries"
 
 /** The document without the keywords (Naming edits those) and the curves (Moon limits…). */
-type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias" | "calibration">
+type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias" | "calibration" | "plateSolve">
 
 /** One threshold row: its group, its setting, its value ("–" while it is not set) and its unit. */
 interface Threshold {
@@ -121,9 +122,51 @@ function MatchingValues({ record, criteria }: { record: WorkflowSettingsRecord_S
           ]}
         />
       </Section>
+      <Section title={m.plate_solve_action()} level={3}>
+        <KeyValueList
+          items={[
+            { label: m.plate_solve_auto(), value: record.settings.plateSolve.auto ? m.equipment_rotator_yes() : m.equipment_rotator_no() },
+            { label: m.plate_solve_catalogue(), value: <CatalogueStatus /> },
+          ]}
+        />
+      </Section>
       <Section title={m.tonight_moon_limits()} level={3}>
         <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: curveText(m, moon[band]) }))} />
       </Section>
+    </>
+  )
+}
+
+/** The star catalogue's state: it downloads on first use, so the user sees progress, can cancel, and can retry a failure. */
+function CatalogueStatus() {
+  const m = useMessages()
+  const status = useQuery({ ...libraryQuery("plateSolveStatus"), refetchInterval: (query) => (query.state.data?.state === "downloading" ? 1000 : false) })
+  const state = status.data
+  if (!state) return "–"
+  const start = async () => {
+    const result = await library.plateSolvePrepare()
+    await status.refetch()
+    return result
+  }
+  const stop = async () => {
+    const result = await library.plateSolveCancel()
+    await status.refetch()
+    return result
+  }
+  if (state.state === "ready") return m.plate_solve_catalogue_ready()
+  if (state.state === "downloading") {
+    const progress = state.total ? `${Math.round((state.received / state.total) * 100)}%` : formatBytes(state.received)
+    return (
+      <>
+        {m.plate_solve_catalogue_downloading({ progress })}
+        <ActionButton action={{ id: "plate-solve-cancel", label: m.verb_cancel(), run: stop }} />
+      </>
+    )
+  }
+  return (
+    <>
+      {state.state === "failed" ? m.plate_solve_catalogue_failed({ message: state.message }) : m.plate_solve_catalogue_idle()}
+      <ActionButton action={{ id: "plate-solve-download", label: state.state === "failed" ? m.verb_retry() : m.plate_solve_download(), run: start }} />
     </>
   )
 }
@@ -207,8 +250,8 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<Matching, Field>(open, () => {
-    const { framing, flats, darkBias, calibration } = record.settings
-    return { framing, flats, darkBias, calibration }
+    const { framing, flats, darkBias, calibration, plateSolve } = record.settings
+    return { framing, flats, darkBias, calibration, plateSolve }
   })
   const errors = matchingErrors(m, values)
   const label = m.settings_save()
@@ -278,6 +321,7 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         onChange={(driftWarningC) => set({ darkBias: { ...values.darkBias, driftWarningC } }, ["driftWarning"])}
         error={shown(errors, "driftWarning")}
       />
+      <SwitchField label={m.plate_solve_auto()} checked={values.plateSolve.auto} onChange={(auto) => set({ plateSolve: { auto } })} />
       <SwitchField label={m.settings_keep_raws()} tip={m.settings_keep_raws_tip()} checked={values.calibration.keepRawFrames} onChange={(keepRawFrames) => set({ calibration: { ...values.calibration, keepRawFrames } })} />
       <NumberField
         label={m.settings_old_master_after()}

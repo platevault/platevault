@@ -8360,5 +8360,15 @@
   "calibration_adopt_review_first": "Revise antes o master",
   "calibration_adopt_location": "Adicionar a",
   "calibration_versions_empty": "Nenhuma versão registrada",
-  "session_use_filter_record": "Usar registro {name}"
+  "session_use_filter_record": "Usar registro {name}",
+  "plate_solve_action": "Resolver astrometria",
+  "plate_solve_result": "{solved} de {total} resolvidos",
+  "plate_solve_none": "Sem solução",
+  "plate_solve_auto": "Resolver astrometria na importação",
+  "plate_solve_catalogue": "Catálogo de estrelas",
+  "plate_solve_catalogue_ready": "Pronto",
+  "plate_solve_catalogue_idle": "Não baixado",
+  "plate_solve_catalogue_downloading": "Baixando {progress}",
+  "plate_solve_catalogue_failed": "Falhou: {message}",
+  "plate_solve_download": "Baixar"
 }

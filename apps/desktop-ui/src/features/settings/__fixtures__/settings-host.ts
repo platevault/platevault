@@ -82,6 +82,7 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
     viewMode: "symlinks",
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
     storage: { lowSpacePercent: 10, defaultArchive: null },
+    plateSolve: { auto: true },
   },
 }
 
