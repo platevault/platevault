@@ -233,7 +233,9 @@ fn move_into_place(
 /// [`UpdateError::PreviousAppNotRestored`] when the launched app is among
 /// what was kept, [`UpdateError::AppReplaced`] with nothing kept when the
 /// error is that nothing is at the app's path, or a folder above it became a
-/// file (the user moved the app away since the last check), else `error`.
+/// file, and the app is indeed no longer the launched one (the user moved it
+/// away since the last check), else `error`: a missing update with the
+/// launched app in place stays an I/O error.
 fn failed_swap(
     launched: &LaunchedBundle,
     staging: tempfile::TempDir,
@@ -252,7 +254,7 @@ fn failed_swap(
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
+                ) && matches!(still_at(&launched.path, launched.id), Ok(false)) =>
             {
                 app_replaced(&launched.path, Vec::new())
             }
@@ -1134,6 +1136,39 @@ mod tests {
         );
         assert_eq!(version(&installed), "old");
         assert!(!backup.exists());
+    }
+
+    /// The update vanished from staging while the launched app stayed put:
+    /// the swap restores that app, so the failure is not a replaced app.
+    #[test]
+    fn a_missing_update_is_an_io_error_not_a_replaced_app() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let installed = dir.path().join("App.app");
+        bundle(&installed, "old");
+        let launched = launched(&installed);
+        let staging = tempfile::tempdir_in(dir.path()).expect("staging");
+        let update = staging.path().join("App.app");
+        bundle(&update, "new");
+        let update_id = entry_id(&update).expect("update");
+        let backup = staging.path().join("previous.app");
+        fs::remove_dir_all(&update).expect("the update vanishes");
+
+        let swapped = swap(&installed, &update, &backup).expect_err("no update to swap in");
+        let error = failed_swap(
+            &launched,
+            staging,
+            [&update, &backup],
+            update_id,
+            swapped.into(),
+            aside(None),
+        );
+
+        assert!(
+            matches!(&error, UpdateError::Io(error) if error.kind() == io::ErrorKind::NotFound),
+            "{error:?}"
+        );
+        assert_eq!(version(&installed), "old");
+        assert!(!dir.path().join(KEPT_APP).exists());
     }
 
     /// A temp dir on a file system without the exchange proves nothing here,

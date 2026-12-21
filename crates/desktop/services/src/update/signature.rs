@@ -220,7 +220,9 @@ fn open_payload(path: &Path) -> io::Result<File> {
 
 /// Open the staged payload to verify it for an install. Unix has no lock
 /// that keeps another process of the same user from writing it, so a
-/// privileged step checks its own copy against [`Payload::sha256`].
+/// privileged step checks what it reads against [`Payload::sha256`] and
+/// [`Payload::size`]: root's own copy on Linux, the staged file itself on
+/// macOS.
 #[cfg(not(windows))]
 fn open_payload(path: &Path) -> io::Result<File> {
     File::open(path)
