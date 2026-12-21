@@ -221,11 +221,40 @@ jobs:
     with:
       suite: smoke
 
+  # ESLint over the whole desktop tree with no result cache. The pull-request lane
+  # restores a cache from this job and lints only changed files, which cannot see
+  # a type-aware error in an unchanged file whose imported types changed
+  # (apps/desktop uses recommendedTypeCheckedOnly). This is where that error
+  # surfaces. On main it also writes the cache the pull requests restore.
+  eslint-full:
+    name: ESLint (desktop, full, no cache)
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/js-setup
+      - name: ESLint over src/ (cold, writes the cache file)
+        env:
+          ESLINT_CACHE_LOCATION: ${{ runner.temp }}/eslintcache
+        run: |
+          rm -f "$ESLINT_CACHE_LOCATION"
+          pnpm --filter @astro-plan/desktop run lint:eslint
+      - name: Save the ESLint cache for pull requests
+        if: ${{ github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/eslintcache
+          key: eslint-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/eslint.config.js', 'apps/desktop/eslint-rules/**', 'apps/desktop/tsconfig*.json', 'scripts/check-eslint-baseline.mjs') }}-${{ github.run_id }}
+
   # The one gate of the tier. It fails unless every job above succeeded; only
   # the smoke call may be skipped, and only when the caller turned it off.
   heavy-gate:
     if: ${{ always() }}
-    needs: [release-check, mcp-bridge, perf-gate, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
+    needs: [release-check, mcp-bridge, perf-gate, eslint-full, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
