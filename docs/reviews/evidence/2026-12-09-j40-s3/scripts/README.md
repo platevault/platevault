@@ -20,4 +20,3 @@ Re-run from a repository checkout:
 | `p12.mjs` | `cues.json`: second cues (line tab bar, theme option border, selected-row checkbox, checkbox border) |
 | `other.mjs` | `o-*.png`: palette, go-to keys, Issues menu, calibration chips |
 | `report.py` | `table.md`, `sweep.md`, `table.json` |
-| `test_report.py` | nothing: nulls each nullable probe value on a copy and checks that report.py records a failed row, never a traceback |
