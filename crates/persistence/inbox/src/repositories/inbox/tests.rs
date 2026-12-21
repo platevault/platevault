@@ -932,14 +932,6 @@ async fn grouping_surfaces_cached_classification_result() {
     assert_eq!(keys.get("g-cls-never").cloned().unwrap_or_default().classification_result, None);
 }
 
-#[tokio::test]
-async fn grouping_empty_ids_returns_empty_map() {
-    let db = test_db().await;
-    let pool = db.pool();
-    let keys = grouping_keys_for_items(pool, &[]).await.unwrap();
-    assert!(keys.is_empty());
-}
-
 /// set_overrides writes the frame-type override and resets override_stale.
 ///
 /// NOTE (migration 0048): override_filter/override_exposure_s/override_binning

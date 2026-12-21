@@ -15,7 +15,6 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 
-pub mod operation_state;
 /// Reference pattern for sea-query + sqlx 0.9 binding. Compiled only under `cfg(test)`.
 #[cfg(test)]
 mod query_builder_example;
