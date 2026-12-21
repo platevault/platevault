@@ -584,7 +584,7 @@ const APPLE_DOUBLE: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
 /// `PlateVault` never unlinks one itself; a `._` file with no entry beside
 /// it is listed like any file.
 fn walk_below(folder: &Path, walked: &mut Walked) {
-    let listed = match list(folder) {
+    let listed = match list(folder, fs_pathsafe::is_link_or_junction_metadata) {
         Ok(listed) => listed,
         // Gone since its parent was listed: nothing to account for.
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
@@ -605,24 +605,30 @@ fn walk_below(folder: &Path, walked: &mut Walked) {
             .to_str()
             .and_then(|name| name.strip_prefix("._"))
             .is_some_and(|base| !base.is_empty() && names.contains(std::ffi::OsStr::new(base)))
-            && starts_with(&path, &APPLE_DOUBLE);
+            && starts_with(&path, &APPLE_DOUBLE, fs_pathsafe::is_link_or_junction_metadata);
         if !companion {
             walked.files.push(path);
         }
     }
 }
 
-/// Every entry of `folder`, with whether it is a real folder, never a link,
-/// a junction or another reparse point (a cloud placeholder).
-fn list(folder: &Path) -> io::Result<Vec<(std::ffi::OsString, bool)>> {
+/// Whether an entry's metadata is a link, a junction or another reparse
+/// point. Production passes [`fs_pathsafe::is_link_or_junction_metadata`];
+/// a test passes its own to reach the decision a Windows cloud placeholder
+/// triggers, which cannot be built without unsafe code.
+type IsLink = fn(&fs::Metadata) -> bool;
+
+/// Every entry of `folder`, with whether it is a real folder: `is_link`
+/// entries (a link, a junction or another reparse point such as a cloud
+/// placeholder) are never folders.
+fn list(folder: &Path, is_link: IsLink) -> io::Result<Vec<(std::ffi::OsString, bool)>> {
     let mut listed = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         match entry.metadata() {
-            Ok(metadata) => listed.push((
-                entry.file_name(),
-                metadata.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&metadata),
-            )),
+            Ok(metadata) => {
+                listed.push((entry.file_name(), metadata.is_dir() && !is_link(&metadata)));
+            }
             // Gone since it was listed: nothing to account for.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -631,13 +637,11 @@ fn list(folder: &Path) -> io::Result<Vec<(std::ffi::OsString, bool)>> {
     Ok(listed)
 }
 
-/// Whether the regular file at `path` begins with `magic`; a link, a
-/// junction or another reparse point is never opened.
-fn starts_with(path: &Path, magic: &[u8]) -> bool {
+/// Whether the regular file at `path` begins with `magic`; an `is_link`
+/// entry (a link, a junction or another reparse point) is never opened.
+fn starts_with(path: &Path, magic: &[u8], is_link: IsLink) -> bool {
     use std::io::Read as _;
-    if !fs::symlink_metadata(path).is_ok_and(|metadata| {
-        metadata.is_file() && !fs_pathsafe::is_link_or_junction_metadata(&metadata)
-    }) {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && !is_link(&metadata)) {
         return false;
     }
     let Ok(mut file) = fs::File::open(path) else { return false };
@@ -1688,6 +1692,33 @@ mod tests {
         );
     }
 
+    /// The walk asks the classifier before it descends: an entry it calls a
+    /// link is not a folder even though the filesystem says it is one. This is
+    /// the guard for a Windows reparse point that Rust does not classify as a
+    /// symlink (a cloud placeholder).
+    #[test]
+    fn list_never_reports_a_classified_link_as_a_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir(temp.path().join("placeholder")).unwrap();
+
+        let real = list(temp.path(), |_| false).unwrap();
+        assert_eq!(real, [(std::ffi::OsString::from("placeholder"), true)]);
+        let classified = list(temp.path(), |_| true).unwrap();
+        assert_eq!(classified, [(std::ffi::OsString::from("placeholder"), false)]);
+    }
+
+    /// The companion probe never opens an entry the classifier calls a link,
+    /// so a classified `._x` with the `AppleDouble` magic stays a file to keep.
+    #[test]
+    fn starts_with_never_opens_a_classified_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let probe = temp.path().join("._x");
+        fs::write(&probe, APPLE_DOUBLE).unwrap();
+
+        assert!(starts_with(&probe, &APPLE_DOUBLE, |_| false));
+        assert!(!starts_with(&probe, &APPLE_DOUBLE, |_| true));
+    }
+
     /// STO-FR-04/05: a link the user made inside the folder is an entry of its
     /// own; a walk never lists what it points at.
     #[cfg(unix)]
@@ -1712,7 +1743,9 @@ mod tests {
     /// points at. Rust already classifies a junction as no folder, so this
     /// holds without the reparse-point guards; the non-name-surrogate case
     /// they exist for (a cloud placeholder) cannot be built without unsafe
-    /// code and is covered on the attribute predicate in `fs_pathsafe`.
+    /// code, so the guards are tested with a classifier instead
+    /// (`list_never_reports_a_classified_link_as_a_folder`) and the attribute
+    /// mask in `fs_pathsafe`.
     #[cfg(windows)]
     #[test]
     fn a_walk_lists_a_junction_as_an_entry_and_never_follows_it() {
