@@ -469,7 +469,10 @@ jobs:
   clippy:
     name: Clippy (workspace + dev-tools)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # Lint runs on the pull request only (docs/test-tiers.md): the merge queue
+    # and main build and test the merge result, they do not lint it again.
+    # `heavy` is true on every event except a pull request.
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -822,7 +825,8 @@ jobs:
       ${{ !cancelled()
       && !github.event.pull_request.draft
       && needs.changes.result == 'success'
-      && needs.changes.outputs.frontend == 'true' }}
+      && needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy != 'true' }}
     runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
     # Pool-routed runs have a shorter bound (observed 5 min).
     timeout-minutes: ${{ contains(needs.select-runner-light.outputs.runs-on, 'self-hosted') && 10 || 20 }}
@@ -1100,11 +1104,12 @@ jobs:
         run: bash scripts/ci/check-gates.sh
 
   # Copy lint (spec 063 FR-030): slopvac over the en-GB UI catalogue. Fails the
-  # pull request on a finding. Runs whenever the frontend lane is active.
+  # pull request on a finding. Runs on a pull request whenever the frontend lane is active.
   catalog-copy:
     name: Catalogue copy (slopvac)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Copy lint is lint: pull request only, like clippy and frontend-lint.
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

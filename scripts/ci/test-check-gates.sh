@@ -89,6 +89,14 @@ case_ "integration: PR, a skipped heavy job that should have run was cancelled" 
 case_ "integration: PR, frontend lane, vitest skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE" false "" pull_request
 case_ "integration: PR, frontend lane, frontend-lint skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-lint=skipped" false "" pull_request
 case_ "integration: queue (heavy), Rust tests skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-tests=skipped" false "" merge_group
+# Lint runs on the pull request only: the queue and main skip it, and a lint job that
+# ran there and failed still fails the gate.
+for event in merge_group push; do
+  case_ "integration: $event, Rust lane, clippy skipped" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE clippy=skipped" false "" "$event"
+  case_ "integration: $event, Rust lane, clippy failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE clippy=failure" false "" "$event"
+  case_ "integration: $event, frontend lane, frontend-lint skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-lint=skipped" false "" "$event"
+  case_ "integration: $event, frontend lane, frontend-lint cancelled" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-lint=cancelled" false "" "$event"
+done
 case_ "integration: EVENT unset fails closed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE" false "" ""
 
 # --- ui-e2e-gate ---
@@ -178,11 +186,13 @@ baseline() { # gate event rust frontend -> "job=result ..." for every job but `c
   for job in $jobs; do
     res=skipped
     case "$job" in
-      rust-guards | clippy | generated-drift) [ "$rust" = true ] && res=success ;;
+      rust-guards | generated-drift) [ "$rust" = true ] && res=success ;;
+      clippy) [ "$rust" = true ] && [ "$event" = pull_request ] && res=success ;;
       rust-tests | rust-selection | rust-doctests | catalog-xvfb)
         [ "$rust" = true ] && [ "$event" != pull_request ] && res=success ;;
       contracts-drift) [ "$rust" != true ] && [ "$frontend" = true ] && res=success ;;
-      frontend-lint | frontend-typecheck) [ "$frontend" = true ] && res=success ;;
+      frontend-lint) [ "$frontend" = true ] && [ "$event" = pull_request ] && res=success ;;
+      frontend-typecheck) [ "$frontend" = true ] && res=success ;;
       frontend-tests | frontend-workspace-tests)
         [ "$frontend" = true ] && [ "$event" != pull_request ] && res=success ;;
     esac
@@ -273,7 +283,7 @@ fi
 # selector must not stop it, which `!cancelled()` provides.
 lint_if() {
   python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml frontend="$1" draft="$2" \
-    changes_result="$3" "result.select-runner-light=$4" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
+    changes_result="$3" "result.select-runner-light=$4" heavy="${5:-false}" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
 }
 lint_case() {
   local name="$1" want="$2" got
@@ -293,6 +303,7 @@ lint_case "draft" false true true success skipped
 lint_case "change detection failed" false true false failure success
 lint_case "change detection skipped" false true false skipped skipped
 lint_case "no frontend changes" false false false success success
+lint_case "merge queue or main: lint is not repeated" false true false success success true
 
 # gate-if-eval.py strips a leading `!cancelled() &&` and nothing else.
 eval_dir=$(mktemp -d)
@@ -340,7 +351,7 @@ eval_case "!cancelled() under || is left out" "" "" cancelled-or
 routed_jobs="rust-guards:light contracts-drift:light frontend-lint:light frontend-typecheck:light release-scripts:light"
 routed_eval() { # rust-lane selector-result -> "job<TAB>value" for the routed jobs
   python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml "rust=$1" frontend=true scripts=true \
-    spec_contracts=true all_files=docs/a.md "result.select-runner-light=$2" \
+    spec_contracts=true heavy=false all_files=docs/a.md "result.select-runner-light=$2" \
     | grep -E "^($(echo "$routed_jobs" | sed -E 's/:[a-z]+//g; s/ /|/g'))	"
 }
 for rust in true false; do
