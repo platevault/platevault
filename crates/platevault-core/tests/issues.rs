@@ -64,8 +64,16 @@ fn page_count(view: &IssueView, severity: IssueSeverity, page: IssuePage) -> u64
         .map_or(0, |count| count.count)
 }
 
+fn page_rows(view: &IssueView, severity: IssueSeverity, page: IssuePage) -> u64 {
+    view.pages
+        .iter()
+        .find(|count| count.severity == severity && count.page == page)
+        .map_or(0, |count| count.rows)
+}
+
 /// Dismiss the counting `issue`: it moves to the dismissed list, and its
-/// counter and its page's count each drop by one.
+/// page's count drops by one and the counter drops by the rows it held alone
+/// (the counter reads rows, as the page entry does).
 async fn dismiss(library: &Library, issue: &Issue) {
     let before = library.issues().await.unwrap();
     assert!(before.issues.contains(issue), "{before:#?}");
@@ -73,7 +81,12 @@ async fn dismiss(library: &Library, issue: &Issue) {
     let after = library.issues().await.unwrap();
     assert!(after.dismissed.contains(issue), "{after:#?}");
     assert!(!after.issues.contains(issue), "{after:#?}");
-    assert_eq!(counter(&after, issue.severity) + 1, counter(&before, issue.severity));
+    let (page, severity) = (issue.page, issue.severity);
+    assert_eq!(
+        counter(&before, severity) - counter(&after, severity),
+        page_rows(&before, severity, page) - page_rows(&after, severity, page),
+        "the counter moves by the page's rows"
+    );
     assert_eq!(
         page_count(&after, issue.severity, issue.page) + 1,
         page_count(&before, issue.severity, issue.page)
@@ -130,7 +143,7 @@ async fn issues_name_their_rows_and_pages_with_counts() {
         assert_eq!(issue.fingerprint, format!("{kind}|library|{count}|"));
     }
     assert_eq!((counts.needs_target, counts.not_in_any_project), (3, 4));
-    assert_eq!(view.counts, IssueCounts { danger: 0, warning: 2, info: 1 });
+    assert_eq!(view.counts, IssueCounts { danger: 0, warning: 6, info: 4 });
     assert_eq!(
         view.pages,
         [
@@ -168,7 +181,7 @@ async fn issues_name_their_rows_and_pages_with_counts() {
             Some("Captures")
         )
     );
-    assert_eq!(view.counts.warning, 3);
+    assert_eq!(view.counts.warning, 7);
     assert!(view.pages.contains(&IssuePageCount {
         severity: IssueSeverity::Warning,
         page: IssuePage::Locations,
@@ -194,7 +207,7 @@ async fn dismiss_and_restore_survive_a_restart_and_counters_exclude_dismissed() 
     let view = indexed.library.issues().await.unwrap();
     assert_eq!(kinds(&view.dismissed), [IssueKind::NotInProject]);
     assert_eq!(kinds(&view.issues), [IssueKind::NeedsTarget, IssueKind::NeedsCalibration]);
-    assert_eq!(view.counts, IssueCounts { danger: 0, warning: 2, info: 0 });
+    assert_eq!(view.counts, IssueCounts { danger: 0, warning: 6, info: 0 });
     assert!(view.pages.iter().all(|page| page.severity != IssueSeverity::Info), "{view:#?}");
     assert_eq!(
         indexed.library.catalog().session_filter_counts(InventoryProbe::default()).await.unwrap(),
@@ -211,7 +224,7 @@ async fn dismiss_and_restore_survive_a_restart_and_counters_exclude_dismissed() 
     library.restore_issue(&not_in_project).await.unwrap();
     let view = library.issues().await.unwrap();
     assert!(view.dismissed.is_empty(), "{view:#?}");
-    assert_eq!(view.counts, IssueCounts { danger: 0, warning: 2, info: 1 });
+    assert_eq!(view.counts, IssueCounts { danger: 0, warning: 6, info: 4 });
     drop(library);
     let library = Library::open(&path, None).await.unwrap();
     assert!(library.issues().await.unwrap().dismissed.is_empty(), "the Restore is kept too");
@@ -245,7 +258,7 @@ async fn a_changed_count_brings_a_dismissed_issue_back() {
     assert_eq!((back.count, back.id.as_str()), (2, needs.id.as_str()), "same issue, new count");
     assert_ne!(back.fingerprint, needs.fingerprint);
     assert!(view.dismissed.is_empty(), "{view:#?}");
-    assert_eq!(view.counts.warning, 2);
+    assert_eq!(view.counts.warning, 6, "the rows, as Sessions · 6 reads");
     assert_eq!(
         catalog.issue_dismissals().await.unwrap(),
         BTreeSet::from([needs.fingerprint.clone()]),
@@ -275,7 +288,7 @@ async fn a_location_going_offline_again_counts_again() {
     offline().await;
     let view = library.issues().await.unwrap();
     assert_eq!(kinds(&view.dismissed), [IssueKind::LocationOffline], "still the same episode");
-    assert_eq!(view.counts.warning, 2);
+    assert_eq!(view.counts.warning, 6);
 
     assert_eq!(scan_to_end(library, location.id).await.state, ScanState::Completed);
     assert_eq!(catalog.location(location.id).await.unwrap().availability, Availability::Available);
@@ -289,7 +302,7 @@ async fn a_location_going_offline_again_counts_again() {
     assert!(view.dismissed.is_empty(), "{view:#?}");
     let again = find(&view, IssueKind::LocationOffline);
     assert_eq!(again.fingerprint, issue.fingerprint);
-    assert_eq!(view.counts.warning, 3, "it counts again");
+    assert_eq!(view.counts.warning, 7, "it counts again");
 }
 
 /// D-W158 with no read in between: the availability writes alone end the
