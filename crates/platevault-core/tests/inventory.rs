@@ -569,6 +569,50 @@ fn denied_and_linked_subtrees_stay_uncertain_while_siblings_reconcile() {
     assert_eq!(snapshot(outside.path()), outside_before);
 }
 
+/// A folder replaced by another real folder after it was listed (a drive
+/// mounted over it, a folder restored in its place) must not lend the listed
+/// names to the files now there: none of them is indexed and the folder stays
+/// uncertain.
+#[test]
+fn folder_replaced_after_listing_never_indexes_the_new_files() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("Captures");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    support::fits(&root.join("sub/a.fits"), &LIGHT).unwrap();
+    support::fits(&root.join("sub/b.fits"), &LIGHT).unwrap();
+    let location = location(&root);
+    let mut replaced = false;
+    let observation = inventory::scan(
+        &location,
+        &ScanOptions { batch_size: 1, relative_scope: None },
+        |batch| {
+            // `sub` is listed before `sub/a.fits` is read, so `sub/b.fits` is
+            // already a listed name when another folder takes its place.
+            if !replaced && batch.files.iter().any(|file| file.relative_path == rel("sub/a.fits")) {
+                std::fs::rename(root.join("sub"), parent.path().join("moved")).unwrap();
+                std::fs::create_dir(root.join("sub")).unwrap();
+                support::fits(&root.join("sub/b.fits"), &with(&[("OBJECT", "'REPLACED'")]))
+                    .unwrap();
+                replaced = true;
+            }
+            Ok(())
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    assert!(replaced, "the replacement ran between listing and visit");
+    let paths: Vec<_> = observation.files.iter().map(|file| file.relative_path.clone()).collect();
+    assert_eq!(paths, vec![rel("sub/a.fits")]);
+    assert!(observation
+        .files
+        .iter()
+        .all(|file| file.metadata.object.as_deref() != Some("REPLACED")));
+    assert_eq!(observation.state, ScanState::Partial);
+    assert!(observation.incomplete_scopes.contains(&rel("sub")), "{observation:?}");
+    assert!(!absence_provable(&observation, &rel("sub/b.fits")));
+}
+
 #[test]
 fn cancel_and_callback_failure_never_produce_complete_scopes() {
     let dir = tempfile::tempdir().unwrap();

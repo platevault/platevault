@@ -98,7 +98,7 @@ pub fn register_watch_paths(
     follow_symlinks: bool,
     fail_fast: bool,
 ) -> Result<WatchRegistrationReport, String> {
-    register(watcher, paths, follow_symlinks, fail_fast, |root| {
+    register(watcher, paths, follow_symlinks, fail_fast, false, |root| {
         fs_pathsafe::real_dirs_under(root, false)
     })
 }
@@ -108,25 +108,35 @@ pub fn register_watch_paths(
 /// ([`fs_pathsafe::real_dirs_on_volume`]): a volume mounted inside the tree
 /// is not watched, as a scan never enters it.
 ///
+/// Each folder's identity is recorded right before it is added and compared
+/// once the batch is applied: a folder replaced meanwhile (a drive or a
+/// bind mount put over it, or a folder restored in its place) leaves the
+/// watcher on the folder that was covered, so the registration fails and the
+/// caller starts it again. A folder removed meanwhile is fine.
+///
 /// # Errors
-/// As [`register_watch_paths`].
+/// As [`register_watch_paths`], and a folder that changed while it was
+/// registered.
 pub fn register_tree_paths(
     watcher: &mut RecommendedWatcher,
     paths: &[Utf8PathBuf],
 ) -> Result<WatchRegistrationReport, String> {
-    register(watcher, paths, false, false, fs_pathsafe::real_dirs_on_volume)
+    register(watcher, paths, false, false, true, fs_pathsafe::real_dirs_on_volume)
 }
 
 /// Register `paths`; without `follow_symlinks`, each one's folders as `dirs`
-/// lists them, the path itself first.
+/// lists them, the path itself first. With `verify`, each folder is checked
+/// around its registration as [`register_tree_paths`] describes.
 fn register(
     watcher: &mut RecommendedWatcher,
     paths: &[Utf8PathBuf],
     follow_symlinks: bool,
     fail_fast: bool,
+    verify: bool,
     dirs: impl Fn(&std::path::Path) -> Vec<std::path::PathBuf>,
 ) -> Result<WatchRegistrationReport, String> {
     let mut report = WatchRegistrationReport::default();
+    let mut recorded = Vec::new();
     let mut batch = watcher.paths_mut();
 
     for path in paths {
@@ -169,6 +179,18 @@ fn register(
         // root itself, there is nothing useful the watcher can do.
         let mut is_root = true;
         for dir in dirs {
+            if verify {
+                let Some(identity) = folder_identity(&dir) else {
+                    if is_root {
+                        return Err(format!(
+                            "failed to watch {}: not a real folder",
+                            dir.display()
+                        ));
+                    }
+                    continue;
+                };
+                recorded.push((dir.clone(), identity));
+            }
             match batch.add(&dir, RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     report.watched.push(dir);
@@ -186,7 +208,47 @@ fn register(
     }
 
     batch.commit().map_err(|e| format!("failed to start watching: {e}"))?;
+    if let Some((dir, _)) = recorded.iter().find(|(dir, identity)| !still_folder(dir, identity)) {
+        return Err(format!("{} changed while it was registered", dir.display()));
+    }
     Ok(report)
+}
+
+/// A real folder's identity from its no-follow metadata: its device and
+/// inode on Unix; elsewhere only that it is a real folder. `None` for
+/// anything else, a link or junction included.
+fn folder_identity(path: &std::path::Path) -> Option<FolderIdentity> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(FolderIdentity(meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(FolderIdentity)
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct FolderIdentity(u64, u64);
+
+#[cfg(not(unix))]
+#[derive(Debug, PartialEq, Eq)]
+struct FolderIdentity;
+
+/// Whether `dir` is still the folder `identity` was recorded for, or was
+/// removed: a watch on a removed folder holds nothing.
+fn still_folder(dir: &std::path::Path, identity: &FolderIdentity) -> bool {
+    match folder_identity(dir) {
+        Some(now) => now == *identity,
+        None => std::fs::symlink_metadata(dir)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+    }
 }
 
 #[cfg(test)]
@@ -240,6 +302,27 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// A watch registered on a folder that something else then replaced (a
+    /// folder restored in its place, or a bind mount put over it) stays on the
+    /// covered folder: the check run once the batch is applied tells the
+    /// replacement from the folder recorded, and a removal from both.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_folder_is_not_the_folder_recorded_but_a_removed_one_is_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("night");
+        std::fs::create_dir(&folder).unwrap();
+        let recorded = folder_identity(&folder).unwrap();
+        assert!(still_folder(&folder, &recorded));
+
+        std::fs::rename(&folder, dir.path().join("covered")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert!(!still_folder(&folder, &recorded), "a new folder took the name");
+
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(still_folder(&folder, &recorded), "a removed folder holds no watch");
+    }
+
     /// The root probes fine, then its folders cannot be listed (it changed,
     /// or a read failed, meanwhile): the registration fails instead of
     /// reporting a watch on nothing.
@@ -250,7 +333,7 @@ mod tests {
         let mut watcher =
             notify::recommended_watcher(|_: Result<notify::Event, notify::Error>| {}).unwrap();
 
-        let result = register(&mut watcher, &paths, false, false, |_| Vec::new());
+        let result = register(&mut watcher, &paths, false, false, true, |_| Vec::new());
 
         assert!(result.is_err(), "registered nothing as a success: {result:?}");
     }

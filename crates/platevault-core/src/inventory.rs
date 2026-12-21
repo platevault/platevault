@@ -6,8 +6,12 @@
 //! The walker never writes, renames or follows links. It reuses the
 //! `metadata_fits`/`metadata_xisf` header adapters and the `fs_pathsafe`
 //! link/junction classifier. A link or junction met in the tree is never
-//! entered, and a scan whose root stops carrying its recorded stamp (a drive
-//! pulled or replaced mid-scan) does not report that root's files.
+//! entered. An entry counts only while the folder it was listed from still
+//! carries the stamp it had when queued, checked before and after its header
+//! is read, so a drive mounted or a folder restored over it mid-scan never
+//! brings another volume's file into the location; a scan whose root stops
+//! carrying its recorded stamp (a drive pulled or replaced mid-scan) does not
+//! report that root's files.
 //!
 //! # Scope semantics
 //!
@@ -320,8 +324,8 @@ pub(crate) enum Entry {
 enum Kind {
     /// A link or junction: never followed.
     Link,
-    /// A real folder on the root's volume, entered.
-    Folder,
+    /// A real folder on the root's volume, entered; its stamp.
+    Folder(Stamp),
     /// A real folder on another volume: never entered.
     ForeignVolume,
     /// Anything else, with its format: `Unsupported` unless it is a regular
@@ -333,8 +337,9 @@ fn kind(meta: &Metadata, relative: &Path, root: &Stamp) -> Kind {
     if fs_pathsafe::is_link_or_junction_metadata(meta) {
         Kind::Link
     } else if meta.is_dir() {
-        if identity::stamp(meta).same_device(root) {
-            Kind::Folder
+        let stamp = identity::stamp(meta);
+        if stamp.same_device(root) {
+            Kind::Folder(stamp)
         } else {
             Kind::ForeignVolume
         }
@@ -348,7 +353,7 @@ fn kind(meta: &Metadata, relative: &Path, root: &Stamp) -> Kind {
 /// What one entry is to discovery, by the walker's rules ([`Kind`]).
 fn entry_of(kind: &Kind) -> Entry {
     match kind {
-        Kind::Folder => Entry::Folder,
+        Kind::Folder(_) => Entry::Folder,
         Kind::File(ImageFormat::Fits | ImageFormat::Xisf) => Entry::Frame,
         Kind::Link | Kind::ForeignVolume | Kind::File(ImageFormat::Unsupported) => Entry::Other,
     }
@@ -395,7 +400,7 @@ pub(crate) fn entry_at_with(
             if step + 1 == depth {
                 break 'lookup entry_of(&kind);
             }
-            if !matches!(kind, Kind::Folder) {
+            if !matches!(kind, Kind::Folder(_)) {
                 break 'lookup Entry::Other;
             }
         }
@@ -453,6 +458,11 @@ pub(crate) struct ListedFrame {
 /// [`Listing::unlisted`]. Cancellation ends the listing with what it found;
 /// a listing canceled before it starts touches nothing.
 ///
+/// As the scan's walker does, each folder is listed only while it is still
+/// the folder found when it was queued: one replaced meanwhile (a drive
+/// mounted over it, a folder restored in its place) is not listed, and a
+/// listing taken while it was replaced is dropped.
+///
 /// The root's stamp is checked before and after the listing, as a scan
 /// checks it before its final batch: a drive pulled mid-walk leaves its
 /// remaining folders unreadable, and that partial listing is not the root's.
@@ -473,6 +483,7 @@ pub(crate) fn frame_paths(
     let mut pending = vec![Rc::new(Folder {
         relative: PathBuf::new(),
         path: root.to_path_buf(),
+        stamp: stamp.stamp,
         excluded: Cell::new(false),
     })];
     while let Some(folder) = pending.pop() {
@@ -480,7 +491,7 @@ pub(crate) fn frame_paths(
             return Ok(listed);
         }
         match list_folder(&folder, &stamp.stamp) {
-            Ok(FolderListing { frames, folders, complete }) => {
+            Ok(Some(FolderListing { frames, folders, complete })) => {
                 listed.frames.extend(frames);
                 listed.folders.extend(folders.iter().map(|child| child.relative.clone()));
                 pending.extend(folders);
@@ -488,6 +499,10 @@ pub(crate) fn frame_paths(
                     listed.unlisted.push(folder.relative.clone());
                 }
             }
+            // Replaced since it was queued (a drive mounted over it, a folder
+            // restored in its place): what is there now is not what was
+            // queued, and an event names its path.
+            Ok(None) => {}
             Err(error) if folder.relative.as_os_str().is_empty() => {
                 return Err(LibraryError::from_io(root, &error));
             }
@@ -507,12 +522,16 @@ struct FolderListing {
     complete: bool,
 }
 
-/// List `folder`. An entry that cannot be read or `stat`ed, unless it was
-/// removed meanwhile, leaves the listing incomplete.
+/// List `folder` while it is still the real folder recorded: `None` when it
+/// changed before or during the listing. An entry that cannot be read or
+/// `stat`ed, unless it was removed meanwhile, leaves the listing incomplete.
 ///
 /// # Errors
 /// The folder could not be listed.
-fn list_folder(folder: &Folder, root: &Stamp) -> std::io::Result<FolderListing> {
+fn list_folder(folder: &Folder, root: &Stamp) -> std::io::Result<Option<FolderListing>> {
+    if !still_folder(&folder.path, &folder.stamp) {
+        return Ok(None);
+    }
     let mut listing = FolderListing { frames: Vec::new(), folders: Vec::new(), complete: true };
     for entry in fs::read_dir(&folder.path)? {
         let Ok(entry) = entry else {
@@ -530,10 +549,11 @@ fn list_folder(folder: &Folder, root: &Stamp) -> std::io::Result<FolderListing> 
             }
         };
         match kind(&meta, &relative, root) {
-            Kind::Folder => {
+            Kind::Folder(stamp) => {
                 listing.folders.push(Rc::new(Folder {
                     relative,
                     path,
+                    stamp,
                     excluded: Cell::new(false),
                 }));
             }
@@ -544,7 +564,9 @@ fn list_folder(folder: &Folder, root: &Stamp) -> std::io::Result<FolderListing> 
             Kind::Link | Kind::ForeignVolume | Kind::File(ImageFormat::Unsupported) => {}
         }
     }
-    Ok(listing)
+    // A listing read from a folder replaced mid-read names entries that are
+    // not the queued folder's.
+    Ok(still_folder(&folder.path, &folder.stamp).then_some(listing))
 }
 
 /// `read` applied to `relative`, a folder below `root` (whose stamp is
@@ -717,6 +739,7 @@ fn enter_scope(root: &Path, scope: &Path, root_stamp: &Stamp) -> Result<Rc<Folde
     let mut folder = Rc::new(Folder {
         relative: PathBuf::new(),
         path: root.to_path_buf(),
+        stamp: *root_stamp,
         excluded: Cell::new(false),
     });
     for part in scope.components() {
@@ -738,18 +761,36 @@ fn enter_scope(root: &Path, scope: &Path, root_stamp: &Stamp) -> Result<Rc<Folde
         folder = Rc::new(Folder {
             relative: folder.relative.join(part),
             path,
+            stamp: identity::stamp(&meta),
             excluded: Cell::new(false),
         });
     }
     Ok(folder)
 }
 
-/// A folder the walk entered or listed.
+/// A folder the walk entered or listed, with the stamp it had then.
+///
+/// Entries are reached by path, which resolves the folder again. An entry
+/// counts only while the folder still holds its recorded stamp, so a drive
+/// mounted over it, or a folder restored in its place, after it was listed
+/// never lends the listed names another folder's files.
 struct Folder {
     relative: PathBuf,
     path: PathBuf,
+    stamp: Stamp,
     /// Already recorded as an incomplete scope; its subtree is uncertain.
     excluded: Cell<bool>,
+}
+
+/// Whether the entry at `path` is still the real folder recorded with
+/// `stamp`: not a link or junction, a folder, and the same stamp. One
+/// no-follow `stat`.
+fn still_folder(path: &Path, stamp: &Stamp) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        !fs_pathsafe::is_link_or_junction_metadata(&meta)
+            && meta.is_dir()
+            && identity::stamp(&meta) == *stamp
+    })
 }
 
 enum Halt {
@@ -816,22 +857,33 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
     /// it, the directory becomes an issue and an incomplete scope.
     fn list(&mut self, folder: &Folder, is_scope: bool) -> Result<Option<Vec<OsString>>, Halt> {
         let mut names = Vec::new();
-        let failure = match fs::read_dir(&folder.path) {
-            Ok(entries) => {
-                let mut interrupted = None;
-                for entry in entries {
-                    match entry {
-                        Ok(entry) => names.push(entry.file_name()),
-                        Err(error) => {
-                            interrupted = Some(error);
-                            break;
+        let failure = if still_folder(&folder.path, &folder.stamp) {
+            match fs::read_dir(&folder.path) {
+                Ok(entries) => {
+                    let mut interrupted = None;
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => names.push(entry.file_name()),
+                            Err(error) => {
+                                interrupted = Some(error);
+                                break;
+                            }
                         }
                     }
+                    // A listing taken from a folder replaced mid-read is not
+                    // evidence of its contents.
+                    if still_folder(&folder.path, &folder.stamp) {
+                        interrupted.map(|error| {
+                            (folder, ListingFailure::io("listing interrupted", &error, true))
+                        })
+                    } else {
+                        Some((folder, ListingFailure::changed()))
+                    }
                 }
-                interrupted
-                    .map(|error| (folder, ListingFailure::io("listing interrupted", &error, true)))
+                Err(error) => Some((folder, ListingFailure::io("unreadable", &error, false))),
             }
-            Err(error) => Some((folder, ListingFailure::io("unreadable", &error, false))),
+        } else {
+            Some((folder, ListingFailure::changed()))
         };
         let Some((at, failure)) = failure else {
             self.totals.complete_directories += 1;
@@ -878,9 +930,12 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
                     "link or junction not followed".into(),
                     Availability::Unreadable,
                 ),
-                Kind::Folder => {
-                    children.push(Rc::new(Folder { relative, path, excluded: Cell::new(false) }));
-                }
+                Kind::Folder(stamp) => children.push(Rc::new(Folder {
+                    relative,
+                    path,
+                    stamp,
+                    excluded: Cell::new(false),
+                })),
                 Kind::ForeignVolume => self.exclude(
                     &relative,
                     "a different volume is mounted here; not traversed".into(),
@@ -890,10 +945,10 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
                     self.totals.discovered += 1;
                     match format {
                         ImageFormat::Fits => {
-                            self.read(&relative, &path, &meta, format, &FitsExtractor);
+                            self.read(parent, &relative, &path, &meta, format, &FitsExtractor);
                         }
                         ImageFormat::Xisf => {
-                            self.read(&relative, &path, &meta, format, &XisfExtractor);
+                            self.read(parent, &relative, &path, &meta, format, &XisfExtractor);
                         }
                         ImageFormat::Unsupported => self.totals.unsupported += 1,
                     }
@@ -908,12 +963,18 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
 
     fn read(
         &mut self,
+        parent: &Folder,
         relative: &Path,
         path: &Path,
         before: &Metadata,
         format: ImageFormat,
         extractor: &dyn MetadataExtractor,
     ) {
+        // The adapters open by path: never open one through a folder that is
+        // no longer the one its name was listed from.
+        if self.parent_changed(parent) {
+            return;
+        }
         // Every header the adapters cannot turn into metadata is one per-file
         // issue with Unreadable availability: the catalog records it, keeps the
         // file out of absence reconciliation and commits its readable siblings.
@@ -980,6 +1041,11 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
                 return;
             }
         };
+        // The header and file ID were read by path: they describe an entry of
+        // the listed folder only if it is still the folder recorded.
+        if self.parent_changed(parent) {
+            return;
+        }
         self.totals.metadata_read += 1;
         self.pending.files.push(ScanFile {
             relative_path: NativePath::from_path(relative),
@@ -1001,6 +1067,19 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
         if !folder.excluded.replace(true) {
             self.exclude(&folder.relative, reason, availability);
         }
+    }
+
+    /// Refuse an entry when `parent` is no longer the folder the walk
+    /// recorded: the entry counts as unreadable and the folder becomes an
+    /// incomplete scope.
+    fn parent_changed(&mut self, parent: &Folder) -> bool {
+        if still_folder(&parent.path, &parent.stamp) {
+            return false;
+        }
+        self.totals.unreadable += 1;
+        let failure = ListingFailure::changed();
+        self.exclude_folder(parent, failure.reason, failure.availability);
+        true
     }
 
     /// Deliver the pending batch once cancellation and root continuity pass.
@@ -1091,6 +1170,16 @@ struct ListingFailure {
 }
 
 impl ListingFailure {
+    fn changed() -> Self {
+        let reason = "directory changed during the scan";
+        Self {
+            reason: reason.into(),
+            availability: Availability::Unreadable,
+            error: LibraryError::SourceUnavailable(reason.into()),
+            keep_names: false,
+        }
+    }
+
     fn io(what: &str, error: &std::io::Error, keep_names: bool) -> Self {
         let message = error.to_string();
         Self {
@@ -1160,6 +1249,32 @@ mod linked_folders {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    /// A folder replaced after it was queued (a drive mounted over it, a
+    /// folder restored in its place) is not listed: its names are not the
+    /// queued folder's.
+    #[test]
+    fn a_queued_folder_that_was_replaced_is_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Captures");
+        fs::create_dir_all(root.join("night")).unwrap();
+        fs::write(root.join("night/Ha_001.fits"), b"").unwrap();
+        let stamp = |path: &Path| identity::stamp(&fs::symlink_metadata(path).unwrap());
+        let night = Folder {
+            relative: PathBuf::from("night"),
+            path: root.join("night"),
+            stamp: stamp(&root.join("night")),
+            excluded: Cell::new(false),
+        };
+        let listed = list_folder(&night, &stamp(&root)).unwrap().unwrap();
+        assert_eq!(listed.frames.len(), 1);
+
+        fs::rename(root.join("night"), dir.path().join("restored")).unwrap();
+        fs::create_dir(root.join("night")).unwrap();
+        fs::write(root.join("night/Ha_901.fits"), b"").unwrap();
+        fs::write(root.join("night/Ha_902.fits"), b"").unwrap();
+        assert!(list_folder(&night, &stamp(&root)).unwrap().is_none(), "listed the replacement");
+    }
 
     #[test]
     fn a_folder_that_became_a_link_is_never_probed_through_it() {
@@ -1313,13 +1428,15 @@ mod entry_lookups {
         let stamp = root_stamp(&root).unwrap();
         let frame = Path::new("night/Ha_001.fits");
 
+        assert_eq!(entry_at(&root, stamp, frame), Entry::Frame, "found while nothing changed");
+
         let mut replaced = false;
         let entry = entry_at_with(&root, stamp, frame, |path| {
             if !replaced {
                 replaced = true;
-                fs::rename(&root, dir.path().join("pulled"))?;
-                fs::create_dir_all(root.join("night"))?;
-                fs::write(root.join("night/Ha_001.fits"), b"")?;
+                fs::rename(&root, dir.path().join("pulled")).unwrap();
+                fs::create_dir_all(root.join("night")).unwrap();
+                fs::write(root.join("night/Ha_001.fits"), b"").unwrap();
             }
             fs::symlink_metadata(path)
         });

@@ -18,11 +18,11 @@
 //! the indexer's own rules ([`inventory::frame_paths`]: no link, junction or
 //! nested foreign volume, the adapters' supported extensions) and a live
 //! event re-checks only the path it names ([`inventory::entry_at`]), without
-//! following a link, checking the root and every folder above the path
-//! again once it was looked up. A path whose metadata, or that of a folder
-//! above it, cannot be read for another reason than its absence (a share's
-//! brief I/O error), or a folder above which changed during the lookup,
-//! keeps what was counted there, and the location is walked again. The
+//! following a link, checking the root again once it was looked up. A path
+//! whose metadata, or that of a folder above it, cannot be read for another
+//! reason than its absence (a share's brief I/O error), or whose root changed
+//! during the lookup, keeps what was counted there, and the location is
+//! walked again. The
 //! catalog is read for the paths it already holds in the location. New
 //! files are keyed by each path's identity on the location's volume
 //! ([`NativePath::identity_on`], the name
@@ -78,9 +78,9 @@
 //!   now, and walks the location again once one can, since a folder that
 //!   becomes readable raises no event that brings its files in.
 //! - A volume mounted inside a location is neither walked nor watched, and a
-//!   walk never lists through a folder swapped for a link or junction. Nor
-//!   does a sweep's check of a folder no walk could list in full, or of one
-//!   the OS refused to watch. On macOS, where `FSEvents` reports an unmount
+//!   walk never enters a link or junction, nor does a sweep's check of a
+//!   folder no walk could list in full, or of one the OS refused to watch,
+//!   read through one. On macOS, where `FSEvents` reports an unmount
 //!   of such a volume as a removal of its mount point, the folder below it
 //!   is then walked and watched. Linux raises no inotify event in the folder
 //!   above a mount point when its volume is unmounted, and Windows likely
