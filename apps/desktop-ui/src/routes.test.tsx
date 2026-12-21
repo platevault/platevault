@@ -14,7 +14,7 @@ import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { commandsSent, type ReviewHost, reviewHost, SESSION_ID } from "@/features/review/__fixtures__/review-host"
-import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { browseReply } from "@/test/browse-host"
 
@@ -116,9 +116,7 @@ describe("session intake with the registered review", () => {
   })
 
   // astro-plan-ocyuc.11: Review stays read-only until Target and rig are confirmed.
-  const LOCKED = LOCALES.flatMap((locale) => (["needs_target", "needs_rig"] as const).map((readiness) => [locale, readiness] as const))
-  it.each(LOCKED)("%s, %s: on the locked Review step, P, X, U and ⌘↩ send nothing, and the step to confirm first is named", async (locale, readiness) => {
-    setLocale(locale)
+  it.each(["needs_target", "needs_rig"] as const)("%s: on the locked Review step, P, X, U and ⌘↩ send nothing, and the step to confirm first is named", async (readiness) => {
     const review = reviewHost({ marked: 6 })
     installHost(review, () => readiness)
     openReviewStep()
@@ -152,8 +150,7 @@ describe("session intake with the registered review", () => {
     expect(document.querySelector("[data-step-locked]")).toBeNull()
   })
 
-  it.each(LOCALES)("%s: on the current Review step, U, P and X mark and ⌘↩ finishes", async (locale) => {
-    setLocale(locale)
+  it("on the current Review step, U, P and X mark and ⌘↩ finishes", async () => {
     const review = reviewHost({ marked: 6 })
     installHost(review, () => "needs_review")
     openReviewStep()

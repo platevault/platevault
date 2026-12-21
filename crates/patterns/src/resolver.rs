@@ -504,6 +504,37 @@ mod tests {
         assert_eq!(result.missing_tokens, [] as [String; 0]);
     }
 
+    /// Every v1 token as a single-token pattern: a present value lands in the
+    /// path unreported, an absent one yields its fallback directory and is
+    /// reported in `missing_tokens`. The fallback is an on-disk directory name.
+    #[test]
+    fn each_v1_token_resolves_present_and_absent_metadata() {
+        // (token, present value, expected path for it, fallback path when absent)
+        let table = [
+            ("target", "M101", "M101", "unclassified"),
+            ("filter", "Ha", "Ha", "nofilter"),
+            ("date", "2026-04-12", "2026-04-12", "undated"),
+            ("frame_type", "Light", "light", "unknown"),
+            ("camera", "ASI2600MM", "ASI2600MM", "unknown-camera"),
+            ("exposure", "300", "300", "unknown-exposure"),
+            ("gain", "100", "100", "unknown-gain"),
+            ("binning", "2x2", "2x2", "1x1"),
+            ("set_temp", "-10", "-10", "untempered"),
+        ];
+        assert_eq!(table.len(), 9, "every v1 token is in the table");
+        for (token, value, present_path, fallback_path) in table {
+            let pattern = [tok("t", token)];
+
+            let present = resolve_v1(&pattern, &meta(&[(token, value)])).unwrap();
+            assert_eq!(present.relative_path, present_path, "{token} present");
+            assert!(present.missing_tokens.is_empty(), "{token} present: {present:?}");
+
+            let absent = resolve_v1(&pattern, &meta(&[])).unwrap();
+            assert_eq!(absent.relative_path, fallback_path, "{token} absent");
+            assert_eq!(absent.missing_tokens, [token.to_owned()], "{token} absent");
+        }
+    }
+
     // ── Fallback substitution ──────────────────────────────────────────────
 
     #[test]

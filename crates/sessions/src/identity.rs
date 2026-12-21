@@ -22,11 +22,6 @@ pub enum IdentityValue<T> {
 
 impl<T> IdentityValue<T> {
     #[must_use]
-    pub const fn is_absent(&self) -> bool {
-        matches!(self, Self::Absent)
-    }
-
-    #[must_use]
     pub const fn as_ref(&self) -> IdentityValue<&T> {
         match self {
             Self::Known(value) => IdentityValue::Known(value),

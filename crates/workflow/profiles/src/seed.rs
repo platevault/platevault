@@ -138,6 +138,18 @@ mod tests {
         assert_eq!(p.bundle_id, Some("com.pixinsight.PixInsight"));
     }
 
+    /// Both profiles that cannot open a folder launch with no arguments:
+    /// `validate_seeds` alone would accept a folder argument with
+    /// `supports_open_folder` set.
+    #[test]
+    fn planetary_suite_launches_bare_like_pixinsight() {
+        for id in ["pixinsight", "planetary_suite"] {
+            let p = find(id).unwrap_or_else(|| panic!("{id} must be seeded"));
+            assert!(!p.supports_open_folder, "{id}");
+            assert_eq!(p.args_template, [] as [ArgsToken; 0], "{id}");
+        }
+    }
+
     #[test]
     fn find_returns_none_for_unknown_id() {
         assert!(find("photoshop").is_none());

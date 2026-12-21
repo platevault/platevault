@@ -363,3 +363,31 @@ fn log_entry_all_sources_serialize_to_schema_enum_values() {
         assert_validates(&validator, &instance, &format!("LogEntry (source={source_str})"));
     }
 }
+
+/// The `LogEntry` schema rejects an unknown `source` and a missing `id`. The
+/// positive samples above would still pass if the schema allowed either.
+#[test]
+fn log_entry_schema_rejects_invalid_payloads() {
+    let validator = log_entry_validator();
+    let valid = json!({
+        "id": "aud:1",
+        "contractVersion": "2.0.0",
+        "time": "2026-01-15T00:00:00Z",
+        "level": "info",
+        "source": "audit",
+        "message": "test"
+    });
+    assert_validates(&validator, &valid, "LogEntry baseline");
+
+    let mut unknown_source = valid.clone();
+    unknown_source["source"] = json!("unknown_source_xyz");
+    let mut missing_id = valid;
+    missing_id.as_object_mut().unwrap().remove("id");
+
+    for (label, bad) in [("unknown source", unknown_source), ("missing id", missing_id)] {
+        assert!(
+            validator.iter_errors(&bad).next().is_some(),
+            "LogEntry schema should reject: {label}"
+        );
+    }
+}

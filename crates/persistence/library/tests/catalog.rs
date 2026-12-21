@@ -3724,8 +3724,16 @@ async fn schema_version_mismatch_is_refused() {
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
     let mut conn = raw_connection(&fx.db).await;
     assert_eq!(recorded_version(&mut conn).await, SCHEMA_VERSION, "a new catalog records it");
-    // Without this index, any re-applied schema DDL would show.
-    sqlx::query("DROP INDEX assets_pending").execute(&mut conn).await.unwrap();
+    // Without this index and these tables, any re-applied schema DDL (including
+    // a module's `CREATE TABLE IF NOT EXISTS`) would show.
+    sqlx::raw_sql(
+        "DROP INDEX assets_pending; DROP TABLE adoption_operations; \
+         DROP TABLE adopted_master_versions; DROP TABLE adopted_masters; \
+         DROP TABLE adoption_reviews;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
     for version in [SCHEMA_VERSION + 1, 43] {
         sqlx::query("UPDATE catalog_meta SET value = ?1 WHERE key = 'schema_version'")
             .bind(version)
@@ -3752,6 +3760,7 @@ async fn schema_version_mismatch_is_refused() {
     Catalog::open(&fx.db).await.unwrap().close().await.unwrap();
     let objects = schema_objects(&mut conn).await;
     assert!(objects.iter().any(|(_, name, _)| name == "assets_pending"), "schema applied again");
+    assert!(objects.iter().any(|(_, name, _)| name == "adopted_masters"), "adoption applied again");
     conn.close().await.unwrap();
 }
 
