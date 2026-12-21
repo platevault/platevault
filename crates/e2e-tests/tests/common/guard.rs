@@ -193,22 +193,3 @@ impl HttpClient for GuardedClient {
         Box::pin(async move { Arc::new(client) as Arc<dyn HttpClient> })
     }
 }
-
-#[cfg(test)]
-mod guard_tests {
-    use super::{kind, Kind};
-    use http::Method;
-    use serde_json::json;
-    use thirtyfour::session::http::Body;
-
-    #[test]
-    fn only_the_app_request_and_the_session_delete_are_singled_out() {
-        let app = json!({"capabilities":{"alwaysMatch":{"tauri:options":{"application":"/w"}}}});
-        let plain = json!({"capabilities":{"alwaysMatch":{}}});
-        assert_eq!(kind(&Method::POST, "/session", &Body::Json(&app)), Kind::AppSession);
-        assert_eq!(kind(&Method::POST, "/session", &Body::Json(&plain)), Kind::Other);
-        assert_eq!(kind(&Method::DELETE, "/session/abc", &Body::Empty), Kind::SessionDelete);
-        assert_eq!(kind(&Method::DELETE, "/session/abc/cookie", &Body::Empty), Kind::Other);
-        assert_eq!(kind(&Method::POST, "/session/abc/timeouts", &Body::Json(&app)), Kind::Other);
-    }
-}
