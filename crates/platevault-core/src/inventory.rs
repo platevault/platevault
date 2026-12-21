@@ -311,8 +311,8 @@ pub(crate) enum Entry {
     Other,
     /// Not observed: its metadata, or that of a folder above it, could not be
     /// read for another reason than its absence (a share's brief I/O error,
-    /// a folder without search permission), or a folder above it changed
-    /// while it was looked up. What it is stays unknown.
+    /// a folder without search permission), or the root no longer carried its
+    /// stamp once it was looked up. What it is stays unknown.
     Unobserved,
 }
 
@@ -322,8 +322,8 @@ pub(crate) enum Entry {
 enum Kind {
     /// A link or junction: never followed.
     Link,
-    /// A real folder on the root's volume, entered; its stamp.
-    Folder(Stamp),
+    /// A real folder on the root's volume, entered.
+    Folder,
     /// A real folder on another volume: never entered.
     ForeignVolume,
     /// Anything else, with its format: `Unsupported` unless it is a regular
@@ -335,9 +335,8 @@ fn kind(meta: &Metadata, relative: &Path, root: &Stamp) -> Kind {
     if fs_pathsafe::is_link_or_junction_metadata(meta) {
         Kind::Link
     } else if meta.is_dir() {
-        let stamp = identity::stamp(meta);
-        if stamp.same_device(root) {
-            Kind::Folder(stamp)
+        if identity::stamp(meta).same_device(root) {
+            Kind::Folder
         } else {
             Kind::ForeignVolume
         }
@@ -351,7 +350,7 @@ fn kind(meta: &Metadata, relative: &Path, root: &Stamp) -> Kind {
 /// What one entry is to discovery, by the walker's rules ([`Kind`]).
 fn entry_of(kind: &Kind) -> Entry {
     match kind {
-        Kind::Folder(_) => Entry::Folder,
+        Kind::Folder => Entry::Folder,
         Kind::File(ImageFormat::Fits | ImageFormat::Xisf) => Entry::Frame,
         Kind::Link | Kind::ForeignVolume | Kind::File(ImageFormat::Unsupported) => Entry::Other,
     }
@@ -369,14 +368,10 @@ pub(crate) fn entry_at(root: &Path, stamp: RootStamp, relative: &Path) -> Entry 
 ///
 /// An entry, or a folder above it, that is not there is [`Entry::Other`]; one
 /// whose metadata could not be read for another reason is
-/// [`Entry::Unobserved`]. Each folder above the entry is checked only before
-/// the lookup steps into it, so, as the walker does ([`changed_folder`]), the
-/// root and every folder above the entry are checked again once the lookup
-/// ended: when the root no longer carries `stamp` (its folder ID included,
-/// as [`root_stamp`] reads it) or a folder above the entry is no longer the
-/// real folder recorded on the way down (swapped for a link or junction
-/// meanwhile, which a later step followed), the result is not the tree's and
-/// is [`Entry::Unobserved`].
+/// [`Entry::Unobserved`]. The root is checked again once the lookup ended:
+/// when it no longer carries `stamp` (its folder ID included, as
+/// [`root_stamp`] reads it), as when the drive was pulled or replaced
+/// meanwhile, the result is not the tree's and is [`Entry::Unobserved`].
 pub(crate) fn entry_at_with(
     root: &Path,
     stamp: RootStamp,
@@ -387,8 +382,6 @@ pub(crate) fn entry_at_with(
     if depth == 0 || relative.components().any(|part| !matches!(part, Component::Normal(_))) {
         return Entry::Other;
     }
-    // The stamps of the folders above the entry, as the lookup found them.
-    let mut above = Vec::with_capacity(depth - 1);
     let mut path = root.to_path_buf();
     let found = 'lookup: {
         for (step, part) in relative.components().enumerate() {
@@ -404,20 +397,13 @@ pub(crate) fn entry_at_with(
             if step + 1 == depth {
                 break 'lookup entry_of(&kind);
             }
-            let Kind::Folder(folder) = kind else {
+            if !matches!(kind, Kind::Folder) {
                 break 'lookup Entry::Other;
-            };
-            above.push(folder);
+            }
         }
         Entry::Other
     };
-    let mut path = root.to_path_buf();
-    let unchanged = root_stamp(root) == Some(stamp)
-        && relative.components().zip(&above).all(|(part, recorded)| {
-            path.push(part);
-            still_folder(&path, recorded)
-        });
-    if unchanged {
+    if root_stamp(root) == Some(stamp) {
         found
     } else {
         Entry::Unobserved
@@ -469,11 +455,6 @@ pub(crate) struct ListedFrame {
 /// [`Listing::unlisted`]. Cancellation ends the listing with what it found;
 /// a listing canceled before it starts touches nothing.
 ///
-/// As the scan's walker does, each folder is listed only while it, and every
-/// folder above it, is still the real folder found when it was queued: one
-/// swapped for a link or junction is not entered, and a listing taken while
-/// one was swapped is dropped, so no listing reaches outside the root.
-///
 /// The root's stamp is checked before and after the listing, as a scan
 /// checks it before its final batch: a drive pulled mid-walk leaves its
 /// remaining folders unreadable, and that partial listing is not the root's.
@@ -494,8 +475,6 @@ pub(crate) fn frame_paths(
     let mut pending = vec![Rc::new(Folder {
         relative: PathBuf::new(),
         path: root.to_path_buf(),
-        stamp: stamp.stamp,
-        parent: None,
         excluded: Cell::new(false),
     })];
     while let Some(folder) = pending.pop() {
@@ -503,7 +482,7 @@ pub(crate) fn frame_paths(
             return Ok(listed);
         }
         match list_folder(&folder, &stamp.stamp) {
-            Ok(Some(FolderListing { frames, folders, complete })) => {
+            Ok(FolderListing { frames, folders, complete }) => {
                 listed.frames.extend(frames);
                 listed.folders.extend(folders.iter().map(|child| child.relative.clone()));
                 pending.extend(folders);
@@ -511,10 +490,7 @@ pub(crate) fn frame_paths(
                     listed.unlisted.push(folder.relative.clone());
                 }
             }
-            // Swapped for a link or junction: what is there now is not below
-            // the root, and an event names its path.
-            Ok(None) => {}
-            Err(error) if folder.parent.is_none() => {
+            Err(error) if folder.relative.as_os_str().is_empty() => {
                 return Err(LibraryError::from_io(root, &error));
             }
             Err(_) => listed.unlisted.push(folder.relative.clone()),
@@ -533,17 +509,12 @@ struct FolderListing {
     complete: bool,
 }
 
-/// List `folder` while it and every folder above it are still the real
-/// folders recorded: `None` when one of them changed before or during the
-/// listing. An entry that cannot be read or `stat`ed, unless it was removed
-/// meanwhile, leaves the listing incomplete.
+/// List `folder`. An entry that cannot be read or `stat`ed, unless it was
+/// removed meanwhile, leaves the listing incomplete.
 ///
 /// # Errors
 /// The folder could not be listed.
-fn list_folder(folder: &Rc<Folder>, root: &Stamp) -> std::io::Result<Option<FolderListing>> {
-    if changed_folder(folder).is_some() {
-        return Ok(None);
-    }
+fn list_folder(folder: &Folder, root: &Stamp) -> std::io::Result<FolderListing> {
     let mut listing = FolderListing { frames: Vec::new(), folders: Vec::new(), complete: true };
     for entry in fs::read_dir(&folder.path)? {
         let Ok(entry) = entry else {
@@ -561,13 +532,9 @@ fn list_folder(folder: &Rc<Folder>, root: &Stamp) -> std::io::Result<Option<Fold
             }
         };
         match kind(&meta, &relative, root) {
-            Kind::Folder(stamp) => listing.folders.push(Rc::new(Folder {
-                relative,
-                path,
-                stamp,
-                parent: Some(Rc::clone(folder)),
-                excluded: Cell::new(false),
-            })),
+            Kind::Folder => {
+                listing.folders.push(Rc::new(Folder { relative, path, excluded: Cell::new(false) }));
+            }
             Kind::File(ImageFormat::Fits | ImageFormat::Xisf) => {
                 let file = size_and_time(&meta);
                 listing.frames.push(ListedFrame { path: NativePath::from_path(&relative), file });
@@ -575,18 +542,16 @@ fn list_folder(folder: &Rc<Folder>, root: &Stamp) -> std::io::Result<Option<Fold
             Kind::Link | Kind::ForeignVolume | Kind::File(ImageFormat::Unsupported) => {}
         }
     }
-    // A listing read through a folder swapped mid-read names entries outside
-    // the root.
-    Ok(changed_folder(folder).is_none().then_some(listing))
+    Ok(listing)
 }
 
 /// `read` applied to `relative`, a folder below `root` (whose stamp is
 /// `stamp`; empty for the root itself), while the root still carries
 /// `stamp` and every folder from the root down to it is a real folder on
 /// the root's volume, checked without following links before the read and
-/// after it. A folder, or one above it, swapped for a link or junction
-/// before the read is not read, and a read taken through one swapped while
-/// it ran is discarded. `None` when a check failed.
+/// after it. A folder, or one above it, that is a link or junction is not
+/// read, and a read whose root or folder changed while it ran is discarded.
+/// `None` when a check failed.
 fn read_real_folder<T>(
     root: &Path,
     stamp: RootStamp,
@@ -750,8 +715,6 @@ fn enter_scope(root: &Path, scope: &Path, root_stamp: &Stamp) -> Result<Rc<Folde
     let mut folder = Rc::new(Folder {
         relative: PathBuf::new(),
         path: root.to_path_buf(),
-        stamp: *root_stamp,
-        parent: None,
         excluded: Cell::new(false),
     });
     for part in scope.components() {
@@ -773,48 +736,18 @@ fn enter_scope(root: &Path, scope: &Path, root_stamp: &Stamp) -> Result<Rc<Folde
         folder = Rc::new(Folder {
             relative: folder.relative.join(part),
             path,
-            stamp: identity::stamp(&meta),
-            parent: Some(folder),
             excluded: Cell::new(false),
         });
     }
     Ok(folder)
 }
 
-/// A folder the walk entered or listed, with the stamp it had then.
-///
-/// Entries are reached by path, which resolves every folder above them again.
-/// An entry counts only while each folder from the root down still holds its
-/// recorded stamp, so a folder swapped for a link or junction after it was
-/// listed never redirects its listed entries outside the root.
+/// A folder the walk entered or listed.
 struct Folder {
     relative: PathBuf,
     path: PathBuf,
-    stamp: Stamp,
-    parent: Option<Rc<Self>>,
     /// Already recorded as an incomplete scope; its subtree is uncertain.
     excluded: Cell<bool>,
-}
-
-/// The topmost folder from the root down to `folder` that is no longer the
-/// real directory the walk recorded, if any.
-fn changed_folder(folder: &Folder) -> Option<&Folder> {
-    folder
-        .parent
-        .as_deref()
-        .and_then(changed_folder)
-        .or_else(|| (!still_folder(&folder.path, &folder.stamp)).then_some(folder))
-}
-
-/// Whether the entry at `path` is still the real folder recorded with
-/// `stamp`: not a link or junction, a folder, and the same stamp. One
-/// no-follow `stat`.
-fn still_folder(path: &Path, stamp: &Stamp) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| {
-        !fs_pathsafe::is_link_or_junction_metadata(&meta)
-            && meta.is_dir()
-            && identity::stamp(&meta) == *stamp
-    })
 }
 
 enum Halt {
@@ -881,33 +814,22 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
     /// it, the directory becomes an issue and an incomplete scope.
     fn list(&mut self, folder: &Folder, is_scope: bool) -> Result<Option<Vec<OsString>>, Halt> {
         let mut names = Vec::new();
-        let failure = if let Some(changed) = changed_folder(folder) {
-            Some((changed, ListingFailure::changed()))
-        } else {
-            match fs::read_dir(&folder.path) {
-                Ok(entries) => {
-                    let mut interrupted = None;
-                    for entry in entries {
-                        match entry {
-                            Ok(entry) => names.push(entry.file_name()),
-                            Err(error) => {
-                                interrupted = Some(error);
-                                break;
-                            }
+        let failure = match fs::read_dir(&folder.path) {
+            Ok(entries) => {
+                let mut interrupted = None;
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => names.push(entry.file_name()),
+                        Err(error) => {
+                            interrupted = Some(error);
+                            break;
                         }
                     }
-                    // A listing taken from a directory swapped mid-read, or
-                    // through a swapped folder above it, is not evidence of
-                    // its contents.
-                    match changed_folder(folder) {
-                        Some(changed) => Some((changed, ListingFailure::changed())),
-                        None => interrupted.map(|error| {
-                            (folder, ListingFailure::io("listing interrupted", &error, true))
-                        }),
-                    }
                 }
-                Err(error) => Some((folder, ListingFailure::io("unreadable", &error, false))),
+                interrupted
+                    .map(|error| (folder, ListingFailure::io("listing interrupted", &error, true)))
             }
+            Err(error) => Some((folder, ListingFailure::io("unreadable", &error, false))),
         };
         let Some((at, failure)) = failure else {
             self.totals.complete_directories += 1;
@@ -933,7 +855,7 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
 
     fn visit(
         &mut self,
-        parent: &Rc<Folder>,
+        parent: &Folder,
         name: &OsStr,
         children: &mut Vec<Rc<Folder>>,
     ) -> Result<(), Halt> {
@@ -954,13 +876,9 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
                     "link or junction not followed".into(),
                     Availability::Unreadable,
                 ),
-                Kind::Folder(stamp) => children.push(Rc::new(Folder {
-                    relative,
-                    path,
-                    stamp,
-                    parent: Some(Rc::clone(parent)),
-                    excluded: Cell::new(false),
-                })),
+                Kind::Folder => {
+                    children.push(Rc::new(Folder { relative, path, excluded: Cell::new(false) }));
+                }
                 Kind::ForeignVolume => self.exclude(
                     &relative,
                     "a different volume is mounted here; not traversed".into(),
@@ -970,10 +888,10 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
                     self.totals.discovered += 1;
                     match format {
                         ImageFormat::Fits => {
-                            self.read(parent, &relative, &path, &meta, format, &FitsExtractor);
+                            self.read(&relative, &path, &meta, format, &FitsExtractor);
                         }
                         ImageFormat::Xisf => {
-                            self.read(parent, &relative, &path, &meta, format, &XisfExtractor);
+                            self.read(&relative, &path, &meta, format, &XisfExtractor);
                         }
                         ImageFormat::Unsupported => self.totals.unsupported += 1,
                     }
@@ -988,18 +906,12 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
 
     fn read(
         &mut self,
-        parent: &Folder,
         relative: &Path,
         path: &Path,
         before: &Metadata,
         format: ImageFormat,
         extractor: &dyn MetadataExtractor,
     ) {
-        // The adapters open by path: never open one through a folder that is
-        // no longer the one its name was listed from.
-        if self.above_changed(parent) {
-            return;
-        }
         // Every header the adapters cannot turn into metadata is one per-file
         // issue with Unreadable availability: the catalog records it, keeps the
         // file out of absence reconciliation and commits its readable siblings.
@@ -1066,11 +978,6 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
                 return;
             }
         };
-        // The header and file ID were read by path: they describe an entry
-        // below the root only if every folder above it is still unchanged.
-        if self.above_changed(parent) {
-            return;
-        }
         self.totals.metadata_read += 1;
         self.pending.files.push(ScanFile {
             relative_path: NativePath::from_path(relative),
@@ -1092,19 +999,6 @@ impl<F: FnMut(ScanBatch) -> Result<(), LibraryError>> Walk<'_, F> {
         if !folder.excluded.replace(true) {
             self.exclude(&folder.relative, reason, availability);
         }
-    }
-
-    /// Refuse an entry when a folder from the root down to `parent` changed
-    /// since the walk recorded it: the entry counts as unreadable and the
-    /// topmost changed folder becomes an incomplete scope.
-    fn above_changed(&mut self, parent: &Folder) -> bool {
-        let Some(changed) = changed_folder(parent) else {
-            return false;
-        };
-        self.totals.unreadable += 1;
-        let failure = ListingFailure::changed();
-        self.exclude_folder(changed, failure.reason, failure.availability);
-        true
     }
 
     /// Deliver the pending batch once cancellation and root continuity pass.
@@ -1195,16 +1089,6 @@ struct ListingFailure {
 }
 
 impl ListingFailure {
-    fn changed() -> Self {
-        let reason = "directory changed during the scan";
-        Self {
-            reason: reason.into(),
-            availability: Availability::Unreadable,
-            error: LibraryError::SourceUnavailable(reason.into()),
-            keep_names: false,
-        }
-    }
-
     fn io(what: &str, error: &std::io::Error, keep_names: bool) -> Self {
         let message = error.to_string();
         Self {
@@ -1266,84 +1150,17 @@ fn size_and_time(meta: &Metadata) -> Option<SizeAndTime> {
     Some(SizeAndTime { size_bytes: meta.len(), modified_ns })
 }
 
-/// [`list_folder`] refuses a folder swapped for a link once it was queued, so
-/// a walk never lists outside the root through one.
+/// A folder a walk could not list in full is probed again at a sweep, and a
+/// folder the watcher refused is checked for whether it opens: once it, or a
+/// folder above it, is a link, neither reads through the link.
 #[cfg(all(test, unix))]
-mod swapped_folders {
+mod linked_folders {
     use std::os::unix::fs::symlink;
 
     use super::*;
 
-    /// `relative` below `root`, as a walk queues it: each folder from the
-    /// root down with the stamp it has now.
-    fn queued(root: &Path, relative: &str) -> Rc<Folder> {
-        let stamp = |path: &Path| identity::stamp(&fs::symlink_metadata(path).unwrap());
-        let mut folder = Rc::new(Folder {
-            relative: PathBuf::new(),
-            path: root.to_path_buf(),
-            stamp: stamp(root),
-            parent: None,
-            excluded: Cell::new(false),
-        });
-        for part in Path::new(relative).components() {
-            let path = folder.path.join(part);
-            folder = Rc::new(Folder {
-                relative: folder.relative.join(part),
-                stamp: stamp(&path),
-                path,
-                parent: Some(folder),
-                excluded: Cell::new(false),
-            });
-        }
-        folder
-    }
-
-    fn frames(folder: &Rc<Folder>, root: &Path) -> Option<usize> {
-        let root = identity::stamp(&fs::symlink_metadata(root).unwrap());
-        list_folder(folder, &root).unwrap().map(|listing| listing.frames.len())
-    }
-
     #[test]
-    fn a_folder_swapped_for_a_link_once_queued_is_not_listed() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("Captures");
-        fs::create_dir_all(root.join("night")).unwrap();
-        fs::write(root.join("night/Ha_001.fits"), b"").unwrap();
-        let outside = dir.path().join("outside");
-        fs::create_dir(&outside).unwrap();
-        fs::write(outside.join("Ha_901.fits"), b"").unwrap();
-        fs::write(outside.join("Ha_902.fits"), b"").unwrap();
-        let night = queued(&root, "night");
-        assert_eq!(frames(&night, &root), Some(1));
-
-        fs::rename(root.join("night"), dir.path().join("moved")).unwrap();
-        symlink(&outside, root.join("night")).unwrap();
-        assert_eq!(frames(&night, &root), None, "nothing outside the root is listed");
-    }
-
-    /// The link points at the moved original, so the queued folder itself
-    /// still reads the same through it: only the folder above it changed.
-    #[test]
-    fn a_folder_reached_through_a_swapped_parent_is_not_listed() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("Captures");
-        fs::create_dir_all(root.join("night/Ha")).unwrap();
-        fs::write(root.join("night/Ha/Ha_001.fits"), b"").unwrap();
-        let filter = queued(&root, "night/Ha");
-        assert_eq!(frames(&filter, &root), Some(1));
-
-        let moved = dir.path().join("moved");
-        fs::rename(root.join("night"), &moved).unwrap();
-        symlink(&moved, root.join("night")).unwrap();
-        assert_eq!(frames(&filter, &root), None, "listed through a link above it");
-    }
-
-    /// A folder a walk could not list in full is probed again at a sweep,
-    /// and a folder the watcher refused is checked for whether it opens;
-    /// once it, or a folder above it, is swapped for a link, neither reads
-    /// through the link.
-    #[test]
-    fn a_folder_swapped_for_a_link_is_never_probed_through_it() {
+    fn a_folder_that_became_a_link_is_never_probed_through_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Captures");
         fs::create_dir_all(root.join("night/Ha")).unwrap();
@@ -1361,10 +1178,10 @@ mod swapped_folders {
         }
     }
 
-    /// The root itself swapped for a link to its moved original: nothing
+    /// The root itself replaced by a link to its moved original: nothing
     /// below it is probed through the link, the root included.
     #[test]
-    fn nothing_is_probed_through_a_root_swapped_for_a_link() {
+    fn nothing_is_probed_through_a_root_that_became_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Captures");
         fs::create_dir_all(root.join("night")).unwrap();
@@ -1379,34 +1196,6 @@ mod swapped_folders {
             assert!(!lists_fully(&root, stamp, folder), "{folder:?} listed through the root link");
             assert!(!opens(&root, stamp, folder), "{folder:?} opened through the root link");
         }
-    }
-
-    /// A folder above an entry is swapped for a link once the lookup checked
-    /// it, before the entry is read: what was read through the link is not
-    /// the tree's.
-    #[test]
-    fn an_ancestor_swapped_during_a_lookup_leaves_the_entry_unobserved() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("Captures");
-        fs::create_dir_all(root.join("night")).unwrap();
-        let outside = dir.path().join("outside");
-        fs::create_dir(&outside).unwrap();
-        fs::write(outside.join("Ha_901.fits"), b"").unwrap();
-        let stamp = root_stamp(&root).unwrap();
-        let frame = Path::new("night/Ha_901.fits");
-
-        let mut swapped = false;
-        let entry = entry_at_with(&root, stamp, frame, |path| {
-            if path == root.join(frame) && !swapped {
-                swapped = true;
-                fs::rename(root.join("night"), dir.path().join("moved"))?;
-                symlink(&outside, root.join("night"))?;
-            }
-            fs::symlink_metadata(path)
-        });
-        assert!(swapped);
-        assert_eq!(entry, Entry::Unobserved, "read through the swapped folder");
-        assert_eq!(entry_at(&root, stamp, frame), Entry::Other, "below a link");
     }
 }
 

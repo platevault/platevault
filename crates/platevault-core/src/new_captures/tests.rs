@@ -204,7 +204,7 @@ struct Probe {
     entries: AtomicUsize,
     /// Run once just before the lookup of a path a live event named reads
     /// the metadata of the given path; its error is that read's error, as a
-    /// share's brief I/O error is. It can also change the tree mid-lookup.
+    /// share's brief I/O error is.
     before_stat: Mutex<Option<StatHook>>,
     /// Canonical paths resolved, or failed to.
     canonicals: AtomicUsize,
@@ -2565,42 +2565,6 @@ async fn a_count_is_not_live_until_the_walk_after_a_restart_reconciles_it() {
     probe.list_gate.open();
     live_count_is(&watch, location.id, 2).await;
     assert_eq!(probe.watches.load(Ordering::SeqCst), 2, "the watcher restarted");
-}
-
-/// A folder above an event's path is swapped for a link to a folder outside
-/// the location while the path is looked up, once that folder was checked:
-/// what the lookup read through the link is not counted, and the location
-/// is walked again, which does not enter the link.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_swapped_for_a_link_during_a_lookup_is_not_counted_through() {
-    let fx = fixture().await;
-    let root = fx.base.join("Captures");
-    let location = captures(&fx.library, &root).await;
-    fs::create_dir_all(root.join("night")).unwrap();
-    let elsewhere = fx.base.join("elsewhere");
-    frame(&elsewhere.join("Ha_901.fits"));
-    let (events, fed) = tokio::sync::mpsc::channel(16);
-    let probe = Arc::new(Probe::default());
-    *probe.feed.lock().unwrap() = Some(fed);
-    let _opens = Opens(&probe.list_gate);
-    let watch = probed(&fx.library, &probe);
-    count_is(&watch, location.id, 0).await;
-
-    let (night, moved) = (root.join("night"), fx.base.join("moved"));
-    let swap: Box<dyn FnOnce() -> std::io::Result<()> + Send> = Box::new(move || {
-        fs::rename(&night, moved)?;
-        std::os::unix::fs::symlink(elsewhere, &night)
-    });
-    let created = root.join("night/Ha_901.fits");
-    *probe.before_stat.lock().unwrap() = Some((created.clone(), swap));
-    probe.list_gate.close();
-    events.try_send(named(created, ArtifactEventKind::Created)).unwrap();
-    holding(&probe.list_gate).await;
-    assert_eq!(new_files(&watch.counts(), location.id), Some(0), "counted through the link");
-    probe.list_gate.open();
-    count_is(&watch, location.id, 0).await;
-    assert_eq!(walks(&watch), 2);
 }
 
 /// A folder the OS refused to watch was swapped for a link to a readable
