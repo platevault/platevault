@@ -334,6 +334,14 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
         .ok_or_else(|| anyhow!("project_create: no id: {project}"))?
         .to_owned();
 
+    // Admission needs every calibration kind settled: scanned lights have no
+    // masters, so decline each kind ("No input") like the review does.
+    for s in &list_sessions(app).await? {
+        for kind in ["bias", "dark", "flat"] {
+            decline_calibration(app, &s["session"]["id"], kind).await?;
+        }
+    }
+
     // Association bumps each session's decision revision: read it again.
     let listed = list_sessions(app).await?;
     let to_add: Vec<Value> = listed
@@ -354,6 +362,26 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
     )
     .await?;
     Ok(SeededProject { project_id, target_id, session_ids })
+}
+
+/// Decline calibration `kind` for one session. The command wants the
+/// calibration generation the caller saw and each decline moves it, so walk
+/// up from 0 until one is accepted.
+async fn decline_calibration(app: &E2eApp, session_id: &Value, kind: &str) -> Result<()> {
+    let mut last = None;
+    for generation in 0..6 {
+        match ipc(
+            app,
+            "calibration_decline",
+            json!({ "sessions": [[session_id, generation]], "kind": kind }),
+        )
+        .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("no decline attempt ran")))
 }
 
 async fn list_sessions(app: &E2eApp) -> Result<Vec<Value>> {
