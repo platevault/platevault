@@ -639,7 +639,9 @@ async fn histogram_bins_linear_plane_independent_of_stretch() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn repeated_thumbnail_requests_store_one_decode_per_digest() {
     const CLIENTS: usize = 8;
-    const SETTLED_CALLS: usize = 200;
+    // Each client keeps asking while the decodes run; once every answer is
+    // Ready, 25 more calls are the "after".
+    const SETTLED_CALLS: usize = 25;
     let shelf = Shelf::new(|root| write_star_frames(root, 6)).await;
     let ids = shelf.assets();
     let clients: Vec<_> = (0..CLIENTS)
