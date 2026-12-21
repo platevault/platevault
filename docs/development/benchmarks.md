@@ -57,6 +57,8 @@ cargo codspeed run
 
 It has no `merge_group` trigger, because the CodSpeed runner rejects that event.
 
+The CodSpeed check on a pull request lists the Rust benchmarks. The UI benchmarks upload from the `ui / codspeed simulation,memory (x64)` job; read their results in that job's log and on the CodSpeed dashboard.
+
 Simulation and Memory run on the block's fixed `ubuntu-24.04` runner; simulation counts instructions. It does not use the runner pool: a deterministic machine matters more than routing. The UI benchmarks run through `apps/desktop/vitest.bench.config.ts`, which is separate from `vitest.config.ts` so the CodSpeed plugin and the `*.bench.ts` files stay out of `vitest run`.
 
 ## Add a benchmark
