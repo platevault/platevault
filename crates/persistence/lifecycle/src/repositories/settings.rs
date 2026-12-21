@@ -657,57 +657,20 @@ mod tests {
 
 // ── SettingsState / SourceOverride wire-shape tests (spec 042 T254) ─────
 //
-// T254 moved the stored settings types (`SettingsState`, `SourceOverride`,
-// `PatternPart`, `ImageTypMapping`) from `contracts_core` into `domain_core`
-// to fix the `persistence/db → contracts/core` layering inversion.
-//
-// These tests assert *behavior* (round-trip fidelity, specific field wire
-// names/defaults that other code depends on) rather than pinning a frozen
-// byte-for-byte JSON snapshot of the whole struct — a full-struct frozen
-// literal must be hand-retyped on every new settings field, which is exactly
-// the kind of busywork this module intentionally avoids (product decision,
-// spec 051 T007 follow-up: the byte-identity guard previously here was
-// removed for this reason).
+// Round-trip through the real `settings` SQL table (the serde shape of the
+// stored types is derive output and is pinned by the generated bindings).
 #[cfg(test)]
 mod settings_state_shape {
-    use domain_core::settings::{SettingsState, SourceOverride};
-    use domain_core::JsonAny;
-
     use super::*;
 
-    /// `SettingsState::default()` round-trips through JSON with no loss —
-    /// proves serde field names/shapes are self-consistent without needing a
-    /// frozen snapshot of the exact bytes.
-    #[test]
-    fn settings_state_default_round_trips_through_json() {
-        let state = SettingsState::default();
-        let value = serde_json::to_value(&state).unwrap();
-        let parsed: SettingsState = serde_json::from_value(value).unwrap();
-        assert_eq!(parsed, state);
-    }
-
-    /// Targeted wire-contract assertion for the field added by spec 051 T007:
-    /// `cleanup_type_overrides` must serialize under the camelCase key
-    /// `cleanupTypeOverrides` and default to an empty object (data-model.md
-    /// §E2 — absent id ⇒ that type's built-in default action applies).
+    /// The default is handwritten, not derived: `cleanup_type_overrides` must
+    /// start as an empty object under the camelCase key, so no type begins with
+    /// a seeded `Delete` override (data-model.md §E2 — absent id ⇒ that type's
+    /// built-in default action applies).
     #[test]
     fn cleanup_type_overrides_wire_key_and_default() {
-        let value = serde_json::to_value(SettingsState::default()).unwrap();
+        let value = serde_json::to_value(domain_core::settings::SettingsState::default()).unwrap();
         assert_eq!(value["cleanupTypeOverrides"], serde_json::json!({}));
-    }
-
-    /// `SourceOverride` round-trips through JSON with no loss.
-    #[test]
-    fn source_override_round_trips_through_json() {
-        let ov = SourceOverride {
-            source_id: "src-1".to_owned(),
-            key: "hashOnScan".to_owned(),
-            value: JsonAny::from(serde_json::json!("eager")),
-            updated_at: "2026-01-01T00:00:00Z".to_owned(),
-        };
-        let value = serde_json::to_value(&ov).unwrap();
-        let parsed: SourceOverride = serde_json::from_value(value).unwrap();
-        assert_eq!(parsed, ov);
     }
 
     /// Round-trip through the real `settings` SQL table: write each known key,

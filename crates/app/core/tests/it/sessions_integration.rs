@@ -18,54 +18,8 @@
 //! and raw-SQL seed helpers modelled after `transition_apply.rs`.
 
 use crate::support;
-// ── Seed helpers ─────────────────────────────────────────────────────────────
 
-/// Insert a minimal `acquisition_session` row.
-///
-/// Schema (migration 0050_session_lifecycle_drop.sql):
-///   id TEXT PK, session_key TEXT, frame_ids TEXT (JSON), created_at TEXT
-async fn insert_acquisition_session(pool: &sqlx::SqlitePool, id: &str) {
-    sqlx::query(
-        "INSERT INTO acquisition_session (id, session_key, frame_ids, created_at) \
-         VALUES (?, 'KEY', '[]', '2026-05-01T00:00:00Z')",
-    )
-    .bind(id)
-    .execute(pool)
-    .await
-    .expect("insert acquisition_session");
-}
-
-// ── 1. list_sessions: returns real rows, empty on fresh DB ───────────────────
-
-#[tokio::test]
-async fn list_sessions_returns_empty_on_fresh_db() {
-    let (db, _repo, _bus) = support::setup().await;
-    let res = app_core::sessions::list_sessions(db.pool()).await;
-    assert!(res.is_ok(), "list_sessions failed: {res:?}");
-    assert!(res.unwrap().is_empty(), "fresh DB must have no sessions -- not fixtures");
-}
-
-#[tokio::test]
-async fn list_sessions_reads_back_seeded_rows() {
-    let (db, _repo, _bus) = support::setup().await;
-    let pool = db.pool();
-
-    insert_acquisition_session(pool, "ses-t1").await;
-    insert_acquisition_session(pool, "ses-t2").await;
-
-    let res = app_core::sessions::list_sessions(pool).await;
-    assert!(res.is_ok(), "list_sessions failed: {res:?}");
-    let sessions = res.unwrap();
-    assert_eq!(sessions.len(), 2, "must return exactly 2 seeded sessions");
-
-    // Both IDs must be present (order is by created_at DESC; both same timestamp
-    // so order may vary -- just check presence).
-    let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
-    assert!(ids.contains(&"ses-t1"), "ses-t1 must be in the list");
-    assert!(ids.contains(&"ses-t2"), "ses-t2 must be in the list");
-}
-
-// ── 3. get_session: returns detail or not_found ───────────────────────────────
+// ── get_session: not_found ────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn get_session_returns_not_found_for_missing_id() {
@@ -73,23 +27,6 @@ async fn get_session_returns_not_found_for_missing_id() {
     let res = app_core::sessions::get_session(db.pool(), "nonexistent-id").await;
     assert!(res.is_err(), "get_session must return Err for unknown id");
     assert!(res.unwrap_err().contains("session.not_found"), "error must contain session.not_found");
-}
-
-#[tokio::test]
-async fn get_session_returns_detail_for_seeded_row() {
-    let (db, _repo, _bus) = support::setup().await;
-    let pool = db.pool();
-
-    insert_acquisition_session(pool, "ses-t4").await;
-
-    let res = app_core::sessions::get_session(pool, "ses-t4").await;
-    assert!(res.is_ok(), "get_session failed: {res:?}");
-    let detail = res.unwrap();
-    assert_eq!(detail.id, "ses-t4", "returned id must match seeded id");
-
-    // calibration_matches and history are empty for a minimal seed row.
-    assert!(detail.calibration_matches.is_empty(), "no calibration matches on fresh seed");
-    assert!(detail.history.is_empty(), "no history on fresh seed");
 }
 
 // ── 7. spec 048 US1/T008: honest frame_count/total_size_bytes ───────────────
@@ -132,6 +69,9 @@ async fn list_sessions_sums_real_frame_sizes() {
     let (db, _repo, _bus) = support::setup().await;
     let pool = db.pool();
 
+    let fresh = app_core::sessions::list_sessions(pool).await.unwrap();
+    assert!(fresh.is_empty(), "fresh DB must have no sessions -- not fixtures");
+
     insert_file_record(pool, "frame-a", "root-a", 1000, "classified").await;
     insert_file_record(pool, "frame-b", "root-a", 2500, "classified").await;
     sqlx::query(
@@ -141,8 +81,18 @@ async fn list_sessions_sums_real_frame_sizes() {
     .execute(pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO acquisition_session (id, session_key, frame_ids, created_at)
+         VALUES ('ses-empty', 'KEY', '[]', '2026-05-01T00:00:00Z')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 
     let sessions = app_core::sessions::list_sessions(pool).await.unwrap();
+    let mut ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["ses-empty", "ses-sized"], "every seeded session is listed, none extra");
     let ses = sessions.iter().find(|s| s.id == "ses-sized").expect("ses-sized must be in list");
 
     assert_eq!(ses.frame_count, 2, "both frames are present");
@@ -168,6 +118,9 @@ async fn get_session_excludes_missing_frames_from_active_totals() {
 
     assert_eq!(detail.frame_count, 1, "a missing frame drops out of the active count (INV-5)");
     assert_eq!(detail.total_size_bytes, 1000, "a missing frame's bytes drop out of the total");
+    // Nothing calibrated or applied to a freshly seeded session.
+    assert!(detail.calibration_matches.is_empty(), "no calibration matches on fresh seed");
+    assert!(detail.history.is_empty(), "no history on fresh seed");
 }
 
 // ── 8. #775: real total_integration_seconds from per-frame exposure_s ───────

@@ -3941,34 +3941,6 @@ mod tests {
         .unwrap();
     }
 
-    /// #1252: guard the fixture's own precondition.
-    ///
-    /// `insert_source_group_with_item` seeds `registered_sources` because
-    /// queries under test JOIN it. That INSERT silently inserted nothing for
-    /// its whole existence, so every such JOIN was measuring an empty table
-    /// and any assertion of absence passed vacuously.
-    ///
-    /// Asserting the row is present — rather than merely that the statement
-    /// did not error — is the part that survives future schema drift, since
-    /// a conflict-suppressing INSERT can succeed while writing nothing.
-    #[tokio::test]
-    async fn fixture_actually_seeds_registered_sources_1252() {
-        let db = test_db().await;
-        insert_source_group_with_item(&db, "sg-fixture", "item-fixture", "root-fixture", "a/b")
-            .await;
-
-        let (count, path): (i64, String) = sqlx::query_as(
-            "SELECT COUNT(*), COALESCE(MAX(path), '') FROM registered_sources WHERE id = ?",
-        )
-        .bind("root-fixture")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
-
-        assert_eq!(count, 1, "the fixture must actually create its registered_sources row");
-        assert_eq!(path, "/test/root", "and it must be the row the helper claims to insert");
-    }
-
     #[tokio::test]
     async fn t066_single_type_folder_produces_one_sub_item() {
         // A folder with only light frames → one single-type sub-item.

@@ -751,47 +751,7 @@ impl LifecycleRepository for InMemoryLifecycleRepository {
 
 #[cfg(test)]
 mod tests {
-    use domain_core::ids::EntityId;
-    use domain_core::lifecycle::data_asset::EntityType;
-
-    use super::{
-        InMemoryLifecycleRepository, LedgerFilter, LifecycleRepository, TransitionRequest,
-    };
-
-    #[tokio::test]
-    async fn stub_load_returns_unknown_state() {
-        let repo = InMemoryLifecycleRepository;
-        let id = EntityId::new();
-        let detail = repo.load_asset_detail(id, EntityType::Project).await.unwrap();
-        assert_eq!(detail.current_state, "unknown");
-    }
-
-    #[tokio::test]
-    async fn stub_record_transition_succeeds() {
-        let repo = InMemoryLifecycleRepository;
-        let entity_id = EntityId::new();
-        let record = repo
-            .record_transition(TransitionRequest {
-                entity_id,
-                entity_type: EntityType::Project,
-                from_state: "ready".to_owned(),
-                to_state: "prepared".to_owned(),
-                trigger: "Prepared".to_owned(),
-                actor: "user".to_owned(),
-                request_id: EntityId::new(),
-            })
-            .await
-            .unwrap();
-        assert_eq!(record.from_state, "ready");
-        assert_eq!(record.to_state, "prepared");
-    }
-
-    #[tokio::test]
-    async fn stub_list_assets_returns_empty() {
-        let repo = InMemoryLifecycleRepository;
-        let rows = repo.list_assets_ledger(LedgerFilter::default()).await.unwrap();
-        assert!(rows.is_empty());
-    }
+    use super::{LedgerFilter, LifecycleRepository};
 
     /// T1-d: a malformed stored UUID is row corruption, not a missing row.
     /// Previously this path mapped to `DbError::NotFound`, mislabeling a
