@@ -7,7 +7,6 @@
 
 mod support;
 
-mod artifact_reconcile_batching;
 mod attribution_integration;
 mod calibration_integration;
 mod calibration_missing_flag_integration;

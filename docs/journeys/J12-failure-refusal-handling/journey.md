@@ -138,7 +138,7 @@ control, or a raw error code.
   renders a Result column with a state `Pill` plus `item.failureReason`
   text sourced from the durable `plan_items.failure_reason` column —
   landed in PR #1054 (closes #607). Integration coverage now exists for
-  the exact 2026-07-14 reproduction: `crates/app/core/tests/
+  the exact 2026-07-14 reproduction: `crates/app/core/tests/it/
   plan_apply_lifecycle_integration.rs` asserts 2 succeeded + 1 failed item
   reaches plan state `partially_applied` with `items_applied=2`/
   `items_failed=1` (not the old silent `itemsFailed=0`). Retry mechanism
@@ -181,7 +181,7 @@ control, or a raw error code.
   "unmet" framing stands, for a different and more precise reason than the
   2026-07-14 note gave. What actually happens now: a CAS mismatch detected
   mid-apply pauses the run (R-Pause-1) rather than either applying silently
-  or cleanly refusing up front — `crates/app/core/tests/
+  or cleanly refusing up front — `crates/app/core/tests/it/
   plan_apply_lifecycle_integration.rs::apply_pauses_on_stale_item_cas_mismatch`
   asserts plan state `paused` with `pause_reason="item.stale"`, source file
   left untouched. The UI surfaces this as a generic paused badge with the
@@ -346,7 +346,7 @@ control, or a raw error code.
   aggregate count. Mid-run per-item retry re-execution also shipped.
   Evidence: PR #1041 (closes #829), PR #1054 (closes #607), PR #855
   (closes #742); re-verified against
-  `crates/app/core/tests/plan_apply_lifecycle_integration.rs` and
+  `crates/app/core/tests/it/plan_apply_lifecycle_integration.rs` and
   `apps/desktop/src/features/plans/PlanReviewOverlay.test.tsx` · by:
   re-verification pass for issue #1236 (intent-gated)
 

@@ -217,7 +217,7 @@ plate-solved (High) or mount-only (Medium).
 ## E2E-sync (for the repo maintainer — not part of the Windows run)
 
 - **Typeahead persistence-gating (Test 1/2)** — automatable; already covered at
-  Layer 1 (`crates/app/core/tests/resolution_e2e.rs`,
+  Layer 1 (`crates/app/core/tests/it/resolution_e2e.rs`,
   `simbad_resolution_integration.rs`, FakeResolver) and by the existing Layer-2
   journey `first_run_resolve_create_project` (offline seed hit). No new journey.
 - **Cache clear (Test 4)** — automatable offline: add a

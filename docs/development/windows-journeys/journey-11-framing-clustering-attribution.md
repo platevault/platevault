@@ -60,7 +60,7 @@
     the F-Framing-11 settings-tunables wiring (a stored
     `framingPointingFractionOfFov` override changes the ranking outcome,
     not just the parameter struct).
-  - `crates/app/core/tests/attribution_integration.rs` — SC-008 end-to-end:
+  - `crates/app/core/tests/it/attribution_integration.rs` — SC-008 end-to-end:
     a `chosenAttribution` pick persisted at confirm time materializes as
     real framing membership only once the plan actually applies, driven
     through the real `plan_listener` → `ingest_sessions` pipeline (no
@@ -211,7 +211,7 @@ Per Test: PASS / FAIL + one line of what you saw. On FAIL, screenshot (Test
   frontend consumer. Fully covered at Layer 1 (real SQLite, no mocks —
   see the file list in "Automated coverage baseline" above), including an
   SC-008-style real-pipeline proof
-  (`crates/app/core/tests/attribution_integration.rs`) that mirrors what
+  (`crates/app/core/tests/it/attribution_integration.rs`) that mirrors what
   Tests 2-3 exercise manually here. Promoting this to a Layer-2 thirtyfour
   journey or a mock-Playwright spec is blocked on product UI work
   (a framing list/merge/split/reassign surface and an attribution-candidate

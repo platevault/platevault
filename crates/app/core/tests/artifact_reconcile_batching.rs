@@ -14,7 +14,8 @@
 //! one tracing event per statement execution under the `sqlx` target, so a
 //! counting layer measures DB pressure without instrumenting production code.
 
-use crate::support;
+#[path = "it/support/mod.rs"]
+mod support;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
