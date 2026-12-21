@@ -2242,7 +2242,7 @@ impl platevault_core::custody::trash::OsTrash for BinTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         if self.refuse.is_some_and(|name| entry.to_string_lossy().contains(name)) {
             return Err("the Trash refused the item".into());

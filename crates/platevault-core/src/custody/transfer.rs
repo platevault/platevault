@@ -9,7 +9,7 @@
 //! match the reviewed SHA-256; it is synced, installed at the destination with
 //! a no-replace rename or link, or, where the volume has neither (macOS exFAT),
 //! as a verified copy onto a file it creates there, and the folder is synced.
-//! Verification re-reads the installed copy through a handle proven to be the
+//! Verification re-reads the installed copy once it is proven to be the
 //! recorded file. An existing entry at the destination is never replaced; the
 //! only files this module ever removes are a partial copy it wrote itself,
 //! while that name still holds the recorded identity, an unfinished copy of
@@ -34,7 +34,7 @@ use super::{read_unchanged, same_identity, Check, Expect};
 #[cfg(unix)]
 use crate::layout;
 use crate::{
-    inventory, EntryEvidence, FileIdentity, ItemReason, NativePath, ReasonCode,
+    inventory, EntryEvidence, FileIdentity, ItemReason, LibraryErrorCode, NativePath, ReasonCode,
     TransferDestination, WrittenCopy,
 };
 
@@ -138,6 +138,25 @@ pub(crate) fn holds(path: &Path, identity: &FileIdentity) -> bool {
         .is_ok_and(|observed| same_identity(&observed.identity, identity))
 }
 
+/// [`holds`], keeping what a probe that could not observe the path answered:
+/// a path that is absent, or holds something else, is `Ok(false)` (drift);
+/// a probe that failed for another reason, such as a folder that became
+/// unreadable, is the OS error as a write failure, never drift.
+fn observed_holds(path: &Path, identity: &FileIdentity) -> Result<bool, ItemReason> {
+    match inventory::probe_fingerprint(path) {
+        Ok(observed) => Ok(same_identity(&observed.identity, identity)),
+        Err(error)
+            if matches!(
+                error.code(),
+                LibraryErrorCode::NotFound | LibraryErrorCode::InvalidInput
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(write_failed(path, &error)),
+    }
+}
+
 /// Remove a file this operation wrote (a partial copy, a clone), only while
 /// its name still holds it.
 pub(crate) fn discard(partial: &Path, identity: &FileIdentity) {
@@ -189,8 +208,8 @@ pub(crate) fn write(
 ) -> Result<WrittenCopy, ItemReason> {
     let partial = written.partial.to_path_buf().map_err(|error| changed(error.to_string()))?;
     let (_, _, file) = layout(destination)?;
-    if !holds(&partial, &written.identity) {
-        if holds(&file, &written.identity) {
+    if !observed_holds(&partial, &written.identity)? {
+        if observed_holds(&file, &written.identity)? {
             return Ok(written.clone());
         }
         return Err(changed(format!(
@@ -236,8 +255,8 @@ pub(crate) fn is_partial_name(name: &str) -> bool {
         )
 }
 
-/// Copy the reviewed source into the recorded partial copy through handles
-/// proven to be both, prove the bytes are the snapshot, give the copy the
+/// Copy the reviewed source into the recorded partial copy once the source and
+/// the partial are proven to be the recorded entries, prove the bytes are the snapshot, give the copy the
 /// source's modification time and sync it. A partial that fails is removed.
 pub(crate) fn fill_from_source(
     source: &EntryEvidence,
@@ -264,8 +283,8 @@ pub(crate) fn fill_from_source(
     })
 }
 
-/// Write the recorded partial copy afresh with `fill`, through a handle
-/// proven to be it, then give it the modification time `modified_ns` and
+/// Write the recorded partial copy afresh with `fill`, once it is proven
+/// to be the recorded copy, then give it the modification time `modified_ns` and
 /// sync it. A partial that fails is removed.
 pub(crate) fn fill_partial<T>(
     written: &WrittenCopy,
@@ -286,25 +305,20 @@ pub(crate) fn fill_partial<T>(
 }
 
 /// Give the recorded partial copy the modification time `modified_ns` and
-/// sync it, through a handle proven to be it.
+/// sync it, once the file at its path is proven to be it.
 pub(crate) fn settle_partial(written: &WrittenCopy, modified_ns: i128) -> Result<(), ItemReason> {
     let partial = written.partial.to_path_buf().map_err(|error| changed(error.to_string()))?;
     let out = open_partial(&partial, &written.identity)?;
     settle(&out, &partial, modified_ns)
 }
 
-/// The recorded partial copy, opened for writing through a handle proven to
-/// be it.
+/// The recorded partial copy, opened for writing once the file at its path is
+/// proven to be it.
 fn open_partial(partial: &Path, identity: &FileIdentity) -> Result<fs::File, ItemReason> {
-    let inspected = fs::symlink_metadata(partial).map_err(|error| write_failed(partial, &error))?;
-    let out = OpenOptions::new()
-        .write(true)
-        .open(partial)
-        .map_err(|error| write_failed(partial, &error))?;
-    if !super::handle_is(&out, &inspected, identity) {
-        return Err(changed(format!("{} was replaced while it was opened", partial.display())));
+    if !observed_holds(partial, identity)? {
+        return Err(changed(format!("{} is not the partial copy it recorded", partial.display())));
     }
-    Ok(out)
+    OpenOptions::new().write(true).open(partial).map_err(|error| write_failed(partial, &error))
 }
 
 fn settle(out: &fs::File, partial: &Path, modified_ns: i128) -> Result<(), ItemReason> {
@@ -366,7 +380,7 @@ fn modified_time(nanos: i128) -> Option<std::time::SystemTime> {
     }
 }
 
-/// `Installed` → `DestinationVerified`: re-read the destination through a handle
+/// `Installed` → `DestinationVerified`: re-read the destination once it is
 /// proven to be the recorded copy and compare its SHA-256 with the snapshot.
 /// Its modification time is not compared: a volume may not keep it exactly.
 pub(crate) fn verify(
@@ -378,7 +392,7 @@ pub(crate) fn verify(
     verify_bytes(destination, written, source.fingerprint.size_bytes, expected)
 }
 
-/// Re-read the destination through a handle proven to be the recorded copy:
+/// Re-read the destination once it is proven to be the recorded copy:
 /// it must hold `size_bytes` bytes whose SHA-256 is `sha256`.
 pub(crate) fn verify_bytes(
     destination: &TransferDestination,
@@ -387,7 +401,7 @@ pub(crate) fn verify_bytes(
     sha256: Option<&str>,
 ) -> Result<(), ItemReason> {
     let (_, _, file) = layout(destination)?;
-    if !holds(&file, &written.identity) {
+    if !observed_holds(&file, &written.identity)? {
         return Err(changed(format!(
             "{} no longer holds the copy this operation wrote",
             file.display()
@@ -619,17 +633,16 @@ struct Copied {
 
 /// Copy the regular file `from` onto a file created at `to` with
 /// `create_new`, which fails when anything is there, the way a verified
-/// transfer fills its partial copy: the source is streamed through a handle
-/// proven to be it and hashed as it is written ([`read_unchanged`]), the copy
+/// transfer fills its partial copy: the source is streamed, proven to be the
+/// expected entry, and hashed as it is written ([`read_unchanged`]), the copy
 /// takes the source's own extended attributes ([`carry_xattrs`]) and
 /// modification time and is synced with its folder, and the copy is re-read
-/// through a handle proven to be the created file and must have the
-/// source's SHA-256.
+/// once proven to be the created file and must have the source's SHA-256.
 ///
 /// `from` is read by its path: every caller moves an entry of a folder
 /// `PlateVault` keeps itself (a partial copy, a file of `View (previous)/`),
-/// never a catalog source below a registered root, whose reads go through
-/// [`super::rooted`] instead.
+/// never a catalog source below a registered root, whose reads check the
+/// folders below the root ([`super::rooted::check_below`]).
 ///
 /// Until the copy is verified, `to` holds an unfinished copy under its final
 /// name, since no other name can be published there without replacing. A
@@ -932,8 +945,8 @@ fn put_back_name(from: &Path, number: u32) -> Option<PathBuf> {
 /// [`restore_left_aside`] may have left of the regular file `source` that
 /// a move made by copy took from `from`: each name [`aside_of`] or
 /// [`restoring_of`] gives there that is still `source`, reached below
-/// `root` without following a link through a handle proven to hold
-/// `source`'s recorded identity, size and modification time, with the
+/// `root` without following a link, with `source`'s recorded identity, size
+/// and modification time ([`open_unchanged`]), with the
 /// put-back name's number it claimed, if any. Anything else under such a
 /// name is the user's.
 #[cfg(unix)]
@@ -988,12 +1001,9 @@ pub(crate) fn remove_left_aside(
     source: &EntryEvidence,
     copy: &Path,
 ) -> bool {
-    for (aside, Opened { file: mut held, below, .. }, claimed) in proven_asides(root, from, source)
-    {
+    for (aside, Opened { file: mut held, .. }, claimed) in proven_asides(root, from, source) {
         let Ok(found) = held.metadata() else { continue };
-        if copy_of(copy, &mut held, &found).is_none()
-            || below.is_some_and(|below| !below.holds_path())
-        {
+        if copy_of(copy, &mut held, &found).is_none() {
             continue;
         }
         if let Some(at) = claimed.and_then(|number| put_back_name(from, number)) {
@@ -1060,14 +1070,11 @@ fn restore_left_aside_with(
     source: &EntryEvidence,
     rename_noreplace: NoReplace,
 ) -> std::io::Result<Option<PathBuf>> {
-    let Some((mut aside, Opened { file, below, .. }, mut claimed)) =
+    let Some((mut aside, Opened { file, .. }, mut claimed)) =
         proven_asides(root, from, source).into_iter().next()
     else {
         return Ok(None);
     };
-    if below.is_some_and(|below| !below.holds_path()) {
-        return Ok(None);
-    }
     // Closed first: a volume may refuse to rename an open entry (smbfs).
     drop(file);
     let mut number = claimed.unwrap_or(1);
@@ -1945,6 +1952,39 @@ mod tests {
         fill_partial(&written, 0, |out| out.write_all(bytes).map_err(|e| write_failed(&file, &e)))
             .unwrap();
         (destination, file, written)
+    }
+
+    /// A resumed copy whose folder became unreadable reports the OS error as
+    /// a write failure: the partial was not observed, so it is not drift.
+    /// A partial that was observed to be another file is drift.
+    #[cfg(unix)]
+    #[test]
+    fn a_resumed_partial_reports_an_unreadable_folder_as_a_write_failure_not_drift() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root reads every folder");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (_destination, file, written) = partial_for(&temp, b"half");
+        let folder = file.parent().unwrap().to_path_buf();
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let unobserved = settle_partial(&written, 0);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let refusal = unobserved.unwrap_err();
+        assert_eq!(refusal.code, ReasonCode::WriteFailed, "{refusal:?}");
+        assert!(refusal.detail.contains("ermission denied"), "{refusal:?}");
+
+        let partial = written.partial.to_path_buf().unwrap();
+        let other = folder.join("other");
+        fs::write(&other, b"theirs").unwrap();
+        fs::rename(&other, &partial).unwrap();
+        let refusal = settle_partial(&written, 0).unwrap_err();
+        assert_eq!(refusal.code, ReasonCode::DestinationChanged, "{refusal:?}");
+        assert_eq!(fs::read(&partial).unwrap(), b"theirs");
     }
 
     /// e6tgr: an install interrupted while it copied left an unfinished copy

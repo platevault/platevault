@@ -62,7 +62,7 @@ impl OsTrash for FakeTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), MoveRefused> {
         let count = self.moved.fetch_add(1, Ordering::SeqCst) + 1;
         fs::rename(entry, self.bin.join(count.to_string())).map_err(|e| e.to_string())?;

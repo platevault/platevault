@@ -68,7 +68,8 @@ pub struct WatchRegistrationReport {
 ///
 /// When `follow_symlinks` is `false`, each path is walked via
 /// [`fs_pathsafe::real_dirs_under`] and every real (non-link) subdirectory is
-/// watched individually with `RecursiveMode::NonRecursive`.
+/// watched individually with `RecursiveMode::NonRecursive`. That lister
+/// leaves out links and junctions.
 ///
 /// Every path is registered in one batch ([`Watcher::paths_mut`]): `FSEvents`
 /// (macOS) stops its stream once and restarts it once with every path, where

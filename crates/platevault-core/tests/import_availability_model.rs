@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use platevault_core::custody::trash::{HeldEntry, MoveRefused, OsTrash};
+use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::import::ImportCheck;
 use platevault_core::library::Library;
 use platevault_core::*;
@@ -440,7 +440,7 @@ impl OsTrash for NoTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&Path) -> bool,
     ) -> Result<(), MoveRefused> {
         Err(format!("{} isn't trashed by a Copy", entry.display()).into())
     }
