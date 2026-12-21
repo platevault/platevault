@@ -206,7 +206,8 @@ function FramesTable({ assets, members, canSolve }: { assets: Asset_Serialize[];
   const solve = async (ids: string[]) => {
     const result = await homeWrite(client, () => library.plateSolveFrames(ids))
     if (result.ok) {
-      setNote(result.data.solved.length > 0 ? m.plate_solve_result({ solved: result.data.solved.length, total: ids.length }) : m.plate_solve_none())
+      const { solved, refused } = result.data
+      setNote(solved.length > 0 ? m.plate_solve_result({ solved: solved.length, total: ids.length }) : refused !== null ? m.plate_solve_refused() : m.plate_solve_none())
       setSelected([])
     }
     return result

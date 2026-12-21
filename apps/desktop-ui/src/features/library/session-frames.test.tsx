@@ -174,4 +174,12 @@ describe("Session › Frames evidence", () => {
     expect(await screen.findByText(m.plate_solve_result({ solved: 1, total: 2 }))).toBeTruthy()
     expect(sent).toEqual([{ assetIds: ["plain", "fresh"] }])
   })
+
+  it("says so when an open Project refused the result, instead of 'No solution'", async () => {
+    renderSession((command) => (command === "plate_solve_frames" ? { solved: [], failed: [], skipped: [], refused: "session is held by a project" } : undefined))
+    await userEvent.click((await rowOf("plain")).getByRole("checkbox"))
+    await userEvent.click(await screen.findByRole("button", { name: m.plate_solve_action() }))
+    expect(await screen.findByText(m.plate_solve_refused())).toBeTruthy()
+    expect(screen.queryByText(m.plate_solve_none())).toBeNull()
+  })
 })

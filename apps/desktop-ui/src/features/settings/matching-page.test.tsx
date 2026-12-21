@@ -40,9 +40,9 @@ afterEach(() => {
   act(() => setLocale(DEFAULT_LOCALE))
 })
 
-function renderMatching(workflow = WORKFLOW) {
+function renderMatching(workflow = WORKFLOW, plateSolve?: (command: string) => unknown) {
   const host = settingsHost(catalog({ workflow }))
-  mockIPC(host.handler)
+  mockIPC((command, args) => (command.startsWith("plate_solve_") && plateSolve ? plateSolve(command) : host.handler(command, args)))
   const history = createMemoryHistory({ initialEntries: ["/settings/matching"] })
   render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
   return host
@@ -138,6 +138,41 @@ describe("Settings › Matching", () => {
       expect(host.sent("planning_save_library_criteria")).toEqual([{ criteria: { ...LIBRARY_CRITERIA.criteria, moon }, expectedRevision: LIBRARY_CRITERIA.revision }])
       expect(host.sent("workflow_settings_save")).toEqual([])
       expect(host.state.libraryCriteria).toEqual({ criteria: { ...LIBRARY_CRITERIA.criteria, moon }, revision: LIBRARY_CRITERIA.revision + 1 })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows the plate-solve setting and the catalogue state, offers Download while it is missing, and saves the switch",
+    async () => {
+      const user = userEvent.setup()
+      const calls: string[] = []
+      const host = renderMatching(WORKFLOW, (command) => {
+        calls.push(command)
+        return command === "plate_solve_status" ? { state: "idle" } : null
+      })
+      const section = (await screen.findByRole("heading", { name: m.plate_solve_action() })).closest("section") as HTMLElement
+      expect(within(section).getByText(m.plate_solve_auto())).toBeInTheDocument()
+      expect(await within(section).findByText(m.plate_solve_catalogue_idle())).toBeInTheDocument()
+      await user.click(within(section).getByRole("button", { name: m.plate_solve_download() }))
+      await waitFor(() => expect(calls).toContain("plate_solve_prepare"))
+
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("switch", { name: m.plate_solve_auto() }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(host.sent("workflow_settings_save")).toHaveLength(1))
+      expect(host.state.workflow.settings.plateSolve).toEqual({ auto: false })
+    },
+    TEST_MS,
+  )
+
+  it(
+    "shows download progress as a percentage with Cancel",
+    async () => {
+      renderMatching(WORKFLOW, (command) => (command === "plate_solve_status" ? { state: "downloading", received: 5, total: 20 } : null))
+      expect(await screen.findByText(m.plate_solve_catalogue_downloading({ progress: "25%" }))).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: m.verb_cancel() })).toBeInTheDocument()
     },
     TEST_MS,
   )
