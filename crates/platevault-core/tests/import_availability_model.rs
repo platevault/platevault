@@ -720,7 +720,7 @@ async fn every_sequence_of_three_events_matches_the_spec_model() {
 }
 
 /// Every sequence of five events (long on a loaded host).
-/// `cargo test -p platevault_core --test import_availability_model -- --ignored`
+/// `cargo test -p platevault_core --test it -- --ignored import_availability_model::`
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "long: the exhaustive depth-5 run"]
 async fn every_sequence_of_five_events_matches_the_spec_model() {

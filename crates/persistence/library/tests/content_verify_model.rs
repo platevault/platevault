@@ -49,7 +49,7 @@
 //! The exhaustive depth-five generator takes about 15 minutes on a loaded host,
 //! so it is `#[ignore]`d. The default `cargo test` runs the same check over
 //! every sequence of at most `DEFAULT_LENGTH` operations. Run the full one with
-//! `cargo test -p persistence_library --test content_verify_model -- --ignored`.
+//! `cargo test -p persistence_library --test it -- --ignored content_verify_model::`.
 #![cfg(unix)]
 
 mod support;

@@ -10,7 +10,7 @@
 //! because the timing depends on the host:
 //!
 //! ```sh
-//! cargo test --release -p persistence_library --test session_list_scale -- --ignored --nocapture
+//! cargo test --release -p persistence_library --test it -- --ignored --nocapture session_list_scale::
 //! PV_LIST_FRAMES=100000 cargo test --release ... (the 100k measurement)
 //! ```
 #![cfg(unix)]

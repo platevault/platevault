@@ -22,10 +22,10 @@ use time::macros::date;
 use time::Date;
 use uuid::Uuid;
 
-use crate::apply_support::{World, AT, HA_GAIN_0};
-use crate::membership_support;
-use crate::scan_support::scan_to_end;
-use crate::support;
+use super::apply_support::{World, AT, HA_GAIN_0};
+use super::membership_support;
+use super::scan_support::scan_to_end;
+use super::support;
 
 /// A night NGC 7000 is well up at Backyard (52.09 N, 5.12 E).
 pub const NIGHT: Date = date!(2026 - 10 - 10);

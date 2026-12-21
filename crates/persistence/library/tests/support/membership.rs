@@ -16,7 +16,7 @@ use platevault_model::{
 };
 use uuid::Uuid;
 
-use crate::support::{expected, DiskProbe};
+use super::support::{expected, DiskProbe};
 
 /// Mark `session`'s Unreviewed frames `quality` (marks already made stay),
 /// finish its review and say No to each calibration kind: it is Ready and

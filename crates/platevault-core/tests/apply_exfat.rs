@@ -14,7 +14,7 @@
 //! hdiutil create -size 256m -fs ExFAT -volname F4EXFAT /tmp/f4exfat/f4.dmg
 //! hdiutil attach -nobrowse -mountpoint /tmp/f4exfat/mnt /tmp/f4exfat/f4.dmg
 //! PLATEVAULT_TEST_EXFAT=/tmp/f4exfat/mnt \
-//!   cargo nextest run -p platevault_core --test apply_exfat --run-ignored all
+//!   cargo nextest run -p platevault_core --test it --run-ignored all -E 'test(/^apply_exfat::/)'
 //! ```
 #![cfg(unix)]
 
