@@ -23,6 +23,21 @@ const REMOVED = [
   "In the night folder",
   "Na pasta da noite",
   "mixes versions with the same settings",
+  "The executable this profile launches",
+  "Half width in days from full Moon",
+  "Masters older than this are flagged as old",
+  "The service that answers an explicit lookup",
+  "Applies at once to the whole app",
+  "Applies at once and is remembered on this device",
+  "Lowest altitude at which a Target counts as observable",
+  "Sessions for this camera start settled as",
+  "Off: no Target name is sent to a lookup service",
+  "PlateVault closes, installs the update and opens the new version",
+  "Click a plot to set the threshold",
+  "Shown in the installed app",
+  "A location counts as low on space",
+  "Template for the names of this frame type",
+  "Largest distance between the frame centres",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")

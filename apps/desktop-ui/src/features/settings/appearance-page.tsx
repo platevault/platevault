@@ -41,7 +41,7 @@ export function AppearancePage() {
           />
         }
       >
-        <SettingsRow label={m.shell_theme()} tip={m.settings_tip_theme()}>
+        <SettingsRow label={m.shell_theme()}>
           <ThemePicker />
         </SettingsRow>
         <LanguageField />
