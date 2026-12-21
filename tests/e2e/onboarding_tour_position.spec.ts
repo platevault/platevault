@@ -17,11 +17,11 @@ import {
 } from './support/harness';
 import type { Page } from '@playwright/test';
 
-type Frame = { x: number; y: number; title: string };
+type Frame = { x: number; y: number; title: string; t: number };
 
 async function record(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const frames: { x: number; y: number; title: string }[] = [];
+    const frames: { x: number; y: number; title: string; t: number }[] = [];
     (window as unknown as { __frames: typeof frames }).__frames = frames;
     const tick = () => {
       const el = document.querySelector('.react-joyride__floater');
@@ -30,6 +30,7 @@ async function record(page: Page): Promise<void> {
         frames.push({
           x: Math.round(r.left),
           y: Math.round(r.top),
+          t: performance.now(),
           title:
             el.querySelector('[data-testid="onboarding-tooltip-title"]')
               ?.textContent ?? '',
@@ -45,6 +46,18 @@ const frames = (page: Page) =>
   page.evaluate(() =>
     (window as unknown as { __frames: Frame[] }).__frames.splice(0),
   );
+
+// How long the floater is watched after it first mounts: the span the former
+// fixed 1.5 s sleep covered. Measured on frame timestamps, not frame counts,
+// so a stalled runner cannot end the watch early.
+const WATCH_MS = 1500;
+
+// Reads the sample without draining it, so `frames` still returns every frame.
+const watchedFor = (page: Page, ms: number) =>
+  page.evaluate((span) => {
+    const all = (window as unknown as { __frames: Frame[] }).__frames;
+    return all.length > 0 && all[all.length - 1].t - all[0].t >= span;
+  }, ms);
 
 function expectOnePositionPerStep(all: Frame[]): void {
   expect(all.length).toBeGreaterThan(0);
@@ -77,7 +90,10 @@ test.describe('tour popover never moves once mounted', () => {
     await expect(
       page.locator('[data-testid="onboarding-tooltip"]'),
     ).toBeVisible();
-    await page.waitForTimeout(1500);
+    // Keep sampling until frames span WATCH_MS from the first mounted frame,
+    // then require every frame to sit at the final position: a jump at any
+    // point inside that window (the bug this guards) fails the check below.
+    await expect.poll(() => watchedFor(page, WATCH_MS)).toBe(true);
     expectOnePositionPerStep(await frames(page));
   });
 });
