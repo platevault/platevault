@@ -71,6 +71,16 @@ type FramelessPages = (root: AnyRoute) => AnyRoute[]
 /** What the root draws over every page, Setup's included, such as the Import sheet. */
 type Overlay = () => JSX.Element
 
+/**
+ * Whether the URL already holds a kept search value. A list (`?rig=`) is written as the key once per
+ * value, so a list of one reads back as a single value: it is the same URL, and redirecting to it loops.
+ */
+function sameValue(read: unknown, kept: unknown): boolean {
+  if (!Array.isArray(kept)) return read === kept
+  const values = Array.isArray(read) ? read : [read]
+  return values.length === kept.length && values.every((v, i) => v === kept[i])
+}
+
 /** The shell's root and app-window routes around `pages`, the routes that hang off the window, then the catch-all not-found route; `frameless` pages hang off the root itself. With `strictSearch`, a URL whose search holds a key or value its route does not accept is replaced by the one it does. */
 function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: FramelessPages, Overlay?: Overlay, strictSearch = false) {
   // The overlay sits at the root, so it also opens over the frameless pages (Setup).
@@ -91,7 +101,7 @@ function shellRouteTree(pages: (appWindow: AnyRoute) => AnyRoute[], frameless: F
       // The deepest match's strict search holds only what every route on the path accepted.
       const kept: Record<string, unknown> = matches.at(-1)?._strictSearch ?? {}
       const search: Record<string, unknown> = location.search
-      const same = Object.keys(search).length === Object.keys(kept).length && Object.entries(kept).every(([key, value]) => search[key] === value)
+      const same = Object.keys(search).length === Object.keys(kept).length && Object.entries(kept).every(([key, value]) => sameValue(search[key], value))
       if (!same) throw redirect({ to: location.pathname, search: kept, hash: location.hash, state: location.state, replace: true, resetScroll: false })
     },
   })
