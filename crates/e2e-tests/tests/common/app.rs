@@ -318,33 +318,6 @@ impl E2eApp {
         Self::start_session(plan, "tauri-webdriver".as_ref(), &app_binary, LAUNCH_TIMEOUT).await
     }
 
-    /// Launch `app_binary` through `launcher` (a stand-in for
-    /// `tauri-webdriver`) on an isolated instance of its own, with no
-    /// preflight or reset, each attempt bounded by `launch_timeout`: the
-    /// launcher's own tests drive the session loop with it.
-    pub async fn launch_through(
-        launcher: &std::ffi::OsStr,
-        app_binary: &std::path::Path,
-        launch_timeout: Duration,
-    ) -> Result<Self> {
-        let plan = Plan { chain: None, source: None, scope: ResetScope::Full, share_with: None };
-        Self::start_session(plan, launcher, app_binary, launch_timeout).await
-    }
-
-    /// [`Self::launch_through`], as a launch in `chain` carrying `scope`'s
-    /// state, the way [`Self::launch`] and [`Self::relaunch`] use the
-    /// process-wide chain.
-    pub async fn launch_through_chain(
-        chain: &'static Profiles,
-        scope: ResetScope,
-        launcher: &std::ffi::OsStr,
-        app_binary: &std::path::Path,
-        launch_timeout: Duration,
-    ) -> Result<Self> {
-        let plan = Plan::chained(chain, scope)?;
-        Self::start_session(plan, launcher, app_binary, launch_timeout).await
-    }
-
     /// The driver is given the app wrapper (`src/bin/e2e_app_wrapper.rs`)
     /// as its app, and the wrapper launches `app_binary` and records what
     /// became of it in this spawn's status file ([`BridgeRun::status`]).
