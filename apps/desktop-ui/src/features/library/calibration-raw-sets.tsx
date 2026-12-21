@@ -22,6 +22,7 @@ import { ListPage } from "@/components/templates/list-page"
 import type { PageViews } from "@/components/templates/parts"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { processActions, processStatusText, processStepsText, StackDialog } from "./calibration-process"
 import { readError } from "./parts"
 import { homeWrite, invalidateLibraryReads } from "./queries"
 
@@ -76,7 +77,13 @@ export function RawSetsPage({ views }: { views: PageViews }) {
   const reads = useQueries({ queries: eligible.map((row) => libraryQuery("calibrationRawsRetirement", row.id)) })
   const retirementOf = new Map<string, { read?: RawsRetirement; error: unknown }>(eligible.map((row, i) => [row.id, { read: reads[i]?.data, error: reads[i]?.error }]))
   const [notice, setNotice] = useState<PageNotice | null>(null)
+  const [stackFor, setStackFor] = useState<string | null>(null)
+  const stackRow = rows.find((r) => r.id === stackFor)
+  const write = (call: () => Promise<ActionResult<unknown>>) => homeWrite(client, call)
+  const process = (row: CalibrationProcess) => processActions(m, row, write, () => setStackFor(row.id))
   const trash = (row: CalibrationProcess): Action | null => {
+    const step = process(row).primary
+    if (step) return step
     if (!offersTrash(row)) return null
     const label = m.calibration_trash_raws()
     const found = retirementOf.get(row.id)
@@ -109,10 +116,13 @@ export function RawSetsPage({ views }: { views: PageViews }) {
   }
   const columns: Column<CalibrationProcess>[] = [
     { id: "kind", header: m.calibration_column_kind(), rowHeader: true, sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
+    { id: "state", header: m.calibration_state(), sortValue: (r) => processStatusText(m, r), cell: (r) => processStatusText(m, r) },
+    { id: "steps", header: m.calibration_steps(), sortValue: (r) => processStepsText(m, r), cell: (r) => processStepsText(m, r) },
     { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => retirementOf.get(r.id)?.read?.handed ?? 0, cell: (r) => { const handed = retirementOf.get(r.id)?.read?.handed; return handed === undefined ? "–" : formatCount(handed) } },
     { id: "raws", header: m.settings_raw_frames(), sortValue: (r) => rawsLabel(m, r.raws), cell: (r) => rawsLabel(m, r.raws) },
   ]
   return (
+    <>
     <ListPage
       title={m.nav_calibration()}
       notice={notice ?? (processes.error ? { tone: "warning", title: readError(m, processes.error) } : null)}
@@ -125,11 +135,14 @@ export function RawSetsPage({ views }: { views: PageViews }) {
         getRowId: (r) => r.id,
         rowLabel: (r) => kindLabel(m, r.kind),
         primaryRowAction: trash,
+        rowActions: (r) => process(r).more,
         loading: processes.isPending,
         error: processes.error ? { message: readError(m, processes.error), onRetry: () => void processes.refetch() } : undefined,
         toolbar: { matchCount: rows.length },
         empty: <EmptyState icon={Layers} title={m.calibration_no_raw_sets()} action={null} />,
       }}
     />
+    {stackRow ? <StackDialog key={stackRow.id} process={stackRow} kind={kindLabel(m, stackRow.kind)} onClose={() => setStackFor(null)} /> : null}
+    </>
   )
 }
