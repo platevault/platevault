@@ -596,6 +596,7 @@ fn path_of(path: &NativePath) -> Result<PathBuf, ItemReason> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::os::unix::fs::MetadataExt;
 
     use super::*;
@@ -612,6 +613,7 @@ mod tests {
         Some(identity)
     }
 
+    #[cfg(target_os = "linux")]
     fn with_file_id(identity: &FileIdentity, file_id: String) -> FileIdentity {
         FileIdentity { file_id: Some(file_id), ..identity.clone() }
     }

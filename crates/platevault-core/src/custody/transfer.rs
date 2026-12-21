@@ -34,7 +34,7 @@ use super::{read_unchanged, same_identity, Check, Expect};
 #[cfg(unix)]
 use crate::layout;
 use crate::{
-    inventory, EntryEvidence, FileIdentity, ItemReason, NativePath, ReasonCode,
+    inventory, EntryEvidence, FileIdentity, ItemReason, LibraryErrorCode, NativePath, ReasonCode,
     TransferDestination, WrittenCopy,
 };
 
@@ -138,6 +138,25 @@ pub(crate) fn holds(path: &Path, identity: &FileIdentity) -> bool {
         .is_ok_and(|observed| same_identity(&observed.identity, identity))
 }
 
+/// [`holds`], keeping what a probe that could not observe the path answered:
+/// a path that is absent, or holds something else, is `Ok(false)` (drift);
+/// a probe that failed for another reason, such as a folder that became
+/// unreadable, is the OS error as a write failure, never drift.
+fn observed_holds(path: &Path, identity: &FileIdentity) -> Result<bool, ItemReason> {
+    match inventory::probe_fingerprint(path) {
+        Ok(observed) => Ok(same_identity(&observed.identity, identity)),
+        Err(error)
+            if matches!(
+                error.code(),
+                LibraryErrorCode::NotFound | LibraryErrorCode::InvalidInput
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(write_failed(path, &error)),
+    }
+}
+
 /// Remove a file this operation wrote (a partial copy, a clone), only while
 /// its name still holds it.
 pub(crate) fn discard(partial: &Path, identity: &FileIdentity) {
@@ -189,8 +208,8 @@ pub(crate) fn write(
 ) -> Result<WrittenCopy, ItemReason> {
     let partial = written.partial.to_path_buf().map_err(|error| changed(error.to_string()))?;
     let (_, _, file) = layout(destination)?;
-    if !holds(&partial, &written.identity) {
-        if holds(&file, &written.identity) {
+    if !observed_holds(&partial, &written.identity)? {
+        if observed_holds(&file, &written.identity)? {
             return Ok(written.clone());
         }
         return Err(changed(format!(
@@ -296,7 +315,7 @@ pub(crate) fn settle_partial(written: &WrittenCopy, modified_ns: i128) -> Result
 /// The recorded partial copy, opened for writing once the file at its path is
 /// proven to be it.
 fn open_partial(partial: &Path, identity: &FileIdentity) -> Result<fs::File, ItemReason> {
-    if !holds(partial, identity) {
+    if !observed_holds(partial, identity)? {
         return Err(changed(format!("{} is not the partial copy it recorded", partial.display())));
     }
     OpenOptions::new().write(true).open(partial).map_err(|error| write_failed(partial, &error))
@@ -382,7 +401,7 @@ pub(crate) fn verify_bytes(
     sha256: Option<&str>,
 ) -> Result<(), ItemReason> {
     let (_, _, file) = layout(destination)?;
-    if !holds(&file, &written.identity) {
+    if !observed_holds(&file, &written.identity)? {
         return Err(changed(format!(
             "{} no longer holds the copy this operation wrote",
             file.display()
@@ -1933,6 +1952,39 @@ mod tests {
         fill_partial(&written, 0, |out| out.write_all(bytes).map_err(|e| write_failed(&file, &e)))
             .unwrap();
         (destination, file, written)
+    }
+
+    /// A resumed copy whose folder became unreadable reports the OS error as
+    /// a write failure: the partial was not observed, so it is not drift.
+    /// A partial that was observed to be another file is drift.
+    #[cfg(unix)]
+    #[test]
+    fn a_resumed_partial_reports_an_unreadable_folder_as_a_write_failure_not_drift() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root reads every folder");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (_destination, file, written) = partial_for(&temp, b"half");
+        let folder = file.parent().unwrap().to_path_buf();
+
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let unobserved = settle_partial(&written, 0);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let refusal = unobserved.unwrap_err();
+        assert_eq!(refusal.code, ReasonCode::WriteFailed, "{refusal:?}");
+        assert!(refusal.detail.contains("ermission denied"), "{refusal:?}");
+
+        let partial = written.partial.to_path_buf().unwrap();
+        let other = folder.join("other");
+        fs::write(&other, b"theirs").unwrap();
+        fs::rename(&other, &partial).unwrap();
+        let refusal = settle_partial(&written, 0).unwrap_err();
+        assert_eq!(refusal.code, ReasonCode::DestinationChanged, "{refusal:?}");
+        assert_eq!(fs::read(&partial).unwrap(), b"theirs");
     }
 
     /// e6tgr: an install interrupted while it copied left an unfinished copy

@@ -22,7 +22,8 @@
 //!   since the review. An entry that fails the check is renamed back and the
 //!   move refused; one that cannot be renamed back is named where it was last
 //!   put. After the check the staged entry is renamed into the Trash with its
-//!   record. A cross-device or unsupported rename is refused; nothing is
+//!   record, and both are looked up at their Trash paths: one that is not
+//!   there leaves the move unverified, never moved. A cross-device or unsupported rename is refused; nothing is
 //!   copied and deleted. A missing home Trash is created owner-only, with its
 //!   data home, as the Trash and base directory specifications ask.
 //! - Windows: the Shell Recycle Bin is unqualified. Native volume and policy
@@ -46,7 +47,9 @@ pub trait OsTrash: Send + Sync {
     /// # Errors
     /// [`MoveRefused::Refused`] or [`MoveRefused::Unsupported`], with nothing
     /// in the Trash; [`MoveRefused::NotPutBack`] when an entry left the path
-    /// and could not be returned, never into the Trash.
+    /// and could not be returned, never into the Trash;
+    /// [`MoveRefused::TrashedUnverified`] when the entry was renamed into the
+    /// Trash but it or its record cannot be found there afterwards.
     fn move_to_trash(
         &self,
         entry: &Path,
@@ -66,6 +69,10 @@ pub enum MoveRefused {
     /// An entry left the path and could not be put back. `at` is where the
     /// adapter last put it, never in the Trash: last known, not verified.
     NotPutBack { at: std::path::PathBuf, detail: String },
+    /// The entry was renamed into the Trash, but it or its restore record
+    /// cannot be found there afterwards (or the lookup failed): what is in
+    /// the Trash is not known, so the move is not confirmed.
+    TrashedUnverified(String),
 }
 
 impl From<String> for MoveRefused {
@@ -83,9 +90,10 @@ impl From<&str> for MoveRefused {
 impl std::fmt::Display for MoveRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(detail) | Self::Unsupported(detail) | Self::NotPutBack { detail, .. } => {
-                f.write_str(detail)
-            }
+            Self::Refused(detail)
+            | Self::Unsupported(detail)
+            | Self::NotPutBack { detail, .. }
+            | Self::TrashedUnverified(detail) => f.write_str(detail),
         }
     }
 }
@@ -105,6 +113,10 @@ pub struct SystemTrash {
     /// files or answer an error instead of renaming.
     #[cfg(all(test, target_os = "linux"))]
     fault: Option<RenameFault>,
+    /// Test-only: after the entry is renamed into the Trash, with the path
+    /// it landed at, may act on the Trash as another program could.
+    #[cfg(all(test, target_os = "linux"))]
+    after_trash: Option<Box<dyn Fn(&Path) + Send + Sync>>,
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -120,6 +132,8 @@ impl SystemTrash {
             data_home: Some(data_home),
             #[cfg(test)]
             fault: None,
+            #[cfg(test)]
+            after_trash: None,
         }
     }
 
@@ -233,6 +247,9 @@ pub(crate) fn retire(
                 ReasonCode::TrashUnsupported,
                 format!("{detail}; {} stays in place", path.display()),
             ));
+        }
+        Err(MoveRefused::TrashedUnverified(detail)) => {
+            return Retirement::Uncertain(ItemReason::new(ReasonCode::TrashFailed, detail));
         }
         Err(MoveRefused::Refused(refusal)) => Some(refusal),
     };
@@ -589,9 +606,17 @@ mod platform {
             )));
         }
         let outcome = match into_trash(&rename, &staged, &files, &info, &name, &encoded, &date) {
-            Ok(()) => {
+            Ok((destination, record)) => {
                 let _ = fs::remove_dir(folder_of(&staged));
-                Ok(())
+                #[cfg(test)]
+                if let Some(after) = &system.after_trash {
+                    after(&destination);
+                }
+                // The rename succeeded, but only what is found in the Trash
+                // now is a move: the entry and its restore record, at the
+                // paths they were written to. A lookup that fails proves
+                // nothing either way.
+                trashed_where_recorded(&staged, &destination, &record)
             }
             Err(refusal) => Err(unstage(&rename, &staged, &source, &refusal, refusal.clone())),
         };
@@ -692,8 +717,30 @@ mod platform {
         }
     }
 
+    /// The entry at `destination` and its record at `record` are both found
+    /// in the Trash; otherwise the move is unverified, with what was looked up.
+    fn trashed_where_recorded(
+        staged: &Path,
+        destination: &Path,
+        record: &Path,
+    ) -> Result<(), super::MoveRefused> {
+        for path in [destination, record] {
+            if let Err(error) = fs::symlink_metadata(path) {
+                return Err(super::MoveRefused::TrashedUnverified(format!(
+                    "{} was renamed to {} in the Trash, but {} cannot be found there \
+                     afterwards ({error}); what is in the Trash is not known",
+                    staged.display(),
+                    destination.display(),
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Move the staged entry into `files` under a free name with its
-    /// `.trashinfo` record for `encoded`, the original path.
+    /// `.trashinfo` record for `encoded`, the original path; returns where
+    /// the entry and the record now are.
     fn into_trash(
         rename: &Rename<'_>,
         staged: &Path,
@@ -702,7 +749,7 @@ mod platform {
         name: &std::ffi::OsStr,
         encoded: &str,
         date: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(PathBuf, PathBuf), String> {
         for attempt in 1_u32..=10_000 {
             let mut stem: OsString = name.to_owned();
             if attempt > 1 {
@@ -732,7 +779,7 @@ mod platform {
             }
             let destination = files.join(&stem);
             match rename(staged, &destination) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok((destination, info_path)),
                 Err(rustix::io::Errno::EXIST) => {
                     let _ = fs::remove_file(&info_path);
                 }
@@ -1814,6 +1861,9 @@ mod tests {
             Err(MoveRefused::Unsupported(detail)) => {
                 check!(false, "{}: unsupported: {detail}", case.name);
             }
+            Err(MoveRefused::TrashedUnverified(detail)) => {
+                check!(false, "{}: unverified: {detail}", case.name);
+            }
             Err(MoveRefused::Refused(detail)) => {
                 check!(!case.reviewed_trashed, "{}: {detail}", case.name);
                 check!(std::fs::symlink_metadata(entry).is_ok(), "{}: {detail}", case.name);
@@ -1829,7 +1879,11 @@ mod tests {
         root: &Path,
         fault: impl Fn(&Path, &Path) -> Option<rustix::io::Errno> + Send + Sync + 'static,
     ) -> SystemTrash {
-        SystemTrash { data_home: Some(root.join("share")), fault: Some(Box::new(fault)) }
+        SystemTrash {
+            data_home: Some(root.join("share")),
+            fault: Some(Box::new(fault)),
+            after_trash: None,
+        }
     }
 
     /// Nothing is in the Trash, no Trash record is left, and every one of
@@ -1920,6 +1974,241 @@ mod tests {
         assert!(matches!(outcome, Err(MoveRefused::Refused(_))), "{outcome:?}");
         assert_eq!(std::fs::read(&entry).unwrap(), b"frame", "the original path holds the entry");
         assert_eq!(beside(&entry), ["light_001.fits", "stranger.fits"], "no staging folder");
+        assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
+    }
+
+    /// A Trash whose `act` runs once the entry has been renamed into it, with
+    /// the path it landed at.
+    #[cfg(target_os = "linux")]
+    fn after_trash(root: &Path, act: impl Fn(&Path) + Send + Sync + 'static) -> SystemTrash {
+        SystemTrash {
+            data_home: Some(root.join("share")),
+            fault: None,
+            after_trash: Some(Box::new(act)),
+        }
+    }
+
+    /// The `.trashinfo` record of the Trash entry at `destination`.
+    #[cfg(target_os = "linux")]
+    fn record_of(destination: &Path) -> std::path::PathBuf {
+        let mut name = destination.file_name().unwrap().to_owned();
+        name.push(".trashinfo");
+        destination.parent().and_then(Path::parent).unwrap().join("info").join(name)
+    }
+
+    /// A rename into the Trash that succeeded is a move only if the entry and
+    /// its restore record are found in the Trash afterwards: one that left
+    /// the Trash again (the user emptying it, a cleaner running) leaves the
+    /// move unverified, and `retire` keeps the item uncertain though the
+    /// source path is empty.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_an_entry_gone_from_the_trash_after_the_rename_is_unverified() {
+        let gone: [(&str, fn(&Path)); 2] = [
+            ("the entry", |destination| std::fs::remove_file(destination).unwrap()),
+            ("its record", |destination| std::fs::remove_file(record_of(destination)).unwrap()),
+        ];
+        for (what, act) in gone {
+            let (temp, entry, _stranger, source) = reviewed_frame_and_stranger();
+            let root = std::fs::canonicalize(temp.path()).unwrap();
+            let reviewed = |staged: &Path| super::super::reviewed_at(&source, staged);
+
+            let outcome = after_trash(&root, act).move_to_trash(&entry, &reviewed);
+
+            let Err(MoveRefused::TrashedUnverified(detail)) = outcome else {
+                panic!("{what} gone from the Trash must not read as moved: {outcome:?}");
+            };
+            assert!(detail.contains("cannot be found there afterwards"), "{what}: {detail}");
+            assert!(detail.contains("what is in the Trash is not known"), "{what}: {detail}");
+
+            let (temp, _entry, _stranger, source) = reviewed_frame_and_stranger();
+            let root = std::fs::canonicalize(temp.path()).unwrap();
+            let outcome = retire(&after_trash(&root, act), &source, &[], || Ok(()));
+            let Retirement::Uncertain(reason) = outcome else {
+                panic!("{what} gone from the Trash must leave the item uncertain, not moved");
+            };
+            assert_eq!(reason.code, ReasonCode::TrashFailed, "{what}: {}", reason.detail);
+            assert_eq!(reason.now_at, None, "{what}: {}", reason.detail);
+        }
+    }
+
+    /// A lookup in the Trash that fails with an I/O error proves nothing
+    /// either way: the item is uncertain with the error, never moved.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_a_failed_lookup_in_the_trash_leaves_the_item_uncertain() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root reads every folder");
+            return;
+        }
+        let (temp, _entry, _stranger, source) = reviewed_frame_and_stranger();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let files = root.join("share/Trash/files");
+        let closed = files.clone();
+        let trash = after_trash(&root, move |_| {
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        });
+
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+        std::fs::set_permissions(&files, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let Retirement::Uncertain(reason) = outcome else {
+            panic!("a lookup that failed must not read as moved");
+        };
+        assert_eq!(reason.code, ReasonCode::TrashFailed, "{}", reason.detail);
+        assert!(reason.detail.contains("ermission denied"), "{}", reason.detail);
+        assert_eq!(std::fs::read(files.join("light_001.fits")).unwrap(), b"frame");
+    }
+
+    /// A reviewed frame on a fake removable volume, which keeps no stable
+    /// file IDs, and a stranger of the same size and modification time: a
+    /// writer's replacement that stats and identity cannot tell apart, so only
+    /// the reviewed SHA-256 can.
+    #[cfg(target_os = "linux")]
+    fn reviewed_frame_and_lookalike_on_removable_volume() -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        EntryEvidence,
+        crate::testing::volumes::Guard,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let removable = crate::testing::volumes::on(
+            &root,
+            crate::testing::volumes::VolumeSpec::removable("0000-0001"),
+        );
+        let entry = root.join("light_001.fits");
+        std::fs::write(&entry, b"frame").unwrap();
+        let reviewed = super::super::observe(&entry, None).unwrap();
+        assert!(!reviewed.fingerprint.identity.volume.file_ids_stable);
+        let lookalike = root.join("lookalike.fits");
+        std::fs::write(&lookalike, b"other").unwrap();
+        let modified = std::fs::metadata(&entry).unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&lookalike)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        (temp, entry, lookalike, reviewed, removable)
+    }
+
+    /// Another program writes the published path after `retire`'s own checks
+    /// and before the move (NINA saving a frame under the same name, same
+    /// size and time): the entry staged for the Trash is not the reviewed one,
+    /// so it is put back, the item reports drift, and the Trash stays empty.
+    /// Only the staged SHA-256 tells the writer's bytes apart here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retire_never_trashes_an_entry_a_writer_replaced_after_the_checks() {
+        let (temp, entry, lookalike, source, _volume) =
+            reviewed_frame_and_lookalike_on_removable_volume();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let published = entry.clone();
+        let trash = faulty(&root, move |from: &Path, to: &Path| {
+            if step_of(from, to) == Step::MakeStage {
+                std::fs::rename(&lookalike, &published).unwrap();
+            }
+            None
+        });
+
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+
+        let Retirement::Blocked(reason) = outcome else {
+            panic!("the writer's entry must block the item");
+        };
+        assert_eq!(reason.code, ReasonCode::SourceDrift, "{}", reason.detail);
+        assert!(reason.detail.contains("SHA-256 differs"), "{}", reason.detail);
+        assert_eq!(std::fs::read(&entry).unwrap(), b"other", "the writer's bytes survive");
+        assert_eq!(beside(&entry), ["light_001.fits"], "no staging folder");
+        assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
+    }
+
+    /// Takes every read permission from the entry once `retire`'s own checks
+    /// have read it, so the check of the staged entry cannot read its bytes.
+    #[cfg(target_os = "linux")]
+    fn unreadable_once_staging_starts(
+        root: &Path,
+        entry: &Path,
+        also_fail: Option<Step>,
+    ) -> SystemTrash {
+        use std::os::unix::fs::PermissionsExt;
+
+        let entry = entry.to_path_buf();
+        faulty(root, move |from: &Path, to: &Path| {
+            let step = step_of(from, to);
+            if step == Step::MakeStage {
+                std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            (Some(step) == also_fail).then_some(rustix::io::Errno::IO)
+        })
+    }
+
+    /// An unchanged entry whose bytes cannot be read at the check is not
+    /// drift: nothing enters the Trash, the entry is put back, and the item
+    /// is blocked as unreadable with the read's cause.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retire_reports_a_failed_read_of_an_unchanged_entry_as_unreadable_not_drift() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root reads every file");
+            return;
+        }
+        let (temp, entry, _lookalike, source, _volume) =
+            reviewed_frame_and_lookalike_on_removable_volume();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = unreadable_once_staging_starts(&root, &entry, None);
+
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+        std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let Retirement::Blocked(reason) = outcome else {
+            panic!("a failed read must refuse the move with the entry put back");
+        };
+        assert_eq!(reason.code, ReasonCode::SourceUnavailable, "{}", reason.detail);
+        assert!(reason.detail.contains("ermission denied"), "{}", reason.detail);
+        assert!(!reason.detail.contains("is not the reviewed entry"), "{}", reason.detail);
+        assert_eq!(std::fs::read(&entry).unwrap(), b"frame", "the entry is put back");
+        assert!(super::super::in_place(&source), "the reviewed entry is at its path");
+        assert_eq!(beside(&entry), ["light_001.fits", "lookalike.fits"], "no staging folder");
+        assert_nothing_trashed_nothing_lost(&root, &[b"frame", b"other"]);
+    }
+
+    /// A failed read of the staged entry, then a put-back that fails too: the
+    /// stop code stays `PutBackFailed`, the read's cause is kept, the entry
+    /// survives in its staging folder and the Trash stays empty.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retire_keeps_a_failed_read_when_the_put_back_also_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: root reads every file");
+            return;
+        }
+        let (temp, entry, _lookalike, source, _volume) =
+            reviewed_frame_and_lookalike_on_removable_volume();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let trash = unreadable_once_staging_starts(&root, &entry, Some(Step::OutOfStage));
+
+        let outcome = retire(&trash, &source, &[], || Ok(()));
+
+        let Retirement::Uncertain(reason) = outcome else {
+            panic!("a failed put-back must be uncertain");
+        };
+        assert_eq!(reason.code, ReasonCode::PutBackFailed, "{}", reason.detail);
+        assert_eq!(reason.now_at, None, "{}", reason.detail);
+        assert!(reason.detail.contains("ermission denied"), "{}", reason.detail);
+        let staged = last_known(&reason.detail);
+        assert_in_staging_folder(&staged, &root);
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"frame", "{}", reason.detail);
+        assert!(std::fs::symlink_metadata(&entry).is_err(), "the path is free");
         assert!(trashed(&root).is_empty(), "{:?}", trashed(&root));
     }
 
