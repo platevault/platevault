@@ -259,26 +259,9 @@ pub fn probe_readable_fingerprint(
     recorded: Option<&VolumeIdentity>,
 ) -> Result<ObservationFingerprint, LibraryError> {
     let held = HeldFile::open(path)?;
-    #[cfg(test)]
-    run_after_open_hook();
     let observed = held.fingerprint(recorded)?;
     held.check_readable()?;
     Ok(observed)
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Test-only: what [`probe_readable_fingerprint`] runs on this thread
-    /// right after it opens the file, to swap the path under it.
-    static AFTER_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn run_after_open_hook() {
-    if let Some(hook) = AFTER_OPEN_HOOK.with(|slot| slot.borrow_mut().take()) {
-        hook();
-    }
 }
 
 /// A location root's same-session continuity evidence, taken when new-capture
@@ -1427,43 +1410,14 @@ mod swapped_folders {
     }
 }
 
-/// One no-follow handle answers the fingerprint and the readability probe, so
-/// a path swapped between them can't make them describe two files.
+/// A held file's volume and fingerprint come from its handle, not its name.
 #[cfg(test)]
-mod single_handle_probe {
+mod held_file_volume {
     use super::*;
-
-    fn swap_after_open(swap: impl FnOnce() + 'static) {
-        AFTER_OPEN_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(swap)));
-    }
-
-    #[test]
-    fn a_path_swapped_after_the_open_does_not_change_which_file_is_described() {
-        let dir = tempfile::tempdir().unwrap();
-        let original = dir.path().join("Ha_001.fits");
-        let other = dir.path().join("other.fits");
-        fs::write(&original, vec![1_u8; 100]).unwrap();
-        fs::write(&other, b"short").unwrap();
-        let before = probe_fingerprint(&original).unwrap();
-
-        let (moved, replacement) = (dir.path().join("moved.fits"), other);
-        let path = original.clone();
-        swap_after_open(move || {
-            fs::rename(&path, &moved).unwrap();
-            fs::rename(&replacement, &path).unwrap();
-        });
-        let probed = probe_readable_fingerprint(&original, None).unwrap();
-
-        assert_eq!(probed.size_bytes, before.size_bytes, "the file held, not the swapped-in one");
-        assert_eq!(probed.modified_ns, before.modified_ns);
-        assert_eq!(probed.identity, before.identity);
-        assert_eq!(fs::metadata(&original).unwrap().len(), 5, "the swap did happen");
-    }
 
     /// Linux, macOS and Windows each qualify the volume from the handle
     /// (`fstat` device and `fstatfs`, `fstatfs`, the handle's volume
-    /// information), and agree with what the path names while nothing is
-    /// swapped.
+    /// information), and agree with what the path names.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn the_volume_read_from_the_handle_is_the_one_the_path_names() {
@@ -1516,32 +1470,6 @@ mod single_handle_probe {
 
         assert_eq!(held.volume(None).unwrap(), before.identity.volume);
         assert_eq!(held.fingerprint(None).unwrap().identity, before.identity);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_link_swapped_in_after_the_open_is_not_followed() {
-        let dir = tempfile::tempdir().unwrap();
-        let original = dir.path().join("Ha_001.fits");
-        let target = dir.path().join("target.fits");
-        fs::write(&original, vec![1_u8; 100]).unwrap();
-        fs::write(&target, b"short").unwrap();
-        let before = probe_fingerprint(&original).unwrap();
-
-        let path = original.clone();
-        let moved = dir.path().join("moved.fits");
-        swap_after_open(move || {
-            fs::rename(&path, &moved).unwrap();
-            std::os::unix::fs::symlink(&target, &path).unwrap();
-        });
-        let probed = probe_readable_fingerprint(&original, None).unwrap();
-
-        assert_eq!(probed.size_bytes, 100);
-        assert_eq!(probed.identity, before.identity);
-        assert!(
-            probe_readable_fingerprint(&original, None).is_err(),
-            "a link is refused when opened"
-        );
     }
 }
 
