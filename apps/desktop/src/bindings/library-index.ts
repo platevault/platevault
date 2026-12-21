@@ -362,6 +362,8 @@ export const commands = {
 	 *  This read has no runtime failure after the library shell starts.
 	 */
 	libraryDataLocation: () => typedError<NativePathWire, ErrorResponse>(__TAURI_INVOKE("library_data_location")),
+	/**  The git sha and dev marker this binary was built with. */
+	libraryBuildIdentity: () => __TAURI_INVOKE<BuildIdentity>("library_build_identity"),
 	/**
 	 *  Open Windows' Developer Mode settings page from Setup (J18 S1).
 	 * 
@@ -4556,6 +4558,12 @@ export type BetterMatch_Serialize = {
 
 /**  Why a subscription is blocked. */
 export type BlockReason = "permission_denied" | "permission_not_determined" | "unbundled_process" | "platform_not_qualified" | "limited_authorization" | "notifier_not_attached";
+
+/**  What Settings › About shows besides the version. */
+export type BuildIdentity = {
+	gitSha: string,
+	devBuild: boolean,
+};
 
 /**
  *  The built-in presets (PLAN-TGT-FR-09, PLAN-TGT-FR-12). The app offers no

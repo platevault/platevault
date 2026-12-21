@@ -1,7 +1,33 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/// Run `git` with `args`, returning trimmed stdout when it succeeds.
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[path = "src/build_kind.rs"]
+mod build_kind;
+
+/// Embed the git sha and whether this build is a dev build as `PV_GIT_SHA`
+/// and `PV_DEV_BUILD`. Only the explicit `PV_DEV_BUILD_OPT_IN=1` marks a dev
+/// build; release, rc and tarball builds never set it. The version files are
+/// not touched: release-please owns them.
+fn embed_build_identity() {
+    let opt_in = std::env::var("PV_DEV_BUILD_OPT_IN").ok();
+    let dev = build_kind::is_dev_build(opt_in.as_deref());
+    let sha = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
+    println!("cargo:rustc-env=PV_GIT_SHA={sha}");
+    println!("cargo:rustc-env=PV_DEV_BUILD={}", u8::from(dev));
+    println!("cargo:rerun-if-env-changed=PV_DEV_BUILD_OPT_IN");
+    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head}");
+    }
+}
+
 fn main() {
+    embed_build_identity();
     // `mut` is only exercised by the `#[cfg(windows)]` block and the
     // capability-glob branch below.
     #[allow(unused_mut)]
