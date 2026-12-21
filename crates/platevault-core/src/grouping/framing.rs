@@ -181,9 +181,27 @@ fn verdict(
     let (Some(anchor), Some(frame)) = (anchor, frame) else {
         return Coverage::Unknown;
     };
+    // Frames that record no rotation at all (no sky angle, no rotator) share
+    // the one orientation of their rig: a rotation without evidence never
+    // splits (module docs), so they are measured at the same angle instead of
+    // staying Unknown at any coverage above the angle-free bound.
+    // shortcut: a rig turned between two frames that both record nothing is
+    // not told apart; a solved or ROTATANG-bearing frame is never assumed.
+    let unrotated = |framing: &FramingEvidence| {
+        framing.sky_angle_deg.is_none() && framing.rotator_deg.is_none()
+    };
+    let (anchor, frame) = if unrotated(anchor) && unrotated(frame) {
+        let assumed = |framing: &FramingEvidence| FramingEvidence {
+            sky_angle_deg: Some(0.0),
+            ..framing.clone()
+        };
+        (assumed(anchor), assumed(frame))
+    } else {
+        (anchor.clone(), frame.clone())
+    };
     coverage_certified(
-        CoverageSide { framing: anchor, rig_field: Some(field) },
-        CoverageSide { framing: frame, rig_field: Some(field) },
+        CoverageSide { framing: &anchor, rig_field: Some(field) },
+        CoverageSide { framing: &frame, rig_field: Some(field) },
         threshold_percent,
     )
 }
@@ -902,6 +920,29 @@ mod tests {
             field: None,
             label: None,
         }
+    }
+
+    /// Frames of one pointing that record no rotation at all (no sky angle, no
+    /// rotator) stay one session on a rig field at the default 90 % coverage:
+    /// a rotation without evidence never splits (astro_plan-wn8h1).
+    #[test]
+    fn identical_pointing_without_rotation_evidence_is_one_session() {
+        let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+        let metadata = crate::CaptureMetadata::default();
+        let evidence: Vec<Evidence<'static>> =
+            (0..4).map(|_| pointed(314.75, 44.33, None)).collect();
+        let frames: Vec<Frame<'_>> = (0..4)
+            .map(|index| Frame {
+                id: Uuid::from_u128(index as u128 + 1),
+                name: "",
+                metadata: &metadata,
+            })
+            .collect();
+        let pool: Vec<usize> = (0..4).collect();
+        assert_eq!(
+            certified_sessions(&pool, &frames, &evidence, field, 90.0, None),
+            vec![vec![0, 1, 2, 3]]
+        );
     }
 
     /// Pruning by declination only drops pairs that would be Rejected, and
