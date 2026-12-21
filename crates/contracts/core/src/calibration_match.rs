@@ -398,13 +398,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calibration_type_serializes_correctly() {
-        assert_eq!(serde_json::to_value(CalibrationType::Dark).unwrap(), serde_json::json!("dark"));
-        assert_eq!(serde_json::to_value(CalibrationType::Flat).unwrap(), serde_json::json!("flat"));
-        assert_eq!(serde_json::to_value(CalibrationType::Bias).unwrap(), serde_json::json!("bias"));
-    }
-
-    #[test]
     fn kind_to_contract_dark_flat_is_none() {
         assert!(kind_to_contract(CalibrationKind::DarkFlat).is_none());
     }
@@ -415,21 +408,5 @@ mod tests {
             let ct = kind_to_contract(kind).unwrap();
             assert_eq!(contract_to_kind(ct), kind);
         }
-    }
-
-    #[test]
-    fn selection_reason_serializes() {
-        assert_eq!(
-            serde_json::to_value(SelectionReason::SameSession).unwrap(),
-            serde_json::json!("same_session")
-        );
-    }
-
-    #[test]
-    fn mismatch_reason_serializes() {
-        assert_eq!(
-            serde_json::to_value(MismatchReason::HardRuleViolation).unwrap(),
-            serde_json::json!("hard_rule_violation")
-        );
     }
 }

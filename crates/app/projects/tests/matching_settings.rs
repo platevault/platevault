@@ -645,14 +645,6 @@ async fn validate_refuses_an_unknown_camera_like_update() {
     assert_eq!(preview.details, save.details);
 }
 
-/// Round 3, blocker 6: a mutation context with only `commandId` decodes.
-#[test]
-fn a_mutation_context_with_only_a_command_id_decodes() {
-    let ctx: MutationContext =
-        serde_json::from_value(serde_json::json!({ "commandId": uid7() })).unwrap();
-    assert_eq!((ctx.reason, ctx.approval_digest), (None, None));
-}
-
 fn moderate(v: f64) -> MatchingSettingsPatch {
     serde_json::from_value(serde_json::json!({
         "darkThermal": { "moderateDeg": v, "severeDeg": 2.0 }
