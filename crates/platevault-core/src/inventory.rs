@@ -1301,6 +1301,31 @@ mod entry_lookups {
         assert_eq!(entry_at(&root, stamp, Path::new("night/Ha_002.fits")), Entry::Other);
         assert_eq!(entry_at(&root, stamp, Path::new("gone/Ha_001.fits")), Entry::Other);
     }
+
+    /// The drive holding the root is pulled and another one mounted there
+    /// while a path is looked up: what was read is not the registered tree's.
+    #[test]
+    fn a_root_replaced_during_a_lookup_leaves_the_entry_unobserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Captures");
+        fs::create_dir_all(root.join("night")).unwrap();
+        fs::write(root.join("night/Ha_001.fits"), b"").unwrap();
+        let stamp = root_stamp(&root).unwrap();
+        let frame = Path::new("night/Ha_001.fits");
+
+        let mut replaced = false;
+        let entry = entry_at_with(&root, stamp, frame, |path| {
+            if !replaced {
+                replaced = true;
+                fs::rename(&root, dir.path().join("pulled"))?;
+                fs::create_dir_all(root.join("night"))?;
+                fs::write(root.join("night/Ha_001.fits"), b"")?;
+            }
+            fs::symlink_metadata(path)
+        });
+        assert!(replaced);
+        assert_eq!(entry, Entry::Unobserved);
+    }
 }
 
 /// A root's continuity stamp tells apart two folders whose [`Stamp`] matches,
