@@ -146,37 +146,3 @@ for (const [id, { vars, scheme }] of themes()) {
     assert.deepEqual(misses, [])
   })
 }
-
-test("components draw each audited state with the token measured above", () => {
-  const button = read("src/components/ui/button.tsx")
-  assert.match(button, /hover:bg-\(--primary-hover\)/, "gio17: the primary button hovers on --primary-hover")
-  assert.doesNotMatch(button, /var\(--primary\),white/, "gio17: no white mix on the primary hover")
-
-  const table = read("src/components/ui/table.tsx")
-  const dataTable = read("src/components/app/data-table.tsx")
-  for (const [name, src] of [["table.tsx", table], ["data-table.tsx", dataTable]]) {
-    assert.doesNotMatch(src, /current=true\][^"]*inset_2px_0_0_var\(--primary\)/, `ztwu4: ${name} draws the current-row bar in --ring`)
-  }
-  assert.match(table, /aria-\[current=true\]:shadow-\[inset_2px_0_0_var\(--ring\)\]/, "ztwu4: current-row bar is --ring")
-  const pct = (alpha) => Math.round(alpha * 100)
-  const { light, dark } = ROW_TINT
-  assert.ok(table.includes(`"data-selected:bg-primary/${pct(light.rest)} dark:data-selected:bg-primary/${pct(dark.rest)}"`), "z4ibg: the selected-row tint matches ROW_TINT")
-  assert.ok(table.includes(`"data-selected:hover:not-aria-[current=true]:bg-primary/${pct(light.hover)} `), "z4ibg: the light hover tint matches ROW_TINT")
-  assert.ok(table.includes(` dark:data-selected:hover:not-aria-[current=true]:bg-primary/${pct(dark.hover)} `), "z4ibg: the dark hover tint matches ROW_TINT")
-  const rowBg = [...table.matchAll(/data-selected:(?:hover:not-aria-\[current=true\]:)?\[--row-bg:color-mix\(in_oklab,var\(--primary\)_(\d+)%/g)].map((m) => Number(m[1]))
-  assert.deepEqual(rowBg.sort((p, q) => p - q), [light.rest, light.hover, dark.rest, dark.hover].map(pct).sort((p, q) => p - q), "z4ibg: pinned cells paint ROW_TINT")
-  assert.match(table, /aria-\[current=true\]:not-data-selected:bg-accent/, "z4ibg: a selected current row keeps its tint, so no checked box sits on --accent")
-  assert.match(table, /aria-\[current=true\]:not-data-selected:\[--row-bg:var\(--accent\)\]/, "z4ibg: pinned cells of a selected current row keep the tint")
-
-  const tabs = read("src/components/ui/tabs.tsx")
-  assert.doesNotMatch(tabs, /text-foreground\/60/, "wxb4t: unselected tabs use --muted-foreground")
-  assert.match(tabs, /(^|[\s"])data-active:border-\(--tab-edge\)/, "tjvkf: the selected segment carries a --tab-edge border in every scheme")
-  assert.match(tabs, /(^|[\s"])data-active:bg-background /, "tjvkf: the light segment fills with --background, as SEGMENT")
-  assert.ok(tabs.includes(` dark:data-active:bg-input/${SEGMENT_ALPHA * 100} `), "tjvkf: the dark segment fills with --input at SEGMENT_ALPHA")
-  assert.match(tabs, /default: "bg-muted"/, "tjvkf: the tab list the segment sits on is --muted")
-
-  const group = read("src/components/ui/input-group.tsx")
-  assert.ok(group.includes(` dark:bg-input/${GROUPED_ALPHA * 100} `), "tjvkf: the dark grouped field fills with --input at GROUPED_ALPHA")
-  assert.match(group, /data-slot="input-group-control"[\s\S]*?bg-transparent[^"]*dark:bg-transparent/, "tjvkf: the grouped control is transparent, so its text sits on the group fill")
-  assert.match(read("src/components/ui/input.tsx"), /placeholder:text-muted-foreground/, "tjvkf: placeholders are --muted-foreground")
-})

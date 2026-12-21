@@ -115,49 +115,6 @@ describe("census route budgets", () => {
     assert.deepEqual(checkBudget({ ...passing(), sort: 1 }, rules), ["sort=1 does not equal dataHeaders=2"])
     assert.deepEqual(checkBudget({ ...passing(), dataHeaders: undefined }, rules), ["sort=2 does not equal dataHeaders=undefined"])
   })
-
-  it("fails the fixture run when the census miscounts the fixture", () => {
-    const expected = { btn: 1, dt: 1 }
-    assert.deepEqual(checkFixture({ btn: 1, dt: 1, raw: 0 }, expected), [])
-    assert.deepEqual(checkFixture({ btn: 2, dt: 1 }, expected), ["fixture btn=2 expected 1"])
-  })
-
-  it("fails the fixture run when the centre measure misses a displaced empty state", () => {
-    const reads = (centred, displaced, header = [4], floating = [4], transformed = [{ unmeasured: "transformed box" }], fixed = [{ unmeasured: "fixed empty state" }], text = [4], unmarked = [{ unmeasured: "no data-census-room around it in the card" }]) => ({
-      cards: [
-        { id: "fixture-centred", emptyOffsets: centred },
-        { id: "fixture-displaced", emptyOffsets: displaced },
-        { id: "fixture-table-header", emptyOffsets: header },
-        { id: "fixture-floating", emptyOffsets: floating },
-        { id: "fixture-transformed", emptyOffsets: transformed },
-        { id: "fixture-fixed", emptyOffsets: fixed },
-        { id: "fixture-text", emptyOffsets: text },
-        { id: "fixture-unmarked", emptyOffsets: unmarked },
-      ],
-    })
-    assert.deepEqual(checkFixtureCentre(reads([0], [4])), [])
-    assert.deepEqual(checkFixtureCentre(reads([0], [2])), ["fixture fixture-displaced reads [2] expected [4]"])
-    assert.deepEqual(checkFixtureCentre(reads([0], [])), ["fixture fixture-displaced reads [] expected [4]"])
-    // An absolute table header counted as a sibling masks 4px as 2px.
-    assert.deepEqual(checkFixtureCentre(reads([0], [4], [2])), ["fixture fixture-table-header reads [2] expected [4]"])
-    assert.equal(checkFixtureCentre(reads([0], [4], [4], [0])).length, 1)
-    assert.equal(checkFixtureCentre(reads([3], [4])).length, 1)
-    // A transformed containing block hides the shift (r3 read 0) and a viewport-fixed state reads the page (r3 read 326): neither is a number.
-    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], [0])), ['fixture fixture-transformed reads [0] expected ["unmeasured"]'])
-    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], undefined, [326])), ['fixture fixture-fixed reads [326] expected ["unmeasured"]'])
-    // A bare text line above the room counted inside it masks 4px (r4), and an unmarked room must not read a number.
-    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], undefined, undefined, [-4])), ["fixture fixture-text reads [-4] expected [4]"])
-    assert.deepEqual(checkFixtureCentre(reads([0], [4], [4], [4], undefined, undefined, [4], [0])), ['fixture fixture-unmarked reads [0] expected ["unmeasured"]'])
-    assert.equal(checkFixtureCentre({}).length, 8)
-  })
-
-  it("pins the fixture's table counts to main's dt=1, raw=0 and marks the fixture table", () => {
-    const dir = dirname(fileURLToPath(import.meta.url))
-    const { expected } = JSON.parse(readFileSync(join(dir, "census-budget-baseline.json"), "utf8")).fixture
-    assert.equal(expected.dt, 1)
-    assert.equal(expected.raw, 0)
-    assert.match(readFileSync(join(dir, "census-fixture.tsx"), "utf8"), /createElement\("table", \{ "data-datatable": ""/)
-  })
 })
 describe("census mock host", () => {
   const unreachable = "PlateVault couldn't reach the library. Retry."

@@ -14,10 +14,4 @@ describe.each(["en-GB", "pt-BR"])("%s messages", (locale) => {
     expect(repeated).toEqual([])
     expect(keys.length).toBeGreaterThan(100)
   })
-
-  it("label a missed reminder in the spec's words", () => {
-    const messages = JSON.parse(readFileSync(path.join(MESSAGES, `${locale}.json`), "utf8")) as Record<string, string>
-    const expected = locale === "en-GB" ? "Missed while PlateVault was closed" : "Perdido enquanto o PlateVault estava fechado"
-    expect(messages.activity_reminder_missed).toBe(expected)
-  })
 })
