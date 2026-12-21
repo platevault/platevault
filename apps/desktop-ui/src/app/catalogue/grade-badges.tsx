@@ -5,9 +5,9 @@
  * one filter, and the "–" without a verdict.
  * Captions are reviewer labels; band names are filter names.
  */
-import { useMessages } from "@/app/preferences"
 import { type GradeBadge, GradeBadges } from "@/components/domain/grade-badges"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const EVERY_GRADE: GradeBadge[] = [
   { band: "Ha", grade: "good" },
@@ -26,28 +26,27 @@ const FULL_STRIP: GradeBadge[] = [
 ]
 
 export function GradeBadgesCatalogue() {
-  const m = useMessages()
   return (
-    <ComponentSection components={["GradeBadges", "GradePill"]} description={m.catalogue_grade_badges_desc()}>
+    <ComponentSection components={["GradeBadges", "GradePill"]} description={d.catalogue_grade_badges_desc()}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_grade_badges_grades()}>
+        <Specimen caption={d.catalogue_grade_badges_grades()}>
           <GradeBadges grades={EVERY_GRADE} />
         </Specimen>
-        <Specimen caption={m.catalogue_grade_badges_full()}>
+        <Specimen caption={d.catalogue_grade_badges_full()}>
           <GradeBadges grades={FULL_STRIP} />
         </Specimen>
-        <Specimen caption={m.catalogue_grade_badges_wrap()}>
+        <Specimen caption={d.catalogue_grade_badges_wrap()}>
           <span className="w-40">
             <GradeBadges grades={FULL_STRIP} wrap />
           </span>
         </Specimen>
-        <Specimen caption={m.catalogue_grade_badges_by_grade()}>
+        <Specimen caption={d.catalogue_grade_badges_by_grade()}>
           <GradeBadges grades={FULL_STRIP} byGrade />
         </Specimen>
-        <Specimen caption={m.catalogue_grade_badges_one()}>
+        <Specimen caption={d.catalogue_grade_badges_one()}>
           <GradeBadges grades={[{ band: "OIII", grade: "good" }]} />
         </Specimen>
-        <Specimen caption={m.catalogue_grade_badges_none()}>
+        <Specimen caption={d.catalogue_grade_badges_none()}>
           <GradeBadges grades={null} />
         </Specimen>
       </div>

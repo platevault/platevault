@@ -119,22 +119,18 @@ describe('createPersistedState — set / get / subscribe', () => {
 });
 
 describe('createPersistedState — debounce', () => {
-  // These tests use debounceMs:0 so the timer fires immediately and real
-  // async/await can settle — vi.useFakeTimers() deadlocks when the debounced
-  // handler awaits dynamic imports (vi timer + Promise interaction).
+  // Only the timer functions are faked: the debounced handler awaits dynamic
+  // imports, which must keep resolving on the real microtask queue. The
+  // imports are warmed first so module loading never races the assertions.
+  beforeEach(async () => {
+    await import('@tauri-apps/api/core');
+    await import('@/data/settingsWrite');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
 
-  /** Poll until a mock has been called at least once (max ~200 ms). */
-  async function waitForCall(fn: ReturnType<typeof vi.fn>): Promise<void> {
-    for (let i = 0; i < 40; i++) {
-      if (fn.mock.calls.length > 0) return;
-      await new Promise((r) => setTimeout(r, 5));
-    }
-  }
-
-  /** Wait long enough that a debounceMs:0 timer would have fired if it was going to. */
-  async function waitNoCall(): Promise<void> {
-    await new Promise((r) => setTimeout(r, 30));
-  }
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('coalesces rapid set() calls — settingsUpdate called once with latest value', async () => {
     isTauriMock.mockReturnValue(true);
@@ -142,13 +138,18 @@ describe('createPersistedState — debounce', () => {
 
     const s = createPersistedState('ui_state', 'uiState.debounced', {
       default: 0,
-      debounceMs: 0,
+      debounceMs: 500,
     });
     s.set(1);
     s.set(2);
     s.set(3);
 
-    await waitForCall(settingsUpdateMock);
+    // Nothing is written until the full debounce window has elapsed.
+    await vi.advanceTimersByTimeAsync(499);
+    expect(settingsUpdateMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(settingsUpdateMock).toHaveBeenCalled());
 
     expect(settingsUpdateMock).toHaveBeenCalledTimes(1);
     expect(settingsUpdateMock).toHaveBeenCalledWith('ui_state', {
@@ -161,11 +162,13 @@ describe('createPersistedState — debounce', () => {
 
     const s = createPersistedState('ui_state', 'uiState.nontauri', {
       default: 0,
-      debounceMs: 0,
+      debounceMs: 500,
     });
     s.set(99);
 
-    await waitNoCall();
+    // Run well past the debounce window so the handler has fired and bailed.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(isTauriMock).toHaveBeenCalled();
     expect(settingsUpdateMock).not.toHaveBeenCalled();
   });
 });

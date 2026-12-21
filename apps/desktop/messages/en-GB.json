@@ -1188,7 +1188,6 @@
   "setup_language_desc": "Pick your preferred language",
   "setup_language_heading": "Choose your language",
   "setup_language_label": "Language",
-  "setup_language_review_notice": "This translation was generated automatically and awaits review by a fluent speaker.",
   "setup_theme_heading": "Choose how PlateVault looks",
   "setup_theme_desc": "Pick a theme. Changes apply immediately; System follows your operating system.",
   "setup_theme_preview_heading": "Observation record",

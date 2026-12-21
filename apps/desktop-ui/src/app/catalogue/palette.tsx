@@ -7,6 +7,7 @@ import { useMessages } from "@/app/preferences"
 import { CommandPalette, type PaletteGroup, PaletteTrigger } from "@/components/app/palette"
 import { PALETTE_SHORTCUT } from "./fixtures/keys"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 export function PaletteCatalogue() {
   const m = useMessages()
@@ -23,11 +24,11 @@ export function PaletteCatalogue() {
     },
   ]
   return (
-    <ComponentSection components={["CommandPalette", "PaletteTrigger"]} description={m.catalogue_palette_desc()}>
-      <Specimen caption={m.catalogue_frame_wide()}>
+    <ComponentSection components={["CommandPalette", "PaletteTrigger"]} description={d.catalogue_palette_desc()}>
+      <Specimen caption={d.catalogue_frame_wide()}>
         <PaletteTrigger label={m.shell_search_or_jump_ellipsis()} shortcut={PALETTE_SHORTCUT} onOpen={() => setOpen(true)} />
       </Specimen>
-      <Specimen caption={m.catalogue_frame_narrow()}>
+      <Specimen caption={d.catalogue_frame_narrow()}>
         <PaletteTrigger compact label={m.shell_search_or_jump_ellipsis()} shortcut={PALETTE_SHORTCUT} onOpen={() => setOpen(true)} />
       </Specimen>
       <CommandPalette open={open} onOpenChange={setOpen} groups={groups} onRun={() => setOpen(false)} />

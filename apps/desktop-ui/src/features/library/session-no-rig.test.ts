@@ -9,7 +9,7 @@ describe("empty rig value", () => {
 
   it.each([
     ["en-GB", "No rig"],
-    ["pt-BR", "Sem setup"],
+    ["pt-BR", "Sem equipamento"],
   ] as const)("reads %s as %s", (locale, text) => {
     act(() => setLocale(locale))
     expect(m.session_no_rig()).toBe(text)
