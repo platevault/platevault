@@ -269,7 +269,7 @@ impl OsTrash for GatedTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), MoveRefused> {
         let gate = self.gate.lock().unwrap().take();
         if let Some((arrived, release)) = gate {

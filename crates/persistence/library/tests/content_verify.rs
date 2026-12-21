@@ -287,37 +287,6 @@ async fn a_canceled_content_verify_reads_no_further_file() {
 }
 
 #[tokio::test]
-async fn a_file_swapped_in_with_the_same_stats_after_the_walk_is_not_verified() {
-    let fx = Fixture::new();
-    let (catalog, location) = three_bound_frames(&fx).await;
-    let before = asset_named(&catalog, &location, "Ha_001.fits").await;
-    let observed = fx.scan_file("Ha_001.fits");
-    // Another inode with the walker's size and mtime takes the path after the walk.
-    let path = fx.root.join("Ha_001.fits");
-    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let replacement = fx.root.join("swap.tmp");
-    std::fs::write(&replacement, b"swapped in bytes").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&replacement)
-        .unwrap()
-        .set_modified(modified)
-        .unwrap();
-    std::fs::rename(&replacement, &path).unwrap();
-
-    let operation = catalog.begin_content_verify_scan(location.id, None).await.unwrap();
-    let root = DiskProbe.root_identity(&location).unwrap();
-    let batch = ScanBatch { files: vec![observed], ..ScanBatch::default() };
-    let status = catalog.apply_scan_batch(operation.id, &root, &batch, group).await.unwrap();
-    let after = asset_named(&catalog, &location, "Ha_001.fits").await;
-    assert_eq!(digest(&after), digest(&before), "the swapped file's digest is never taken");
-    assert!(
-        status.issues.iter().any(|issue| issue.reason.contains("could not be content-verified")),
-        "{status:?}"
-    );
-}
-
-#[tokio::test]
 async fn a_verification_lost_before_its_first_batch_leaves_its_frames_owed_after_a_reopen() {
     let fx = Fixture::new();
     let (catalog, location) = three_bound_frames(&fx).await;

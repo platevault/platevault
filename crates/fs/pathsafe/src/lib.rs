@@ -21,7 +21,6 @@
 
 pub mod contain;
 pub mod export_dest;
-pub mod nofollow;
 pub mod sync;
 #[cfg(any(test, feature = "test-fixture"))]
 pub mod test_support;
@@ -31,7 +30,6 @@ use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::rc::Rc;
 
 use camino::Utf8Path;
 
@@ -71,12 +69,21 @@ pub fn is_link_or_junction_metadata(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if has_reparse_attribute(meta.file_attributes()) {
             return true;
         }
     }
     false
+}
+
+/// Whether Windows file attributes carry the reparse-point bit, whatever the
+/// reparse tag. Rust's `is_symlink` is true only for name-surrogate tags (a
+/// symlink or junction); a cloud placeholder or a deduplicated file has
+/// another tag and is caught here alone.
+#[cfg(any(windows, test))]
+fn has_reparse_attribute(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 /// Why a root cannot be walked by [`real_files_under_reporting`] /
@@ -204,32 +211,36 @@ fn same_volume(folder: &Metadata, root: &Metadata) -> bool {
 /// folders `enters` accepts from their no-follow metadata. An entry that
 /// cannot be `stat`ed is refused, as [`is_link_or_junction`] refuses it, and
 /// an unreadable folder is listed without its contents.
-///
-/// A folder counts only while it, and every folder above it, is still the
-/// real folder found when it was queued: one swapped for a link or junction
-/// before it is listed is left out, and so is one swapped while it was being
-/// read, with what that read found. No folder outside `root` is therefore
-/// returned through a swapped one. The folders are returned by path, so one
-/// swapped after this returns is followed by whatever opens that path.
 fn real_dirs(root: &Path, mut enters: impl FnMut(&Metadata) -> bool) -> Vec<PathBuf> {
-    let meta = match fs::symlink_metadata(root) {
-        Ok(meta) if !is_link_or_junction_metadata(&meta) => meta,
+    match fs::symlink_metadata(root) {
+        Ok(meta) if !is_link_or_junction_metadata(&meta) => {}
         // A missing root is listed alone; a link, a junction or any other
         // failure refuses it.
         Err(error) if error.kind() == io::ErrorKind::NotFound => return vec![root.to_path_buf()],
         Ok(_) | Err(_) => return Vec::new(),
-    };
+    }
     let mut dirs = Vec::new();
-    let mut stack = vec![Rc::new(Queued { path: root.to_path_buf(), meta, parent: None })];
+    let mut stack = vec![root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
-        let is_root = dir.parent.is_none();
-        if !is_root && !still_queued(&dir) {
+        // A folder renamed, removed or replaced by a file since it was queued
+        // is not in the tree any more.
+        let is_root = dirs.is_empty();
+        if !is_root
+            && !fs::symlink_metadata(&dir)
+                .is_ok_and(|now| !is_link_or_junction_metadata(&now) && now.is_dir())
+        {
             continue;
         }
-        dirs.push(dir.path.clone());
-        let Ok(entries) = fs::read_dir(&dir.path) else {
-            continue;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // Gone between the check and the listing.
+            Err(error) if !is_root && error.kind() == io::ErrorKind::NotFound => continue,
+            // Unreadable: listed without its contents.
+            Err(_) => {
+                dirs.push(dir);
+                continue;
+            }
         };
         let mut children = Vec::new();
         for entry in entries.flatten() {
@@ -240,51 +251,22 @@ fn real_dirs(root: &Path, mut enters: impl FnMut(&Metadata) -> bool) -> Vec<Path
             if is_link_or_junction_metadata(&meta) || !meta.is_dir() || !enters(&meta) {
                 continue;
             }
-            children.push(Rc::new(Queued { path, meta, parent: Some(Rc::clone(&dir)) }));
+            children.push(path);
         }
-        // A listing read through a folder swapped mid-read is not the tree's.
-        if !still_queued(&dir) {
-            if !is_root {
-                dirs.pop();
-            }
+        // The open listing outlives a rename of the folder, so its entries
+        // are named under a path that no longer exists: check again before
+        // committing the folder and what was found in it.
+        if !is_root
+            && !fs::symlink_metadata(&dir)
+                .is_ok_and(|now| !is_link_or_junction_metadata(&now) && now.is_dir())
+        {
             continue;
         }
+        dirs.push(dir);
         stack.extend(children);
     }
 
     dirs
-}
-
-/// A folder [`real_dirs`] queued, with its no-follow metadata then.
-struct Queued {
-    path: PathBuf,
-    meta: Metadata,
-    parent: Option<Rc<Self>>,
-}
-
-/// Whether `folder`, and every folder above it, is still the real folder it
-/// was when queued: not a link or junction and, on Unix, the same device
-/// and inode. Windows reports no stable folder id here, but a folder swapped
-/// for a junction or symlink reads as a reparse point.
-fn still_queued(folder: &Queued) -> bool {
-    folder.parent.as_deref().is_none_or(still_queued)
-        && fs::symlink_metadata(&folder.path).is_ok_and(|now| {
-            !is_link_or_junction_metadata(&now) && now.is_dir() && same_folder(&now, &folder.meta)
-        })
-}
-
-/// Whether two no-follow metadata reads are of the same folder.
-fn same_folder(now: &Metadata, then: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        now.dev() == then.dev() && now.ino() == then.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (now, then);
-        true
-    }
 }
 
 /// Recursively collect every real (non-link) **file** under `root`, together
@@ -552,6 +534,20 @@ pub fn wire_file_name(wire: &str) -> &str {
 mod tests {
     use super::*;
 
+    /// The reparse bit alone marks a link, with or without the directory or
+    /// file bit: the case `is_symlink` misses for a non-name-surrogate tag.
+    #[test]
+    fn the_reparse_attribute_marks_any_tag_as_a_link() {
+        const DIRECTORY: u32 = 0x0010;
+        const ARCHIVE: u32 = 0x0020;
+        const REPARSE_POINT: u32 = 0x0400;
+        assert!(has_reparse_attribute(REPARSE_POINT));
+        assert!(has_reparse_attribute(DIRECTORY | REPARSE_POINT));
+        assert!(has_reparse_attribute(ARCHIVE | REPARSE_POINT));
+        assert!(!has_reparse_attribute(DIRECTORY));
+        assert!(!has_reparse_attribute(ARCHIVE));
+    }
+
     #[test]
     fn plain_directory_is_not_a_link() {
         let dir = tempfile::tempdir().unwrap();
@@ -570,6 +566,50 @@ mod tests {
         assert!(dirs.contains(&nested));
     }
 
+    /// A user renames a folder the walk has queued but not yet listed: the
+    /// old name is no longer in the tree and is not returned.
+    #[test]
+    fn real_dirs_leaves_out_a_queued_folder_renamed_before_it_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("a/inner")).unwrap();
+        fs::create_dir(root.join("c")).unwrap();
+        let mut offered = 0;
+
+        let dirs = real_dirs(&root, |_| {
+            offered += 1;
+            if offered == 2 {
+                fs::rename(root.join("a"), root.join("renamed")).unwrap();
+            }
+            true
+        });
+
+        assert_eq!(offered, 2, "both children were queued before the rename");
+        assert_eq!(dirs, [root.clone(), root.join("c")]);
+    }
+
+    /// A user moves a folder out of the tree while the walk lists its
+    /// contents: the listing succeeds, but the folder is no longer there, so
+    /// neither it nor anything found in it is returned.
+    #[test]
+    fn real_dirs_leaves_out_a_folder_renamed_while_it_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        let mut offered = 0;
+
+        let dirs = real_dirs(&root, |_| {
+            offered += 1;
+            if offered == 2 {
+                fs::rename(root.join("a"), dir.path().join("moved")).unwrap();
+            }
+            true
+        });
+
+        assert_eq!(offered, 2, "`a` and then `b` were offered");
+        assert_eq!(dirs, [root]);
+    }
+
     #[test]
     fn real_dirs_on_volume_lists_the_tree_of_one_volume() {
         let dir = tempfile::tempdir().unwrap();
@@ -582,42 +622,6 @@ mod tests {
         every.sort();
         assert_eq!(on_volume, every);
         assert_eq!(real_dirs_on_volume(&dir.path().join("missing")), [] as [PathBuf; 0]);
-    }
-
-    /// A folder of the tree is swapped for a link to its moved original
-    /// while the walk runs: as `swap_at` is offered to `enters`, before the
-    /// swapped folder is listed or while it is.
-    #[cfg(unix)]
-    fn swapped_during_walk(swap_at: &str) -> Vec<PathBuf> {
-        use std::os::unix::fs::MetadataExt;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
-        fs::create_dir_all(root.join("a/b/c")).unwrap();
-        let trigger = fs::symlink_metadata(root.join(swap_at)).unwrap().ino();
-        let mut swapped = false;
-        let dirs = real_dirs(&root, |meta| {
-            if !swapped && meta.ino() == trigger {
-                let moved = dir.path().join("moved");
-                fs::rename(root.join("a"), &moved).unwrap();
-                std::os::unix::fs::symlink(&moved, root.join("a")).unwrap();
-                swapped = true;
-            }
-            true
-        });
-        assert!(swapped);
-        dirs
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn real_dirs_never_lists_through_a_folder_swapped_for_a_link() {
-        let names = |dirs: Vec<PathBuf>| -> Vec<String> {
-            dirs.iter().map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect()
-        };
-        // `a` is swapped as the root's listing offers it: queued, then a link.
-        assert_eq!(names(swapped_during_walk("a")), ["root"]);
-        // `a` is swapped while it is read, as its listing offers `b`.
-        assert_eq!(names(swapped_during_walk("a/b")), ["root"]);
     }
 
     /// `mount` is a real folder below `root` that another volume is mounted

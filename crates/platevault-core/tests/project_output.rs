@@ -1790,7 +1790,7 @@ impl platevault_core::custody::trash::OsTrash for Bin {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         fs::create_dir_all(&self.dir).unwrap();
         fs::rename(entry, self.dir.join("trashed")).map_err(|error| error.to_string().into())

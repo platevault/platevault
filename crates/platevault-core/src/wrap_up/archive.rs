@@ -1250,9 +1250,9 @@ async fn destination_root(location: &Location) -> Result<Result<(), ItemReason>,
     blocking(move || Ok(root_refusal(&location))).await
 }
 
-/// The archive copy's observation with its digest, hashed again through a
-/// handle proven to be the copy the journal wrote (STO-FR-07): a copy that
-/// is no longer that file, or was rewritten since its verification, even in
+/// The archive copy's observation with its digest, hashed again once its path
+/// is checked to hold the copy the journal wrote (STO-FR-07): a copy that is
+/// no longer that file, or was rewritten since its verification, even in
 /// place, is refused.
 async fn verified_copy(
     item: &StorageItem,

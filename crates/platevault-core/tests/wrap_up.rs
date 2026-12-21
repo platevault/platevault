@@ -556,7 +556,7 @@ impl platevault_core::custody::trash::OsTrash for StrandingTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         std::fs::write(&self.stranded, b"stranger").unwrap();
@@ -3179,7 +3179,7 @@ impl platevault_core::custody::trash::OsTrash for DiesAtRetire {
     fn move_to_trash(
         &self,
         _entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), platevault_core::custody::trash::MoveRefused> {
         panic!("the app stopped during the move")
     }
@@ -3888,6 +3888,7 @@ async fn a_failed_keep_retry_retires_the_request_it_answered() {
 /// What a recovery finds after a retirement attempt refused a kept View link
 /// but the journal did not settle it: the item still `Retiring`, one
 /// refusal row, the link repaired since (its original symlink put back).
+#[cfg(unix)]
 struct RefusedAtRetiring {
     world: apply_support::World,
     trash: Arc<ScopedTrash>,
@@ -3896,6 +3897,7 @@ struct RefusedAtRetiring {
     seq: u32,
 }
 
+#[cfg(unix)]
 async fn refused_at_retiring_then_repaired() -> RefusedAtRetiring {
     let mut world = world(ViewMode::Symlinks).await;
     world.apply().await;

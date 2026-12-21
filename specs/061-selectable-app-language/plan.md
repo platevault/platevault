@@ -101,14 +101,12 @@ keyboard-navigable card panel.
 
 Translate 1856 keys, including plural forms for the 30 `{count}` keys and
 context-correct divergence for the shared-value keys (`Archive` verb vs state).
-Label as machine-generated pending native review (FR-013).
 
 **Exit**: no raw keys or gaps in either locale; counts correct at 0/1/many.
 
 ### Phase 5 — Drift guard
 
-CI check comparing key sets across locales, **reporting** the gap rather than
-failing (D5 — FR-013 accepts partial translation as a shipping state).
+CI check comparing key sets across locales, **failing** the build on a missing key (D5).
 
 ## Testing Strategy
 
@@ -133,7 +131,6 @@ multi-locale.
 |---|---|
 | **Unregistered settings key silently discards the choice** (D8) | Phase 0 ordering + Layer-1 round-trip test before any UI |
 | `setLocale` default reload discards session state on a Settings-initiated change (D2) | `{ reload: false }` mandatory; Layer-2 asserts scroll/panel/unsaved state survives a language change made from Settings |
-| Machine translations read as native-reviewed | FR-013 labelling; drift-report in CI |
 | Translated strings overflow layouts | pt-BR is frequently longer than English; check the 1100×720 layout convention |
 | Windows E2E shards share one localStorage | Tests must not assume mirror isolation |
 

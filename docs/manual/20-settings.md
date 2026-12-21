@@ -18,8 +18,6 @@ Open **Settings** at the bottom of the source list. The G , keys also open it.
 1. Open **Settings** > **Appearance**.
 2. Open **Language** and select **English (UK)** or **Português (Brasil)**.
 
-The Portuguese text is machine-generated.
-
 ## Restore the appearance defaults
 
 1. Open **Settings** > **Appearance**.

@@ -106,8 +106,7 @@ Independently testable: ships value even if the wizard step does not exist.
 - **T025** Context-correct divergence for the 98 shared-value keys. `Archive`
   is the known case: `verb_archive` → *Arquivar*, `projects_lifecycle_archive`
   → *Arquivo*. **Do not consolidate keys on matching English** (FR-012).
-- **T026** Review-status metadata marking pt-BR machine-generated pending
-  native review (FR-013).
+- **T026** Removed (FR-013 dropped by owner, 2026-12-21).
 - **T027** Layout check at 1100×720 — Portuguese runs longer than English;
   confirm no clipping or overlap on the densest screens.
 - **T028** Verify counts render correctly at 0, 1, and many in both locales
@@ -118,8 +117,7 @@ Independently testable: ships value even if the wizard step does not exist.
 ## Phase 5 — Drift guard
 
 - **T029** CI check comparing key sets across locales. **Reports** the gap;
-  does not fail the build — FR-013 accepts partial translation as a shipping
-  state (research D5).
+  fails the build on a missing key (research D5).
 - **T030** Coverage-matrix update: add a row for 061; update the 046 row from
   single-locale to multi-locale.
 

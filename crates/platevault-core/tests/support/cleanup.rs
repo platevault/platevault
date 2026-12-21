@@ -54,7 +54,7 @@ pub fn review_trash() -> Arc<dyn OsTrash> {
         fn move_to_trash(
             &self,
             entry: &Path,
-            _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+            _reviewed: &dyn Fn(&std::path::Path) -> bool,
         ) -> Result<(), MoveRefused> {
             Err(MoveRefused::Refused(format!("a review moves nothing: {}", entry.display())))
         }
@@ -94,7 +94,7 @@ impl OsTrash for NoTrashBelow {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), MoveRefused> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         Err(MoveRefused::Refused(format!("no Trash: {}", entry.display())))
@@ -134,7 +134,7 @@ impl OsTrash for TrashReturns {
     fn move_to_trash(
         &self,
         entry: &Path,
-        reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), MoveRefused> {
         self.bin.move_to_trash(entry, reviewed)
     }
@@ -148,7 +148,7 @@ impl OsTrash for ScopedTrash {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&platevault_core::custody::trash::HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<(), MoveRefused> {
         let name = entry.file_name().ok_or("an entry has a name")?.to_string_lossy();
         let n = self.next.fetch_add(1, Ordering::SeqCst);

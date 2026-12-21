@@ -17,8 +17,7 @@
 //!   `GetVolumeInformationByHandleW` on the handle.
 //!
 //! The name the entry was opened by is kept only to name it in errors; after
-//! [`HeldFile::open`] nothing here looks a path up. `tests/held_handle_guard.rs`
-//! fails the build when this file reaches anything outside its allowlist.
+//! [`HeldFile::open`] nothing here looks a path up.
 
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
@@ -46,13 +45,6 @@ impl HeldFile {
         let handle = open_no_follow(path).map_err(|error| LibraryError::from_io(path, &error))?;
         let meta = handle.metadata().map_err(|error| LibraryError::from_io(path, &error))?;
         Ok(Self { handle, meta, shown: path.to_path_buf() })
-    }
-
-    /// An entry another holder opened without following a link, with `meta`
-    /// read through `handle`; `name` only names it.
-    #[cfg(any(target_os = "linux", test))]
-    pub fn adopt(name: &Path, handle: fs::File, meta: Metadata) -> Self {
-        Self { handle, meta, shown: name.to_path_buf() }
     }
 
     /// One read through the handle, proving the file it holds can be read.

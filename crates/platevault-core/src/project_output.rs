@@ -1080,7 +1080,7 @@ mod single_read_tests {
     use sha2::{Digest, Sha256};
 
     use super::{
-        classify_with, read_hashed, verified_capture_date, verified_capture_date_with,
+        classify, classify_with, read_hashed, verified_capture_date, verified_capture_date_with,
         MasterCandidate, DATE,
     };
     use crate::inventory;
@@ -1179,5 +1179,24 @@ mod single_read_tests {
         // Dating from a read before the hash would pair B's digest with A's date.
         assert_eq!(*sha256, hex::encode(Sha256::digest(&second)));
         assert_eq!(captured.as_deref(), Some("2025-01-01"));
+    }
+
+    #[test]
+    fn a_master_edited_after_it_was_listed_is_left_for_the_next_pass() {
+        let place = tempfile::tempdir().unwrap();
+        let processing = place.path();
+        let file = processing.join("master_dark.fits");
+        fs::write(&file, dark("2026-09-01")).unwrap();
+        let fingerprint = inventory::probe_fingerprint(&file).unwrap();
+        let candidate = MasterCandidate {
+            path: file.clone(),
+            relative: "master_dark.fits".into(),
+            fingerprint,
+        };
+        let mut edited = dark("2025-01-01");
+        edited.extend_from_slice(&[0; 2880]);
+        fs::write(&file, edited).unwrap();
+
+        assert!(classify(processing, vec![candidate]).is_empty());
     }
 }
