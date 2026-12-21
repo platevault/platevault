@@ -15,33 +15,12 @@
 
 import type { Locale } from '@/paraglide/runtime';
 
-/**
- * How much human scrutiny a catalogue has had (FR-013).
- *
- * `source` is the catalogue everything else is translated from, so "reviewed"
- * would be a category error — there is nothing to review it against.
- */
-export type LocaleReviewStatus = 'source' | 'reviewed' | 'machine-generated';
-
 export interface LocaleMeta {
   id: Locale;
   /** The language's own name for itself, in its own script — the accessible name. */
   nativeName: string;
   /** Decorative only — never the accessible name (research D6). */
   flag: string;
-  /**
-   * Whether the catalogue was reviewed by a fluent speaker. Metadata only,
-   * never shown in the UI.
-   *
-   * This lives here, not in `messages/{locale}.json`, because the inlang
-   * message-format file has no inert metadata slot — every non-`$schema`
-   * top-level key compiles into a real Paraglide message function, so a
-   * marker stored there would become a fake message. Keeping it beside the
-   * other per-locale facts also makes it typed, testable, and available to
-   * the chooser, which is what makes the status identifiable to a *user*
-   * rather than only to someone reading a config file.
-   */
-  reviewStatus: LocaleReviewStatus;
 }
 
 /**
@@ -54,13 +33,11 @@ export const LOCALE_META: Record<Locale, LocaleMeta> = {
     id: 'en-GB',
     nativeName: 'English (UK)',
     flag: '🇬🇧',
-    reviewStatus: 'source',
   },
   'pt-BR': {
     id: 'pt-BR',
     nativeName: 'Português (Brasil)',
     flag: '🇧🇷',
-    reviewStatus: 'machine-generated',
   },
 };
 
