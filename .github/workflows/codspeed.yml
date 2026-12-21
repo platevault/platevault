@@ -1,0 +1,61 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+---
+# Benchmarks on CodSpeed. Two jobs call the one shared workflow: the Rust
+# benches (`benches/` targets in four crates, built by cargo-codspeed) and the
+# web benches (`apps/desktop/src/**/*.bench.ts`, run by vitest under Node).
+# CodSpeed compares each run with main on its side and posts its own check and
+# pull request comment. Report-only: add no ruleset, ci-gate need or required
+# context for it. There is no merge_group trigger, which CodSpeed refuses.
+# The shared workflow runs on fixed hosted runners because the upload
+# authenticates with OIDC, so no runner selector applies here.
+name: codspeed
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "17 3 * * *" # off the hour, UTC
+  workflow_dispatch:
+    inputs:
+      macro_test:
+        description: Run the macro (walltime) jobs on a manual dispatch.
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: codspeed-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  codspeed-rust:
+    name: codspeed rust
+    permissions:
+      contents: read
+      id-token: write
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@323f81349b90b100ba91c9b8b1c1ee91a775f18d # test-pin of ci-workflows#133; re-pin to the release
+    with:
+      setup: '{"tools":"rust","install":"none"}'
+      cargo-codspeed: 6.2.0
+      build: cargo codspeed build -p metadata_fits -p metadata_xisf -p platevault_core -p persistence_targets
+      command: cargo codspeed run
+      arch: '["x64"]'
+      macro: none
+      macro-test: ${{ inputs.macro_test || false }}
+
+  codspeed-web:
+    name: codspeed web
+    permissions:
+      contents: read
+      id-token: write
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@323f81349b90b100ba91c9b8b1c1ee91a775f18d # test-pin of ci-workflows#133; re-pin to the release
+    with:
+      setup: '{"tools":"node","install":"auto"}'
+      root: apps/desktop
+      command: npx vitest bench --run -c vitest.bench.config.ts
+      arch: '["x64"]'
+      macro: none
+      macro-test: ${{ inputs.macro_test || false }}

@@ -133,6 +133,25 @@ to it.
 
 Fast checks and Layer 1 run before any E2E so backend failures surface first.
 
+### Benchmarks (CodSpeed)
+
+`.github/workflows/codspeed.yml` uploads benchmarks to CodSpeed on pull
+requests, on pushes to `main` and nightly. CodSpeed posts its own check and
+comment. The workflow is report-only: no ruleset or gate waits for it, and no
+benchmark asserts a time.
+
+- Rust: divan benches (`codspeed-divan-compat`, renamed to `divan` in the
+  workspace `Cargo.toml`) in `crates/metadata/fits/benches`,
+  `crates/metadata/xisf/benches`, `crates/platevault-core/benches` and
+  `crates/persistence/targets/benches`. They cover FITS and XISF header
+  parsing, capture grouping, observing-window planning and the Target
+  repositories on in-memory SQLite. Run one with
+  `cargo bench -p <crate> --bench <name>`. Keep the `cargo-codspeed` version in
+  the workflow equal to the `codspeed-divan-compat` version in `Cargo.lock`.
+- Web: `apps/desktop/src/**/*.bench.ts`, configured by
+  `apps/desktop/vitest.bench.config.ts`. `vitest run` does not load them. Run
+  them with `pnpm --filter @astro-plan/desktop bench`.
+
 ## Adding coverage for a new feature
 
 New features **ship with real-stack coverage**:
