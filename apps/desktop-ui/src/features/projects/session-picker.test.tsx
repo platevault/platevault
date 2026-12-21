@@ -347,7 +347,10 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(within(dialog).getAllByText(m.domain_candidate_reason({ target: "NGC 7000", rig: "RedCat" })).length).toBe(3)
     expect(within(dialog).getByText(m.domain_join_choose_flats())).toBeInTheDocument()
     expect(within(dialog).getAllByText(m.project_add_fov_equipment()).length).toBeGreaterThan(0)
-    expect(within(dialog).getByText(m.project_add_pointing_only())).toBeInTheDocument()
+    // 19 Sep has a pointing and a confirmed-equipment field but no sky angle: the field still names its provenance.
+    const pointed = within(dialog).getByRole("rowheader", { name: /19 Sep/ }).closest("tr")!
+    expect(within(pointed).getByText(m.project_add_fov_equipment())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_add_pointing_only())).toBeNull()
   })
 
   it("reads a session without pointing as Position unknown with no distance, sorted last of the suggestions", async () => {
