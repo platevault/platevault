@@ -15,6 +15,10 @@
 //! decision logic (`QuitGate`) is under Linux-run tests; the AppKit wiring
 //! here needs the check in `specs/063-clean-rebuild-contract` on a real Mac.
 
+// The crate denies `unsafe_code`; this module is the one exception. Every
+// `unsafe` block below is an Objective-C message send with a SAFETY note.
+#![allow(unsafe_code)]
+
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
