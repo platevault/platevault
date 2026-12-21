@@ -90,6 +90,12 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      # desktop_shell embeds library/tauri.conf.json, whose frontendDist is
+      # apps/desktop-ui/dist. generate_context! panics at compile time when
+      # that directory is missing, and the tauri build below never builds it.
+      - name: Build the desktop UI (library shell frontendDist)
+        run: pnpm --filter @platevault/desktop-ui build
+
       # A release candidate is built as X.Y.Z-rc.N, its tag's version, in the
       # same three files release-please writes on release: tauri.conf.json
       # (the version the app reports and the updater compares, installer
