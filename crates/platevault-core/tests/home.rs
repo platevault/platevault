@@ -26,7 +26,7 @@ use std::sync::atomic::Ordering;
 use apply_support::{frame, meta, world, Recorder, World, DARKS, HA, HA_GAIN_0};
 use cleanup_support::ScopedTrash;
 use home_support::{
-    default_site, ha_goal, indexed, reviewed, running_import, running_project_operation,
+    default_site, ha_goal, indexed, reviewed, rig, running_import, running_project_operation,
     running_storage, target, tonight,
 };
 use persistence_library::{SessionFilter, SessionQuery};
@@ -652,4 +652,28 @@ async fn running_work_lists_scan_measurement_import_project_storage() {
         (operation.kind, project_name.as_str()),
         (ProjectOperationKind::CopyToOutput, apply_support::PROJECT)
     );
+}
+
+/// The Projects list returns every one of 50 open Projects. The persistence
+/// page test lists 12 through the catalog, so this pins the `Library` wrapper
+/// over its own default page.
+#[tokio::test]
+async fn project_rows_lists_fifty_open_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    let catalog = library.catalog();
+    let subject = catalog.save_target(&target("NGC 7000", 314.75, 44.33), None).await.unwrap();
+    let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+    for index in 0..50 {
+        let input = ProjectInput {
+            name: format!("Project {index:02}"),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: subject.candidate.id, name: None }],
+            rig_ids: vec![rig.id],
+            goals: Vec::new(),
+        };
+        catalog.create_project(&input).await.unwrap();
+    }
+    let rows = library.project_rows(&ProjectQuery::default()).await.unwrap();
+    assert_eq!(rows.len(), 50);
 }
