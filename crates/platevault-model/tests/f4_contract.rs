@@ -427,6 +427,9 @@ fn workflow_defaults_are_the_owner_approved_starting_values() {
             "viewMode": "symlinks",
             "calibration": {"keepRawFrames": false, "oldMasterAfterDays": 90},
             "storage": {"lowSpacePercent": 10, "defaultArchive": null},
+            // Owner ruling 2026-12-21 (astro_plan-z463y): the solver is ON by default,
+            // an automatic plate solve after import, switchable in Settings.
+            "plateSolve": {"auto": true},
         })
     );
     round_trip(&settings);
