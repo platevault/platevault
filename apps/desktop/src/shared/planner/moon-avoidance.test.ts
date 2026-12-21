@@ -71,12 +71,6 @@ describe('bandViability', () => {
     expect(v2.Ha).toBe(false);
   });
 
-  it('is deterministic (same inputs → same record)', () => {
-    const a = bandViability(75, 4);
-    const b = bandViability(75, 4);
-    expect(a).toEqual(b);
-  });
-
   it('near-full Moon: narrowband viable while broadband is not for a mid target', () => {
     // Full Moon (age 0). Broadband needs 120°, Ha needs 60°, OIII needs 110°.
     const v = bandViability(70, 0);

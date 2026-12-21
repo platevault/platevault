@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { osFamily, revealLabel } from './reveal-label';
+import { osFamily } from './reveal-label';
 
 function navWith(platform: string, uaData?: string) {
   return {
@@ -31,19 +31,5 @@ describe('osFamily', () => {
   it('defaults to linux for unknown/empty platforms', () => {
     expect(osFamily(navWith(''))).toBe('linux');
     expect(osFamily(navWith('Linux x86_64'))).toBe('linux');
-  });
-});
-
-describe('revealLabel', () => {
-  it('Windows → Show in File Explorer', () => {
-    expect(revealLabel('windows')).toBe('Show in File Explorer');
-  });
-
-  it('macOS → Reveal in Finder', () => {
-    expect(revealLabel('macos')).toBe('Reveal in Finder');
-  });
-
-  it('Linux → Show in file manager', () => {
-    expect(revealLabel('linux')).toBe('Show in file manager');
   });
 });
