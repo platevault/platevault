@@ -1954,16 +1954,16 @@ mod bundle {
     }
 
     /// Move the launched app at `app` away and put another bundle, whose
-    /// marker reads `foreign`, in its place, as another process of the user's
-    /// could.
+    /// marker reads `foreign`, in its place, as a user who drags another copy
+    /// of the app into the folder does.
     fn swap_in_another_bundle(app: &Path) {
         std::fs::rename(app, launched_app_moved(app)).expect("move the launched app");
         std::fs::create_dir_all(app.join("Contents")).expect("swapped-in bundle");
         std::fs::write(app.join("Contents/marker"), "foreign").expect("marker");
     }
 
-    /// Another process of the user's swaps a bundle in at the app's path
-    /// after launch and before the install (astro-plan-uyguq). The pin the
+    /// The user puts another bundle at the app's path after launch and
+    /// before the install (astro-plan-uyguq). The pin the
     /// install takes then would name that bundle, read its identity and
     /// replace it; the launch record refuses it before any identity is read,
     /// and both bundles stay as they were.
@@ -1991,8 +1991,8 @@ mod bundle {
     }
 
     /// The same swap once the launch record was checked: while the update's
-    /// signature is checked, which can take seconds, another process of the
-    /// user's swaps a bundle in. The install refuses it rather than replacing
+    /// signature is checked, which can take seconds, the user drags another
+    /// copy in. The install refuses it rather than replacing
     /// and deleting it, and both bundles stay as they were.
     #[tokio::test]
     async fn an_app_swapped_while_the_update_is_checked_is_refused() {
