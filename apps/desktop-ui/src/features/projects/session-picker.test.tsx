@@ -449,6 +449,23 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(within(table).getByRole("rowheader", { name: /19 Sep/ }).closest("tr")).not.toHaveAttribute("aria-current")
   })
 
+  it("links a held row's hover and focus to its footprint on the Sessions step (VSEL-FR-07)", async () => {
+    held = ["s-18-ha", "s-19-oiii"]
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("switch", { name: m.project_add_sky() }))
+    const table = await screen.findByRole("table", { name: m.common_sessions_of({ name: "NGC 7000 HOO" }) })
+    const row = (name: RegExp) => within(table).getByRole("rowheader", { name }).closest("tr")!
+    expect(await screen.findByRole("button", { name: /18 Sep/, pressed: false })).toBeInTheDocument()
+    await user.hover(row(/18 Sep/))
+    expect(screen.getByRole("button", { name: /18 Sep/, pressed: true })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /19 Sep/, pressed: false })).toBeInTheDocument()
+    act(() => row(/19 Sep/).focus())
+    expect(screen.getByRole("button", { name: /19 Sep/, pressed: true })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /18 Sep/, pressed: false })).toBeInTheDocument()
+  })
+
   it("leaves offline last-observed frames out of the total and names them", async () => {
     host()
     renderSessions()

@@ -427,11 +427,18 @@ function HeldBody({ ctx }: { ctx: SectionContext }) {
     const pointing = framing && framing.raDeg != null && framing.decDeg != null ? { ra: framing.raDeg, dec: framing.decDeg } : null
     return { sessionId: s.sessionId, label: ctx.sessionName(s.sessionId), pointing, footprint: null }
   })
+  const markRow = (event: { target: EventTarget }) => {
+    const id = (event.target as HTMLElement).closest<HTMLElement>("tr[data-row]")?.dataset.row
+    if (id && id !== highlighted && placed.some((p) => p.sessionId === id)) setHighlighted(id)
+  }
   return (
     <>
       <SwitchField label={ctx.m.project_add_sky()} checked={ctx.sky} onChange={ctx.setSky} />
       {ctx.sky ? <PickerSky rows={placed} centre={null} selected={[]} highlighted={highlighted} onHighlight={setHighlighted} /> : null}
-      <HeldTable ctx={ctx} highlighted={highlighted} />
+      {/* Row to footprint (VSEL-FR-07): a click opens the session, so hover or focus on a row marks its dot. */}
+      <div onMouseOver={markRow} onFocus={markRow}>
+        <HeldTable ctx={ctx} highlighted={highlighted} />
+      </div>
     </>
   )
 }
