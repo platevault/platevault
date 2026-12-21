@@ -4,7 +4,7 @@
 # UNCLASSIFIED, ...), exactly "true" or "false"; anything else (empty, missing)
 # fails the run rather than reading as false. The workflow's own
 # matcher does all path matching; this script only combines its answers.
-# Prints rust=, frontend=, frontend_full=, docs_only= lines.
+# Prints rust=, frontend=, frontend_full=, docs_only=, drift_cargo= lines.
 set -euo pipefail
 
 is() { [ "${!1:-}" = true ]; }
@@ -15,7 +15,7 @@ is() { [ "${!1:-}" = true ]; }
 validate_inputs() {
   local v bad=0
   for v in ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL \
-    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED; do
+    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS; do
     case "${!v:-}" in
       true | false) ;;
       *) echo "::error::paths-filter output '$v' is '${!v:-}', expected true or false." >&2; bad=1 ;;
@@ -25,7 +25,7 @@ validate_inputs() {
 }
 
 decide() {
-  local rust=false frontend=false frontend_full=false docs_only=false
+  local rust=false frontend=false frontend_full=false docs_only=false drift_cargo=false
   if is FORCE_FULL_SHARED || is FORCE_FULL_RUST || is RUST; then rust=true; fi
   # `frontend_full` activates the frontend lane as well as widening it: an i18n
   # catalogue change matches only frontend_full, and must still run a lane.
@@ -39,20 +39,26 @@ decide() {
   # matched at all.
   if is UNCLASSIFIED; then
     echo "::notice::A changed file matches no path filter; running both lanes rather than assuming it is inert." >&2
-    rust=true frontend=true
+    rust=true frontend=true drift_cargo=true
   elif is ALL && ! is RUST && ! is FRONTEND && ! is FRONTEND_FULL && ! is FORCE_FULL_SHARED \
     && ! is FORCE_FULL_RUST && ! is FORCE_FULL_FRONTEND && ! is SCRIPTS && ! is DOCS; then
     echo "::notice::No path filter matched this change; running both lanes rather than assuming it is inert." >&2
-    rust=true frontend=true
+    rust=true frontend=true drift_cargo=true
   fi
+  # The cargo half of the generated-artifact check (`just check-generated`) can
+  # only change when a generator input changed: Rust outside the test files, a
+  # manifest or lockfile, or a shared driver (justfile, scripts, ci.yml). A Rust
+  # change confined to test files skips it. `DRIFT_INPUTS` is the paths-filter
+  # answer for the first of these; the force_full filters cover the rest.
+  if is FORCE_FULL_SHARED || is FORCE_FULL_RUST || is DRIFT_INPUTS; then drift_cargo=true; fi
   # Run every vitest spec rather than the `related` subset.
   if is FORCE_FULL_SHARED || is FORCE_FULL_FRONTEND || is FRONTEND_FULL; then frontend_full=true; fi
   # At least one doc changed and nothing else.
   if [ "$rust" = false ] && [ "$frontend" = false ] && is DOCS && ! is UNCLASSIFIED; then
     docs_only=true
   fi
-  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\ndocs_only=%s\n' \
-    "$rust" "$frontend" "$frontend_full" "$docs_only"
+  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\ndocs_only=%s\ndrift_cargo=%s\n' \
+    "$rust" "$frontend" "$frontend_full" "$docs_only" "$drift_cargo"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

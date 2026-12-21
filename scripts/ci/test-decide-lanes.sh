@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/decide-lanes.sh"
 set +e
 mode=${1:-}
-inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED)
+inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS)
 
 # main's decision before this change, verbatim except for reading env vars.
 old_decide() {
@@ -22,8 +22,8 @@ old_decide() {
   fi
   if is FORCE_FULL_SHARED || is FORCE_FULL_FRONTEND || is FRONTEND_FULL; then frontend_full=true; fi
   if [ "$rust" = false ] && [ "$frontend" = false ] && is DOCS; then docs_only=true; fi
-  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\ndocs_only=%s\n' \
-    "$rust" "$frontend" "$frontend_full" "$docs_only"
+  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\ndocs_only=%s\ndrift_cargo=%s\n' \
+    "$rust" "$frontend" "$frontend_full" "$docs_only" "$rust"
 }
 
 fail=0
@@ -39,9 +39,9 @@ check() { # name "TRUE_INPUT..." expected
   got=${got% }
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: got [$got] want [$want]"; fail=1; fi
 }
-both='rust=true frontend=true frontend_full=false docs_only=false'
-none='rust=false frontend=false frontend_full=false docs_only=false'
-docs_only='rust=false frontend=false frontend_full=false docs_only=true'
+both='rust=true frontend=true frontend_full=false docs_only=false drift_cargo=true'
+none='rust=false frontend=false frontend_full=false docs_only=false drift_cargo=false'
+docs_only='rust=false frontend=false frontend_full=false docs_only=true drift_cargo=false'
 check empty '' "$none"
 check unknown-alone 'ALL UNCLASSIFIED' "$both"
 # The bug: README.md beside Dockerfile sets docs, which hid the unknown file.
@@ -50,11 +50,15 @@ check doc-alone 'ALL DOCS' "$docs_only"
 # .config/nextest.toml matches no filter, so it is unclassified: both lanes,
 # also beside a Rust edit.
 check nextest-plus-rust 'ALL RUST UNCLASSIFIED' "$both"
-check rust-plus-doc 'ALL RUST DOCS' 'rust=true frontend=false frontend_full=false docs_only=false'
-check cargo-lock 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false docs_only=false'
-check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' 'rust=true frontend=true frontend_full=true docs_only=false'
-check i18n-only 'ALL FRONTEND_FULL' 'rust=false frontend=true frontend_full=true docs_only=false'
-check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false docs_only=false'
+# A Rust change confined to test files: the Rust lane runs, the cargo half of the
+# drift check does not. Any generator input (DRIFT_INPUTS) turns it on.
+check rust-tests-only 'ALL RUST' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=false'
+check rust-plus-doc 'ALL RUST DOCS' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=false'
+check rust-generator-input 'ALL RUST DRIFT_INPUTS' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=true'
+check cargo-lock 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=true'
+check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' 'rust=true frontend=true frontend_full=true docs_only=false drift_cargo=true'
+check i18n-only 'ALL FRONTEND_FULL' 'rust=false frontend=true frontend_full=true docs_only=false drift_cargo=false'
+check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false docs_only=false drift_cargo=false'
 # main's own catch-all, kept: changes but no filter answered at all.
 check all-but-nothing 'ALL' "$both"
 
@@ -118,7 +122,8 @@ drift_check() { # ci.yml path; prints the reason and returns 1 on drift
     echo "filter lines that are not single-quoted list entries:"; echo "$bad"
     return 1
   fi
-  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" { print $2 }' <<<"$listed" | sort -u)
+  # `drift_inputs` only narrows the `rust` patterns, so it adds nothing to the known set.
+  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" && $1 != "drift_inputs" { print $2 }' <<<"$listed" | sort -u)
   excluded=$(awk -F'\t' '$1 == "unclassified" && $2 ~ /^!/ { print substr($2, 2) }' <<<"$listed" | sort -u)
   head_pat=$(awk -F'\t' '$1 == "unclassified" && $2 !~ /^!/ { print $2 }' <<<"$listed")
   if [ -n "$known" ] && [ "$known" = "$excluded" ] && [ "$head_pat" = '**' ]; then

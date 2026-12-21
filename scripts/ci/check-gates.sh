@@ -48,6 +48,10 @@
 #                   Otherwise its `if:` skips it, and the gate accepts `skipped` or
 #                   `success`, never a failure. It must be exactly 'true' or 'false',
 #                   and 'true' only on pull_request.
+#   DRIFT_CARGO     needs.changes.outputs.drift_cargo. 'false' only when a Rust change
+#                   is confined to test files: `generated-drift` is then not needed
+#                   and `contracts-drift` covers the declaration half. Anything but
+#                   'false' (empty, unreadable) means a generator input changed.
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -62,6 +66,11 @@ ALL_FILES="${ALL_FILES:-}"
 EVENT="${EVENT:-}"
 QUEUE_COVERED="${QUEUE_COVERED:-false}"
 HEAVY_TIER="${HEAVY_TIER:-}"
+DRIFT_CARGO="${DRIFT_CARGO:-true}"
+case "$DRIFT_CARGO" in
+  true | false) ;;
+  *) DRIFT_CARGO=true ;; # an unreadable output runs the check
+esac
 case "$EVENT" in
   pull_request) HEAVY=false ;;
   merge_group | push) HEAVY=true ;;
@@ -86,8 +95,10 @@ esac
 expected() {
   case "$1" in
     rust-guards) [ "$RUST" = true ] || [ "$SCRIPTS" = true ] ;;
+    # The cargo half runs when a generator input changed. `${DRIFT_CARGO:-true}`:
+    # an unset or empty value runs it, and the drift test sources this function alone.
     generated-drift)
-      [ "$RUST" = true ] ;;
+      [ "$RUST" = true ] && [ "${DRIFT_CARGO:-true}" != false ] ;;
     # Lint runs on the pull request only: the merge queue and main do not lint again.
     # `${HEAVY:-}` because the drift test sources this function alone.
     clippy)
@@ -95,7 +106,8 @@ expected() {
     rust-tests | rust-selection | rust-doctests | catalog-xvfb)
       [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
-      [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
+      { [ "$RUST" != true ] || [ "${DRIFT_CARGO:-true}" = false ]; } \
+        && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
     frontend-lint | catalog-copy)
       [ "$FRONTEND" = true ] && [ "${HEAVY:-}" != true ] ;;
     frontend-typecheck)
