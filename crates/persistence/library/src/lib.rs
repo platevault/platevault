@@ -400,8 +400,13 @@ use copy_links::{
 };
 #[cfg(test)]
 use copy_links::{CANDIDATES_IN_SESSIONS, IS_ALIASED_COPY, LINKS_OF_ASSETS, MATCHES_OF_LOCATION};
+mod row_decoders;
 mod stale_roots;
 mod verification;
+use row_decoders::{
+    asset_from_row, association_from_row, location_failure_from_row, location_from_row,
+    read_availability, scan_asset_from_row,
+};
 use stale_roots::{plan_overlap, recheck_overlap, search_again, StaleRoots};
 #[cfg(test)]
 use stale_roots::{
@@ -1326,18 +1331,6 @@ async fn read_location_failure(
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("location {id}")))?;
     location_failure_from_row(&row)
-}
-
-fn location_failure_from_row(row: &SqliteRow) -> Result<Option<LocationFailure>> {
-    let availability: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
-    let reason: Option<String> = row.try_get("unavailable_reason")?;
-    let recorded_at: Option<String> = row.try_get("unavailable_at")?;
-    Ok(match (availability, reason, recorded_at) {
-        (Availability::Available, _, _) | (_, None, _) | (_, _, None) => None,
-        (availability, Some(reason), Some(recorded_at)) => {
-            Some(LocationFailure { availability, reason, recorded_at })
-        }
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3356,24 +3349,6 @@ async fn load_location(conn: &mut SqliteConnection, id: Uuid) -> Result<Location
     location_from_row(&row)
 }
 
-fn location_from_row(row: &SqliteRow) -> Result<Location> {
-    Ok(Location {
-        id: parse_uuid(&row.try_get::<String, _>("id")?)?,
-        name: row.try_get("name")?,
-        path: path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?,
-        role: from_text(&row.try_get::<String, _>("role")?)?,
-        identity: from_json(&row.try_get::<String, _>("identity")?)?,
-        decision_revision: revision(row.try_get("decision_revision")?)?,
-        availability: from_text(&row.try_get::<String, _>("availability")?)?,
-        free_bytes: None,
-        used_bytes: None,
-        low_space: None,
-        last_observed_at: row.try_get("last_observed_at")?,
-        lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
-        volume_kind: from_text(&row.try_get::<String, _>("volume_kind")?)?,
-    })
-}
-
 /// Provisional until the latest scan completed and every decided asset it covered
 /// finished its rehash. Two indexed lookups; duplicate candidates are judged per
 /// read request over the assets it reports.
@@ -4661,57 +4636,6 @@ impl CaptureCopy for CopyBrief {
     }
 }
 
-/// A copy's availability as reads report it, from its stored state and its
-/// location's (`asset_sql!` columns).
-fn read_availability(row: &SqliteRow) -> Result<Availability> {
-    let stored: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
-    let location: Availability = from_text(&row.try_get::<String, _>("location_availability")?)?;
-    let lifecycle: LocationLifecycle = from_text(&row.try_get::<String, _>("location_lifecycle")?)?;
-    // A Trashed copy reads Trashed whatever its location reads: the user moved it
-    // to the OS Trash, so that wins even over a retired location. Otherwise a
-    // retired location's copies read Retired, never Missing; the stored state
-    // stays as their last observation.
-    Ok(match (lifecycle, location, stored) {
-        (_, _, Availability::Trashed) => Availability::Trashed,
-        (LocationLifecycle::Retired, _, _) => Availability::Retired,
-        (_, Availability::Available, stored) | (_, _, stored @ Availability::Missing) => stored,
-        (_, location, _) => location,
-    })
-}
-
-/// A copy as a scan judges it: with its stored item state instead of the state
-/// reads report. A scan's first batch marks a remounted location observed only
-/// after it decided which files to hash and restore, so until then the location
-/// still reads Offline, which masks an item a scan found Unreadable or in an
-/// identity conflict (the restore invariant at `restore_needs_read`).
-fn scan_asset_from_row(row: &SqliteRow) -> Result<Asset> {
-    let mut asset = asset_from_row(row)?;
-    asset.availability = from_text(&row.try_get::<String, _>("availability")?)?;
-    Ok(asset)
-}
-
-fn asset_from_row(row: &SqliteRow) -> Result<Asset> {
-    let availability = read_availability(row)?;
-    let quality_basis: Option<String> = row.try_get("quality_basis")?;
-    Ok(Asset {
-        id: parse_uuid(&row.try_get::<String, _>("id")?)?,
-        location_id: parse_uuid(&row.try_get::<String, _>("location_id")?)?,
-        relative_path: path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?,
-        fingerprint: from_json(&row.try_get::<String, _>("fingerprint")?)?,
-        observation_revision: revision(row.try_get("observation_revision")?)?,
-        decision_revision: revision(row.try_get("decision_revision")?)?,
-        format: from_text(&row.try_get::<String, _>("format")?)?,
-        availability,
-        observed: from_json(&row.try_get::<String, _>("observed")?)?,
-        effective: from_json(&row.try_get::<String, _>("effective")?)?,
-        quality: from_text(&row.try_get::<String, _>("quality")?)?,
-        quality_basis: quality_basis.as_deref().map(from_json).transpose()?,
-        verification_pending: row.try_get::<i64, _>("verification_pending")? == 1,
-        last_observed_at: row.try_get("last_observed_at")?,
-        last_verified_at: row.try_get("last_verified_at")?,
-    })
-}
-
 /// Compare observations; an expectation without a digest accepts the recorded
 /// digest of otherwise identical evidence, but differing digests never match.
 fn fingerprint_matches(
@@ -5416,29 +5340,6 @@ async fn upsert_association(
     .execute(&mut *conn)
     .await?;
     Ok(())
-}
-
-fn association_from_row(row: &SqliteRow) -> Result<Association> {
-    let kind: AssociationKind = from_text(&row.try_get::<String, _>("kind")?)?;
-    let subject: Option<String> = match kind {
-        AssociationKind::Target => row.try_get("target_id")?,
-        AssociationKind::Equipment => row.try_get("equipment_id")?,
-    };
-    Ok(Association {
-        session_id: parse_uuid(&row.try_get::<String, _>("session_id")?)?,
-        kind,
-        subject_id: subject.as_deref().map(parse_uuid).transpose()?,
-        state: from_text(&row.try_get::<String, _>("state")?)?,
-        evidence: from_json(&row.try_get::<String, _>("evidence")?)?,
-        provenance: from_json(&row.try_get::<String, _>("provenance")?)?,
-        observation_basis: from_json(&row.try_get::<String, _>("observation_basis")?)?,
-        decision_revision: revision(row.try_get("decision_revision")?)?,
-        recorded: row
-            .try_get::<Option<String>, _>("recorded")?
-            .as_deref()
-            .map(from_json)
-            .transpose()?,
-    })
 }
 
 async fn load_association(
