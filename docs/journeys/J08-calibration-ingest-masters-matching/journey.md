@@ -1,9 +1,9 @@
 ---
 id: J08
 title: Ingest calibration masters and match them to sessions
-version: 14
+version: 13
 status: draft
-last_reviewed: 2026-12-21
+last_reviewed: 2026-07-15
 actors: [astrophotographer]
 surfaces: [inbox-confirm, calibration]
 interfaces: [desktop-ui, desktop-ui-macos]
@@ -180,7 +180,7 @@ assigned through an explicit, confirmable action — never silently.
   assignment is written without an explicit confirm.
 - **Expect (negative):** Master detail has no "Use in project" or "Replace
   master" action. Replacing a master for one session is **Choose** on that
-  session's Calibration box (S6, J23/S6), which changes that session only.
+  session's Calibration box (S6), which changes that session only.
 
 ### S6 — Read a session's matches and why {#S6}
 - **Do:** Open a light session and read its Calibration region, then expand a kind's row (**Details for** the kind) to read **Why this match** for a pinned or suggested master. Open the session's Project and its Calibrate step.
@@ -362,7 +362,3 @@ assigned through an explicit, confirmable action — never silently.
 - **Δ13** 2026-12-11 · S6, SC2, +G5 · behavior-change
   Matching runs per session at ingestion and the Project's Calibrate step is read-only, so S6 reads a session's matches and Why this match instead of ranking candidate sessions for a master. The missing entry point to Why this match is recorded as a gap (G5).
   Evidence: specs/068-calibration-inputs CAL-FR-02,03,09,10; astro_plan-801zg · by: journey-scribe (intent-gated)
-
-- **Δ14** 2026-12-21 · S5, S6, G5 · doc-correction
-  S5 now names the master detail actions that exist (Hide master, Move to Trash, Add version, per-session Assign or Remove). "Use in project", "Replace master" and the reveal action are not in master detail; replacement is Choose on the session (J23/S6). S6 describes the shipped Why this match entry point, Confirm, Choose, No kind and Better match available, and G5 is dissolved.
-  Evidence: PR #2264; `apps/desktop-ui/src/features/library/session-calibration.tsx`, `calibration-page.tsx` · by: astro_plan-k5u1k
