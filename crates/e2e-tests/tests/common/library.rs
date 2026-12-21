@@ -65,13 +65,20 @@ pub fn write_light(
     night: &str,
     hour: u32,
 ) -> Result<()> {
-    write_frame(dir, name, "LIGHT", object, filter, night, hour)
+    write_frame(dir, name, ("LIGHT", &[]), object, filter, night, hour)
 }
 
 /// A flat for the calibration library: like [`write_light`] with
 /// `IMAGETYP = 'FLAT'`, no `OBJECT` and a short exposure.
 pub fn write_flat(dir: &Path, name: &str, filter: &str, night: &str, hour: u32) -> Result<()> {
-    write_frame(dir, name, "FLAT", None, filter, night, hour)
+    write_frame(dir, name, ("FLAT", &[]), None, filter, night, hour)
+}
+
+/// A generated master dark as a stacking tool leaves it in `Processing/`:
+/// `IMAGETYP = 'DARK'` and a `STACKCNT`, which is what makes CAL read it as a
+/// master and offer it.
+pub fn write_master_dark(dir: &Path, name: &str, night: &str) -> Result<()> {
+    write_frame(dir, name, ("DARK", &["STACKCNT=                   20"]), None, "Ha", night, 18)
 }
 
 /// Replace a frame's pixel bytes in place with a same-size, different
@@ -90,7 +97,7 @@ pub fn drift_pixels(path: &Path) -> Result<()> {
 fn write_frame(
     dir: &Path,
     name: &str,
-    imagetyp: &str,
+    (imagetyp, extra): (&str, &[&str]),
     object: Option<&str>,
     filter: &str,
     night: &str,
@@ -117,6 +124,7 @@ fn write_frame(
     if let Some(o) = object {
         cards.insert(6, format!("OBJECT  = '{o}'"));
     }
+    cards.extend(extra.iter().map(|card| (*card).to_owned()));
     let mut block = vec![b' '; 2880];
     for (i, card) in cards.iter().enumerate() {
         let bytes = card.as_bytes();
@@ -288,6 +296,19 @@ const SYNTHETIC_KEY: &str = r"
 
 // ---- fixtures -----------------------------------------------------------------------------
 
+/// The inverse of [`path_wire`].
+#[cfg(unix)]
+pub fn path_from_wire(v: &Value) -> Result<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes: Vec<u8> = v["payload"]
+        .as_array()
+        .ok_or_else(|| anyhow!("not a native path: {v}"))?
+        .iter()
+        .filter_map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+        .collect();
+    Ok(std::ffi::OsString::from_vec(bytes).into())
+}
+
 /// What [`seed_ngc7000_project`] made.
 #[derive(Debug, Clone)]
 pub struct SeededProject {
@@ -372,10 +393,11 @@ pub async fn scan_and_wait(app: &E2eApp, location_id: &str, verify: bool) -> Res
 /// that subject, add the sessions. The location must already be scanned
 /// ([`register_and_scan`]).
 ///
-/// Not built here, and why: the failed Apply, the master offer, the flats to
-/// stack, the drifted frame and the `Card-2`/`Spare`/`Cold-1` volumes need a
-/// second real volume, the Apply engine and calibration masters; they are
-/// tracked in the beads named in `slot-s9d3t-harness.md`.
+/// Built on top of this seed, by the tests that need them: the flats and the
+/// drifted frame (`library_seeds_flats_and_drifted_frame`) and the failed Apply
+/// and master offer ([`seed_failed_apply_and_master_offer`]). Not built: the
+/// `Card-2`, `Spare` and `Cold-1` volumes, which need a second real volume
+/// (astro_plan-0zbnl).
 pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<SeededProject> {
     let hits = ipc(
         app,
@@ -494,6 +516,100 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
         session_ids.extend(s["session"]["id"].as_str().map(str::to_owned));
     }
     Ok(SeededProject { project_id, target_id, session_ids })
+}
+
+/// J38/P1's `M 31 OSC`-style Project state on top of [`seed_ngc7000_project`]:
+/// a failed Apply on the Project's View step (J38 S3, J42 S12) and exactly one
+/// pending master offer on its Output step (J38 S4, J42 S13).
+///
+/// Both go through the shipped product, with no hook in it:
+/// - The Project gets a processing location (`processing_root`, which must
+///   exist and sit on a volume the container can identify) and Copies mode.
+/// - The failed Apply: a content-verify scan records the light's digest,
+///   then `light` is rewritten in place (same size, same mtime), so the
+///   preview's fingerprint check still passes and Apply's digest check at the
+///   snapshot fails with `originals_unverified`. The light's original bytes
+///   and mtime are put back afterwards, so only the failed Apply remains and
+///   no frame reads Changed content.
+/// - The offer: a master dark written below the Project's `Processing/`,
+///   found by the Output watcher's sweep.
+///
+/// Returns the Project folder.
+#[cfg(unix)]
+pub async fn seed_failed_apply_and_master_offer(
+    app: &E2eApp,
+    project: &SeededProject,
+    captures_id: &str,
+    light: &Path,
+    processing_root: &Path,
+) -> Result<std::path::PathBuf> {
+    let pid = &project.project_id;
+    let sheet = ipc(app, "project_apply_preview", json!({ "projectId": pid })).await?;
+    ipc(
+        app,
+        "project_set_view_settings",
+        json!({ "projectId": pid, "expectedRevision": sheet["desiredRevision"],
+                "settings": { "mode": "copies", "keywords": null, "profileId": null,
+                              "parent": path_wire(processing_root) } }),
+    )
+    .await?;
+
+    scan_and_wait(app, captures_id, true).await?;
+    let sheet = ipc(app, "project_apply_preview", json!({ "projectId": pid })).await?;
+    let blockers = sheet["blockers"].clone();
+    if blockers.as_array().is_none_or(|b| !b.is_empty()) {
+        bail!("Apply is blocked before the fixture drifts anything: {blockers}");
+    }
+    let folder = path_from_wire(&sheet["projectFolder"])?;
+
+    let original = std::fs::read(light).with_context(|| format!("read {}", light.display()))?;
+    let modified = std::fs::metadata(light)?.modified()?;
+    drift_pixels(light)?;
+    std::fs::File::options().write(true).open(light)?.set_modified(modified)?;
+    let started = ipc(
+        app,
+        "project_apply",
+        json!({ "request": { "projectId": pid, "desiredRevision": sheet["desiredRevision"],
+                             "basisDigest": sheet["basisDigest"], "ticked": [] } }),
+    )
+    .await;
+    let settled = match started {
+        Ok(status) => {
+            let op = status["progress"]["operationId"].clone();
+            wait_apply_settled(app, &op).await
+        }
+        Err(e) => Err(e),
+    };
+    // Put the original back whatever happened, so the library is clean again.
+    std::fs::write(light, original)?;
+    std::fs::File::options().write(true).open(light)?.set_modified(modified)?;
+    let report = settled?;
+    if report["outcome"].as_str() != Some("failed") {
+        bail!("the deliberate Apply did not fail: {report}");
+    }
+
+    write_master_dark(&folder.join("Processing/WBPP/master"), "masterDark_300s.fit", "2026-08-02")?;
+    for _ in 0..90 {
+        let offers =
+            ipc(app, "project_processing_masters_list", json!({ "projectId": pid })).await?;
+        if offers.as_array().is_some_and(|o| o.len() == 1) {
+            return Ok(folder);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!("no master offer appeared for {}", folder.display())
+}
+
+async fn wait_apply_settled(app: &E2eApp, operation_id: &Value) -> Result<Value> {
+    for _ in 0..120 {
+        let status =
+            ipc(app, "project_apply_status", json!({ "operationId": operation_id })).await?;
+        if status["state"].as_str() == Some("settled") {
+            return Ok(status["report"].clone());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    bail!("Apply {operation_id} did not settle within 60 s")
 }
 
 /// The intake Review of one session as a person finishes it: open it, mark
