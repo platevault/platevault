@@ -169,7 +169,6 @@ function TemplateRow({ template }: { template: NamingTemplate }) {
   return (
     <TextField
         label={name}
-        tip={m.settings_template_tip()}
         mono
         value={value}
         onChange={setValue}

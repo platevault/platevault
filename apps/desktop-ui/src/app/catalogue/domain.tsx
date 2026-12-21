@@ -29,6 +29,7 @@ import { formatCount, formatDecimal } from "@/lib/format"
 import { calendarNights, darknessOn, moonOn, type SampleSite, skyOf, sparkNight, TROMSO, UTRECHT } from "./fixtures/night"
 import { detectedStars, linearHistogram, type PixelTruth, regionStats, renderCutout, renderWindow, type StarField, starField } from "./fixtures/raster"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const SiteMap = lazy(() => import("@/components/domain/site-map").then((module) => ({ default: module.SiteMap })))
 
@@ -69,9 +70,9 @@ function Plates() {
   const [starId, setStarId] = useState<number | null>(null)
   const names = { light: "Light_0001.fits", compare: "Light_0002.fits" }
   return (
-    <ComponentSection components={["Plate"]} description={m.catalogue_domain_plate_desc()} level={3}>
+    <ComponentSection components={["Plate"]} description={d.catalogue_domain_plate_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_pickers_state_default()}>
+        <Specimen caption={d.catalogue_pickers_state_default()}>
           <DisplayMenu
             align="start"
             groups={[
@@ -81,7 +82,7 @@ function Plates() {
             ]}
           />
         </Specimen>
-        <Specimen caption={m.catalogue_domain_plate_compare()}>
+        <Specimen caption={d.catalogue_domain_plate_compare()}>
           <div className="grid h-72 w-full grid-cols-2 gap-2">
             <Plate image={image} view={view} onView={setView} label={names.light} stars={starsOn ? stars : undefined} starId={starId} onStar={(s) => setStarId(s.id)} className="flex h-full" />
             <Plate image={image} view={view} onView={setView} label={names.compare} className="flex h-full" />
@@ -93,7 +94,6 @@ function Plates() {
 }
 
 function Histograms() {
-  const m = useMessages()
   const data = useMemo(() => {
     const window = (f: StarField): ViewWindow => ({ x0: 0, y0: 0, scale: 1, width: f.width, height: f.height })
     const clean = starField("catalogue-histogram", FIELD_TRUTH, 800, 600, null)
@@ -101,19 +101,19 @@ function Histograms() {
     return { clean: linearHistogram(clean, window(clean)), flagged: linearHistogram(flagged, window(flagged)) }
   }, [])
   return (
-    <ComponentSection components={["Histogram"]} description={m.catalogue_domain_histogram_desc()} level={3}>
+    <ComponentSection components={["Histogram"]} description={d.catalogue_domain_histogram_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_pickers_state_default()}>
+        <Specimen caption={d.catalogue_pickers_state_default()}>
           <div className="w-64">
             <Histogram data={data.clean} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_histogram_flagged()}>
+        <Specimen caption={d.catalogue_domain_histogram_flagged()}>
           <div className="w-64">
             <Histogram data={data.flagged} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_histogram_readout()}>
+        <Specimen caption={d.catalogue_domain_histogram_readout()}>
           <div className="w-64">
             <Histogram data={data.clean} readout={data.clean.median * 1.6} />
           </div>
@@ -136,7 +136,7 @@ function PlateEvidences() {
   return (
     <ComponentSection components={["PlateEvidence", "PlateStack"]} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_domain_histogram_flagged()}>
+        <Specimen caption={d.catalogue_domain_histogram_flagged()}>
           <div className="w-64">
             <PlateStack evidence={<PlateEvidence histogram={data} basis={m.measure_basis_mono()} masks={masks} detail={settled} />}>
               <div className="h-24 w-full bg-plate" />
@@ -206,30 +206,30 @@ function ReviewVisuals() {
     else if (mode === "set") setSelected(new Set())
   }
   return (
-    <ComponentSection components={["CornerGrid", "FrameThumbnails", "SessionPlots", "StarCutouts"]} description={m.catalogue_domain_review_desc()} level={3}>
+    <ComponentSection components={["CornerGrid", "FrameThumbnails", "SessionPlots", "StarCutouts"]} description={d.catalogue_domain_review_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_domain_corners()}>
+        <Specimen caption={d.catalogue_domain_corners()}>
           <div className="flex h-96 w-full">
             {/* eslint-disable-next-line pv/no-user-string -- a sample file name */}
             <CornerGrid image={image} measure={measure} stretch="auto" overlay={{ fwhm: true, eccentricity: true }} label="Light_0001.fits" />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_filmstrip()}>
+        <Specimen caption={d.catalogue_domain_filmstrip()}>
           <div className="w-full min-w-0">
             <FrameThumbnails layout="strip" label={m.review_view_filmstrip()} items={thumbs} activeId={active} selected={selected} onActivate={activate} empty={null} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_grid()}>
+        <Specimen caption={d.catalogue_domain_grid()}>
           <div className="flex h-80 w-full min-w-0">
             <FrameThumbnails layout="grid" label={m.review_frame_grid()} items={thumbs} activeId={active} selected={selected} onActivate={activate} empty={null} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_plots()}>
+        <Specimen caption={d.catalogue_domain_plots()}>
           <div className="h-28 w-full">
             <SessionPlots series={series} count={thumbs.length} activeId={active} selected={selected} threshold={{ seriesId: "fwhm", direction: "above", value: 4 }} onSelect={(id) => setActive(id)} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_cutouts({ count: formatCount(2) })}>
+        <Specimen caption={d.catalogue_domain_cutouts({ count: formatCount(2) })}>
           <StarCutouts star={stars[0]!} render={cutouts.fitted} />
           <StarCutouts star={failed} render={cutouts.failed} />
         </Specimen>
@@ -239,7 +239,6 @@ function ReviewVisuals() {
 }
 
 function NightVisuals() {
-  const m = useMessages()
   const nights = useMemo(() => {
     const autumn = "2026-10-14"
     const midsummer = "2026-06-21"
@@ -252,15 +251,15 @@ function NightVisuals() {
   type Night = typeof nights.here
   const spark = (at: Night, sky: typeof nights.high) => <AltitudeSpark night={at.grid} sky={sky} darkness={at.darkness} minAltitudeDeg={at.site.minAltitudeDeg} timeZone={at.site.timeZone} />
   return (
-    <ComponentSection components={["MoonLine", "DarkLine", "AltitudeSpark"]} description={m.catalogue_domain_night_desc()} level={3}>
+    <ComponentSection components={["MoonLine", "DarkLine", "AltitudeSpark"]} description={d.catalogue_domain_night_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_domain_night_window()}>
+        <Specimen caption={d.catalogue_domain_night_window()}>
           <MoonLine moon={nights.here.moon} timeZone={UTRECHT.timeZone} />
           <DarkLine darkness={nights.here.darkness} timeZone={UTRECHT.timeZone} />
           {spark(nights.here, nights.high)}
         </Specimen>
-        <Specimen caption={m.catalogue_domain_night_low()}>{spark(nights.here, nights.low)}</Specimen>
-        <Specimen caption={m.catalogue_domain_night_no_dark()}>
+        <Specimen caption={d.catalogue_domain_night_low()}>{spark(nights.here, nights.low)}</Specimen>
+        <Specimen caption={d.catalogue_domain_night_no_dark()}>
           <MoonLine moon={nights.north.moon} timeZone={TROMSO.timeZone} />
           <DarkLine darkness={nights.north.darkness} timeZone={TROMSO.timeZone} />
           {spark(nights.north, nights.polar)}
@@ -312,16 +311,16 @@ function NightCalendars() {
   const midsummer = "2026-06-21"
   const nights = useMemo(() => ({ here: sampleNights(UTRECHT, autumn, 30), north: sampleNights(TROMSO, midsummer, 12) }), [])
   return (
-    <ComponentSection components={["NightCalendar", "NightWeek", "MoonPhase"]} description={m.catalogue_domain_calendar_desc()} level={3}>
+    <ComponentSection components={["NightCalendar", "NightWeek", "MoonPhase"]} description={d.catalogue_domain_calendar_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_domain_calendar_filled()}>
+        <Specimen caption={d.catalogue_domain_calendar_filled()}>
           <div className="w-full max-w-xl">
-            <NightCalendar label={m.catalogue_domain_calendar_filled()} today={autumn} nights={nights.here} />
+            <NightCalendar label={d.catalogue_domain_calendar_filled()} today={autumn} nights={nights.here} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_night_no_dark()}>
+        <Specimen caption={d.catalogue_domain_night_no_dark()}>
           <div className="w-full max-w-xl">
-            <NightCalendar label={m.catalogue_domain_night_no_dark()} today={midsummer} nights={nights.north} />
+            <NightCalendar label={d.catalogue_domain_night_no_dark()} today={midsummer} nights={nights.north} />
           </div>
         </Specimen>
         <Specimen caption={m.targets_planned_windows()}>
@@ -373,24 +372,24 @@ function MosaicFields() {
   const named = (panels: typeof M31_PANELS) => panels.map(({ n, ...panel }) => ({ ...panel, name: m.common_panel_n({ n }) }))
   const panels = named(M31_PANELS)
   return (
-    <ComponentSection components={["MosaicField"]} description={m.catalogue_domain_mosaic_map_desc()} level={3}>
+    <ComponentSection components={["MosaicField"]} description={d.catalogue_domain_mosaic_map_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_domain_mosaic_live()}>
+        <Specimen caption={d.catalogue_domain_mosaic_live()}>
           <div className="w-full max-w-xl">
             <MosaicField panels={named(IC5070_PANELS)} pointings={IC5070_POINTINGS} field={IC5070_FOV} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_mosaic_outside()}>
+        <Specimen caption={d.catalogue_domain_mosaic_outside()}>
           <div className="w-full max-w-xl">
             <MosaicField panels={panels} pointings={M31_POINTINGS} field={FOV} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_domain_mosaic_fov_unknown()}>
+        <Specimen caption={d.catalogue_domain_mosaic_fov_unknown()}>
           <div className="w-full max-w-xl">
             <MosaicField panels={panels} pointings={M31_POINTINGS} field={null} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_empty()}>
+        <Specimen caption={d.catalogue_pickers_state_empty()}>
           <div className="w-full max-w-xl">
             <MosaicField panels={[]} field={FOV} />
           </div>
@@ -401,11 +400,10 @@ function MosaicFields() {
 }
 
 function SiteMaps() {
-  const m = useMessages()
   const [at, setAt] = useState<{ latitude: number | null; longitude: number | null }>({ latitude: 52.09083, longitude: 5.12222 })
   return (
-    <ComponentSection components={["SiteMap"]} description={m.catalogue_domain_map_desc()} level={3}>
-      <Specimen caption={m.catalogue_pickers_state_default()}>
+    <ComponentSection components={["SiteMap"]} description={d.catalogue_domain_map_desc()} level={3}>
+      <Specimen caption={d.catalogue_pickers_state_default()}>
         <div className="w-full max-w-xl space-y-1">
           <Suspense fallback={<Spinner data-pending />}>
             <SiteMap latitude={at.latitude} longitude={at.longitude} onPick={(latitude, longitude) => setAt({ latitude, longitude })} onUnavailable={() => setAt({ latitude: null, longitude: null })} />
@@ -420,10 +418,9 @@ function SiteMaps() {
 }
 
 export function DomainCatalogue() {
-  const m = useMessages()
   return (
     // eslint-disable-next-line pv/no-user-string -- the description names the source folder
-    <Section title={m.catalogue_domain_title()} description="components/domain/*">
+    <Section title={d.catalogue_domain_title()} description="components/domain/*">
       <Plates />
       <Histograms />
       <PlateEvidences />
