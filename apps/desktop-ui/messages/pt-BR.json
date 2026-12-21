@@ -6949,7 +6949,7 @@
   ],
   "equipment_in_use": "Em uso",
   "equipment_no_cameras": "Sem câmeras",
-  "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar. Suas edições ficam aqui até você fechar.",
+  "equipment_deleted_elsewhere": "{name} foi excluído em outro lugar.",
   "equipment_no_telescopes": "Sem telescópios",
   "equipment_no_reducers": "Sem redutores",
   "equipment_error_date": "Informe uma data como AAAA-MM-DD",

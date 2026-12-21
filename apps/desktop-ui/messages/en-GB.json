@@ -6502,7 +6502,7 @@
   ],
   "equipment_in_use": "In use",
   "equipment_no_cameras": "No cameras",
-  "equipment_deleted_elsewhere": "{name} was deleted elsewhere. Your edits stay here until you close.",
+  "equipment_deleted_elsewhere": "{name} was deleted elsewhere.",
   "equipment_no_telescopes": "No telescopes",
   "equipment_no_reducers": "No reducers",
   "equipment_error_date": "Enter a date as YYYY-MM-DD",
