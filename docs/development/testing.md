@@ -32,7 +32,8 @@ just test-integration      # cargo test --workspace (real SQLite, real migration
 ```
 
 No special prerequisites beyond the Rust toolchain. The `app_core`
-integration suites (`crates/app/core/tests/it/*.rs`, one binary) and the Layer-2
+integration suites (`crates/app/core/tests/it/*.rs`, one binary, plus
+`artifact_reconcile_batching.rs` on its own because it counts SQL statements for the whole process) and the Layer-2
 `crates/e2e-tests` suite are deterministic and offline — SIMBAD is
 exercised via the in-repo `FakeResolver` test double / bundled seed cache,
 not the network. `crates/targeting/resolver/tests/simbad_live.rs` is the one
