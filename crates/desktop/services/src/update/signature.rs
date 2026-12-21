@@ -154,12 +154,10 @@ pub struct Payload<'a> {
     staged: &'a Staged,
     file: File,
     /// SHA-256 of exactly the bytes [`Staged::reverify`] verified, lowercase
-    /// hex, and how many there were. Only the Linux root script reads them.
+    /// hex, and how many there were.
     #[cfg(unix)]
-    #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
     sha256: String,
     #[cfg(unix)]
-    #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
     size: u64,
 }
 
@@ -180,14 +178,12 @@ impl Payload<'_> {
     /// copies the payload where only it can write and must check the copy:
     /// the file stays writable by the user, so the copy may differ.
     #[cfg(unix)]
-    #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
 
     /// How many bytes verified, which bounds the privileged step's copy.
     #[cfg(unix)]
-    #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
     pub const fn size(&self) -> u64 {
         self.size
     }
@@ -223,7 +219,7 @@ fn open_payload(path: &Path) -> io::Result<File> {
 }
 
 /// Open the staged payload to verify it for an install. Unix has no lock
-/// that keeps another process of the same user from writing it; the Linux
+/// that keeps another process of the same user from writing it, so a
 /// privileged step checks its own copy against [`Payload::sha256`].
 #[cfg(not(windows))]
 fn open_payload(path: &Path) -> io::Result<File> {

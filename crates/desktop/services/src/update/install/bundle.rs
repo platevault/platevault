@@ -31,10 +31,10 @@
 //! taken. The error is [`UpdateError::PreviousAppNotRestored`].
 //!
 //! An app the user may not rename is installed by [`PrivilegedInstall`], a
-//! root script that unpacks the verified archive and checks again, as root,
-//! that the app is the one launched and that the bundle satisfies its
-//! designated requirement, under a prompt worded by the app
-//! (astro-plan-dwwup).
+//! root script that checks the archive against the size and SHA-256 the app
+//! verified, unpacks it, and checks again, as root, that the app is the one
+//! launched and that the bundle satisfies its designated requirement, under a
+//! prompt worded by the app (astro-plan-dwwup).
 //!
 //! Compiled on every Unix for tests; only macOS installs through it.
 
@@ -231,7 +231,9 @@ fn move_into_place(
 /// What a swap that put nothing in place because of `error` reports, once
 /// [`keep_backup_if_not_restored`] kept what it left in `staging`:
 /// [`UpdateError::PreviousAppNotRestored`] when the launched app is among
-/// what was kept, else `error`.
+/// what was kept, [`UpdateError::AppReplaced`] with nothing kept when the
+/// error is that nothing is at the app's path, or a folder above it became a
+/// file (the user moved the app away since the last check), else `error`.
 fn failed_swap(
     launched: &LaunchedBundle,
     staging: tempfile::TempDir,
@@ -245,7 +247,17 @@ fn failed_swap(
             tracing::error!(%error, kept = %kept.display(), "the update failed and the previous app could not be put back");
             UpdateError::PreviousAppNotRestored { kept, cause: Box::new(error) }
         }
-        None => error,
+        None => match error {
+            UpdateError::Io(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                app_replaced(&launched.path, Vec::new())
+            }
+            error => error,
+        },
     }
 }
 
@@ -432,6 +444,8 @@ fn replace(installed: &Path, update: &Path, backup: &Path) -> io::Result<()> {
 const USER_CANCELED: i32 = -128;
 /// [`PRIVILEGED_INSTALL`]'s exit statuses besides 0 and 1.
 #[cfg(target_os = "macos")]
+const PAYLOAD_CHANGED: i32 = 65;
+#[cfg(target_os = "macos")]
 const IDENTITY_REFUSED: i32 = 66;
 #[cfg(target_os = "macos")]
 const KEPT_NEXT_TO_APP: i32 = 67;
@@ -439,6 +453,8 @@ const KEPT_NEXT_TO_APP: i32 = 67;
 const KEPT_IN_WORK_DIR: i32 = 68;
 #[cfg(target_os = "macos")]
 const APP_CHANGED: i32 = 69;
+#[cfg(target_os = "macos")]
+const PAYLOAD_SIZE_CHANGED: i32 = 70;
 #[cfg(target_os = "macos")]
 const OUTCOME_UNKNOWN: i32 = 71;
 /// What [`PRIVILEGED_INSTALL`] writes before the path of an entry it kept:
@@ -455,21 +471,29 @@ const SAFE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// values [`PrivilegedInstall::command`] sets in an otherwise empty
 /// environment.
 ///
-/// The user may take a while to type a password. Root works in a directory
-/// only it can enter, made with `mktemp -d` next to the installed app (so on
-/// its volume, for the exchange), so that the unpacked update is root's own
-/// and the exchange stays on one volume:
+/// The user may take a while to type a password, and the unpack and the
+/// ownership change that follow take seconds. Root works in a directory only
+/// it can enter, made with `mktemp -d` next to the installed app (so on its
+/// volume, for the exchange), so that the unpacked update is root's own and
+/// the exchange stays on one volume:
 ///
 /// 1. It enters the installed app's directory with `cd -P`. The app must not
 ///    be a link, and must be the entry this process was launched from, which
 ///    the user context found there again before it read the app's identity:
 ///    its device and inode (`$app`, `APP_CHANGED`, 69). The same `stat` reads
 ///    its owner, which the update is given.
-/// 2. It unpacks the archive the app verified.
-/// 3. For a certificate-signed installed app it checks the bundle against its
+/// 2. It checks the archive's size (`PAYLOAD_SIZE_CHANGED`, 70) and SHA-256
+///    (`PAYLOAD_CHANGED`, 65) against the bytes the app verified, so a write
+///    or corruption while the password dialog was open is not unpacked.
+/// 3. It unpacks the archive.
+/// 4. For a certificate-signed installed app it checks the bundle against its
 ///    designated requirement with `codesign` as root (`IDENTITY_REFUSED`,
 ///    66).
-/// 4. It swaps the update in as [`swap`] does. Every rename goes through
+/// 5. It checks the app's device and inode again immediately before its first
+///    rename, after the unpack, the check and the ownership change, in which
+///    the user may have dragged another copy in: a different entry there is
+///    left alone and nothing is moved (`APP_CHANGED`, 69).
+/// 6. It swaps the update in as [`swap`] does. Every rename goes through
 ///    [`RENAME_JXA`]: the exchange, or else exclusive moves (`RENAME_EXCL`),
 ///    which fail on a name that is taken instead of moving into the
 ///    directory there, as `mv` would. Whether the exchange happened is told
@@ -527,10 +551,14 @@ cleanup() {
 }
 trap 'cleanup $?' EXIT
 trap 'exit 1' HUP INT TERM
+[ "$(/usr/bin/stat -f %z -- "$archive" 2>/dev/null)" = "$size" ] || exit 70
+digest=$(/usr/bin/shasum -a 256 < "$archive") || exit 1
+[ "$digest" = "$sha256  -" ] || exit 65
 /bin/mkdir unpacked && /usr/bin/tar -x --no-same-owner -z -f "$archive" -C unpacked || exit 1
 [ -d "unpacked/$bundle" ] && [ ! -L "unpacked/$bundle" ] && new=$(ident "unpacked/$bundle") || exit 1
 [ -z "$requirement" ] || /usr/bin/codesign --verify --deep --strict --test-requirement "=$requirement" "unpacked/$bundle" || exit 66
 /usr/sbin/chown -hR "$owner" "unpacked/$bundle" || exit 1
+[ "$(ident "../$name")" = "$app" ] || exit 69
 renaming=yes
 rn swap "unpacked/$bundle" "../$name"
 case "$(ident "unpacked/$bundle")" in
@@ -597,8 +625,10 @@ struct PrivilegedInstall {
     /// that entry.
     app: (u64, u64),
     /// The verified `.app.tar.gz`, as an absolute path with every link
-    /// resolved.
+    /// resolved, and the size and SHA-256 of the bytes that were verified.
     archive: PathBuf,
+    size: u64,
+    sha256: String,
     /// The app bundle's name in the archive.
     bundle: OsString,
     /// The installed app's designated requirement; `None` when it is ad-hoc
@@ -623,17 +653,27 @@ impl PrivilegedInstall {
         identity: &Identity,
         set_aside: &str,
     ) -> Result<Self, UpdateError> {
-        Self::of(&launched.path, launched.id, payload.path(), update, identity, set_aside)
+        Self::of(
+            &launched.path,
+            launched.id,
+            payload.path(),
+            (payload.size(), payload.sha256()),
+            update,
+            identity,
+            set_aside,
+        )
     }
 
-    /// [`Self::new`] for the verified archive at `archive`. Refused when `installed` is no
-    /// longer the entry `pinned` names, the one launched: the identity check,
-    /// the unpack and the failed swap may have taken seconds, in which
+    /// [`Self::new`] for the verified archive at `archive`, which was
+    /// `size` bytes long and hashed to `sha256`. Refused when `installed` is
+    /// no longer the entry `pinned` names, the one launched: the identity
+    /// check, the unpack and the failed swap may have taken seconds, in which
     /// the user could drag another bundle in.
     fn of(
         installed: &Path,
         pinned: (u64, u64),
         archive: &Path,
+        (size, sha256): (u64, &str),
         update: &Path,
         identity: &Identity,
         set_aside: &str,
@@ -651,6 +691,8 @@ impl PrivilegedInstall {
             name,
             app: pinned,
             archive,
+            size,
+            sha256: sha256.to_owned(),
             bundle: bundle.to_os_string(),
             requirement: match identity {
                 Identity::Designated(requirement) => Some(requirement.clone()),
@@ -685,10 +727,12 @@ impl PrivilegedInstall {
         let path = |value: &Path| sh_quote(&value.to_string_lossy());
         let (dev, ino) = self.app;
         format!(
-            "exec /usr/bin/env -i PATH={SAFE_PATH} parent={} name={} app={dev}:{ino} archive={} bundle={} requirement={} kept_head={} kept_tail={} kept_names={KEPT_NAMES} rename={} /bin/sh -c {}",
+            "exec /usr/bin/env -i PATH={SAFE_PATH} parent={} name={} app={dev}:{ino} archive={} size={} sha256={} bundle={} requirement={} kept_head={} kept_tail={} kept_names={KEPT_NAMES} rename={} /bin/sh -c {}",
             path(&self.parent),
             text(&self.name),
             path(&self.archive),
+            self.size,
+            sh_quote(&self.sha256),
             text(&self.bundle),
             sh_quote(self.requirement.as_deref().unwrap_or_default()),
             text(&self.kept.0),
@@ -727,10 +771,17 @@ impl PrivilegedInstall {
                 "the update could not be moved into place with administrator rights".to_owned(),
             )),
         };
+        let changed = "before it could be installed with administrator rights";
         match status {
             Some(USER_CANCELED) => UpdateError::Permission(
                 "the administrator prompt to move the update into place was cancelled".to_owned(),
             ),
+            Some(PAYLOAD_CHANGED) => {
+                UpdateError::Signature(format!("the update changed {changed}"))
+            }
+            Some(PAYLOAD_SIZE_CHANGED) => {
+                UpdateError::Signature(format!("the update changed size {changed}"))
+            }
             Some(IDENTITY_REFUSED) => UpdateError::Identity(format!(
                 "the update is not signed by the identity of the installed app ({})",
                 self.requirement.as_deref().unwrap_or_default()
@@ -936,8 +987,8 @@ mod tests {
     use flate2::Compression;
 
     use super::{
-        entry_id, exchange, keep_backup_if_not_restored, move_aside, replace, staging_dir_among,
-        swap, InstallWording, KeepAside, LaunchedBundle,
+        entry_id, exchange, failed_swap, keep_backup_if_not_restored, move_aside, replace,
+        staging_dir_among, swap, InstallWording, KeepAside, LaunchedBundle,
     };
     use crate::update::UpdateError;
 
@@ -1169,6 +1220,8 @@ mod tests {
         use std::path::{Path, PathBuf};
         use std::process::Command;
 
+        use sha2::{Digest as _, Sha256};
+
         use super::super::super::codesign::probe_bundle;
         use super::super::{
             administrator_script, applescript_string, entry_id, Identity, InstallWording,
@@ -1215,10 +1268,13 @@ mod tests {
         ) -> Result<PrivilegedInstall, UpdateError> {
             // The user context's unpacked copy only lends its name.
             let unpacked = dir.join("staging").join(name);
+            let bytes = fs::read(archive).expect("archive");
+            let size = u64::try_from(bytes.len()).expect("size");
             PrivilegedInstall::of(
                 installed,
                 pinned,
                 archive,
+                (size, &format!("{:x}", Sha256::digest(&bytes))),
                 &unpacked,
                 identity,
                 InstallWording::TEST_SET_ASIDE,
@@ -1462,6 +1518,62 @@ function run(argv) {{
                 install.failure(message),
                 UpdateError::AppReplaced { kept, .. } if kept.is_empty()
             ));
+        }
+
+        /// While root checks the archive, unpacks it, checks the bundle and
+        /// hands it to the installed app's owner, which takes seconds, the
+        /// user drags another copy of the app in. Root checked the app at
+        /// the start, so only the check just before the first rename finds
+        /// it: nothing is moved and the other copy stays.
+        #[test]
+        fn an_installed_app_replaced_during_the_preparation_is_left_alone() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (installed, install) = stage(dir.path());
+            let chown = r#"/usr/sbin/chown -hR "$owner""#;
+            let dragged_in = format!(
+                r#"/bin/mv -- "../$name" ../moved-away.app && /bin/mkdir "../$name" && printf foreign > "../$name/version"; {chown}"#
+            );
+            let command = install.command();
+            assert!(command.contains(chown));
+
+            assert_eq!(run(&command.replacen(chown, &dragged_in, 1)), Some(69));
+
+            assert_left_as_replaced(dir.path(), &installed);
+        }
+
+        /// While the password dialog was open, the staged archive was
+        /// written, keeping its size: it is not the one the app verified.
+        #[test]
+        fn an_archive_changed_after_the_check_is_refused_on_its_digest() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (installed, install) = stage(dir.path());
+            let mut changed = fs::read(&install.archive).expect("archive");
+            let last = changed.len() - 5;
+            changed[last] ^= 0xff;
+            fs::write(&install.archive, changed).expect("change the archive");
+
+            assert_eq!(run(&install.command()), Some(65));
+
+            assert_refused(dir.path(), &installed);
+            let message = "0:1: execution error: The command exited with a non-zero status. (65)";
+            assert!(matches!(install.failure(message), UpdateError::Signature(_)));
+        }
+
+        /// An archive that grew, or was replaced by another of another size,
+        /// is refused on its size (70) before its digest is read.
+        #[test]
+        fn an_archive_of_another_size_is_refused() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (installed, install) = stage(dir.path());
+            let mut grown = fs::read(&install.archive).expect("archive");
+            grown.extend_from_slice(&[0; 4096]);
+            fs::write(&install.archive, grown).expect("grow the archive");
+
+            assert_eq!(run(&install.command()), Some(70));
+
+            assert_refused(dir.path(), &installed);
+            let message = "0:1: execution error: The command exited with a non-zero status. (70)";
+            assert!(matches!(install.failure(message), UpdateError::Signature(_)));
         }
 
         /// While the user context reads the app's identity and unpacks the
@@ -1722,6 +1834,55 @@ function run(argv) {{
                 UpdateError::PreviousAppNotRestored { kept, .. } if kept == work
             ));
             assert_eq!(version(&installed), "old", "mapping runs nothing");
+        }
+    }
+
+    /// The launched app moved away after the last check, before the swap, or
+    /// a folder above it became a file: the exchange and the first move find
+    /// nothing at the app's path. That is a replaced app, which asks for a
+    /// restart with nothing kept, not an error reading the file system.
+    #[test]
+    fn an_app_gone_before_the_swap_is_replaced() {
+        fn move_the_app(dir: &Path) {
+            fs::rename(dir.join("Applications/App.app"), dir.join("moved-away.app"))
+                .expect("move the launched app away");
+        }
+        fn file_for_its_folder(dir: &Path) {
+            move_the_app(dir);
+            fs::remove_dir(dir.join("Applications")).expect("its folder");
+            fs::write(dir.join("Applications"), "a file").expect("a file in its place");
+        }
+        let cases: [(&str, fn(&Path)); 2] =
+            [("moved", move_the_app), ("folder became a file", file_for_its_folder)];
+        for (case, gone) in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            fs::create_dir(dir.path().join("Applications")).expect("Applications");
+            let installed = dir.path().join("Applications/App.app");
+            bundle(&installed, "old");
+            let launched = launched(&installed);
+            let staging = tempfile::tempdir_in(dir.path()).expect("staging");
+            let update = staging.path().join("App.app");
+            bundle(&update, "new");
+            let update_id = entry_id(&update).expect("update");
+            let backup = staging.path().join("previous.app");
+            gone(dir.path());
+
+            let swapped = swap(&installed, &update, &backup).expect_err("nothing to swap");
+            let error = failed_swap(
+                &launched,
+                staging,
+                [&update, &backup],
+                update_id,
+                swapped.into(),
+                aside(None),
+            );
+
+            assert!(
+                matches!(&error, UpdateError::AppReplaced { kept, .. } if kept.is_empty()),
+                "{case}: {error:?}"
+            );
+            assert_eq!(version(&dir.path().join("moved-away.app")), "old", "{case}");
+            assert!(!dir.path().join("Applications").join(KEPT_APP).exists(), "{case}");
         }
     }
 
