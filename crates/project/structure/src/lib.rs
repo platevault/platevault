@@ -22,7 +22,7 @@ pub use manifest::{
 };
 pub use notes::{NotesFileAdapter, RealNotesAdapter, NOTES_FILENAME};
 
-pub const CRATE_NAME: &str = "project_structure";
+pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 /// The processing tool a project targets.
 ///
@@ -246,13 +246,6 @@ pub fn resolve_working_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exposes_crate_name() {
-        // Source of truth is Cargo.toml's package name, not a second hand-typed
-        // literal in this file — catches CRATE_NAME drifting from the manifest.
-        assert_eq!(CRATE_NAME, env!("CARGO_PKG_NAME"));
-    }
 
     #[test]
     fn pixinsight_layout_has_six_folders() {

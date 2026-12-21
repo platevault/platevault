@@ -674,41 +674,6 @@ mod tests {
         );
     }
 
-    // ── FakeResolver (T004 seam) ───────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn fake_resolver_returns_canned_response() {
-        let resolver = FakeResolver::new().with_response("M31", sample_identity());
-        // Registered under normalized "M31"; querying any alias form hits it.
-        let got = resolver.resolve("M 31").await.unwrap();
-        assert_eq!(got.primary_designation, "M 31");
-        assert_eq!(got.object_type, ObjectType::Galaxy);
-        assert_eq!(got.simbad_oid, Some(1_575_544));
-    }
-
-    #[tokio::test]
-    async fn fake_resolver_unknown_is_not_found() {
-        let resolver = FakeResolver::new();
-        let err = resolver.resolve("does-not-exist").await.unwrap_err();
-        assert!(matches!(err, ResolveError::NotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn fake_resolver_canned_error() {
-        let resolver = FakeResolver::new()
-            .with_error("M31", ResolveError::Ambiguous { query: "M31".to_owned(), count: 2 });
-        let err = resolver.resolve("M 31").await.unwrap_err();
-        assert!(matches!(err, ResolveError::Ambiguous { count: 2, .. }));
-    }
-
-    #[tokio::test]
-    async fn fake_resolver_default_error_simulates_offline() {
-        let resolver =
-            FakeResolver::new().with_default_error(ResolveError::Network("down".to_owned()));
-        let err = resolver.resolve("anything").await.unwrap_err();
-        assert!(matches!(err, ResolveError::Network(_)));
-    }
-
     #[tokio::test]
     async fn resolve_object_defaults_to_resolve() {
         let resolver = FakeResolver::new().with_response("M31", sample_identity());

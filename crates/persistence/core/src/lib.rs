@@ -25,7 +25,7 @@ mod schema_cache;
 #[cfg(any(test, feature = "test-fixture"))]
 pub mod test_support;
 
-pub const CRATE_NAME: &str = "persistence_core";
+pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 /// How long a writer waits for the SQLite write lock before `SQLITE_BUSY`.
 ///
@@ -273,13 +273,6 @@ pub fn migration_divergence_detail(error: &DbError) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::CRATE_NAME;
-
-    #[test]
-    fn exposes_crate_name() {
-        assert_eq!(CRATE_NAME, "persistence_core");
-    }
-
     #[test]
     fn divergence_detail_names_the_offending_migration() {
         for error in [
