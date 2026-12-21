@@ -71,8 +71,9 @@ jobs:
       # benchmarks. Everything else stays on simulation and Memory.
       macro: gen1
       macro-schedule: "47 3 * * *"
+      # The macro runner's rustup is older and needs the toolchain named: keep 1.99.0 equal to rust-toolchain.toml.
       macro-build: >-
-        rustup toolchain install --profile minimal &&
+        rustup toolchain install --profile minimal 1.99.0 &&
         cargo codspeed build -m walltime -p persistence_core
       macro-test: ${{ inputs.macro_test || false }}
       release: ${{ inputs.release || false }}
