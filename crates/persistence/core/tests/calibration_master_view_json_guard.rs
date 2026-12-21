@@ -27,9 +27,7 @@ const MASTER_VIEW_COLUMNS: &str = "id, kind, created_at, size_bytes, \
      archived_at, archived_via_plan_id";
 
 async fn migrated() -> Database {
-    let db = Database::in_memory().await.expect("in-memory database");
-    db.migrate().await.expect("baseline applies cleanly");
-    db
+    persistence_core::test_support::setup_db().await
 }
 
 /// Seeds the frame the intact master resolves to. The view's `LEFT JOIN` scans

@@ -674,7 +674,6 @@ mod settings_state_shape {
     use domain_core::JsonAny;
 
     use super::*;
-    use persistence_core::Database;
 
     /// `SettingsState::default()` round-trips through JSON with no loss —
     /// proves serde field names/shapes are self-consistent without needing a
@@ -716,8 +715,7 @@ mod settings_state_shape {
     /// values we stored. Proves the column mapping is unchanged end-to-end.
     #[tokio::test]
     async fn settings_store_roundtrip_preserves_bytes() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         // Persist a representative spread across string / bool / number / array

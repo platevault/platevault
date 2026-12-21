@@ -74,6 +74,16 @@ pub trait Repository {
     fn repository_name(&self) -> &'static str;
 }
 
+/// The durability and integrity settings every [`Database`] connection carries,
+/// documented on [`Database::connect`].
+fn production_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
+    options
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(BUSY_TIMEOUT)
+}
+
 /// Production SQLite connection pool.
 ///
 /// Callers use `Database::connect` for a file-backed store or
@@ -115,11 +125,7 @@ impl Database {
     ///
     /// Returns `persistence_core::DbError::Database` if the pool cannot connect to the given URL.
     pub async fn connect(connection_string: &str) -> DbResult<Self> {
-        let options = SqliteConnectOptions::from_str(connection_string)?
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .foreign_keys(true)
-            .busy_timeout(BUSY_TIMEOUT);
+        let options = production_options(SqliteConnectOptions::from_str(connection_string)?);
         let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await?;
         Ok(Self { pool })
     }

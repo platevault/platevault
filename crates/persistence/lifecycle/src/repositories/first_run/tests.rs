@@ -10,8 +10,7 @@ use super::*;
 use persistence_core::{Database, DbError};
 
 async fn setup_db() -> SqlitePool {
-    let db = Database::in_memory().await.expect("in-memory connect");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     db.pool().clone()
 }
 

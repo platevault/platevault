@@ -799,8 +799,7 @@ mod tests {
     /// non-`NotFound` variant instead.
     #[tokio::test]
     async fn list_assets_ledger_reports_corrupt_uuid_as_non_notfound() {
-        let db = persistence_core::Database::in_memory().await.expect("in-memory connect");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         let bus = audit::bus::EventBus::new(db.pool().clone(), 16);
         let repo = super::SqliteLifecycleRepository::new(db.pool().clone(), bus);
 

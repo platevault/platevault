@@ -14,7 +14,6 @@
 use domain_core::first_run::{OrganizationState, RegisterSourceRequest, ScanDepth, SourceKind};
 
 use super::*;
-use persistence_core::Database;
 
 #[test]
 fn source_kind_helper_strings_unchanged() {
@@ -34,8 +33,7 @@ fn scan_depth_helper_strings_unchanged() {
 /// column strings are the exact canonical values.
 #[tokio::test]
 async fn registered_source_columns_persist_canonical_strings() {
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     let pool = db.pool();
 
     let resp = register_source(
