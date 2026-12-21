@@ -9,6 +9,7 @@ import { useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { MiniProgress, ListNotice, ListOperationRow, ListPopover, ListRows, StatusBar, StatusCounter, StatusGroup, StatusLink, StatusOperation, StatusSelection, StatusText } from "@/components/app/status-bar"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 function Counters() {
   const m = useMessages()
@@ -42,10 +43,10 @@ export function StatusBarCatalogue() {
   return (
     <ComponentSection
       components={["StatusBar", "StatusGroup", "StatusLink", "StatusText", "StatusSelection", "StatusOperation", "StatusCounter", "MiniProgress", "ListPopover", "ListRows", "ListOperationRow", "ListNotice"]}
-      description={m.catalogue_status_bar_desc()}
+      description={d.catalogue_status_bar_desc()}
     >
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_frame_wide()}>
+        <Specimen caption={d.catalogue_frame_wide()}>
           <div className="w-full">
             <StatusBar
               label={m.status_bar()}
@@ -72,7 +73,7 @@ export function StatusBarCatalogue() {
             />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_frame_narrow()}>
+        <Specimen caption={d.catalogue_frame_narrow()}>
           <div className="w-96">
             <StatusBar label={m.status_bar()} start={<StatusLink compact to="/settings/locations" icon={HardDrive} label={m.common_locations()} text={m.storage_no_locations()} />} middle={<StatusText>{m.status_bar_idle()}</StatusText>} />
           </div>

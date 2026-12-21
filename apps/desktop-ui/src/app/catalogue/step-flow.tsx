@@ -34,6 +34,7 @@ import { formatBytes, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { FIXTURE_DISK } from "./fixtures/disk"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 type StepState = FlowStep["state"]
 
@@ -192,11 +193,10 @@ function fixedFlow(m: Messages, states: StepState[], current: string, options: {
 }
 
 function StateSpecimen({ caption, flow, viewing }: { caption: string; flow: StepFlow; viewing?: string }) {
-  const m = useMessages()
   return (
     <Specimen caption={caption}>
       <div className="flex w-full flex-col overflow-hidden rounded-lg border">
-        <StepStrip flow={flow} viewing={viewing} label={m.catalogue_stepflow_strip_label({ caption })} />
+        <StepStrip flow={flow} viewing={viewing} label={d.catalogue_stepflow_strip_label({ caption })} />
         <StepFooter flow={flow} viewing={viewing} />
       </div>
     </Specimen>
@@ -205,19 +205,19 @@ function StateSpecimen({ caption, flow, viewing }: { caption: string; flow: Step
 
 function StepStates() {
   const m = useMessages()
-  const gate = { reason: m.catalogue_stepflow_unresolved({ count: 2 }), blockers: SAMPLE_SESSIONS.slice(0, 2).map((session) => ({ label: sessionName(session) })) }
+  const gate = { reason: d.catalogue_stepflow_unresolved({ count: 2 }), blockers: SAMPLE_SESSIONS.slice(0, 2).map((session) => ({ label: sessionName(session) })) }
   const progress = fixedFlow(m, ["finished", "current", "todo"], "rig")
   return (
-    <Section level={3} title={m.catalogue_stepflow_states_heading()} description={m.catalogue_stepflow_states_caption()}>
+    <Section level={3} title={d.catalogue_stepflow_states_heading()} description={d.catalogue_stepflow_states_caption()}>
       <div className="space-y-3">
-        <StateSpecimen caption={m.catalogue_stepflow_case_progress()} flow={progress} />
-        <StateSpecimen caption={m.catalogue_stepflow_case_blocked()} flow={fixedFlow(m, ["finished", "blocked", "todo"], "rig", { gate })} />
-        <StateSpecimen caption={m.catalogue_stepflow_case_locked()} flow={progress} viewing="review" />
-        <StateSpecimen caption={m.catalogue_stepflow_case_earlier()} flow={progress} viewing="target" />
-        <StateSpecimen caption={m.catalogue_stepflow_case_reopened()} flow={fixedFlow(m, ["current", "redo", "todo"], "target")} />
-        <StateSpecimen caption={m.catalogue_stepflow_case_optional()} flow={fixedFlow(m, ["finished", "skipped", "current"], "review", { optional: "rig" })} />
-        <StateSpecimen caption={m.catalogue_stepflow_case_last()} flow={fixedFlow(m, ["finished", "finished", "current"], "review")} />
-        <StateSpecimen caption={m.catalogue_stepflow_case_finished()} flow={fixedFlow(m, ["finished", "finished", "finished"], "review", { finished: true })} />
+        <StateSpecimen caption={d.catalogue_stepflow_case_progress()} flow={progress} />
+        <StateSpecimen caption={d.catalogue_stepflow_case_blocked()} flow={fixedFlow(m, ["finished", "blocked", "todo"], "rig", { gate })} />
+        <StateSpecimen caption={d.catalogue_stepflow_case_locked()} flow={progress} viewing="review" />
+        <StateSpecimen caption={d.catalogue_stepflow_case_earlier()} flow={progress} viewing="target" />
+        <StateSpecimen caption={d.catalogue_stepflow_case_reopened()} flow={fixedFlow(m, ["current", "redo", "todo"], "target")} />
+        <StateSpecimen caption={d.catalogue_stepflow_case_optional()} flow={fixedFlow(m, ["finished", "skipped", "current"], "review", { optional: "rig" })} />
+        <StateSpecimen caption={d.catalogue_stepflow_case_last()} flow={fixedFlow(m, ["finished", "finished", "current"], "review")} />
+        <StateSpecimen caption={d.catalogue_stepflow_case_finished()} flow={fixedFlow(m, ["finished", "finished", "finished"], "review", { finished: true })} />
       </div>
     </Section>
   )
@@ -264,7 +264,7 @@ function WrapUpDemo() {
   }
   const confirms: Record<WrapUpStep, Action["confirm"]> = {
     cleanup: { title: m.wrapup_cleanup_confirm_items({ count: chosen.length }), summary: formatBytes(bytes), confirm: { label: m.wrapup_cleanup_title() } },
-    trash: { title: m.catalogue_stepflow_trash_title({ count: chosen.length }), summary: m.wrapup_items_to_trash({ count: chosen.length, size: formatBytes(bytes) }), confirm: { label: m.common_move_to_trash(), kind: "destructive" } },
+    trash: { title: d.catalogue_stepflow_trash_title({ count: chosen.length }), summary: m.wrapup_items_to_trash({ count: chosen.length, size: formatBytes(bytes) }), confirm: { label: m.common_move_to_trash(), kind: "destructive" } },
     archive: { title: m.stepflow_close_project_title({ name: PROJECT }), summary: m.wrapup_sessions_to_move({ count: chosen.length }), confirm: { label: m.stepflow_close_project() } },
   }
   const terminal = current === "archive"
@@ -298,7 +298,7 @@ function WrapUpDemo() {
   const editable = stepEditable(flow, shown)
   const restart: Action = {
     id: "restart-wrap-up",
-    label: m.catalogue_stepflow_restart(),
+    label: d.catalogue_stepflow_restart(),
     run: () => {
       setProgress(start(WRAP_UP_STEPS))
       setViewing(WRAP_UP_STEPS[0])
@@ -306,8 +306,8 @@ function WrapUpDemo() {
     },
   }
   return (
-    <Section level={3} title={m.catalogue_stepflow_wrapup_heading()} description={m.catalogue_stepflow_wrapup_caption()} actions={<ActionButton action={restart} />}>
-      <StepPane strip={<StepStrip flow={flow} viewing={shown} onSelect={setViewing} label={m.catalogue_stepflow_wrapup_heading()} />} footer={<StepFooter flow={flow} viewing={shown} />}>
+    <Section level={3} title={d.catalogue_stepflow_wrapup_heading()} description={d.catalogue_stepflow_wrapup_caption()} actions={<ActionButton action={restart} />}>
+      <StepPane strip={<StepStrip flow={flow} viewing={shown} onSelect={setViewing} label={d.catalogue_stepflow_wrapup_heading()} />} footer={<StepFooter flow={flow} viewing={shown} />}>
         <BodyState editable={editable} />
         <DataTable
           label={labels[shown]}
@@ -363,14 +363,14 @@ function ReviewDemo() {
   const nextSession = after.find((s) => queue[s.id]?.progress.finishedOn === null)
   const at = INTAKE_STEPS.indexOf(progress.current as (typeof INTAKE_STEPS)[number])
   const terminal = at === INTAKE_STEPS.length - 1
-  const notConfirmed = { reason: m.catalogue_stepflow_not_confirmed(), blockers: [] }
+  const notConfirmed = { reason: d.catalogue_stepflow_not_confirmed(), blockers: [] }
   const gate =
     progress.current === "target" && !intake.target
       ? notConfirmed
       : progress.current === "rig" && !intake.rig
         ? notConfirmed
         : progress.current === "review" && intake.unreviewed > 0
-          ? { reason: m.catalogue_stepflow_unreviewed({ count: intake.unreviewed }), blockers: [] }
+          ? { reason: d.catalogue_stepflow_unreviewed({ count: intake.unreviewed }), blockers: [] }
           : null
   const labels = { target: m.sessions_column_target(), rig: m.sessions_column_rig(), review: m.step_review() }
   // The summary is what the step settled on; the gate's reason shows beside Proceed only.
@@ -399,7 +399,7 @@ function ReviewDemo() {
   const others = waiting.filter((s) => s.id !== session.id).length
   const restart: Action = {
     id: "restart-review",
-    label: m.catalogue_stepflow_restart(),
+    label: d.catalogue_stepflow_restart(),
     run: () => {
       setQueue(startQueue())
       void navigate({ to: "/design-system", search: catalogueLink(search, { review: null, reviewStep: null }).search as never })
@@ -413,12 +413,12 @@ function ReviewDemo() {
   }
   const action = body[viewing as (typeof INTAKE_STEPS)[number]]
   return (
-    <Section level={3} title={m.catalogue_stepflow_review_heading()} description={m.catalogue_stepflow_review_caption()} actions={<ActionButton action={restart} />}>
-      <StepPane strip={<StepStrip flow={flow} viewing={viewing} label={m.catalogue_stepflow_review_strip({ session: sessionName(session) })} />} footer={<StepFooter flow={flow} viewing={viewing} />}>
+    <Section level={3} title={d.catalogue_stepflow_review_heading()} description={d.catalogue_stepflow_review_caption()} actions={<ActionButton action={restart} />}>
+      <StepPane strip={<StepStrip flow={flow} viewing={viewing} label={d.catalogue_stepflow_review_strip({ session: sessionName(session) })} />} footer={<StepFooter flow={flow} viewing={viewing} />}>
         <p className="text-sm font-medium" data-review-session="">
           {sessionName(session)}
         </p>
-        <p className="text-xs text-muted-foreground">{others > 0 ? m.catalogue_stepflow_queue({ count: others }) : m.catalogue_stepflow_queue_empty()}</p>
+        <p className="text-xs text-muted-foreground">{others > 0 ? d.catalogue_stepflow_queue({ count: others }) : d.catalogue_stepflow_queue_empty()}</p>
         <BodyState editable={editable} />
         {editable && action ? <ActionButton action={action} /> : null}
       </StepPane>
@@ -483,8 +483,8 @@ function DialogDemo() {
   }
   const title = m.calibration_import_masters()
   return (
-    <ComponentSection components={["FormDialog"]} description={m.catalogue_stepflow_dialog_caption()} level={3}>
-      <Specimen caption={m.catalogue_stepflow_dialog_case()}>
+    <ComponentSection components={["FormDialog"]} description={d.catalogue_stepflow_dialog_caption()} level={3}>
+      <Specimen caption={d.catalogue_stepflow_dialog_case()}>
         <FormDialog
           title={title}
           steps={flow}
@@ -526,9 +526,8 @@ function DialogDemo() {
 }
 
 export function StepFlowCatalogue() {
-  const m = useMessages()
   return (
-    <ComponentSection components={["StepStrip", "StepFooter"]} description={m.catalogue_stepflow_desc()}>
+    <ComponentSection components={["StepStrip", "StepFooter"]} description={d.catalogue_stepflow_desc()}>
       <div className="space-y-6">
         <StepStates />
         <WrapUpDemo />

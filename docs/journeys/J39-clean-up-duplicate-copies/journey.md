@@ -53,7 +53,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 ### S1 — Index a folder and find duplicate sessions {#S1}
 
 - **Do:** Register `Spare/Captures` as a Captures location named `Spare captures` (Add existing library folder) and let it index. In Sessions, select Duplicates.
-- **Expect:** Sessions' Duplicates filter lists exactly four sessions with duplicate-copy badges: `4 Oct M 33` and `18 Sep` each read `2 copies · 104 MB`, and `12 Sep` and `30 Sep` each read one copy of 52 MB. Together they are the 6 extra copies (313 MB) of M-1, M-2, N-1, C-1 and S-1. Each affected row carries its duplicates issue with a row-level Dismiss (×), and the status bar's ⚠ counter counts those issues and opens Sessions filtered to the affected rows. Activity records the completed index.
+- **Expect:** Sessions' Duplicates filter lists exactly four sessions with duplicate-copy badges: `4 Oct M 33` and `18 Sep` each read `2 copies · 104 MB`, and `12 Sep` and `30 Sep` each read one copy of 52 MB. Together they are the 6 extra copies (313 MB) of M-1, M-2, N-1, C-1 and S-1. Each affected row carries its duplicates issue with a row-level Dismiss in its ⋯ menu, and the status bar's ⚠ counter counts those issues and opens Sessions filtered to the affected rows. Activity records the completed index.
 - **Expect (negative):** No copy moves, and no Issues hub lists the issues. Every session's frame count matches P5. `Card-3` is unregistered and its two copies add nothing to the Duplicates filter.
 - **Trace:** LIB-FR-22; LIB-FR-03; FR-032 · D-W92
 
@@ -88,7 +88,7 @@ The user finds byte-identical extra copies through Sessions' Duplicates filter a
 ### S5a — Review the refused duplicate again {#S5a}
 
 - **Do:** In Sessions, select Duplicates and open the S-1 row's Duplicates review.
-- **Expect:** The `30 Sep` row still carries its duplicates badge and its duplicates issue, with a row-level Dismiss (×), and its review still shows the refused `Scratch` copy. Nothing was dismissed, so Show dismissed lists no duplicates issue.
+- **Expect:** The `30 Sep` row still carries its duplicates badge and its duplicates issue, with a row-level Dismiss in its ⋯ menu, and its review still shows the refused `Scratch` copy. Nothing was dismissed, so Show dismissed lists no duplicates issue.
 - **Expect (negative):** Reopening the review moves, trashes or writes no file.
 - **Trace:** LIB-FR-22 (primary); STO-FR-16; FR-032 · D-W92
 
