@@ -16,18 +16,6 @@ const settingsCss = readFileSync(
 );
 
 describe('Toggle', () => {
-  it('keeps keyboard focus on the real checkbox', () => {
-    render(
-      <Toggle checked={false} onChange={vi.fn()} aria-label="Auto scan" />,
-    );
-
-    const checkbox = screen.getByRole('checkbox', { name: 'Auto scan' });
-    checkbox.focus();
-
-    expect(checkbox).toHaveFocus();
-    expect(checkbox.tabIndex).toBe(0);
-  });
-
   it('draws the shared focus ring on the track with a forced-colors fallback', () => {
     const focusRule = settingsCss.match(
       /\.pv-toggle input:focus-visible ~ \.pv-toggle__track\s*\{([^}]*)\}/,
@@ -67,7 +55,8 @@ describe('Toggle', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('routes aria-labelledby to the real checkbox', () => {
+  it('is reachable by Tab and named by an external label', async () => {
+    const user = setupUser();
     render(
       <>
         <span id="toggle-name">Auto scan</span>
@@ -79,6 +68,8 @@ describe('Toggle', () => {
       </>,
     );
 
-    expect(screen.getByRole('checkbox')).toHaveAccessibleName('Auto scan');
+    await user.tab();
+
+    expect(screen.getByRole('checkbox', { name: 'Auto scan' })).toHaveFocus();
   });
 });

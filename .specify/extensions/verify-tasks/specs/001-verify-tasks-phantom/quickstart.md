@@ -110,16 +110,4 @@ A task reaches `VERIFIED` only when ALL applicable mechanical layers (1–4) pro
 
 ## Development: Running Test Fixtures
 
-The `tests/` directory contains synthetic test fixtures with repo-relative file paths:
-
-```text
-tests/
-├── fixtures/
-│   ├── phantom-tasks/     # 10 tasks: 5 genuine + 5 planted phantom completions
-│   ├── genuine-tasks/     # 10 tasks: all genuinely implemented
-│   ├── edge-cases/        # Behavioral-only, malformed, glob, and multi-file tasks
-│   └── scalability/       # 50 tasks: session overflow stress test
-└── expected-verdicts.md   # Expected evidence level for every fixture task
-```
-
-See `tests/expected-verdicts.md` for step-by-step instructions on running fixtures, expected verdicts for every task, and pass/fail criteria.
+The synthetic test fixtures and `tests/expected-verdicts.md` (step-by-step instructions, expected verdicts for every task, pass/fail criteria) are not vendored in this repository. Use the upstream checkout (https://github.com/datastone-inc/spec-kit-verify-tasks).
