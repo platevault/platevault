@@ -39,8 +39,9 @@ jobs:
     uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@323f81349b90b100ba91c9b8b1c1ee91a775f18d # test-pin of ci-workflows#133; re-pin to the release
     with:
       setup: '{"tools":"rust","install":"none"}'
-      cargo-codspeed: 6.2.0
-      build: cargo codspeed build -p metadata_fits -p metadata_xisf -p platevault_core -p persistence_targets
+      # The shared workflow's `cargo-codspeed` input fails: setup-ci's install-action has
+      # no cargo-codspeed. Install it here at the Cargo.lock codspeed-divan-compat version.
+      build: cargo install cargo-codspeed --version 6.2.0 --locked && cargo codspeed build -p metadata_fits -p metadata_xisf -p platevault_core -p persistence_targets
       command: cargo codspeed run
       arch: '["x64"]'
       macro: none
