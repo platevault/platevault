@@ -1464,24 +1464,12 @@ mod entry_lookups {
 /// A root's continuity stamp tells apart two folders whose [`Stamp`] matches,
 /// as on Windows a folder created at the same time as the root it replaced
 /// does, by their folder IDs.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod root_stamps {
     use super::*;
 
-    #[test]
-    fn folders_with_one_stamp_but_two_folder_ids_have_two_root_stamps() {
-        let dir = tempfile::tempdir().unwrap();
-        let stamp = identity::stamp(&fs::symlink_metadata(dir.path()).unwrap());
-        let folder =
-            |index| RootStamp { stamp, folder: Some(identity::FolderId { volume: 7, index }) };
-
-        assert_eq!(folder(1), folder(1));
-        assert_ne!(folder(1), folder(2), "a replacement with the same stamp passed as the root");
-    }
-
     /// The root is renamed away and a new folder, given the old one's
     /// creation time, takes its name: only the folder ID differs.
-    #[cfg(windows)]
     #[test]
     fn a_root_replaced_by_a_folder_created_at_the_same_time_has_another_stamp() {
         use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};

@@ -26,7 +26,7 @@ use std::sync::atomic::Ordering;
 use apply_support::{frame, meta, world, Recorder, World, DARKS, HA, HA_GAIN_0};
 use cleanup_support::ScopedTrash;
 use home_support::{
-    default_site, ha_goal, indexed, reviewed, running_import, running_project_operation,
+    default_site, ha_goal, indexed, reviewed, rig, running_import, running_project_operation,
     running_storage, target, tonight,
 };
 use persistence_library::{SessionFilter, SessionQuery};
@@ -654,45 +654,32 @@ async fn running_work_lists_scan_measurement_import_project_storage() {
     );
 }
 
-/// Timing, not behavior: the Projects list over 50 open Projects at a default
-/// site, each with the NGC 7000 subject (three candidate sessions, one with
-/// Unreviewed frames) and an unmet Ha goal. Prints the median of five reads.
+/// The Projects list returns every one of 50 open Projects. The persistence
+/// page test lists 12 through the catalog, so this pins the `Library` wrapper
+/// over its own default page.
+///
+/// PR-justified: a page cap in `Library::project_rows` (25 rows) silently hides
+/// Projects from the Home list, and only the 50-row case at this wrapper can
+/// show it. The catalog page test never calls the wrapper. The cost (about 1 s)
+/// is the disk-backed library fixture, so nightly would leave the cap undetected
+/// for a day of merges that touch `home.rs`.
 #[tokio::test]
-#[ignore = "timing: cargo test -p platevault_core --test home -- --ignored --nocapture"]
-async fn project_rows_timing_for_fifty_open_projects() {
-    let indexed = indexed().await;
-    default_site(&indexed.library).await;
-    let subject = indexed.nebulae.subjects[0].target_id;
-    let catalog = indexed.library.catalog();
-    for index in 0..48 {
+async fn project_rows_lists_fifty_open_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    let catalog = library.catalog();
+    let subject = catalog.save_target(&target("NGC 7000", 314.75, 44.33), None).await.unwrap();
+    let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+    for index in 0..50 {
         let input = ProjectInput {
-            name: format!("Bench {index:02}"),
+            name: format!("Project {index:02}"),
             notes: None,
-            subjects: vec![SubjectInput { target_id: subject, name: None }],
-            rig_ids: indexed.nebulae.rig_ids.clone(),
-            goals: vec![GoalInput {
-                target_id: subject,
-                group_id: None,
-                goal: GoalSpec::FrameCount {
-                    channel: Some("Ha".into()),
-                    goal_frames: 50,
-                    quality_bars: Vec::new(),
-                },
-            }],
+            subjects: vec![SubjectInput { target_id: subject.candidate.id, name: None }],
+            rig_ids: vec![rig.id],
+            goals: Vec::new(),
         };
         catalog.create_project(&input).await.unwrap();
     }
-    let query = ProjectQuery { include_closed: true, limit: 1000, ..ProjectQuery::default() };
-    let mut runs = Vec::new();
-    for _ in 0..5 {
-        let start = std::time::Instant::now();
-        let rows = indexed.library.project_rows(&query).await.unwrap();
-        runs.push(start.elapsed());
-        assert_eq!(rows.len(), 50);
-    }
-    runs.sort();
-    eprintln!(
-        "project rows, 50 open Projects: median {:?} (min {:?}, max {:?})",
-        runs[2], runs[0], runs[4]
-    );
+    let rows = library.project_rows(&ProjectQuery::default()).await.unwrap();
+    assert_eq!(rows.len(), 50);
 }

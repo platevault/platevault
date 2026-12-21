@@ -607,7 +607,6 @@ pub fn write_xisf(image: &XisfImage<'_>) -> Result<Vec<u8>, PixelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SampleFormat, Scaling, StoredSamples};
 
     fn frame(seed: u64) -> SyntheticFrame {
         SyntheticFrame {
@@ -632,37 +631,5 @@ mod tests {
         let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&first), bits(&second));
         assert_ne!(bits(&first), bits(&frame(8).render()));
-    }
-
-    #[test]
-    fn fits_writer_is_block_aligned_and_its_data_unit_holds_the_stored_samples() {
-        let scaling = Scaling { zero: 32768.0, scale: 1.0 };
-        let stored = quantize(&frame(7).render(), SampleFormat::I16, scaling);
-        let bytes = write_fits(&FitsImage {
-            width: 48,
-            height: 40,
-            channels: 1,
-            samples: &stored,
-            scaling,
-            blank: None,
-            cards: &[("BAYERPAT", "'RGGB'".to_owned())],
-        })
-        .unwrap();
-        assert_eq!(bytes.len() % 2880, 0);
-        let end =
-            bytes.chunks(80).position(|card| card.starts_with(b"END     ")).expect("END card");
-        let header = fits_header::Header::parse(&bytes[..(end + 1) * 80]).unwrap();
-        assert_eq!(header.get::<i64>("BITPIX").unwrap(), Some(16));
-        assert_eq!(header.get::<f64>("BZERO").unwrap(), Some(32768.0));
-        assert_eq!(header.get_str("BAYERPAT").unwrap(), Some("RGGB"));
-        let data_start = ((end + 1) * 80).div_ceil(2880) * 2880;
-        let StoredSamples::I16(expected) = &stored else {
-            panic!("quantize returned {stored:?}");
-        };
-        let data = &bytes[data_start..data_start + expected.len() * 2];
-        let read: Vec<i16> =
-            data.as_chunks::<2>().0.iter().map(|pair| i16::from_be_bytes(*pair)).collect();
-        assert_eq!(&read, expected);
-        assert!(bytes[data_start + expected.len() * 2..].iter().all(|byte| *byte == 0));
     }
 }

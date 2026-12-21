@@ -1001,6 +1001,7 @@ fn crash_after_step(_: &str) {
     assert_ne!(step, CRASH_AT.load(Ordering::Acquire), "crash after step {step}");
 }
 
+// PR-justified: a run cut off at any step (power cut, crash) must reopen as a normal return does; nightly is too late for a step boundary that loses an import.
 /// #2407 r8 review: a run stopped at any step boundary of `advance_import`
 /// (k = 1..N), then the catalog opened again by a new `Library`, reads as a
 /// run that returned normally does (k = 0): Interrupted, so Retry is
@@ -1014,6 +1015,14 @@ async fn a_run_stopped_at_any_step_reopens_as_a_normal_return_does() {
     let mut steps = None;
     let mut k = 0;
     while steps.is_none_or(|steps| k <= steps) {
+        // k = 0, the run that returns normally, always runs; the sampled
+        // lane stops at a spread of the other step boundaries.
+        if let Some(total) = steps {
+            if !support::sampled(k, total) {
+                k += 1;
+                continue;
+            }
+        }
         let fixture = Fixture::new().await;
         let card = fixture.card.clone();
         for (name, at) in FILES.iter().zip(["22:00", "22:05", "22:10"]) {
@@ -5950,6 +5959,7 @@ async fn accepted_flat_copy(stop_at: usize) -> (Fixture, Uuid, Uuid, Vec<String>
     (fixture, started.id, f1, steps_taken())
 }
 
+// PR-justified: recovery cut off at any step must keep every user decision (ADR-0010 crash recovery); nightly is too late for a lost decision.
 /// #2407 r9 review, and the class: recovery advances only from what is
 /// recorded and never rewrites a user decision, so it is idempotent. The
 /// accepted-flat Copy stops after its copy landed, before indexing. Then
@@ -5989,6 +5999,9 @@ async fn a_recovery_stopped_at_any_step_keeps_every_user_decision() {
 
     // Each arm: recovery stops after step k.
     for k in 1..=recovery.len() {
+        if !support::sampled(k, recovery.len()) {
+            continue;
+        }
         let (fixture, import, f1, _) = accepted_flat_copy(indexing).await;
         let catalog = fixture.temp.path().join("catalog.sqlite");
         let check = recorded_steps(k);
@@ -7664,14 +7677,18 @@ async fn matrix_cell(kind: Kind, shown: usize, now: usize) {
     }
 }
 
+// PR-justified: each decision kind must refuse a stale view (Conflict) and accept a current one, the contract of the review gate; nightly is too late for a stale decision applied.
 /// The four cells of `kind`, one after another: the seven kind tests run
 /// side by side, so at most seven matrix fixtures are open at once.
 async fn matrix_kind(kind: Kind) {
-    let cells = [(0, 0), (0, 1), (1, 0), (1, 1)];
-    for (shown, now) in cells {
+    // Sampled lane: the view unchanged (taken at once) and moved (Conflict,
+    // then taken at the read's revision). The other two cells are these at
+    // the other margin; they run when PV_EXHAUSTIVE is set.
+    let cells: &[(usize, usize)] =
+        if support::exhaustive() { &[(0, 0), (0, 1), (1, 0), (1, 1)] } else { &[(0, 0), (0, 1)] };
+    for &(shown, now) in cells {
         Box::pin(matrix_cell(kind, shown, now)).await;
     }
-    assert_eq!(cells.len(), 4);
 }
 
 // One test per kind, so the harness runs the 28 cells side by side.
@@ -8372,10 +8389,13 @@ async fn model_named_sequences() {
     check_all(named).await;
 }
 
+// PR-justified: the import model must agree with the catalog on a fixed sample of depth 3 and 4 sequences; nightly is too late for a diverging transition.
 /// A fixed sample of the depth-3 and depth-4 sequences.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn model_sampled_sequences() {
-    assert_eq!(check_all(sampled(2399, 11)).await, 30);
+    // 30 of the 69,632 sequences of depth 3 and 4 under PV_EXHAUSTIVE, 8 otherwise.
+    let (stride, count) = if support::exhaustive() { (2399, 30) } else { (8999, 8) };
+    assert_eq!(check_all(sampled(stride, 11)).await, count);
 }
 
 /// Every depth-3 sequence and every 21st of depth 4. Long: `cargo test --
@@ -10334,6 +10354,7 @@ enum Place {
     New,
 }
 
+// PR-justified: a master's digest alone decides its camera whatever the records and path spelling; nightly is too late for a wrong camera adoption.
 /// r7 matrix (the 19:56Z ruling): (same or changed bytes) x (same path,
 /// case-only path, new path) x (Chosen, Conflict, None). Only the digest
 /// decides: the same bytes adopt on A, refuse on a conflict, or adopt with
@@ -10343,9 +10364,16 @@ enum Place {
 // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test]
 async fn the_digest_alone_decides_the_camera_in_every_cell() {
-    for records in [Records::Chosen, Records::Conflict, Records::None] {
-        for place in [Place::Same, Place::CaseOnly, Place::New] {
+    let places = [Place::Same, Place::CaseOnly, Place::New];
+    for (at, records) in [Records::Chosen, Records::Conflict, Records::None].into_iter().enumerate()
+    {
+        for (place_at, place) in places.into_iter().enumerate() {
             for changed in [false, true] {
+                // Sampled lane: each (records, changed) pair under one place,
+                // the place rotating, 6 of the 18 cells.
+                if !support::exhaustive() && (at + usize::from(changed)) % 3 != place_at {
+                    continue;
+                }
                 let cell = format!("{records:?} {place:?} changed={changed}");
                 Box::pin(master_matrix_cell(records, place, changed, &cell)).await;
             }
@@ -10812,6 +10840,7 @@ async fn no_fault(library: bool) -> (Outcome, Vec<String>, Vec<String>) {
     (control, steps, writes)
 }
 
+// PR-justified: an accepted flat survives a fault at any run step; nightly is too late for a lost user answer.
 /// #2407 r11: a crash after, or a failed write at, every step of the run
 /// (transfer, indexing, applying the answer), then an open and two Retries,
 /// ends as the run with no fault did: the same statuses, decisions and
@@ -10840,6 +10869,7 @@ async fn every_run_fault_ends_as_no_fault(library: bool) {
     }
 }
 
+// PR-justified: an accepted flat survives a fault at any recovery step; nightly is too late for a lost user answer.
 /// #2407 r11: the run stops before indexing; then a crash after, or a
 /// failed write at, every step of the recovery the next open runs, then two
 /// more opens and two Retries, ends as the run with no fault did.
@@ -11585,6 +11615,7 @@ async fn run_schedule(pair: Pair, schedule: Vec<RaceStep>) -> Result<(), String>
     Ok(())
 }
 
+// PR-justified: two overlapping imports must end at the newer answer in every order, ordinary concurrency under ADR-0010; nightly is too late for a stale answer applied.
 /// #2407 r13 proof: every order of start A, start B, run A, run B, lift the
 /// refusal and Retry, for (No, Later), (No, Accept) and (Later, Accept),
 /// ends at the newer answer, the target.
@@ -11598,9 +11629,9 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
         [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept].into_iter().enumerate()
     {
         for (at, schedule) in schedules().into_iter().enumerate() {
-            // Sampled lane: each schedule runs under one pair, a third of the
-            // 540 runs. The full product runs when PV_EXHAUSTIVE is set.
-            if !support::exhaustive() && at % 3 != pair_at {
+            // Sampled lane: every 45th schedule under one pair each, 12 of
+            // the 540 runs. The full product runs when PV_EXHAUSTIVE is set.
+            if !support::exhaustive() && at % 45 != pair_at * 15 {
                 continue;
             }
             count += 1;
@@ -11612,8 +11643,8 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
             });
         }
     }
-    // The six steps have 180 orders. The sampled lane runs each under one pair.
-    let expected = if support::exhaustive() { 3 * 180 } else { 180 };
+    // The six steps have 180 orders. The sampled lane runs 4 under each pair.
+    let expected = if support::exhaustive() { 3 * 180 } else { 12 };
     assert_eq!(count, expected, "every schedule of the six steps");
     let mut failed = Vec::new();
     while let Some(done) = runs.join_next().await {
@@ -11717,12 +11748,14 @@ async fn run_decided(pair: Pair, schedule: Vec<RaceStep>) -> Result<(), String> 
     Ok(())
 }
 
+// PR-justified: a user decision made between or after two started imports must end every schedule (named orders kept in the sample); nightly is too late for an overwritten decision.
 /// #2407 r13 proof, rule 2: a user's decision newer than both answers ends
 /// every order of start A, start B, run A, run B and the decision (made once
 /// a run has formed the session), for each pair of answers.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_newer_user_decision_ends_every_schedule() {
+    use RaceStep::{Retry, RunA, RunB, StartA, StartB};
     let orders: Vec<Vec<RaceStep>> = schedules()
         .into_iter()
         .filter(|order| order[0] == RaceStep::Lift)
@@ -11732,12 +11765,26 @@ async fn a_newer_user_decision_ends_every_schedule() {
             order[..decided].iter().any(|step| matches!(step, RaceStep::RunA | RaceStep::RunB))
         })
         .collect();
+    let named = [
+        vec![StartA, StartB, RunA, Retry, RunB],
+        vec![StartA, StartB, RunB, Retry, RunA],
+        vec![StartA, StartB, RunA, RunB, Retry],
+    ];
+    for order in &named {
+        assert!(orders.contains(order), "{order:?} is one of the orders");
+    }
     let mut runs = tokio::task::JoinSet::new();
     // Each run holds a catalog and its files open: a few at a time.
     let gate = Arc::new(tokio::sync::Semaphore::new(4));
     let mut count = 0;
     for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
-        for order in &orders {
+        for (at, order) in orders.iter().enumerate() {
+            // Sampled lane: both imports started, the user's decision between
+            // the two runs (in each order of the runs), the decision after both
+            // runs, and every 6th order, each under every pair.
+            if !support::exhaustive() && at % 6 != 0 && !named.contains(order) {
+                continue;
+            }
             count += 1;
             let order = order.clone();
             let gate = Arc::clone(&gate);

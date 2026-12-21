@@ -7,15 +7,15 @@ use std::path::Path;
 /// tests (every schedule, every fault point, every timing) run their whole space
 /// only then: nightly and the release candidate set it (`.github/workflows/heavy.yml`,
 /// job `exhaustive-tests`). Everywhere else they run a fixed sample of that space,
-/// so the merge queue pays about a third of the time.
+/// so the merge queue pays a fraction of the time.
 pub fn exhaustive() -> bool {
     std::env::var_os("PV_EXHAUSTIVE").is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 /// Whether step `index` (1-based) of `len` steps runs in the sampled lane: the
-/// first, the last and every fourth. Always true when [`exhaustive`].
+/// first, the last and every eighth. Always true when [`exhaustive`].
 pub fn sampled(index: usize, len: usize) -> bool {
-    exhaustive() || index == 1 || index == len || index.is_multiple_of(4)
+    exhaustive() || index == 1 || index == len || index.is_multiple_of(8)
 }
 
 pub fn fits(path: &Path, keywords: &[(&str, &str)]) -> std::io::Result<()> {
