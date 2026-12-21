@@ -7855,5 +7855,12 @@
   "plate_solve_catalogue_idle": "Not downloaded",
   "plate_solve_catalogue_downloading": "Downloading {progress}",
   "plate_solve_catalogue_failed": "Failed: {message}",
-  "plate_solve_download": "Download"
+  "plate_solve_download": "Download",
+  "calibration_step_todo": "To do",
+  "calibration_detect_now": "Detect now",
+  "calibration_reason_import_failed": "Copy to storage failed",
+  "calibration_reason_register_failed": "Could not register",
+  "calibration_stack_title": "Stack {kind}",
+  "calibration_stack_no_folder": "Choose an output folder",
+  "calibration_stack_no_tool": "Choose a tool"
 }

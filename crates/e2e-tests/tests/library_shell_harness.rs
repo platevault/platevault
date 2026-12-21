@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use common::library::{
-    drift_pixels, ipc, press, register_calibration, scan_and_wait, seed_ngc7000_project,
-    write_flat, write_light,
+    drift_pixels, ipc, press, register_calibration, scan_and_wait,
+    seed_failed_apply_and_master_offer, seed_ngc7000_project, write_flat, write_light,
 };
 use common::E2eApp;
 use serde_json::json;
@@ -150,6 +150,53 @@ async fn library_seeds_flats_and_drifted_frame() -> Result<()> {
         changed += list["frames"].as_array().map_or(0, Vec::len);
     }
     assert_eq!(changed, 1, "exactly the drifted frame reads Changed content");
+    app.shutdown().await
+}
+
+/// J38/P1 on top of the Project: a failed Apply on its View step and one
+/// pending master offer on its Output step, and nothing else wrong.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend"]
+async fn library_seeds_failed_apply_and_master_offer() -> Result<()> {
+    if !rebuilt_shell() {
+        return Ok(());
+    }
+    let app = E2eApp::launch().await?;
+    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
+        Ok(base) => {
+            std::fs::create_dir_all(&base)?;
+            tempfile::tempdir_in(base)?
+        }
+        Err(_) => tempfile::tempdir()?,
+    };
+    let captures = dir.path().join("Astro-T7 captures");
+    for (i, night) in ["2026-08-01", "2026-08-02", "2026-08-03"].iter().enumerate() {
+        write_light(&captures, &format!("l{i}.fits"), Some("NGC 7000"), "Ha", night, 22)?;
+    }
+    let captures_id =
+        common::library::register_and_scan(&app, &captures, "Astro-T7 captures").await?;
+    let project = seed_ngc7000_project(&app, "NGC 7000 HOO").await?;
+    let root = dir.path().join("Processing root");
+    std::fs::create_dir_all(&root)?;
+    seed_failed_apply_and_master_offer(
+        &app,
+        &project,
+        &captures_id,
+        &captures.join("l0.fits"),
+        &root,
+    )
+    .await?;
+
+    let latest =
+        ipc(&app, "project_apply_latest", json!({ "projectId": project.project_id })).await?;
+    eprintln!("latest apply: {latest}");
+    assert_eq!(latest["report"]["outcome"], json!("failed"), "{latest}");
+    let offers =
+        ipc(&app, "project_processing_masters_list", json!({ "projectId": project.project_id }))
+            .await?;
+    assert_eq!(offers.as_array().map(Vec::len), Some(1), "{offers}");
+    assert_eq!(offers[0]["hidden"], json!(false), "{offers}");
     app.shutdown().await
 }
 

@@ -152,6 +152,9 @@ jobs:
       frontend: ${{ steps.decide.outputs.frontend }}
       frontend_full: ${{ steps.decide.outputs.frontend_full }}
       docs_only: ${{ steps.decide.outputs.docs_only }}
+      # The cargo half of the drift check (`generated-drift`) runs only when a
+      # generator input changed. A Rust change confined to test files skips it.
+      drift_cargo: ${{ steps.decide.outputs.drift_cargo }}
       scripts: ${{ steps.filter.outputs.scripts }}
       spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
       all_files: ${{ steps.filter.outputs.all_files }}
@@ -246,6 +249,24 @@ jobs:
               # `contracts-drift` job does not regenerate the bindings, so a
               # hand edit would pass it.
               - 'apps/desktop/src/bindings/**'
+            # What can change a generated artifact: the `rust` patterns minus the
+            # test directories, plus the inputs of the declaration generators
+            # (`just check-generated` reads specs/*/contracts and
+            # packages/contracts). Only plain directory globs are excluded. The
+            # desktop_shell test directory is not: `bindings.rs` there writes the
+            # bindings, and a character-class exclusion for it (`[!b]`) matched the
+            # wrong files under picomatch 2.3.1.
+            drift_inputs:
+              - 'crates/**'
+              - 'apps/desktop/src-tauri/**'
+              - '**/*.rs'
+              - 'assets/seed/**'
+              - 'apps/desktop/src/bindings/**'
+              - 'specs/*/contracts/**'
+              - 'packages/contracts/**'
+              - '!tests/**'
+              - '!crates/**/tests/**'
+              - '!crates/e2e-tests/**'
             frontend:
               - 'apps/desktop/src/**'
               - 'apps/desktop-ui/**'
@@ -327,6 +348,7 @@ jobs:
           SCRIPTS: ${{ steps.filter.outputs.scripts }}
           DOCS: ${{ steps.filter.outputs.docs }}
           UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
+          DRIFT_INPUTS: ${{ steps.filter.outputs.drift_inputs }}
         run: |
           set -euo pipefail
           # These test the CI scripts and ci.yml's own `if:` expressions, not the
@@ -705,10 +727,15 @@ jobs:
   # lane. The generator's output is OS-agnostic and every file it writes is
   # pinned to `eol=lf` in .gitattributes, so the verdict cannot differ per
   # platform.
+  #
+  # Runs when a generator input changed (`drift_cargo`): Rust outside the test
+  # files, a manifest, the lockfile or a shared driver. A Rust change confined to
+  # test files cannot move a generated artifact, so it skips this 6.7 min job and
+  # `contracts-drift` covers the declaration half. An empty `drift_cargo` runs it.
   generated-drift:
     name: Generated contract/binding drift
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.drift_cargo != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -731,7 +758,7 @@ jobs:
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
-      && needs.changes.outputs.rust != 'true'
+      && (needs.changes.outputs.rust != 'true' || needs.changes.outputs.drift_cargo == 'false')
       && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.spec_contracts == 'true') }}
     runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 15
@@ -1125,6 +1152,7 @@ jobs:
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
           SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
+          DRIFT_CARGO: ${{ needs.changes.outputs.drift_cargo }}
           ALL_FILES: ${{ needs.changes.outputs.all_files }}
         run: bash scripts/ci/check-gates.sh
 

@@ -102,6 +102,18 @@ jobs:
     name: Coverage
     needs: candidate
     uses: ./.github/workflows/coverage.yml
+
+  # CodSpeed benchmarks of the candidate (bench.yml). Report-only: the verdict
+  # does not need this job, so a CodSpeed outage never fails a candidate.
+  bench:
+    name: CodSpeed benchmarks
+    needs: candidate
+    uses: ./.github/workflows/bench.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      release: true
   # Windows and macOS run the Layer-1 suite and the release-script tests here,
   # not on pull requests, in the merge queue or on main (ci.yml is Linux only).
   platforms:

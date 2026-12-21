@@ -8371,5 +8371,12 @@
   "plate_solve_catalogue_idle": "Não baixado",
   "plate_solve_catalogue_downloading": "Baixando {progress}",
   "plate_solve_catalogue_failed": "Falhou: {message}",
-  "plate_solve_download": "Baixar"
+  "plate_solve_download": "Baixar",
+  "calibration_step_todo": "A fazer",
+  "calibration_detect_now": "Detectar agora",
+  "calibration_reason_import_failed": "A cópia para o armazenamento falhou",
+  "calibration_reason_register_failed": "Não foi possível registrar",
+  "calibration_stack_title": "Empilhar {kind}",
+  "calibration_stack_no_folder": "Escolha uma pasta de saída",
+  "calibration_stack_no_tool": "Escolha uma ferramenta"
 }

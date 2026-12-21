@@ -21,7 +21,7 @@ use platevault_core::library::Library;
 use platevault_core::*;
 use uuid::Uuid;
 
-use crate::support;
+use super::support;
 
 /// A stand-in OS Trash that moves each entry itself into a private bin.
 pub struct BinTrash {
@@ -91,7 +91,7 @@ impl Duplicates {
         for name in names {
             let location = register(library, &root.join(name), name).await;
             assert_eq!(
-                crate::scan_support::scan_to_end(library, location.id).await.state,
+                super::scan_support::scan_to_end(library, location.id).await.state,
                 ScanState::Completed
             );
             locations.push(location);

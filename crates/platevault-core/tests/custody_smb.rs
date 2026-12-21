@@ -28,7 +28,7 @@
 //!   exec smbd --foreground --no-process-group --debug-stdout'
 //! mkdir -p /tmp/smb-test && mount_smbfs -o nobrowse //smbtest:smbpass@127.0.0.1:4455/share /tmp/smb-test
 //! PLATEVAULT_TEST_SMB=/tmp/smb-test \
-//!   cargo nextest run -p platevault_core --test custody_smb --run-ignored all
+//!   cargo nextest run -p platevault_core --test it --run-ignored all -E 'test(/^custody_smb::/)'
 //! umount /tmp/smb-test && docker rm -f smb-test
 //! ```
 //!

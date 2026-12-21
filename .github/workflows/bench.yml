@@ -1,0 +1,95 @@
+# Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
+---
+# CodSpeed benchmarks (docs/development/benchmarks.md). Report-only: CodSpeed posts its own check,
+# "CodSpeed Performance Analysis", and a PR comment. No ruleset requires it, no ci-gate needs it,
+# and it never runs in the merge queue (the CodSpeed runner rejects `merge_group`,
+# CodSpeedHQ/action#126).
+#
+#   push to main       records the baseline the pull requests compare with
+#   pull_request       the report
+#   schedule           nightly: the full suite, so the baseline follows main when a push run
+#                      failed, and the walltime benchmarks on a Gen 1 macro runner
+#   workflow_dispatch  CodSpeed backtests; `macro_test: true` also runs walltime
+#   workflow_call      release-candidate.yml runs the same benchmarks on a candidate, walltime included
+#   pull_request       with the label `bench:macro`, walltime too
+#
+# Two sets of benchmarks, one job each. Both run on the shared block's fixed hosted runner
+# (ubuntu-24.04, x64) with the CPU simulation and Memory instruments: the simulation counts
+# instructions, so it needs a deterministic runner and the pool selectors do not apply. The
+# block's repository is public, so the upload uses OIDC (`id-token: write`) and no secret.
+# A pull request always runs the full suite here, so the baseline stays complete.
+name: bench
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled] # `labeled` for bench:macro
+  schedule:
+    - cron: "47 3 * * *" # off the hour, and after nightly.yml's 03:17, UTC
+  workflow_dispatch:
+    inputs:
+      macro_test:
+        description: Also run the walltime benchmarks on a CodSpeed Gen 1 macro runner.
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      release:
+        description: True for a release candidate, which also runs the walltime benchmarks.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  # Header parsers, session clustering, import answer planning and the
+  # in-memory SQLite query layer: the `benches/` targets of five crates.
+  rust:
+    # A pull request run is replaced by the next push to the same pull request. Other runs are
+    # never cancelled: a push to main is the baseline.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('bench-rust-pr-{0}', github.event.pull_request.number) || format('bench-rust-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@457e991bf9830f60a947b665b385bbd8af46a424 # v2.1.0 + #133 merge; re-pin to v3.0.0 on release
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      # The toolchain comes from rust-toolchain.toml, installed by `rustup` in the build step.
+      setup: '{"tools": "node", "install": "none"}'
+      # The block installs cargo-codspeed 6.2.0 (the codspeed-divan-compat version in Cargo.lock)
+      # from the release binary, by sha256. One build serves both hosted instruments.
+      cargo-codspeed: 6.2.0
+      mode: simulation,memory
+      build: >-
+        rustup toolchain install --profile minimal &&
+        cargo codspeed build -m simulation -m memory
+        -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
+      command: cargo codspeed run
+      # Walltime runs only catalog_queries (persistence_core), whose justification sits above its
+      # benchmarks. Everything else stays on simulation and Memory.
+      macro: gen1
+      macro-schedule: "47 3 * * *"
+      # The macro runner's rustup is older and needs the toolchain named: keep 1.99.0 equal to rust-toolchain.toml.
+      macro-build: >-
+        rustup toolchain install --profile minimal 1.99.0 &&
+        cargo codspeed build -m walltime -p persistence_core
+      macro-test: ${{ inputs.macro_test || false }}
+      release: ${{ inputs.release || false }}
+
+  # Grouping, date comparison and cell formatting of the desktop UI, with
+  # @codspeed/vitest-plugin (apps/desktop/vitest.bench.config.ts).
+  ui:
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('bench-ui-pr-{0}', github.event.pull_request.number) || format('bench-ui-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@457e991bf9830f60a947b665b385bbd8af46a424 # v2.1.0 + #133 merge; re-pin to v3.0.0 on release
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      setup: '{"tools": "node"}'
+      root: apps/desktop
+      build: pnpm run i18n:compile
+      command: pnpm exec vitest bench -c vitest.bench.config.ts --run

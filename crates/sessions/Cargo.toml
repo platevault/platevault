@@ -14,7 +14,12 @@ thiserror = { workspace = true }
 time = { workspace = true }
 
 [dev-dependencies]
+divan.workspace = true
 uuid = { workspace = true }
+
+[[bench]]
+name = "clustering"
+harness = false
 
 [lints]
 workspace = true
