@@ -15,6 +15,14 @@ const OPTIONS: axe.RunOptions = {
   rules: { "color-contrast": { enabled: false } },
 }
 
+/** Like `axeViolations`, but only the serious and critical ones, each prefixed with its impact: the bar a whole page must clear. */
+export async function axeBlockingViolations(context: Element | Document = document.body): Promise<string[]> {
+  const results = await axe.run(context, OPTIONS)
+  return results.violations
+    .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
+    .flatMap((violation) => violation.nodes.map((node) => `[${violation.impact}] ${violation.id} (${violation.help}): ${node.html.slice(0, 240)}`))
+}
+
 /** One line per failing node: the rule, axe's help text and the node's opening markup, so a failure names what to fix. */
 export async function axeViolations(context: Element | Document = document.body): Promise<string[]> {
   const results = await axe.run(context, OPTIONS)
