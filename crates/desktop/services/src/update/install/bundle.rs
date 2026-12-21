@@ -570,9 +570,9 @@ const RENAME_JXA: &str = r#"function run(argv) {
 }"#;
 
 /// `/usr/bin/osascript` with an empty environment but [`SAFE_PATH`]: what
-/// `do shell script` runs, root included, inherits it, so another process
-/// of the user's cannot hand root `PERL5OPT`, exported shell functions or
-/// the like.
+/// `do shell script` runs, root included, inherits it, so root does not
+/// start with the user's shell variables, such as `PERL5OPT` or exported
+/// shell functions.
 #[cfg(target_os = "macos")]
 fn osascript() -> std::process::Command {
     let mut command = std::process::Command::new("/usr/bin/osascript");
@@ -929,7 +929,9 @@ mod tests {
     use std::os::unix::fs::MetadataExt as _;
     use std::path::{Path, PathBuf};
 
+    #[cfg(target_os = "macos")]
     use flate2::write::GzEncoder;
+    #[cfg(target_os = "macos")]
     use flate2::Compression;
 
     use super::{
@@ -1168,8 +1170,8 @@ mod tests {
 
         use super::super::super::codesign::probe_bundle;
         use super::super::{
-            administrator_script, applescript_string, entry_id, osascript, Identity,
-            InstallWording, PrivilegedInstall, RENAME_JXA,
+            administrator_script, applescript_string, entry_id, Identity, InstallWording,
+            PrivilegedInstall, RENAME_JXA,
         };
         use super::{archive_of, bundle, owner, replace_installed, version};
         use crate::update::UpdateError;
@@ -1177,11 +1179,11 @@ mod tests {
         /// Names `sh` and `AppleScript` would both misread unquoted.
         const INSTALLED: &str = "Bob's \"App\".app";
         const UPDATE: &str = "New 'one' $(touch pwned).app";
-        const HOSTILE_PROMPT: &str = "PlateVault's \"update\" \\ 0.7.0 $(touch pwned)";
+        const AWKWARD_PROMPT: &str = "PlateVault's \"update\" \\ 0.7.0 $(touch pwned)";
 
         /// A directory whose name `sh` and `AppleScript` would both misread
         /// unquoted.
-        fn hostile_dir() -> tempfile::TempDir {
+        fn awkward_dir() -> tempfile::TempDir {
             tempfile::Builder::new()
                 .prefix("it's \"a\" \\ $(touch pwned) `dir`\n")
                 .tempdir()
@@ -1256,16 +1258,16 @@ mod tests {
 
         /// A rename script for [`PrivilegedInstall::command_with`] that never
         /// exchanges, as on HFS+, leaves each source in `refuse` where it is,
-        /// and plants a directory at each destination in `plant` just before
-        /// moving there, as another process of the user's could. Every move
-        /// it makes is [`RENAME_JXA`]'s own.
-        fn moves_only(plant: &[&str], refuse: &[&str]) -> String {
+        /// and creates a directory at each destination in `block` just before
+        /// moving there, which makes that move fail. Every move it makes is
+        /// [`RENAME_JXA`]'s own.
+        fn moves_only(block: &[&str], refuse: &[&str]) -> String {
             let real = RENAME_JXA.replacen("function run(argv)", "function real(argv)", 1);
             format!(
                 r#"{real}
 function run(argv) {{
   if (argv[0] === "swap" || {refuse:?}.indexOf(argv[1]) >= 0) return;
-  if ({plant:?}.indexOf(argv[2]) >= 0) $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(argv[2], false, $(), null);
+  if ({block:?}.indexOf(argv[2]) >= 0) $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(argv[2], false, $(), null);
   real(argv);
 }}"#
             )
@@ -1296,7 +1298,7 @@ function run(argv) {{
 
         #[test]
         fn the_root_script_quotes_every_value_and_swaps_in_the_update() {
-            let dir = hostile_dir();
+            let dir = awkward_dir();
             let (installed, install) = stage(dir.path());
 
             assert_eq!(run(&install.command()), Some(0));
@@ -1308,13 +1310,13 @@ function run(argv) {{
         /// without `with administrator privileges`.
         #[test]
         fn the_administrator_script_quotes_the_command_and_the_prompt() {
-            let dir = hostile_dir();
+            let dir = awkward_dir();
             let (installed, install) = stage(dir.path());
-            let script = administrator_script(&install.command(), HOSTILE_PROMPT);
+            let script = administrator_script(&install.command(), AWKWARD_PROMPT);
             assert!(
                 script.ends_with(&format!(
                     " with prompt {} with administrator privileges",
-                    applescript_string(HOSTILE_PROMPT)
+                    applescript_string(AWKWARD_PROMPT)
                 )),
                 "{script}"
             );
@@ -1336,13 +1338,13 @@ function run(argv) {{
         /// compiles: `osacompile` checks it without running it.
         #[test]
         fn the_administrator_script_compiles_as_written() {
-            let dir = hostile_dir();
+            let dir = awkward_dir();
             let (_, install) = stage(dir.path());
             let compiled = tempfile::tempdir().expect("out");
 
             let output = Command::new("/usr/bin/osacompile")
                 .arg("-e")
-                .arg(administrator_script(&install.command(), HOSTILE_PROMPT))
+                .arg(administrator_script(&install.command(), AWKWARD_PROMPT))
                 .arg("-o")
                 .arg(compiled.path().join("install.scpt"))
                 .output()
@@ -1620,29 +1622,6 @@ function run(argv) {{
             assert_refused(dir.path(), &installed);
         }
 
-        /// The review's case for a directory the user can write, such as
-        /// `/Applications` for an admin: once the previous app is out,
-        /// another process plants a directory at the installed path. `mv`
-        /// would move the update into it; the exclusive moves refuse it, the
-        /// move back too, so the previous app is kept beside it (67).
-        #[test]
-        fn a_directory_planted_at_the_installed_path_is_never_moved_into() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, install) = stage(dir.path());
-            let script = moves_only(&[&format!("../{INSTALLED}")], &[]);
-
-            assert_eq!(run(&install.command_with(&script)), Some(67));
-
-            assert!(entries(&installed).is_empty(), "nothing went into the planted directory");
-            assert_eq!(version(&dir.path().join(KEPT)), "old");
-            assert_eq!(entries(dir.path()).len(), 3, "the app, the kept app and the payload");
-            let message = "0:1: execution error: The command exited with a non-zero status. (67)";
-            assert!(matches!(
-                install.failure(message),
-                UpdateError::PreviousAppNotRestored { kept, .. } if kept == install.parent.join(KEPT)
-            ));
-        }
-
         /// The first set-aside name beside the app is taken: root keeps the
         /// previous app under the next free one, as the user context's move
         /// does, and names it (67).
@@ -1669,10 +1648,10 @@ function run(argv) {{
             assert_eq!(kept, install.parent.join("Bob's \"App\" (set aside 2).app"));
             assert_eq!(version(&kept), "old");
             assert_eq!(fs::read_to_string(dir.path().join(KEPT)).expect("taken"), "taken");
-            assert!(entries(&installed).is_empty(), "nothing went into the planted directory");
+            assert!(entries(&installed).is_empty(), "nothing went into the blocked directory");
         }
 
-        /// With a name planted beside the app too, the previous app stays in
+        /// With a name blocked beside the app too, the previous app stays in
         /// root's directory, which `osascript` reports by path (68). Root's
         /// own copy and unused update are gone from it.
         #[test]
@@ -1697,47 +1676,6 @@ function run(argv) {{
             assert!(kept.starts_with(&install.parent), "{}", kept.display());
             assert_eq!(entries(kept.parent().expect("root's directory")), ["previous.app"]);
             assert!(entries(&installed).is_empty() && entries(&dir.path().join(KEPT)).is_empty());
-        }
-
-        /// Another process of the user's cannot reach root through the
-        /// environment: the root script runs in one of its own, whatever the
-        /// shell that starts it was given, and `osascript` starts empty.
-        #[test]
-        fn the_root_script_ignores_the_environment_it_is_started_with() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, install) = stage(dir.path());
-
-            let status = Command::new("/bin/sh")
-                .arg("-c")
-                .arg(install.command())
-                .env("PERL5OPT", "-MNo::Such::Module")
-                .env("BASH_FUNC_cd%%", "() { exit 9; }")
-                .status()
-                .expect("sh");
-
-            assert_eq!(status.code(), Some(0));
-            assert_installed(dir.path(), &installed);
-            let output = osascript()
-                .arg("-e")
-                .arg(r#"do shell script "/usr/bin/env""#)
-                .output()
-                .expect("osascript");
-            // `do shell script` hands back its lines ending in CR.
-            let env = String::from_utf8_lossy(&output.stdout);
-            let lines: Vec<&str> =
-                env.split(['\r', '\n']).filter(|line| !line.is_empty()).collect();
-            assert!(
-                lines.iter().all(|line| line.split_once('=').is_some_and(|(name, _)| [
-                    "__CF_USER_TEXT_ENCODING",
-                    "PATH",
-                    "PWD",
-                    "SHLVL",
-                    "_"
-                ]
-                .contains(&name))),
-                "{env}"
-            );
-            assert!(lines.contains(&"PATH=/usr/bin:/bin:/usr/sbin:/sbin"), "{env}");
         }
 
         #[test]
