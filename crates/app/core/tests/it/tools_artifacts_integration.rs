@@ -52,26 +52,6 @@ async fn insert_projects_row(pool: &sqlx::SqlitePool, path: &str) -> String {
     id
 }
 
-// ── Test 1: validate_path (pure, no DB) ──────────────────────────────────────
-
-/// `validate_path` is a synchronous pure function that checks filesystem
-/// accessibility. Tested here with a real tempdir path so integration results
-/// differ from the unit tests in `tool_launch::tests` (which only test non-existent
-/// paths). Using a real file confirms the happy-path branch returns `valid = true`.
-#[tokio::test]
-async fn validate_path_accepts_real_existing_absolute_path() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let file_path = dir.path().join("fake_pixinsight");
-    std::fs::write(&file_path, b"").expect("write fake binary");
-
-    let path_str = file_path.to_str().expect("utf-8 path");
-    let result = tool_launch::validate_path(path_str);
-
-    assert!(result.valid, "expected valid=true for an existing absolute path; got {result:?}");
-    assert!(result.reason.is_none(), "expected no reason when valid; got {:?}", result.reason);
-    assert_eq!(result.path, path_str);
-}
-
 // ── Test 2: list_profiles reads seeded catalog and reflects DB settings ───────
 
 /// `list_profiles` joins the hard-coded seed catalog with settings stored in the

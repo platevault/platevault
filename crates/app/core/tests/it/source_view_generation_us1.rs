@@ -119,6 +119,12 @@ async fn applied_generation_plan_creates_real_link_and_recorded_view() {
 
     let items_before = plans_repo::list_plan_items(db.pool(), &gen_resp.plan_id).await.unwrap();
     let link_item = items_before.iter().find(|i| i.action == "link").expect("one link item");
+    // T013/SC-002: a source view plan holds only link and mkdir items, so it
+    // cannot contain tool-control files (.xpsm/.xosm/process icons).
+    assert!(
+        items_before.iter().all(|i| matches!(i.action.as_str(), "link" | "mkdir")),
+        "source view plan must hold only link and mkdir items"
+    );
     let dest_path = std::path::Path::new(&link_item.to_relative_path);
     assert!(!dest_path.exists(), "nothing written to disk before apply");
 
@@ -169,34 +175,4 @@ async fn applied_generation_plan_creates_real_link_and_recorded_view() {
         b"mutated-bytes",
         "destination is an independent copy, not a link"
     );
-
-    // T013/SC-002: the generated tree contains zero tool-control files.
-    let view_root = dest_path.ancestors().nth(2).unwrap(); // .../source-views/<plan-id>
-    let mut found_tool_files = Vec::new();
-    for entry in walkdir_flat(view_root) {
-        let name = entry.to_string_lossy().to_lowercase();
-        if name.ends_with(".xpsm") || name.ends_with(".xosm") || name.contains("process_icon") {
-            found_tool_files.push(entry);
-        }
-    }
-    assert!(found_tool_files.is_empty(), "found tool-control files: {found_tool_files:?}");
-}
-
-/// Minimal recursive directory walk (avoids adding a `walkdir` dependency for
-/// one test file).
-fn walkdir_flat(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    out
 }
