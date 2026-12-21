@@ -90,16 +90,10 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** Each stop's words, by its route. */
-function stopBody(m: Messages): Record<string, string> {
+function stopBody(m: Messages): Record<string, string | undefined> {
   return {
     "/projects": m.walk_stop_projects(),
-    "/targets": m.walk_stop_targets(),
-    "/sessions": m.walk_stop_sessions(),
-    "/calibration": m.walk_stop_calibration(),
     "/import": m.walk_stop_import(),
-    "/activity": m.walk_stop_activity(),
-    "/settings": m.walk_stop_settings(),
-    "/": m.walk_stop_home(),
   }
 }
 
@@ -110,10 +104,10 @@ export function walkStops(m: Messages, routable: (to: string) => boolean, go: (t
   const home = ALL_NAV_ITEMS.find((item) => item.to === "/")
   const library = rows.filter((item) => item.to !== "/activity" && item.to !== "/settings")
   const utilities = rows.filter((item) => item.to === "/activity" || item.to === "/settings")
-  const row = (to: string, title: string): CoachStep => ({ id: to, title, body: body[to] ?? "", anchors: [`[data-frame-nav] [data-nav-item="${to}"]`, `[data-frame-utilities] [data-nav-item="${to}"]`], onEnter: () => go(to) })
+  const row = (to: string, title: string): CoachStep => ({ id: to, title, body: body[to], anchors: [`[data-frame-nav] [data-nav-item="${to}"]`, `[data-frame-utilities] [data-nav-item="${to}"]`], onEnter: () => go(to) })
   const steps: CoachStep[] = [
     ...library.map((item) => row(item.to, item.label)),
-    { id: "/import", title: m.shell_import(), body: body["/import"] ?? "", anchors: ['[data-frame="app"] [data-action="import"]'], onEnter: () => go("/import"), raised: true },
+    { id: "/import", title: m.shell_import(), body: body["/import"], anchors: ['[data-frame="app"] [data-action="import"]'], onEnter: () => go("/import"), raised: true },
     ...utilities.map((item) => row(item.to, item.label)),
     ...(home ? [row(home.to, home.label)] : []),
   ]

@@ -93,8 +93,8 @@ const NO_POSITION: Record<WindowUnavailableReason, (m: Messages) => string> = {
 }
 
 /** Why a goal has no grade, in the user's words. */
-function ungradedReason(m: Messages, ungraded: Ungraded): string {
-  return ungraded.kind === "no_band" ? m.home_ungraded_no_band() : NO_POSITION[ungraded.reason](m)
+function ungradedReason(m: Messages, ungraded: Ungraded): string | undefined {
+  return ungraded.kind === "no_band" ? undefined : NO_POSITION[ungraded.reason](m)
 }
 
 /** Best first, for sorting by grade: good, marginal, poor, then ungraded. */
