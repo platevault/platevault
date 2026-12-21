@@ -14,7 +14,7 @@
  */
 import { CircleAlert, CircleHelp, Info, type LucideIcon, RotateCw, TriangleAlert, Unplug } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
-import { useMessages } from "@/app/preferences"
+import { useMessages, usePreferences } from "@/app/preferences"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty"
@@ -51,6 +51,12 @@ export function announce(message: string) {
  * a modal's inert outside, so announcements still reach users in a dialog.
  */
 export function LiveAnnouncer() {
+  const { locale } = usePreferences()
+  // The region keeps its last message until the next one, so one worded before a language change would stay in the old language.
+  useEffect(() => {
+    window.clearTimeout(pendingAnnouncement)
+    if (liveRegion) liveRegion.textContent = ""
+  }, [locale])
   return (
     <div
       ref={(node) => {

@@ -1,11 +1,12 @@
-import { render, screen, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { Inbox } from "lucide-react"
 import { describe, expect, it, vi } from "vitest"
 import { libraryFailure, SUCCEEDED } from "@/app/catalogue/fixtures/results"
-import { m } from "@/lib/i18n"
+import { setLocale } from "@/app/preferences"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { DataTable } from "./data-table"
-import { EmptyState, useSaveState } from "./feedback"
+import { announce, EmptyState, LiveAnnouncer, useSaveState } from "./feedback"
 import type { RunResult } from "./run-result"
 
 /** A section with one control that saves through `write`, and the section's indicator. */
@@ -76,5 +77,18 @@ describe("EmptyState", () => {
     expect(inTable.closest("td")).not.toBeNull()
     // Tailwind's `td &` variant: the class compiles to a rule that applies only under a table cell.
     expect(inTable).toHaveClass("[td_&]:border-0")
+  })
+})
+
+describe("LiveAnnouncer", () => {
+  it("drops an announcement worded in the old language when the language changes", async () => {
+    setLocale(DEFAULT_LOCALE)
+    const { container } = render(<LiveAnnouncer />)
+    const region = container.querySelector("[data-live-announcer]")!
+    announce("Astro-T7 captures: scan complete")
+    await waitFor(() => expect(region).toHaveTextContent("scan complete"))
+    act(() => setLocale("pt-BR"))
+    expect(region).toBeEmptyDOMElement()
+    setLocale(DEFAULT_LOCALE)
   })
 })
