@@ -92,6 +92,7 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 
 [dev-dependencies]
+divan.workspace = true
 parking_lot = "0.12.5"
 # Turns on `test-volumes` for this crate's own unit and integration tests, so
 # a plain `cargo test -p platevault_core` runs on the fake volumes.
@@ -99,6 +100,14 @@ platevault_core = { path = ".", features = ["test-volumes"] }
 persistence_library = { path = "../persistence/library", features = ["test-counters"] }
 platevault_pixels = { path = "../platevault-pixels", features = ["fixtures"] }
 proptest.workspace = true
+
+[[bench]]
+name = "grouping"
+harness = false
+
+[[bench]]
+name = "observing_windows"
+harness = false
 
 [lints]
 workspace = true

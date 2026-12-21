@@ -67,6 +67,10 @@ repository = ""
 
 [workspace.dependencies]
 async-trait = "0.1"
+# The CodSpeed build of divan, for the `benches/` targets. Outside CodSpeed it
+# runs as plain divan. Keep cargo-codspeed in .github/workflows/codspeed.yml at
+# this version.
+divan = { package = "codspeed-divan-compat", version = "6.2.0" }
 hex = "0.4"
 minisign = { version = "0.7", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = [
