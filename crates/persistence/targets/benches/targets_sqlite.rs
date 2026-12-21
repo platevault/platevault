@@ -7,8 +7,8 @@
 //! Each case builds its database before the measured closure: a migrated
 //! `Database::in_memory` seeded with synthetic Targets. A run needs no file, no
 //! network and no clock. Every measured closure leaves the rows as it found
-//! them, except the notes case: its untimed per-sample setup resets the notes,
-//! so each sample does the same work.
+//! them, except the notes case: its untimed input setup inserts one NULL-notes
+//! Target per iteration, so each iteration writes a row that holds no notes.
 
 use divan::black_box;
 use persistence_core::test_support::{insert_target, setup_db};
@@ -24,23 +24,31 @@ use tokio::runtime::{Builder, Runtime};
 const TARGETS: usize = 200;
 /// Targets favourited in the seeded database.
 const FAVOURITES: usize = 100;
+/// Most yields `settle` spends waiting for the pool before it proceeds.
+const SETTLE_YIELDS: usize = 10_000;
 
 fn runtime() -> Runtime {
     Builder::new_current_thread().enable_all().build().expect("tokio runtime")
 }
 
-/// Yield to the runtime until every connection the pool can hold is idle. A
-/// dropped `PoolConnection` returns from a spawned task, and a current-thread
-/// runtime runs that task only while something awaits.
+/// Yield to the runtime until every live connection is idle, giving up after
+/// `SETTLE_YIELDS` yields. A dropped `PoolConnection` returns from a spawned
+/// task, and a current-thread runtime runs that task only while something
+/// awaits. The pool can hold fewer than its maximum: sqlx closes a connection
+/// returned past its maximum lifetime and refills only to the pool minimum, so
+/// waiting for the maximum could never finish.
 async fn settle(pool: &SqlitePool) {
-    while pool.num_idle() < pool.options().get_max_connections() as usize {
+    for _ in 0..SETTLE_YIELDS {
+        if u32::try_from(pool.num_idle()).is_ok_and(|idle| idle == pool.size()) {
+            return;
+        }
         tokio::task::yield_now().await;
     }
 }
 
 /// A migrated in-memory database with `TARGETS` Targets, of which the first
 /// `FAVOURITES` are favourited at distinct times. Every connection the pool can
-/// hold is open before it returns, so no measured closure opens one.
+/// hold is open and idle before it returns, so no measured closure opens one.
 ///
 /// A dropped `PoolConnection` returns to the idle queue from a spawned task,
 /// and an `acquire` that finds the queue empty opens a new connection while the
@@ -103,28 +111,32 @@ fn favourite_then_unfavourite(bencher: divan::Bencher) {
     });
 }
 
-/// Update a Target's notes, then read them back. Each sample starts from NULL
-/// notes, so the write changes the row instead of rewriting the same text. Divan
-/// builds all the inputs of a sample before it times any iteration, so the
-/// sample holds one iteration: with more, every reset would run first and the
-/// later writes would change nothing.
-#[divan::bench(sample_size = 1)]
+/// Update a Target's notes, then read them back. Each input is a fresh Target
+/// whose notes are NULL, so every write changes its row instead of rewriting
+/// the text a neighbouring iteration stored. Divan builds all the inputs of a
+/// sample before it times any iteration, and a command-line `--sample-size`
+/// overrides the attribute, so no input may share a row with another.
+#[divan::bench]
 fn notes_write_then_read(bencher: divan::Bencher) {
     let runtime = runtime();
     let db = seeded(&runtime);
+    let mut created = 0_usize;
     bencher
         .with_inputs(|| {
+            let id = format!("notes-{created:08}");
+            created += 1;
             runtime.block_on(async {
-                set_target_notes(db.pool(), "t-0042", None).await.expect("reset notes");
+                insert_target(db.pool(), &id).await;
                 settle(db.pool()).await;
             });
+            id
         })
-        .bench_local_values(|()| {
+        .bench_local_values(|id| {
             runtime.block_on(async {
-                set_target_notes(db.pool(), black_box("t-0042"), Some("Reshoot the Ha frames."))
+                set_target_notes(db.pool(), black_box(&id), Some("Reshoot the Ha frames."))
                     .await
                     .expect("write notes");
-                get_target_notes(db.pool(), black_box("t-0042")).await.expect("read notes")
+                get_target_notes(db.pool(), black_box(&id)).await.expect("read notes")
             })
         });
 }
