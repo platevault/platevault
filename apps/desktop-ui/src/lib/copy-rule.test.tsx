@@ -24,6 +24,8 @@ const REMOVED = [
   "Na pasta da noite",
   "mixes versions with the same settings",
   "Design system reference",
+  "Reopening this Project is off for now.",
+  "Reabrir este projeto está desativado por enquanto.",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")
