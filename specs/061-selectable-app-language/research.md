@@ -188,12 +188,9 @@ key sets per locale.
 
 **Amended 2026-07-21 (owner ruling): the check FAILS the build.** As originally
 written this decision said the check must *report*, not fail, on the grounds
-that "FR-013 accepts partial translation as a shipping state". That reasoning
-was wrong on its own terms: FR-013 governs **review status** — an unreviewed
-translation must be *identifiable* as such — and says nothing about
-completeness. The two were conflated. A machine-generated catalogue is still
-FR-013-compliant while complete, because `LOCALE_META.reviewStatus` carries the
-`machine-generated` marker independently of key coverage.
+that partial translation is an acceptable shipping state. That reasoning was
+wrong: a missing key reaches users as a raw key, whatever the catalogue's
+origin.
 
 Reporting alone also failed empirically. Within a day of pt-BR shipping it had
 accumulated 19 missing keys and 3 orphans, entirely from inbox work that landed
@@ -201,9 +198,8 @@ after the translation — nobody read the report. A gate that cannot fail does
 not hold a line.
 
 The accepted cost: adding a user-facing string now obliges you to add its
-translation in the same change. Partial translation remains acceptable in the
-sense FR-013 actually means — machine-generated, pending native review — but a
-*missing key* is now a build failure.
+translation in the same change. Partial translation is no longer acceptable: a
+*missing key* is a build failure.
 
 ---
 
@@ -228,15 +224,10 @@ reader announcing "flag of Brazil" is noise.
 
 ---
 
-## D7 — Translation provenance (FR-013)
+## D7 — Translation provenance (removed)
 
-**Decision**: record review status as catalog metadata, and label pt-BR as
-machine-generated pending native review in user-facing release notes.
-
-**Rationale**: FR-013 exists because unreviewed machine translation is
-genuinely useful and genuinely risky, and the risk is only manageable if the
-status is *known*. Shipping unlabelled machine translation is the failure mode:
-it silently becomes assumed-reviewed once nobody remembers who wrote it.
+**Decision**: the app shows no translation-status note. The owner decided this
+on 2026-12-21; it does not change how anyone uses the product.
 
 ---
 
