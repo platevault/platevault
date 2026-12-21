@@ -1,8 +1,8 @@
 /**
  * Add rig… and Edit… (PLAN-EQ-FR-01, PLAN-EQ-FR-05..07): a rig's name, its
  * camera, telescope and reducer picked from their records, and its optics.
- * The camera's sensor size and Mono or OSC are still entered here: the
- * library keeps no geometry on a camera record yet.
+ * Mono or OSC and the sensor size are the camera record's (edited with Edit…
+ * on the camera); saving the rig copies them from the picked camera.
  *
  * Save writes the rig over its decision revision (`library_save_equipment`,
  * held as sent: held-save.ts). When the picked camera, telescope, reducer or
@@ -71,9 +71,6 @@ interface RigDraft {
 const RIG_PATHS: FieldPaths<keyof RigDraft> = {
   name: "name",
   focalLengthMm: "focalLengthMm",
-  pixelSizeUm: "pixelSizeUm",
-  sensorWidthPx: "sensorWidthPx",
-  sensorHeightPx: "sensorHeightPx",
   validFrom: "validFrom",
 }
 
@@ -83,7 +80,6 @@ const OPTICS_FIELDS = ["cameraId", "telescopeId", "reducerId", "focalLengthMm"] 
 const RIG_FIELDS = ["name", "cameraId", "telescopeId", "reducerId", "focalLengthMm", "pixelSizeUm", "sensorWidthPx", "sensorHeightPx", "colorKind"] as const satisfies readonly (keyof RigDraft)[]
 
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
-const wholePositive = (value: number | null) => value === null || (Number.isInteger(value) && value > 0)
 const idOf = (pick: Pick) => (pick === NONE || pick === KEPT ? null : pick)
 
 /** The rig's current picks: its current version's records, else the record whose name it saved, else that name as kept. */
@@ -136,10 +132,11 @@ function inputOf(id: string | null, draft: RigDraft, rig: Rig | null, components
     camera: draft.cameraId === KEPT ? (rig?.equipment.camera ?? null) : camera ? camera.model : null,
     telescope: draft.telescopeId === KEPT ? (rig?.equipment.telescope ?? null) : (telescope?.name ?? null),
     focalLengthMm: draft.focalLengthMm,
-    pixelSizeUm: draft.pixelSizeUm,
-    sensorWidthPx: draft.sensorWidthPx,
-    sensorHeightPx: draft.sensorHeightPx,
-    colorKind: draft.colorKind === "unknown" ? null : draft.colorKind,
+    // The camera record owns Mono or OSC and the sensor geometry (PLAN-EQ-FR-01): a picked record's values are the rig's, and a value the record lacks keeps what the rig had.
+    pixelSizeUm: camera?.pixelSizeUm ?? draft.pixelSizeUm,
+    sensorWidthPx: camera?.sensorWidthPx ?? draft.sensorWidthPx,
+    sensorHeightPx: camera?.sensorHeightPx ?? draft.sensorHeightPx,
+    colorKind: camera?.colorKind ?? (draft.colorKind === "unknown" ? null : draft.colorKind),
   }
 }
 
@@ -208,16 +205,8 @@ export function RigDialog({
     name: values.name.trim() ? undefined : m.settings_name_required(),
     // A new rig needs a focal length; a saved one read without it stays Unknown.
     focalLengthMm: positive(values.focalLengthMm) && !(rig === null && values.focalLengthMm === null) ? undefined : m.equipment_error_mm(),
-    pixelSizeUm: positive(values.pixelSizeUm) ? undefined : m.equipment_error_microns(),
-    sensorWidthPx: wholePositive(values.sensorWidthPx) ? undefined : m.equipment_error_whole_pixels(),
-    sensorHeightPx: wholePositive(values.sensorHeightPx) ? undefined : m.equipment_error_whole_pixels(),
     validFrom: !addsVersion ? undefined : !isDate(values.validFrom) ? m.equipment_error_date() : clash ? m.equipment_error_version_date() : undefined,
   }
-  const kinds: { value: ColorChoice; label: string }[] = [
-    { value: "unknown", label: m.status_not_set() },
-    { value: "mono", label: m.equipment_mono() },
-    { value: "osc", label: m.equipment_osc_colour() },
-  ]
   const none = { value: NONE, label: m.equipment_no_reducer() }
   const kept = (name: string | null | undefined) => (name ? [{ value: KEPT, label: name }] : [])
   const cameraOptions = [none, ...kept(rig?.equipment.camera && values.cameraId === KEPT ? rig.equipment.camera : null), ...components.cameras.map((c) => ({ value: c.id, label: c.alias ?? c.model }))]
@@ -423,13 +412,9 @@ export function RigDialog({
       {savedFrom ? <Notice tone="info" title={m.equipment_version_saved_from({ night: formatNight(savedFrom, true) })} /> : null}
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
       <SelectField<Pick> label={m.equipment_camera()} value={values.cameraId} options={cameraOptions} onChange={(cameraId) => set({ cameraId })} />
-      <SelectField<ColorChoice> label={m.equipment_camera_kind()} value={values.colorKind} options={kinds} onChange={(colorKind) => set({ colorKind })} />
       <SelectField<Pick> label={m.equipment_telescope()} value={values.telescopeId} options={telescopeOptions} onChange={(telescopeId) => pickOptics({ telescopeId })} />
       <SelectField<Pick> label={m.equipment_reducer()} value={values.reducerId} options={reducerOptions} onChange={(reducerId) => pickOptics({ reducerId })} />
       <NumberField label={m.equipment_native_focal_length()} min={1} step={1} value={values.focalLengthMm} onChange={(focalLengthMm) => set({ focalLengthMm })} error={shown(errors, "focalLengthMm")} />
-      <NumberField label={m.equipment_pixel_size()} min={0.1} step={0.01} value={values.pixelSizeUm} onChange={(pixelSizeUm) => set({ pixelSizeUm })} error={shown(errors, "pixelSizeUm")} />
-      <NumberField label={m.equipment_sensor_width()} min={1} step={1} value={values.sensorWidthPx} onChange={(sensorWidthPx) => set({ sensorWidthPx })} error={shown(errors, "sensorWidthPx")} />
-      <NumberField label={m.equipment_sensor_height()} min={1} step={1} value={values.sensorHeightPx} onChange={(sensorHeightPx) => set({ sensorHeightPx })} error={shown(errors, "sensorHeightPx")} />
       {addsVersion ? (
         <TextField
           label={m.equipment_version_from()}

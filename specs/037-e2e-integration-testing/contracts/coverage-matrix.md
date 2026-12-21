@@ -750,3 +750,42 @@ on every subsequent merge, so the suite has been silently non-reporting
 a full run is observed to finish.
 
 Documentation only; no code change follows from this note in this task.
+
+## Rebuild cutover dispositions (astro-plan-sq6d7) — 2026-12-21
+
+The rebuilt frontend (`apps/desktop-ui`) is exercised by its own real-UI binary,
+`crates/e2e-tests/tests/library_rebuild_journeys.rs`, selected explicitly (see
+`.config/nextest.toml`: the `default`, `e2e` and `ci` profiles exclude it, so
+legacy full runs stay on the legacy binaries until `astro-plan-qnv6v`). The
+binary is a reserved, empty target today: it has no journeys, so **no legacy
+suite below is superseded yet**.
+
+Disposition vocabulary:
+
+- **Preserve** — the legacy suite keeps running unchanged until `qnv6v`. Its
+  requirement must be re-homed in `library_rebuild_journeys` (or an equivalent
+  rebuilt-surface test) before `qnv6v` deletes it. Nothing is dropped silently.
+- **Infrastructure** — a harness or runtime check, not a product requirement. It
+  moves with the harness and is not re-homed.
+
+| Legacy suite (binary) | Tests | Matrix areas | Disposition | Requirement to preserve at cutover | Rebuilt surface |
+|---|:--:|---|---|---|---|
+| `smoke` | 16 | #21 | Preserve (`all_top_level_screens_load`); Infrastructure (the 15 launch-guard tests) | Every top-level route loads, with the error-boundary fallback present | Route composition (`apps/desktop-ui/src/routes.tsx`) |
+| `window_runtime` | 3 | shell | Infrastructure | Window restore clamping, maximize and first-move behaviour. Owned by `desktop_shell`, not the frontend | n/a (shell, unchanged by the rebuild) |
+| `inbox_ui_journeys` | 6 | #3, #17, #18 | Preserve | Mixed-folder split, unclassified gate and bulk reclassify, missing-path banner blocks confirm, confirm does not move until apply, in-place catalogue moves nothing | Import and session intake |
+| `plan_review_overlay_journeys` | 2 | #17, #18 | Preserve | Destructive-confirm gate then apply; empty archive plan refuses apply | Project Output and Wrap up |
+| `cleanup_protection_gate_journey` | 1 | #10/#11, #17 | Preserve | A protected item blocks apply while a cleanable item deletes | Project Wrap up |
+| `lifecycle_ui_journeys` | 1 | #7, #8 | Preserve | Project creation makes real folders and blocks a duplicate name | Project groups |
+| `source_view_journeys` | 1 | #17 | Preserve | Generating a source view creates a reviewable WBPP plan | Project View and Output |
+| `sessions_journeys` | 1 | #6 | Preserve | Derived sessions view invariants | Home and Sessions |
+| `inventory_journeys` | 1 | #4 | Preserve | Reconcile drops an externally deleted frame from the visible count | Home and library indexing |
+| `calibration_ui_journeys` | 2 | #5 | Preserve | Masters ingest as individual items; a confirmed master shows kind-conditional detail | Calibration library (`astro-plan-fd7y7`) |
+| `targets_journeys` | 5 | #12, #13 | Preserve | No duplicate on reconfirm, astronomy placeholder without a site, real astronomy after site creation, pinned identity columns, dock pin and width survive restart | Targets and observing plans |
+| `settings_journeys` | 2 | #19 | Preserve | Ingestion toggle autosaves with no global save button; theme applies live and persists | Settings |
+| `onboarding_journey` | 1 | #24 | Preserve | Orientation walk then a real confirm renders a live auto-tick | Setup and Home |
+
+Counts are `#[test]` / `#[tokio::test]` attributes per file at this commit (13
+legacy files, 42 tests). Each row's "Preserve" flips to "Superseded by
+`<journey>`" in the PR that adds the replacing journey, with the journey name
+and the legacy test it covers; `qnv6v` may delete a legacy suite only when its row
+says so.
