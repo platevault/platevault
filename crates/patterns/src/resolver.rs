@@ -637,6 +637,31 @@ mod tests {
     }
 
     #[test]
+    fn segment_cap_counts_bytes_not_characters() {
+        // 100 two-byte characters are exactly 200 bytes; one more byte is 201
+        // although the segment is only 101 characters long.
+        let at_cap: String = "é".repeat(100);
+        let over_cap = format!("{at_cap}A");
+        let ok = resolve_v1(&[tok("t", "target")], &meta(&[("target", &at_cap)])).unwrap();
+        assert_eq!(ok.relative_path, at_cap);
+        let over = resolve_v1(&[tok("t", "target")], &meta(&[("target", &over_cap)]));
+        assert!(matches!(over, Err(ResolveError::PathTooLong { .. })));
+    }
+
+    #[test]
+    fn path_cap_counts_characters_not_bytes() {
+        // 100 + '/' + 99 characters is 200 characters but 300 bytes.
+        let first: String = "é".repeat(100);
+        let second: String = "B".repeat(99);
+        let pattern = vec![tok("t", "target"), sep("s", "/"), tok("f", "filter")];
+        let ok = resolve_v1(&pattern, &meta(&[("target", &first), ("filter", &second)])).unwrap();
+        assert_eq!(ok.relative_path.chars().count(), 200);
+        let second_long = format!("{second}B");
+        let over = resolve_v1(&pattern, &meta(&[("target", &first), ("filter", &second_long)]));
+        assert!(matches!(over, Err(ResolveError::PathTooLong { .. })));
+    }
+
+    #[test]
     fn total_path_of_exactly_200_chars_accepted() {
         // 100 + '/' + 99 = 200 characters, each segment well under the byte cap.
         let first: String = "A".repeat(100);

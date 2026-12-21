@@ -68,6 +68,24 @@ function resetMocks(): void {
   localStorage.clear();
 }
 
+/**
+ * Replaces `localStorage` with a counting fake, so a test can tell "wrote the
+ * same value again" from "wrote nothing" (the value alone cannot).
+ */
+function stubStorage(): { setItem: ReturnType<typeof vi.fn> } {
+  const items = new Map<string, string>();
+  const setItem = vi.fn((key: string, value: string) => {
+    items.set(key, value);
+  });
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem,
+    removeItem: (key: string) => items.delete(key),
+    clear: () => items.clear(),
+  });
+  return { setItem };
+}
+
 describe('ZOOM_STEPS', () => {
   it('is the spec-mandated 90/100/110/125/150 envelope, default 100', async () => {
     resetMocks();
@@ -79,33 +97,40 @@ describe('ZOOM_STEPS', () => {
 
 describe('stepZoomIn / stepZoomOut / resetZoom', () => {
   beforeEach(resetMocks);
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('steps up through the envelope and clamps at the top', async () => {
     isTauriMock.mockReturnValue(false);
     const { stepZoomIn, getZoomChoice } = await import('./theme');
+    const { setItem } = stubStorage();
 
     stepZoomIn();
     expect(getZoomChoice()).toBe(110);
+    expect(setItem).toHaveBeenLastCalledWith('pv.zoom', '110'); // a real step writes
     stepZoomIn();
     stepZoomIn();
     expect(getZoomChoice()).toBe(150);
-    const writes = vi.spyOn(localStorage, 'setItem');
+    setItem.mockClear();
     stepZoomIn(); // already at max — no-op, no throw
     expect(getZoomChoice()).toBe(150);
-    expect(writes).not.toHaveBeenCalled(); // and no write-through either
+    expect(setItem).not.toHaveBeenCalled(); // and no write-through either
   });
 
   it('steps down through the envelope and clamps at the bottom', async () => {
     isTauriMock.mockReturnValue(false);
     const { stepZoomOut, getZoomChoice } = await import('./theme');
+    const { setItem } = stubStorage();
 
     stepZoomOut();
     expect(getZoomChoice()).toBe(90);
-    const writes = vi.spyOn(localStorage, 'setItem');
+    expect(setItem).toHaveBeenLastCalledWith('pv.zoom', '90');
+    setItem.mockClear();
     stepZoomOut(); // already at min — no-op
     expect(getZoomChoice()).toBe(90);
-    expect(writes).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
   });
 
   it('resetZoom returns to 100 (Ctrl+0)', async () => {
@@ -119,20 +144,27 @@ describe('stepZoomIn / stepZoomOut / resetZoom', () => {
     expect(getZoomChoice()).toBe(100);
   });
 
-  it('resetZoom at 100 writes nothing', async () => {
+  it('resetZoom at 100 writes nothing, a real reset does', async () => {
     isTauriMock.mockReturnValue(false);
-    const { resetZoom, getZoomChoice } = await import('./theme');
+    const { stepZoomIn, resetZoom, getZoomChoice } = await import('./theme');
+    const { setItem } = stubStorage();
 
-    const writes = vi.spyOn(localStorage, 'setItem');
+    stepZoomIn();
     resetZoom();
+    expect(setItem).toHaveBeenLastCalledWith('pv.zoom', '100'); // a real reset writes
+    setItem.mockClear();
+    resetZoom(); // already 100
     expect(getZoomChoice()).toBe(100);
-    expect(writes).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
   });
 });
 
 describe('setZoomChoice — write-through to the settings DB + engine zoom', () => {
   beforeEach(resetMocks);
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('persists to localStorage synchronously and calls settings.update + setZoom inside Tauri', async () => {
     isTauriMock.mockReturnValue(true);
@@ -173,7 +205,10 @@ describe('setZoomChoice — write-through to the settings DB + engine zoom', () 
 
 describe('useZoomChoice', () => {
   beforeEach(resetMocks);
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('re-renders subscribers when the zoom changes', async () => {
     isTauriMock.mockReturnValue(false);
@@ -188,7 +223,10 @@ describe('useZoomChoice', () => {
 
 describe('hydrateThemeFromSettings — reconciles zoom from the settings DB too', () => {
   beforeEach(resetMocks);
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('overwrites a stale localStorage cache with the DB zoom value', async () => {
     isTauriMock.mockReturnValue(true);
@@ -221,7 +259,10 @@ describe('hydrateThemeFromSettings — reconciles zoom from the settings DB too'
 
 describe('applyZoom — the app owns the write, never reads the engine back', () => {
   beforeEach(resetMocks);
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('initAppearance() applies the persisted zoom at boot alongside theme/density/fontSize', async () => {
     isTauriMock.mockReturnValue(true);
