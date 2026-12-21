@@ -34,7 +34,7 @@ When updating OWASP categories or adding new security domains:
 
 ### Testing
 
-The smoke script `scripts/test-install.sh` is not vendored in this repository. Run it from the upstream checkout (https://github.com/DyanGalih/spec-kit-security-review).
+The smoke script `scripts/test-install.sh` is not vendored in this repository. Check out upstream tag `v1.3.3` and run [the script at that revision](https://github.com/DyanGalih/security-review/blob/ce15c43e81132fa0ed61cd824c39d07aad7597d3/scripts/test-install.sh).
 
 ## Guidelines
 
