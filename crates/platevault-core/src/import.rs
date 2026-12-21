@@ -1101,6 +1101,10 @@ impl Library {
             Ok(view) => {
                 if view.state == ImportState::Settled {
                     self.after_release(id).await;
+                    // Solving takes seconds per frame: the import has settled
+                    // and returns now; the angles land as they are solved.
+                    let library = Arc::clone(self);
+                    tokio::spawn(async move { library.solve_after_import(id).await });
                 }
                 Ok(view)
             }
@@ -1128,6 +1132,35 @@ impl Library {
             }
         }
         self.match_calibration_after_commit().await;
+    }
+
+    /// Plate-solve the lights an import indexed that have no sky angle, when
+    /// the automatic solver is on. Best effort: a frame that cannot be solved
+    /// stays unknown.
+    async fn solve_after_import(&self, id: Uuid) {
+        let Some(solver) = self.plate_solver() else { return };
+        // A setting that cannot be read is the default: on.
+        if self.workflow_settings().await.is_ok_and(|record| !record.settings.plate_solve.auto) {
+            return;
+        }
+        let Ok(record) = self.catalog().import_record(id).await else { return };
+        let lights: BTreeSet<Uuid> = record
+            .items
+            .iter()
+            .filter(|item| item.item.classification == Some(NamingFrameType::Light))
+            .filter_map(|item| item.indexed_asset)
+            .collect();
+        if lights.is_empty() {
+            return;
+        }
+        match self.plate_solve_frames(solver, &lights, None).await {
+            Ok(report) => tracing::info!(
+                solved = report.solved.len(),
+                failed = report.failed.len(),
+                "plate solve after import"
+            ),
+            Err(error) => tracing::warn!(%error, "plate solve after import stopped"),
+        }
     }
 
     /// An error after Start never leaves the import Running: each approved

@@ -375,6 +375,11 @@ macro_rules! library_commands {
             crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)
             crate::commands::import_devices::import_devices_list,
+            // plate solving (z463y)
+            crate::commands::plate_solve::plate_solve_status,
+            crate::commands::plate_solve::plate_solve_prepare,
+            crate::commands::plate_solve::plate_solve_cancel,
+            crate::commands::plate_solve::plate_solve_frames,
             // planning
             crate::commands::rigs::rig_filters_get,
             crate::commands::rigs::rig_filters_save,
@@ -645,6 +650,23 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // whichever command or core path made it.
     let activity_events = ActivityEvents::emitting(app.handle().clone());
     library.catalog().on_settings_edit(activity_events.sink());
+    // Plate solving (z463y): the star catalogue downloads on first use, which
+    // is this start while the automatic solve is on (the default). An `e2e`
+    // build never reaches the network.
+    let plate_solve = {
+        let installed = Arc::clone(&library);
+        let service = platevault_solver_seiza::Service::new(
+            data_dir.join("plate-solve"),
+            Box::new(move |solver| installed.set_plate_solver(Some(solver))),
+        );
+        let auto = tauri::async_runtime::block_on(library.workflow_settings())
+            .map_or(true, |record| record.settings.plate_solve.auto);
+        if auto && !cfg!(feature = "e2e") {
+            service.prepare();
+        }
+        service
+    };
+    app.manage(plate_solve);
     app.manage(library);
     app.manage(trash);
     app.manage(output_watch);

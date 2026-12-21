@@ -253,6 +253,22 @@ impl CalibrationSettings {
     }
 }
 
+/// Plate solving (bead astro_plan-z463y).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlateSolveSettings {
+    /// Import plate-solves lights that have no sky angle. On by default
+    /// (owner ruling 2026-12-21); the Plate solve action works either way.
+    pub auto: bool,
+}
+
+impl Default for PlateSolveSettings {
+    fn default() -> Self {
+        Self { auto: true }
+    }
+}
+
 /// The Settings › Locations storage values (PRJ-FR-17 item 4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,6 +465,9 @@ pub struct WorkflowSettings {
     /// they existed reads them as the defaults rather than being refused.
     #[serde(default)]
     pub storage: StorageSettings,
+    /// A catalog row saved before plate solving existed reads the defaults.
+    #[serde(default)]
+    pub plate_solve: PlateSolveSettings,
 }
 
 impl WorkflowSettings {

@@ -21,6 +21,7 @@ app_core = { path = "../../../crates/app/core" }
 # `wire` exports their event payloads to the library-shell bindings.
 desktop_services = { path = "../../../crates/desktop/services", features = ["wire"] }
 platevault_core = { path = "../../../crates/platevault-core", features = ["wire"] }
+platevault_solver_seiza = { path = "../../../crates/solver/seiza" }
 persistence_library = { path = "../../../crates/persistence/library", features = ["wire"] }
 camino = { workspace = true }
 workflow_profiles = { path = "../../../crates/workflow/profiles" }
