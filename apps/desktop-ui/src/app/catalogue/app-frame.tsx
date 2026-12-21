@@ -81,7 +81,7 @@ export function AppFrameCatalogue() {
           </div>
         </Specimen>
         <Specimen caption={d.catalogue_frame_splash()}>
-          <SplashFrame specimen brand={{ name: m.app_name(), icon: Aperture }} status={m.splash_loading_interface()} />
+          <SplashFrame specimen brand={{ name: m.app_name(), icon: Aperture }} />
         </Specimen>
       </div>
     </ComponentSection>

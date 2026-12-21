@@ -1160,8 +1160,7 @@ mod tests {
     }
 
     async fn database() -> Database {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         db
     }
 

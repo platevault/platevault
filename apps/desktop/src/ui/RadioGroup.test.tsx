@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
- * RadioGroup a11y tests (#1464-followup): radiogroup/radio semantics, aria-checked,
- * and arrow-key roving-tabindex per the WAI-ARIA radio-group pattern.
- * Rebuilding on @base-ui-components/react radio-group fixes the prior
- * plain-<button> implementation that lacked role, aria-checked, and roving focus.
+ * RadioGroup tests (#1464-followup): our wiring over @base-ui-components/react
+ * radio-group (labelled group, checked state from `value`, onChange, options
+ * shape). Roving tabindex and arrow-key behaviour belong to base-ui and are not
+ * re-tested here.
  */
 
 import { readFileSync } from 'node:fs';
@@ -65,22 +65,6 @@ describe('RadioGroup a11y', () => {
     );
   });
 
-  it('uses roving tabindex: only the selected item is tabbable', () => {
-    render(<Harness initial="trash" />);
-    expect(screen.getByRole('radio', { name: 'Archive' })).toHaveAttribute(
-      'tabIndex',
-      '-1',
-    );
-    expect(screen.getByRole('radio', { name: 'Trash' })).toHaveAttribute(
-      'tabIndex',
-      '0',
-    );
-    expect(screen.getByRole('radio', { name: 'Delete' })).toHaveAttribute(
-      'tabIndex',
-      '-1',
-    );
-  });
-
   it('calls onChange when a radio item is clicked', async () => {
     const user = setupUser();
     const onChange = vi.fn();
@@ -94,28 +78,6 @@ describe('RadioGroup a11y', () => {
     );
     await user.click(screen.getByRole('radio', { name: 'Trash' }));
     expect(onChange).toHaveBeenCalledWith('trash');
-  });
-
-  it('ArrowDown selects the next item, wrapping at the end', async () => {
-    const user = setupUser();
-    render(<Harness initial="delete" />);
-    await user.click(screen.getByRole('radio', { name: 'Delete' }));
-    await user.keyboard('{ArrowDown}');
-    expect(screen.getByRole('radio', { name: 'Archive' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-  });
-
-  it('ArrowUp selects the previous item, wrapping at the start', async () => {
-    const user = setupUser();
-    render(<Harness initial="archive" />);
-    await user.click(screen.getByRole('radio', { name: 'Archive' }));
-    await user.keyboard('{ArrowUp}');
-    expect(screen.getByRole('radio', { name: 'Delete' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
   });
 
   it('renders the desc text for RadioOption objects', () => {
@@ -153,15 +115,6 @@ describe('RadioGroup a11y', () => {
     );
     expect(screen.getByRole('radio', { name: 'alpha' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'beta' })).toBeInTheDocument();
-  });
-
-  it('does not carry a type=submit hazard (no native button rendered)', () => {
-    render(<Harness />);
-    // No <button> elements — base-ui Radio.Root renders a <span>
-    const buttons = document.querySelectorAll(
-      'button[type="submit"], button:not([type])',
-    );
-    expect(buttons.length).toBe(0);
   });
 
   it('declares a focus-visible ring on .pv-radio matching the shared token', () => {

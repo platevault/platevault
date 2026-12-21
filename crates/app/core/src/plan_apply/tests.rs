@@ -36,8 +36,7 @@ async fn stamp_snapshots(db: &Database, plan_id: &str) {
 }
 
 async fn setup() -> (Database, EventBus) {
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     (db, bus)
 }
@@ -4547,6 +4546,9 @@ async fn one_saved_success_then_failed_rollback(
         })
         .await;
     callbacks.flush().await.expect("the first flush commits");
+    // A flush restarts the 250 ms auto-flush window; hold it again so a slow
+    // test run cannot flush item 1 before the test arms its fault.
+    callbacks.hold_auto_flush();
     callbacks
         .on_item_progress(ItemProgressEvent {
             item_id: format!("{plan_id}-item-1"),

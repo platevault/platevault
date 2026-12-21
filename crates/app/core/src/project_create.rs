@@ -115,8 +115,7 @@ mod tests {
     use persistence_core::Database;
 
     async fn setup() -> (Database, EventBus) {
-        let db = Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         let bus = EventBus::with_pool(db.pool().clone());
         (db, bus)
     }

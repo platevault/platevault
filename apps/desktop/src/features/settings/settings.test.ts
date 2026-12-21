@@ -202,39 +202,20 @@ describe('useAutoSave', () => {
 // ── settingsRestoreDefaults wrapper ───────────────────────────────────────────
 
 describe('settingsRestoreDefaults', () => {
-  beforeEach(() => {
-    mockSettingsRestoreDefaults.mockResolvedValue({
-      status: 'ok',
-      data: {
-        status: 'success',
-        restored: ['logLevel'],
-        alreadyAtDefault: [],
-      },
-    });
-  });
-
   afterEach(() => {
     mockSettingsRestoreDefaults.mockReset();
   });
 
-  it('calls the generated command with a { keys } object', async () => {
+  // An empty `keys` restores every setting, so a wrapper that dropped the
+  // requested subset would silently reset more than the user asked for.
+  it('sends the requested keys, not an empty list that restores all', async () => {
+    mockSettingsRestoreDefaults.mockResolvedValue({
+      status: 'ok',
+      data: { status: 'success', restored: ['logLevel'], alreadyAtDefault: [] },
+    });
     await settingsRestoreDefaults(['logLevel', 'rememberFollowLogs']);
     expect(mockSettingsRestoreDefaults).toHaveBeenCalledWith({
       keys: ['logLevel', 'rememberFollowLogs'],
-    });
-  });
-
-  it('passes an empty array to restore all keys', async () => {
-    await settingsRestoreDefaults([]);
-    expect(mockSettingsRestoreDefaults).toHaveBeenCalledWith({ keys: [] });
-  });
-
-  it('returns the RestoreDefaultsResponse from the backend', async () => {
-    const result = await settingsRestoreDefaults(['logLevel']);
-    expect(result).toEqual({
-      status: 'success',
-      restored: ['logLevel'],
-      alreadyAtDefault: [],
     });
   });
 });
@@ -242,21 +223,17 @@ describe('settingsRestoreDefaults', () => {
 // ── settingsSourceOverrideSet wrapper ─────────────────────────────────────────
 
 describe('settingsSourceOverrideSet', () => {
-  beforeEach(() => {
-    mockSettingsSourceOverrideSet.mockResolvedValue({
-      status: 'ok',
-      data: {
-        sourceId: 'root-uuid-1',
-        key: 'hashOnScan',
-      },
-    });
-  });
-
   afterEach(() => {
     mockSettingsSourceOverrideSet.mockReset();
   });
 
-  it('calls the generated command with camelCase sourceId, key, value', async () => {
+  // sourceId, key and value are all strings or a boolean the type system
+  // lets through in any slot, so the field mapping needs an assertion.
+  it('sends sourceId, key and value in their own fields', async () => {
+    mockSettingsSourceOverrideSet.mockResolvedValue({
+      status: 'ok',
+      data: { sourceId: 'root-uuid-1', key: 'hashOnScan' },
+    });
     await settingsSourceOverrideSet({
       sourceId: 'root-uuid-1',
       key: 'hashOnScan',
@@ -267,15 +244,6 @@ describe('settingsSourceOverrideSet', () => {
       key: 'hashOnScan',
       value: true,
     });
-  });
-
-  it('returns the SetSourceOverrideResponse from the backend', async () => {
-    const result = await settingsSourceOverrideSet({
-      sourceId: 'root-uuid-1',
-      key: 'hashOnScan',
-      value: false,
-    });
-    expect(result).toEqual({ sourceId: 'root-uuid-1', key: 'hashOnScan' });
   });
 });
 

@@ -29,8 +29,7 @@ use contracts_core::onboarding::{
 use sqlx::SqlitePool;
 
 async fn setup_pool() -> SqlitePool {
-    let db = persistence_core::Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     db.pool().clone()
 }
 

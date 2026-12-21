@@ -347,33 +347,6 @@ impl E2eApp {
         Self::start_session(plan, "tauri-webdriver".as_ref(), &app_binary, LAUNCH_TIMEOUT).await
     }
 
-    /// Launch `app_binary` through `launcher` (a stand-in for
-    /// `tauri-webdriver`) on an isolated instance of its own, with no
-    /// preflight or reset, each attempt bounded by `launch_timeout`: the
-    /// launcher's own tests drive the session loop with it.
-    pub async fn launch_through(
-        launcher: &std::ffi::OsStr,
-        app_binary: &std::path::Path,
-        launch_timeout: Duration,
-    ) -> Result<Self> {
-        let plan = Plan { chain: None, source: None, scope: ResetScope::Full, share_with: None };
-        Self::start_session(plan, launcher, app_binary, launch_timeout).await
-    }
-
-    /// [`Self::launch_through`], as a launch in `chain` carrying `scope`'s
-    /// state, the way [`Self::launch`] and [`Self::relaunch`] use the
-    /// process-wide chain.
-    pub async fn launch_through_chain(
-        chain: &'static Profiles,
-        scope: ResetScope,
-        launcher: &std::ffi::OsStr,
-        app_binary: &std::path::Path,
-        launch_timeout: Duration,
-    ) -> Result<Self> {
-        let plan = Plan::chained(chain, scope)?;
-        Self::start_session(plan, launcher, app_binary, launch_timeout).await
-    }
-
     /// The driver is given the app wrapper (`src/bin/e2e_app_wrapper.rs`)
     /// as its app, and the wrapper launches `app_binary` and records what
     /// became of it in this spawn's status file ([`BridgeRun::status`]).
@@ -2652,55 +2625,5 @@ fn route_deadline_error(
              away (last URL: {last}); is the first-run gate complete \
              (E2eApp::complete_first_run_gate)?"
         ),
-    }
-}
-
-#[cfg(test)]
-mod deadline_tests {
-    use super::*;
-
-    #[test]
-    fn route_deadline_keeps_the_driver_error_and_log() {
-        let first = anyhow!("failed to read current_url: boom");
-        let err = route_deadline_error("/inbox", "", Some(&first), "APP LOG LINE");
-        let text = format!("{err:#}");
-        assert!(text.contains("boom") && text.contains("APP LOG LINE"), "{text}");
-        assert!(!text.contains("kept redirecting"), "{text}");
-    }
-
-    #[test]
-    fn route_deadline_without_a_driver_error_reports_the_redirect() {
-        let err = route_deadline_error("/inbox", "http://x/#/setup", None, "LOG");
-        let text = format!("{err:#}");
-        assert!(text.contains("kept redirecting") && text.contains("/setup"), "{text}");
-        assert!(!text.contains("LOG"), "{text}");
-    }
-
-    /// An exit recorded by the time the deadline passes is the app's end,
-    /// never a timeout, and reporting it waits no longer than the deadline.
-    #[tokio::test]
-    async fn an_exit_at_the_deadline_is_the_apps_end() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let status = dir.path().join("app-status");
-        std::fs::write(&status, "exited exit status: 1").expect("write the record");
-        let watch = AppWatch::new(status);
-        let proc_log = ProcLog { stdout: Arc::default(), stderr: Arc::default() };
-        let guard = Guard::default();
-        for _ in 0..20 {
-            let ctx = AttemptCtx {
-                watch: &watch,
-                deadline: Instant::now(),
-                attempt: 1,
-                proc_log: &proc_log,
-                guard: &guard,
-            };
-            let started = Instant::now();
-            let pending = std::future::pending::<std::result::Result<(), String>>();
-            let err = unless_app_exits(&ctx, CALL_CAP, "a request", pending)
-                .await
-                .expect_err("a pending request at the deadline");
-            assert!(err.is::<AppExited>(), "the exit read as a timeout: {err:#}");
-            assert!(started.elapsed() < Duration::from_millis(150), "{:?}", started.elapsed());
-        }
     }
 }

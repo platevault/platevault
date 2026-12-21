@@ -9,8 +9,7 @@ use persistence_core::Database;
 use persistence_plans::repositories::plans as plans_repo;
 
 async fn setup() -> Database {
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     db
 }
 
@@ -328,6 +327,19 @@ async fn calibration_lands_under_profile_calibration_location() {
         "unexpected calibration destination: {}",
         cal_item.to_relative_path
     );
+
+    // One link per light and per matched master, and every link/mkdir stays
+    // under this plan's own destination root.
+    assert_eq!(items.iter().filter(|i| i.action == "link").count(), 2);
+    let view_root = std::path::Path::new(&project_path).join("source-views").join(&resp.plan_id);
+    for item in items.iter().filter(|i| i.action == "link" || i.action == "mkdir") {
+        assert!(
+            std::path::Path::new(&item.to_relative_path).starts_with(&view_root),
+            "{} must be under {}",
+            item.to_relative_path,
+            view_root.display()
+        );
+    }
 }
 
 /// T028: a session that matches *some* but not all of the project's

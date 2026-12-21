@@ -263,11 +263,10 @@ mod tests {
     }
 
     #[test]
-    fn subscribe_receives_broadcast_events_without_active_watcher() {
-        // `tx` is private but visible from this child module — used here to
-        // drive the broadcast channel directly so the test can assert the
-        // receiver actually gets events (the "receiver is valid" property),
-        // not merely that `subscribe()` doesn't panic.
+    fn subscriber_taken_before_start_receives_events_sent_on_the_service_channel() {
+        // The desktop subscribes before it starts the watcher, so the receiver
+        // must listen to the sender the service actually broadcasts on. `tx` is
+        // private but visible from this child module; no OS watcher is needed.
         let svc = WatcherService::new();
         let mut rx = svc.subscribe();
         assert!(!svc.is_running(), "subscribing before start() should still work");

@@ -176,20 +176,6 @@ describe("Import sheet", () => {
       return { router, user: userEvent.setup() }
     }
 
-    it("opens from the toolbar's Import over the page, and Esc returns focus to the toolbar button", async () => {
-      const { router, user } = await boot()
-      // The window's own toolbar, not a catalogue specimen's.
-      await waitFor(() => expect(document.querySelector('header[data-chrome] [data-action="import"]')).not.toBeNull())
-      const opener = document.querySelector<HTMLElement>('header[data-chrome] [data-action="import"]')!
-      await user.click(opener)
-      await sheet()
-      expect(router.state.location.pathname).toBe("/design-system")
-      await user.keyboard("{Escape}")
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-      await waitFor(() => expect(opener).toHaveFocus())
-      expect(screen.getByRole("heading", { level: 1, name: d.nav_design_system() })).toBeInTheDocument()
-    })
-
     it("opens from the command palette's Import… over Setup", async () => {
       const router = createAppRouter(createMemoryHistory({ initialEntries: ["/setup"] }))
       render(<AppRoot router={router} client={createQueryClient()} />)

@@ -81,7 +81,7 @@ pub fn target(designation: &str, ra_deg: f64, dec_deg: f64) -> TargetCandidate {
     }
 }
 
-fn rig() -> Equipment {
+pub fn rig() -> Equipment {
     Equipment {
         id: Uuid::new_v4(),
         name: "RedCat 51".into(),

@@ -617,27 +617,12 @@ async fn every_sequence_of_up_to_five_operations_matches_the_model() {
     check_every_sequence(LENGTH).await;
 }
 
-/// Review round 8, as the model states it (S1, S2): a verify reads A, then is
-/// canceled; B, the remaining file, is trashed; the location goes Offline; the
-/// resumed verify finishes. Nothing remains, so A is kept and nothing is read:
-/// `(0, 0, 1)`.
-#[test]
-fn the_model_keeps_a_completed_hash_when_the_last_remaining_frame_is_trashed() {
-    let mut model = Model::new();
-    let mut last = None;
-    for op in ROUND_8 {
-        assert!(model.valid(op), "{op:?}");
-        last = model.step(op).or(last);
-    }
-    let last = last.unwrap();
-    assert_eq!(last.counts, (0, 0, 1));
-    assert!(!last.frames[0].0, "A is not read again");
-}
-
 const ROUND_8: [Op; 5] = [Op::Interrupt(0b01), Op::Trash(1), Op::Offline, Op::Arm, Op::Complete];
 
-/// Review round 8 through the catalog: the same sequence, and the one without
-/// the Offline step.
+/// Review round 8 through the catalog: a verify reads A, then is canceled; B is
+/// trashed; the location goes Offline; the resumed verify finishes with nothing
+/// left to read, so A is kept: `(0, 0, 1)`. Also the sequence without the
+/// Offline step.
 #[tokio::test]
 async fn the_catalog_matches_the_model_on_the_round_8_sequence() {
     let mut failures = Vec::new();
@@ -646,25 +631,9 @@ async fn the_catalog_matches_the_model_on_the_round_8_sequence() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Review round 7, as the model states it: a verify reads A then is canceled; the
-/// resumed verify arms (A kept, B owed); A is trashed and put back longer. A is
-/// read once, as owed: `(2, 2, 0)`.
-#[test]
-fn the_model_counts_a_frame_trashed_after_the_arm_once() {
-    let mut model = Model::new();
-    let sequence =
-        [Op::Interrupt(0b01), Op::Arm, Op::Trash(0), Op::Restore(0, Put::Longer), Op::Complete];
-    let mut last = None;
-    for op in sequence {
-        assert!(model.valid(op), "{op:?}");
-        last = model.step(op).or(last);
-    }
-    assert_eq!(last.unwrap().counts, (2, 2, 0));
-    assert!(sequences(LENGTH).contains(&sequence.to_vec()), "the generator covers it");
-}
-
 /// Review round 7 on two frames, through the catalog: A trashed after the arm
-/// counted it kept (put back longer or unchanged) or owed, then read once.
+/// counted it kept (put back longer or unchanged) or owed, then read once:
+/// `(2, 2, 0)` for the put-back-longer case.
 #[tokio::test]
 async fn the_catalog_matches_the_model_on_the_round_7_sequences() {
     let tail = |put| [Op::Arm, Op::Trash(0), Op::Restore(0, put), Op::Complete];
@@ -685,19 +654,6 @@ const ROUND_9: [&[Op]; 3] = [
     &[Op::Interrupt(0b01), Op::Arm, Op::Trash(0), Op::Complete],
     &[Op::Arm, Op::Delete(1), Op::Complete],
 ];
-
-#[test]
-fn the_model_does_not_count_a_frame_that_leaves_mid_scan() {
-    for sequence in ROUND_9 {
-        let mut model = Model::new();
-        let mut last = None;
-        for op in sequence {
-            assert!(model.valid(*op), "{op:?}");
-            last = model.step(*op).or(last);
-        }
-        assert_eq!(last.unwrap().counts, (1, 1, 0), "{sequence:?}");
-    }
-}
 
 /// Review round 9 through the catalog: the frame trashed (owed or kept) or
 /// deleted after the arm is in none of the scan's counts.

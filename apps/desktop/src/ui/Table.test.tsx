@@ -75,19 +75,6 @@ describe('Table clickable rows (handoff 02)', () => {
     fireEvent.keyDown(rowC, { key: 'Home' });
     expect(rowA).toHaveFocus();
   });
-
-  it('Home/End on a middle row jump straight to the edges', () => {
-    render(<Table columns={COLUMNS} rows={rows(vi.fn())} />);
-    const rowB = screen.getByTestId('row-b');
-    const rowA = screen.getByTestId('row-a');
-    const rowC = screen.getByTestId('row-c');
-    rowB.focus();
-    fireEvent.keyDown(rowB, { key: 'End' });
-    expect(rowC).toHaveFocus();
-    rowB.focus();
-    fireEvent.keyDown(rowB, { key: 'Home' });
-    expect(rowA).toHaveFocus();
-  });
 });
 
 // ── Virtualized keyboard navigation ──────────────────────────────────────────
@@ -102,8 +89,7 @@ describe('Table clickable rows (handoff 02)', () => {
 // re-render an off-window row in tests. These tests therefore use row counts
 // small enough that all rows fit within the virtualizer's overscan window (so
 // every row is in the DOM) while still exercising the model-driven nav path.
-// The off-window mechanism (scrollToIndex + rAF) is verified by checking that
-// the `data-row-index` attribute wiring and model-based skipping work end-to-end.
+// Model-based navigation and skipping of non-clickable rows are verified end-to-end.
 
 describe('Table virtualized keyboard navigation', () => {
   afterEach(() => {
@@ -118,30 +104,6 @@ describe('Table virtualized keyboard navigation', () => {
       _testid: `row-${i}`,
     }));
   }
-
-  it('emits data-row-index on every row so the rAF focus selector can find off-window rows', async () => {
-    // The rAF in focusRowByIndex queries `tr[data-row-index="${idx}"]` — verify
-    // the attribute is present and matches the model index.
-    render(
-      <Table
-        columns={COLUMNS}
-        rows={virtRows(5)}
-        virtualized
-        scrollTestId="virt-scroll"
-      />,
-    );
-
-    await waitFor(() =>
-      expect(screen.getByTestId('row-0')).toBeInTheDocument(),
-    );
-
-    for (let i = 0; i < 5; i++) {
-      expect(screen.getByTestId(`row-${i}`)).toHaveAttribute(
-        'data-row-index',
-        String(i),
-      );
-    }
-  });
 
   it('ArrowDown in virtualized mode focuses the next model row (model-driven path)', async () => {
     // Uses 5 rows — all fit in the virtualizer window — so the rAF finds

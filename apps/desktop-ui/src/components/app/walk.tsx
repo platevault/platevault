@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils"
 export interface CoachStep {
   id: string
   title: string
-  body: string
+  body?: string
   /** CSS selectors, in order of preference; the first visible match is the cut-out. */
   anchors: string[]
   /** Runs when the step opens, before its anchor is looked for: the host goes to the anchor's route. */
@@ -250,7 +250,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
-          aria-describedby={bodyId}
+          aria-describedby={step.body ? bodyId : undefined}
           className={cn("pointer-events-auto absolute left-1/2 flex w-80 max-w-dialog-sm -translate-x-1/2 flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10", below ? "bottom-12" : "top-14")}
           data-coach-mark={step.id}
         >
@@ -263,9 +263,11 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
               <X aria-hidden="true" />
             </Button>
           </div>
-          <p id={bodyId} className="text-muted-foreground">
-            {step.body}
-          </p>
+          {step.body ? (
+            <p id={bodyId} className="text-muted-foreground">
+              {step.body}
+            </p>
+          ) : null}
           <div className="mt-1 flex items-center gap-1.5">
             <Button size="sm" variant="ghost" className="mr-auto" onClick={() => end("skipped")} data-coach-skip="">
               {m.walk_skip()}

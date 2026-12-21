@@ -33,19 +33,3 @@ pub use event_bus::{
     TOPIC_TARGET_RESOLVE_BATCH_COMPLETED,
 };
 pub use publisher::EventPublisher;
-
-pub const CRATE_NAME: &str = "audit_types";
-
-#[cfg(test)]
-mod tests {
-    use super::CRATE_NAME;
-
-    #[test]
-    fn exposes_crate_name() {
-        // CRATE_NAME has no consumers today: assert against Cargo.toml's real
-        // `name` (CARGO_PKG_NAME) instead of mirroring the constant's own
-        // literal, so a package rename that forgets to update CRATE_NAME is
-        // caught.
-        assert_eq!(CRATE_NAME, env!("CARGO_PKG_NAME"));
-    }
-}

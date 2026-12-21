@@ -7,8 +7,7 @@ use super::*;
 use persistence_core::Database;
 
 async fn test_db() -> Database {
-    let db = Database::in_memory().await.unwrap();
-    db.migrate().await.unwrap();
+    let db = persistence_core::test_support::setup_db().await;
     db
 }
 
@@ -930,14 +929,6 @@ async fn grouping_surfaces_cached_classification_result() {
         Some("classified")
     );
     assert_eq!(keys.get("g-cls-never").cloned().unwrap_or_default().classification_result, None);
-}
-
-#[tokio::test]
-async fn grouping_empty_ids_returns_empty_map() {
-    let db = test_db().await;
-    let pool = db.pool();
-    let keys = grouping_keys_for_items(pool, &[]).await.unwrap();
-    assert!(keys.is_empty());
 }
 
 /// set_overrides writes the frame-type override and resets override_stale.

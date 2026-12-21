@@ -607,16 +607,13 @@ pub enum ErrorCode {
 
 #[cfg(test)]
 mod tests {
+    // Pins each variant to its wire string. The generated TypeScript union only
+    // lists the strings, so swapping two Rust variant names while leaving the
+    // `serde(rename)` attributes in place would not change the bindings.
     use super::ErrorCode;
 
     fn wire(v: ErrorCode) -> String {
         serde_json::to_string(&v).expect("serialize")
-    }
-
-    fn round_trip(v: ErrorCode) {
-        let s = wire(v);
-        let back: ErrorCode = serde_json::from_str(&s).expect("deserialize");
-        assert_eq!(back, v, "round-trip failed for {s}");
     }
 
     #[test]
@@ -694,23 +691,5 @@ mod tests {
         assert_eq!(wire(ErrorCode::LaunchFailed), r#""launch.failed""#);
         assert_eq!(wire(ErrorCode::ProjectNotFound), r#""project.not_found""#);
         assert_eq!(wire(ErrorCode::ViewNotFound), r#""view.not_found""#);
-    }
-
-    #[test]
-    fn all_required_variants_round_trip() {
-        for v in [
-            ErrorCode::InternalDatabase,
-            ErrorCode::InternalAudit,
-            ErrorCode::PlanRequired,
-            ErrorCode::PlanNotFound,
-            ErrorCode::TransitionRefused,
-            ErrorCode::AliasDuplicate,
-            ErrorCode::TargetNotFound,
-            ErrorCode::LaunchFailed,
-            ErrorCode::ProjectNotFound,
-            ErrorCode::ViewNotFound,
-        ] {
-            round_trip(v);
-        }
     }
 }

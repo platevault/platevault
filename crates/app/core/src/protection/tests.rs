@@ -25,8 +25,7 @@ async fn setup() -> (Database, EventBus, std::sync::MutexGuard<'static, ()>) {
     let lock =
         PROTECTION_DEFAULTS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     app_core_cache::invalidate_protection_defaults();
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     (db, bus, lock)
 }
@@ -95,6 +94,12 @@ async fn get_source_protection_inherits_when_no_override() {
 async fn set_and_get_source_protection_round_trip() {
     let (db, bus, _lock) = setup().await;
     let source_id = "src-001";
+    let get_req = SourceProtectionGetRequest { source_id: Some(source_id.to_owned()) };
+
+    // Prime the per-source cache with the inherited policy: the set below must
+    // evict this source's entry, or the user keeps seeing the old policy.
+    let before = get_source_protection(db.pool(), &get_req).await.unwrap();
+    assert!(before.inherits_default);
 
     let set_req = SourceProtectionSetRequest {
         source_id: source_id.to_owned(),
@@ -104,7 +109,6 @@ async fn set_and_get_source_protection_round_trip() {
     };
     set_source_protection(db.pool(), &bus, &set_req).await.unwrap();
 
-    let get_req = SourceProtectionGetRequest { source_id: Some(source_id.to_owned()) };
     let resp = get_source_protection(db.pool(), &get_req).await.unwrap();
 
     assert_eq!(resp.level, ProtectionLevel::Unprotected);

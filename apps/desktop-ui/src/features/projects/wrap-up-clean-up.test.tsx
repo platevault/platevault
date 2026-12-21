@@ -488,6 +488,36 @@ describe("Wrap up Clean up dialog", { timeout: TEST_MS }, () => {
     expect(outcome("View/Ha/Light_005.fits")).toContain(m.reason_source_unavailable())
   })
 
+  it("deletes 38 of 40 links and keeps the two that changed, each with why, sending nothing to the Trash (STO-AC-25)", async () => {
+    const user = userEvent.setup()
+    const links = Array.from({ length: 40 }, (_, i) => {
+      const name = `Light_${String(i).padStart(3, "0")}.fits`
+      return { name, entry: copy(name, { kind: { kind: "placed", seq: i, placement: { kind: "symlink" } }, preselected: true }) }
+    })
+    const changed = new Set([links[3]!.name, links[17]!.name])
+    const { sent } = host({
+      project_clean_up_review: () => review(links.map((l) => l.entry)),
+      project_clean_up: () => ({
+        record: { step: "clean_up", outcome: "finished", operationId: null, recordedAt: "2026-12-11T10:00:00Z" },
+        viewRemoved: false,
+        results: links.map(({ name }) => ({
+          path: path(`View/Ha/${name}`),
+          outcome: changed.has(name) ? { outcome: "kept", reason: { code: "destination_changed", detail: "", nowAt: null } } : { outcome: "deleted" },
+        })),
+      }),
+    })
+    renderAt(URL_)
+    const dialog = await openWrapUp(user)
+    await screen.findByText("View/Ha/Light_000.fits")
+    await user.click(within(dialog).getByRole("button", { name: m.stepflow_proceed() }))
+    await waitFor(() => expect(sent("project_clean_up")).toHaveLength(1))
+    expect(sent("project_clean_up")[0]!.args.request).toMatchObject({ selected: expect.arrayContaining([path("View/Ha/Light_039.fits")]) })
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    const result = await screen.findByRole("table", { name: m.wrapup_cleanup_done({ deleted: 38, trashed: 0, kept: 2 }) })
+    for (const name of changed) expect(within(result).getByText(`View/Ha/${name}`).closest("tr")!.textContent).toContain(m.reason_destination_changed())
+  })
+
   it("never offers a blocked copy that still has its original on record: not ticked, not selected all, not sent", async () => {
     const user = userEvent.setup()
     const drifted = copy("Light_010.fits", { preselected: false, action: { action: "blocked", reason: { code: "kept_copy_unproven", detail: "the original could not be verified", nowAt: null } } })

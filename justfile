@@ -178,28 +178,37 @@ ve-themes-check:
     pnpm --filter @astro-plan/desktop ve:themes:check
 
 # Regenerate every generated artifact — Rust-derived JSON contract schemas, the
-# tauri-specta TypeScript bindings, and the json-schema-to-typescript
-# declarations — then fail when any is out of sync with the committed tree.
-# The library-shell bindings are compared, not regenerated: their test fails on
-# drift and leaves the committed file alone (`just library-bindings` writes it).
+# tauri-specta TypeScript bindings, the json-schema-to-typescript
+# declarations, and the design-token type union — then fail when any is out of
+# sync with the committed tree. This is the one check for every committed
+# generated artifact, in CI and in the pre-push hook
+# (`.pre-commit-config.yaml`; install with `pre-commit install`).
 check-generated:
     cargo run -q -p contracts_core --bin generate-contracts
     cargo test -q -p desktop_shell --features dev-tools --test bindings
-    cargo test -q -p desktop_shell --features dev-tools --test library_bindings
+    cargo run -q -p desktop_shell --features dev-tools --example library_bindings
     pnpm --filter @astro-plan/contracts build
+    just tokens-types
     bash scripts/check-generated-drift.sh
+
+# Regenerate the committed design-token type union
+# (`apps/desktop/src/styles/tokens.d.ts`) from `tokens.css`.
+tokens-types:
+    pnpm --filter @astro-plan/desktop tokens:types
 
 # Regenerate the committed library-shell bindings
 # (`apps/desktop/src/bindings/library-index.ts`) from the registered command
-# list. Review the diff and commit it.
+# list (the `library_bindings` example, the only writer). Review the diff and
+# commit it.
 library-bindings:
-    PV_LIBRARY_BINDINGS=write cargo test -q -p desktop_shell --features dev-tools --test library_bindings
+    cargo run -q -p desktop_shell --features dev-tools --example library_bindings
 
 # The declaration half of check-generated, without the cargo steps. For a change
 # that touches the schemas or a spec contract but no Rust.
 check-contracts-ts:
     pnpm --filter @astro-plan/contracts build
-    bash scripts/check-generated-drift.sh packages/contracts/src/generated/
+    just tokens-types
+    bash scripts/check-generated-drift.sh packages/contracts/src/generated/ apps/desktop/src/styles/tokens.d.ts
 
 # Full pre-merge gate: lint + tests + typecheck + generated-artifact drift +
 # DB/dead-caller/hot-read/lifecycle-strings boundary ratchets.

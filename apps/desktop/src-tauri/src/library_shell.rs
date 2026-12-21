@@ -476,7 +476,7 @@ macro_rules! library_commands {
 }
 
 /// The tauri-specta builder over the library-shell command list; its export
-/// is `apps/desktop/src/bindings/library-index.ts` (`tests/library_bindings.rs`).
+/// is `apps/desktop/src/bindings/library-index.ts` (`examples/library_bindings.rs`).
 #[must_use]
 pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::collect_commands;
@@ -1535,8 +1535,6 @@ mod tests {
 mod registry {
     use std::collections::BTreeSet;
 
-    use specta_typescript::Typescript;
-
     macro_rules! handler_paths {
         ($($handler:path),* $(,)?) => {
             [$(stringify!($handler)),*]
@@ -1549,12 +1547,14 @@ mod registry {
             .into_iter()
             .map(|path| path.rsplit("::").next().unwrap_or(path).trim())
             .collect();
-        let scratch = tempfile::tempdir().expect("scratch directory");
-        let export = scratch.path().join("library-index.ts");
-        super::library_specta_builder()
-            .export(Typescript::default(), &export)
-            .expect("export the library-shell bindings");
-        let source = std::fs::read_to_string(&export).expect("read the export");
+        // The committed export: `just check-generated` regenerates it from
+        // `library_specta_builder` and fails when it differs, so this test
+        // only compares it with the registry.
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../src/bindings/library-index.ts"
+        ))
+        .expect("read the committed library-shell bindings");
         // `__TAURI_INVOKE("name"…)`, or `__TAURI_INVOKE<T>("name")` for a
         // command that cannot fail; the import line names no command.
         let invoked: BTreeSet<&str> = source

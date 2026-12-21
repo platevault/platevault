@@ -8,8 +8,7 @@ use persistence_core::Database;
 use persistence_plans::repositories::plans as repo;
 
 async fn setup() -> (Database, EventBus) {
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     let bus = EventBus::with_pool(db.pool().clone());
     (db, bus)
 }
@@ -153,8 +152,10 @@ async fn get_plan_returns_items() {
 
     let detail = get_plan(db.pool(), "p1").await.unwrap();
     assert_eq!(detail.id, "p1");
+    assert_eq!(detail.items_total, 1);
     assert_eq!(detail.items.len(), 1);
     assert_eq!(detail.items[0].name, "file.fits");
+    assert_eq!(detail.items[0].action, contracts_core::plans::PlanItemAction::Move);
 }
 
 // ── parse_plan_state (audit T1-b) ────────────────────────────────────────

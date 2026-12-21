@@ -558,7 +558,6 @@ pub async fn list_artifact_ids_for_launch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use persistence_core::Database;
 
     fn art(id: &str, project: &str, path: &str, kind: &str) -> InsertArtifact<'static> {
         InsertArtifact {
@@ -580,8 +579,7 @@ mod tests {
 
     #[tokio::test]
     async fn insert_and_lookup_by_path() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         insert_artifact_if_absent(pool, art("art-1", "proj-1", "output/MasterDark.xisf", "master"))
@@ -599,8 +597,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_filters_by_state() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         insert_artifact_if_absent(pool, art("a1", "p1", "out/a.xisf", "intermediate"))
@@ -621,8 +618,7 @@ mod tests {
 
     #[tokio::test]
     async fn override_upsert_and_clear() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         insert_artifact_if_absent(pool, art("a1", "p1", "out/img.xisf", "intermediate"))
@@ -644,8 +640,7 @@ mod tests {
 
     #[tokio::test]
     async fn mark_missing_and_recovered() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         insert_artifact_if_absent(pool, art("a1", "p1", "out/img.xisf", "intermediate"))
@@ -664,8 +659,7 @@ mod tests {
 
     #[tokio::test]
     async fn mark_artifact_recovered_reports_an_unknown_id() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
 
         let err = mark_artifact_recovered(db.pool(), "gone", 2048, None)
             .await
@@ -679,8 +673,7 @@ mod tests {
 
     #[tokio::test]
     async fn mark_artifact_recovered_keeps_the_stored_content_hash() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         insert_artifact_if_absent(pool, art("a1", "p1", "out/img.xisf", "intermediate"))
@@ -701,8 +694,7 @@ mod tests {
 
     #[tokio::test]
     async fn batch_writes_match_their_single_row_forms() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         let mut conn = pool.acquire().await.unwrap();
@@ -737,8 +729,7 @@ mod tests {
 
     #[tokio::test]
     async fn batch_insert_ignores_duplicate_paths() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         insert_artifact_if_absent(pool, art("d1", "p1", "out/dup.xisf", "intermediate"))
@@ -762,8 +753,7 @@ mod tests {
 
     #[tokio::test]
     async fn complete_tool_launch_sets_completed_at() {
-        let db = Database::in_memory().await.unwrap();
-        db.migrate().await.unwrap();
+        let db = persistence_core::test_support::setup_db().await;
         let pool = db.pool();
 
         // Insert a tool_launch row (migration 0024 table).

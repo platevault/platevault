@@ -12,7 +12,10 @@ mod common;
 use std::time::Duration;
 
 use anyhow::Result;
-use common::library::{ipc, press, seed_ngc7000_project, write_light};
+use common::library::{
+    drift_pixels, ipc, press, register_calibration, scan_and_wait, seed_ngc7000_project,
+    write_flat, write_light,
+};
 use common::E2eApp;
 use serde_json::json;
 
@@ -56,6 +59,97 @@ async fn library_press_delivers_home_end_and_f10() -> Result<()> {
     for want in ["Home", "End", "PageDown", "F10"] {
         assert!(log.iter().any(|k| k.trim_end_matches('*') == want), "{want} missing from {log:?}");
     }
+    app.shutdown().await
+}
+
+/// Tab, Enter, Space and Escape reach the page as trusted events when an X
+/// display and `xdotool` are there (the fleet-desktop-test image); without
+/// them `press` reports `synthetic` and the test has nothing to prove.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend"]
+async fn library_press_sends_trusted_tab_enter_space_escape() -> Result<()> {
+    if !rebuilt_shell() || std::env::var_os("DISPLAY").is_none() {
+        return Ok(());
+    }
+    let app = E2eApp::launch().await?;
+    let mut how = Vec::new();
+    for key in ["Tab", "Enter", " ", "Escape"] {
+        how.push((key, press(&app, key).await?));
+    }
+    let log: Vec<String> = app.driver.execute("return window.__klog", vec![]).await?.convert()?;
+    eprintln!("press routes {how:?}; page log {log:?}");
+    assert!(
+        how.iter().all(|(_, route)| *route == "trusted"),
+        "a key fell back to a script event: {how:?}, page log {log:?}"
+    );
+    assert!(log.iter().all(|k| !k.ends_with('*')), "an untrusted key reached the page: {log:?}");
+    app.shutdown().await
+}
+
+/// J38/P1 on top of the Project: 10 flats awaiting Stack, and one reviewed
+/// frame whose pixel bytes were replaced in place so it reads Changed content.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend"]
+async fn library_seeds_flats_and_drifted_frame() -> Result<()> {
+    if !rebuilt_shell() {
+        return Ok(());
+    }
+    let app = E2eApp::launch().await?;
+    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
+        Ok(base) => {
+            std::fs::create_dir_all(&base)?;
+            tempfile::tempdir_in(base)?
+        }
+        Err(_) => tempfile::tempdir()?,
+    };
+    let captures = dir.path().join("Astro-T7 captures");
+    for (i, night) in ["2026-08-01", "2026-08-02", "2026-08-03"].iter().enumerate() {
+        write_light(&captures, &format!("l{i}.fits"), Some("NGC 7000"), "Ha", night, 22)?;
+    }
+    let captures_id =
+        common::library::register_and_scan(&app, &captures, "Astro-T7 captures").await?;
+    seed_ngc7000_project(&app, "NGC 7000 HOO").await?;
+
+    let calibration = dir.path().join("Calibration");
+    for i in 0..10 {
+        write_flat(&calibration, &format!("f{i:02}.fits"), "Ha", "2026-08-02", 18)?;
+    }
+    register_calibration(&app, &calibration, "Astro-T7/Calibration").await?;
+    let inputs = ipc(
+        &app,
+        "calibration_list_inputs",
+        json!({ "kind": "flat", "form": null, "locationId": null, "showHidden": null,
+                "offset": 0, "limit": 50 }),
+    )
+    .await?;
+    eprintln!("flat inputs: {inputs}");
+    assert!(inputs.as_array().is_some_and(|a| !a.is_empty()), "no flat input: {inputs}");
+
+    drift_pixels(&captures.join("l0.fits"))?;
+    scan_and_wait(&app, &captures_id, true).await?;
+    let mut changed = 0;
+    for s in ipc(
+        &app,
+        "library_list_sessions",
+        json!({ "locationId": null, "includeSuperseded": false, "filter": null,
+                "offset": 0, "limit": 500 }),
+    )
+    .await?
+    .as_array()
+    .into_iter()
+    .flatten()
+    {
+        let list = ipc(
+            &app,
+            "pix_session_review_list",
+            json!({ "sessionId": s["session"]["id"], "filter": "changed_content",
+                    "sort": null, "names": null }),
+        )
+        .await?;
+        changed += list["frames"].as_array().map_or(0, Vec::len);
+    }
+    assert_eq!(changed, 1, "exactly the drifted frame reads Changed content");
     app.shutdown().await
 }
 

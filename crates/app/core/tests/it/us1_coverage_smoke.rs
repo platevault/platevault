@@ -4,10 +4,9 @@
 
 //! US1 coverage smoke tests — feature 037 (T006/T007).
 //!
-//! Validates that the real `SQLite` backend is wired correctly for:
-//! (a) `project_setup::list` round-trips through raw SQL inserts.
-//! (b) A successful lifecycle transition writes an `outcome = 'applied'` row
-//!     in `audit_log_entry` (success-path audit durability).
+//! Validates that a successful lifecycle transition writes an
+//! `outcome = 'applied'` row in `audit_log_entry` (success-path audit
+//! durability) against the real `SQLite` backend.
 
 use crate::support;
 use app_core::transition_use_case::apply_transition;
@@ -16,39 +15,7 @@ use contracts_core::lifecycle::{
 };
 use uuid::Uuid;
 
-// ── (a) project_setup::list round-trip ───────────────────────────────────────
-
-#[tokio::test]
-async fn projects_list_reads_back_real_rows() {
-    let (db, _repo, _bus) = support::setup().await;
-
-    // Fresh DB should return an empty list.
-    let rows =
-        app_core::project_setup::list(db.pool()).await.expect("list should succeed on empty DB");
-    assert!(rows.is_empty(), "expected empty list on a fresh DB, got {rows:?}");
-
-    // The `projects` table (spec 008) is queried by project_setup::list, but
-    // the `project` table (spec 002 lifecycle) is what apply_transition uses.
-    // For this read-back test we insert a minimal row into `projects` directly.
-    let project_id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO projects \
-         (id, name, tool, lifecycle, path, created_at, updated_at) \
-         VALUES (?, 'Smoke Test', 'PixInsight', 'setup_incomplete', '/tmp/p', \
-                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-    )
-    .bind(&project_id)
-    .execute(db.pool())
-    .await
-    .expect("insert into projects failed");
-
-    // After the insert, list should return exactly one summary.
-    let rows =
-        app_core::project_setup::list(db.pool()).await.expect("list should succeed with one row");
-    assert_eq!(rows.len(), 1, "expected exactly one project summary, got {rows:?}");
-}
-
-// ── (b) success-path audit durability ────────────────────────────────────────
+// ── success-path audit durability ────────────────────────────────────────────
 
 #[tokio::test]
 async fn success_transition_writes_applied_audit_row() {

@@ -466,12 +466,14 @@ mod tests {
     }
 
     #[test]
-    fn extractor_rejects_xisf_extension() {
+    fn extractor_supports_exactly_the_fits_extensions() {
         let extractor = FitsExtractor;
-        assert!(!extractor.supports_extension("xisf"));
-        assert!(extractor.supports_extension("fits"));
-        assert!(extractor.supports_extension("fit"));
-        assert!(extractor.supports_extension("fts"));
+        for accepted in ["fits", "fit", "fts"] {
+            assert!(extractor.supports_extension(accepted), "{accepted}");
+        }
+        for rejected in ["xisf", "ser", "png", ""] {
+            assert!(!extractor.supports_extension(rejected), "{rejected}");
+        }
     }
 
     #[test]

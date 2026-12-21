@@ -329,11 +329,9 @@ pub async fn find_match_ids_by_source_artifacts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use persistence_core::Database;
 
     async fn setup() -> SqlitePool {
-        let db = Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         db.pool().clone()
     }
 

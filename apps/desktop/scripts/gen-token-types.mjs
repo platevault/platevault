@@ -1,6 +1,6 @@
 // NO SHEBANG — deliberately, unlike the sibling scripts in this folder.
 // This is the only script here that is also IMPORTED as a module (by
-// src/styles/tokens.types-drift.test.ts). Under vitest on Windows a leading
+// src/styles/gen-token-types.test.ts). Under vitest on Windows a leading
 // `#!` reaches the transform unstripped and the suite dies with
 // `SyntaxError: Invalid or unexpected token` before a single test runs; the
 // same import is fine on Linux and macOS, so CI only reddens on one platform.
@@ -20,9 +20,9 @@
 // Wired as the `tokens:types` package script.
 //
 // `extractTokenNames`/`renderTokenTypesDts` are exported so
-// src/styles/tokens.types-drift.test.ts can run the same generation logic
-// against tokens.css and assert it matches the committed tokens.d.ts,
-// without duplicating the parsing rules as a second source of truth.
+// src/styles/gen-token-types.test.ts can snapshot the generation logic on a
+// synthetic input. `just check-generated` is the one check that the committed
+// tokens.d.ts matches tokens.css.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -88,7 +88,7 @@ function main() {
 }
 
 // Only run generation when executed directly (`node scripts/gen-token-types.mjs`
-// or `pnpm tokens:types`) — not when imported by the drift-guard test.
+// or `pnpm tokens:types`) — not when imported by the generator test.
 //
 // Compared via pathToFileURL rather than a `file://` template: on Windows
 // process.argv[1] is a backslashed drive path (`C:\...\gen-token-types.mjs`),

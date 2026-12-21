@@ -84,12 +84,11 @@ function matchWord(m: Messages, row: ImportRow_Serialize): string {
 /** A column's mapping in words: mapped columns sit next to their built-in metric; others say why they do not import. */
 function mappingWord(m: Messages, column: ImportColumn): string {
   if (column.class === "mapped") {
-    if (column.header === "FWHM") return m.importdlg_note_fwhm()
     if (column.header === "Eccentricity") return m.importdlg_note_eccentricity()
     if (column.header === "Stars") return m.importdlg_note_stars()
     return m.review_import_imported_unverified()
   }
-  if (column.class === "excluded" || column.reason === "decision_not_imported") return m.importdlg_note_approved()
+  if (column.class === "excluded" || column.reason === "decision_not_imported") return m.importdlg_not_imported()
   return `${m.importdlg_not_imported()} · ${unmappedReason(m, column.reason)}`
 }
 
@@ -99,8 +98,6 @@ function unmappedReason(m: Messages, reason: string | null): string {
     case "missing_units":
     case "no_declared_units":
       return m.review_import_reason_units()
-    case "circular_psf":
-      return m.review_import_reason_circular_psf()
     case "not_supported":
       return m.review_import_reason_not_supported()
     default:

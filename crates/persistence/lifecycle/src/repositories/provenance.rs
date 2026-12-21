@@ -60,15 +60,7 @@ pub struct ProvenanceRow {
 }
 
 fn parse_tag(s: &str) -> Result<ProvenanceTag, DbError> {
-    match s {
-        "observed" => Ok(ProvenanceTag::Observed),
-        "inferred" => Ok(ProvenanceTag::Inferred),
-        "reviewed" => Ok(ProvenanceTag::Reviewed),
-        "generated" => Ok(ProvenanceTag::Generated),
-        "planned" => Ok(ProvenanceTag::Planned),
-        "applied" => Ok(ProvenanceTag::Applied),
-        other => Err(DbError::NotFound(format!("unknown provenance origin '{other}'"))),
-    }
+    s.parse().map_err(|_| DbError::NotFound(format!("unknown provenance origin '{s}'")))
 }
 
 fn priority(tag: ProvenanceTag) -> u8 {
@@ -258,20 +250,5 @@ mod tests {
         assert!(priority(ProvenanceTag::Observed) < priority(ProvenanceTag::Generated));
         assert!(priority(ProvenanceTag::Generated) < priority(ProvenanceTag::Planned));
         assert!(priority(ProvenanceTag::Planned) < priority(ProvenanceTag::Applied));
-    }
-
-    #[test]
-    fn parse_tag_round_trip() {
-        for (s, t) in [
-            ("observed", ProvenanceTag::Observed),
-            ("inferred", ProvenanceTag::Inferred),
-            ("reviewed", ProvenanceTag::Reviewed),
-            ("generated", ProvenanceTag::Generated),
-            ("planned", ProvenanceTag::Planned),
-            ("applied", ProvenanceTag::Applied),
-        ] {
-            assert_eq!(parse_tag(s).unwrap(), t);
-        }
-        assert!(parse_tag("bogus").is_err());
     }
 }

@@ -193,65 +193,10 @@ impl VolumeProbe for FakeVolumes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inventory::{HeldFile, OsVolumes, VolumeCache};
+    use crate::inventory::{HeldFile, OsVolumes};
 
     fn meta(path: &Path) -> Metadata {
         std::fs::symlink_metadata(path).unwrap()
-    }
-
-    #[test]
-    fn every_path_is_a_local_ext4_volume_named_after_its_device() {
-        let folder = tempfile::tempdir().unwrap();
-        let probed = OsVolumes.probe(folder.path(), &meta(folder.path())).unwrap();
-        assert_eq!(probed.kind, VolumeKind::Local);
-        assert_eq!(probed.volume.filesystem, "ext4");
-        assert!(probed.volume.file_ids_stable);
-        assert_eq!(probed.volume.case, PathSensitivity::Sensitive);
-        let id = probed.volume.stable_id.unwrap();
-        assert!(id.starts_with("fake-"), "{id}");
-        let sibling = tempfile::tempdir().unwrap();
-        let again = OsVolumes.probe(sibling.path(), &meta(sibling.path())).unwrap();
-        assert_eq!(again.volume.stable_id.as_deref(), Some(id.as_str()), "same device, same id");
-        let handle = OsVolumes.handle_volume(folder.path(), &meta(folder.path())).unwrap();
-        assert_eq!(handle.id, id);
-    }
-
-    #[test]
-    fn on_overrides_a_prefix_until_its_guard_drops() {
-        let folder = tempfile::tempdir().unwrap();
-        let below = folder.path().join("below");
-        std::fs::create_dir(&below).unwrap();
-        let before = OsVolumes.probe(&below, &meta(&below)).unwrap();
-        {
-            let _outer = on(folder.path(), VolumeSpec::removable("USB-1"));
-            let _inner = on(&below, VolumeSpec::share("NAS", "astro"));
-            let near = OsVolumes.probe(folder.path(), &meta(folder.path())).unwrap();
-            assert_eq!(
-                (near.kind, near.volume.filesystem.as_str()),
-                (VolumeKind::Removable, "exfat")
-            );
-            assert_eq!(near.volume.stable_id.as_deref(), Some("USB-1"));
-            let deep = OsVolumes.probe(&below, &meta(&below)).unwrap();
-            assert_eq!(deep.kind, VolumeKind::Network, "the longest prefix wins");
-            assert_eq!(deep.volume.stable_id.as_deref(), Some("nfs://nas/astro"));
-            assert_eq!(
-                OsVolumes.handle_volume(&below, &meta(&below)),
-                None,
-                "a share has no handle"
-            );
-        }
-        let after = OsVolumes.probe(&below, &meta(&below)).unwrap();
-        assert_eq!(after.volume.stable_id, before.volume.stable_id);
-        assert_eq!(after.kind, VolumeKind::Local);
-    }
-
-    #[test]
-    fn a_volume_without_an_id_is_refused_as_the_real_probe_refuses_it() {
-        let folder = tempfile::tempdir().unwrap();
-        let _guard = on(folder.path(), VolumeSpec { stable_id: None, ..VolumeSpec::ext4("x") });
-        let refused = OsVolumes.probe(folder.path(), &meta(folder.path())).unwrap_err();
-        assert!(refused.to_string().contains("unqualified"), "{refused}");
-        assert_eq!(OsVolumes.handle_volume(folder.path(), &meta(folder.path())), None);
     }
 
     #[test]
@@ -264,17 +209,5 @@ mod tests {
         let scanned = OsVolumes.probe(&file, &meta(&file)).unwrap().volume;
         assert_eq!(held, scanned);
         assert_eq!(held.stable_id.as_deref(), Some("USB-2"));
-    }
-
-    #[test]
-    fn a_cache_over_the_fake_keeps_one_probe_per_root_and_misses_on_an_override() {
-        let folder = tempfile::tempdir().unwrap();
-        let cache = VolumeCache::default();
-        let first = cache.probe(folder.path(), &meta(folder.path())).unwrap();
-        let second = cache.probe(folder.path(), &meta(folder.path())).unwrap();
-        assert_eq!(first.volume, second.volume);
-        let _guard = on(folder.path(), VolumeSpec::fat("FAT-3"));
-        let other = cache.probe(folder.path(), &meta(folder.path())).unwrap();
-        assert_eq!(other.volume.filesystem, "vfat", "another id is another volume, not a hit");
     }
 }

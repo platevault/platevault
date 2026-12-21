@@ -53,6 +53,8 @@ simbad-resolver = "0.5.1"
 skymath = "0.7.2"
 
 [dev-dependencies]
+# `test_support::setup_db`: a migrated database copied from a shared template.
+persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
 # `#[tokio::test]` only — no production `tokio` usage in this crate (the
 # `simbad-resolver` dependency brings its own async runtime requirement for
 # `TapResolver`).

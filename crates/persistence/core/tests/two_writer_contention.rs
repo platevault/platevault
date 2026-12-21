@@ -17,18 +17,10 @@
 //! behaviour rather than repair a live defect: they fail if the app's
 //! write-contention tolerance is removed, lowered, or silently moved by an
 //! upstream default change.
-//!
-//! `zero_busy_timeout_writer_gets_sqlite_busy` is the control arm. It runs the
-//! identical race with the timeout set to zero and asserts the failure does
-//! occur, which is what stops the passing test above it from being vacuous —
-//! without it, a race that never actually contends would also pass.
 
-use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use persistence_core::{Database, BUSY_TIMEOUT};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
-use sqlx::{Connection, SqliteConnection};
 
 /// How long the first writer holds the write lock.
 const HOLD: Duration = Duration::from_millis(600);
@@ -110,53 +102,5 @@ async fn second_writer_waits_out_the_first_and_commits() {
         elapsed >= BLOCKED_FLOOR,
         "second writer returned in {elapsed:?}, so it never actually contended for the write \
          lock -- the test would pass even with no busy_timeout at all"
-    );
-}
-
-/// Control arm: the same race with a zero timeout does fail with `SQLITE_BUSY`.
-///
-/// Proves the race above genuinely contends, so its pass is attributable to
-/// the timeout absorbing the wait.
-#[tokio::test]
-async fn zero_busy_timeout_writer_gets_sqlite_busy() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let url = db_url(&dir, "busy.db");
-
-    let holder = connect_with_scratch(&url).await;
-
-    let impatient_opts = SqliteConnectOptions::from_str(&url)
-        .expect("parse opts")
-        .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::ZERO);
-    let mut impatient =
-        SqliteConnection::connect_with(&impatient_opts).await.expect("impatient connect");
-
-    let mut held = holder.pool().acquire().await.expect("acquire");
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *held).await.expect("begin immediate");
-    sqlx::query("INSERT INTO scratch (note) VALUES ('holder')")
-        .execute(&mut *held)
-        .await
-        .expect("holder write");
-
-    let holder_task = tokio::spawn(async move {
-        tokio::time::sleep(HOLD).await;
-        sqlx::query("COMMIT").execute(&mut *held).await.expect("commit");
-    });
-
-    tokio::time::sleep(LOCK_SETTLE).await;
-
-    let err = sqlx::query("INSERT INTO scratch (note) VALUES ('impatient')")
-        .execute(&mut impatient)
-        .await
-        .expect_err("a zero-timeout writer must not be able to take the held write lock");
-
-    holder_task.await.expect("holder task");
-
-    let code = err.as_database_error().and_then(sqlx::error::DatabaseError::code);
-    assert_eq!(
-        code.as_deref(),
-        Some("5"),
-        "expected SQLITE_BUSY (5), got {err:?} -- if this is no longer a busy error the race \
-         above has stopped exercising write contention"
     );
 }

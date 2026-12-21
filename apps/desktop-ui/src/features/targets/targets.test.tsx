@@ -929,7 +929,7 @@ describe("Targets list", () => {
       host({ planning_target_rows: () => targetsPage([row(M31)]) })
       renderAt("/targets?preset=best_tonight_broadband")
       await screen.findByRole("table", { name: m.nav_targets() })
-      expect(await screen.findByText(new RegExp("Img time > 0 · Broadband available"))).toBeInTheDocument()
+      expect(await screen.findByText(new RegExp("Imaging time > 0 · Broadband available"))).toBeInTheDocument()
       expect(screen.queryByText(/is above 0 and a broadband filter is ok tonight/)).not.toBeInTheDocument()
     },
     TEST_MS,
@@ -1622,7 +1622,7 @@ describe("Targets filter bar", () => {
     TEST_MS,
   )
   it(
-    "says no Project subject has a planned window, rather than nothing planned, when only other Targets have one",
+    "says no Targets match, rather than nothing planned, when only other Targets have a planned window",
     async () => {
       const review = planReview([{ targetId: M31.id, designation: "M 31" }], [snapshot(M31.id, "M 31", [planWindow(M31.id, NIGHT, "2026-10-29T20:00:00Z", "2026-10-30T01:00:00Z")])])
       host({
@@ -1631,7 +1631,7 @@ describe("Targets filter bar", () => {
         planning_project_windows: () => ({ projectId: "prj_cygnus", projectName: "NGC 7000 HOO", revision: 1, site: SITE, timeZone: "Europe/Amsterdam", unavailableReason: null, subjects: [], planner: null }),
       })
       renderAt("/targets?view=planned&project=prj_cygnus")
-      expect(await screen.findByText("No NGC 7000 HOO subject has a planned window this week")).toBeInTheDocument()
+      expect(await screen.findByText(m.targets_none_suitable())).toBeInTheDocument()
       expect(screen.queryByText("Nothing planned")).toBeNull()
       expect(screen.queryByText("M 31")).toBeNull()
     },

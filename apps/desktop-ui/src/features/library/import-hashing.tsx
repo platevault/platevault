@@ -11,7 +11,7 @@ import { useCallback, useState } from "react"
 import { IMPORT_HASHING_EVENT, type ImportHashProgress } from "@/api/ipc"
 import { useLibraryEvent } from "@/api/events"
 import { useMessages } from "@/app/preferences"
-import { formatBytes, formatCount } from "@/lib/format"
+import { formatCount } from "@/lib/format"
 
 /** The pass being read (`running`), or the last one, for the import it belongs to (`null` before a preview has one). */
 export interface Hashing {
@@ -47,7 +47,7 @@ export function HashingLine({ hashing, importId, sourceOffline }: { hashing: Has
   if (!hashing || !progress) return null
   const cut = !hashing.running && sourceOffline && progress.hashed < progress.total
   if (!hashing.running && !cut) return null
-  const values = { done: formatCount(progress.hashed), total: formatCount(progress.total), bytes: formatBytes(progress.hashedBytes), size: formatBytes(progress.totalBytes) }
+  const values = { done: formatCount(progress.hashed), total: formatCount(progress.total) }
   return (
     <p role="status" aria-live="polite">
       {cut ? m.import_hashing_stopped(values) : m.import_hashing(values)}

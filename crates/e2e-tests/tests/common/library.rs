@@ -65,13 +65,44 @@ pub fn write_light(
     night: &str,
     hour: u32,
 ) -> Result<()> {
+    write_frame(dir, name, "LIGHT", object, filter, night, hour)
+}
+
+/// A flat for the calibration library: like [`write_light`] with
+/// `IMAGETYP = 'FLAT'`, no `OBJECT` and a short exposure.
+pub fn write_flat(dir: &Path, name: &str, filter: &str, night: &str, hour: u32) -> Result<()> {
+    write_frame(dir, name, "FLAT", None, filter, night, hour)
+}
+
+/// Replace a frame's pixel bytes in place with a same-size, different
+/// payload, as J22/P5 does after review: the headers, the file size and the
+/// path stay, so a rescan reads the frame as Changed content.
+pub fn drift_pixels(path: &Path) -> Result<()> {
+    let mut bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let data =
+        bytes.len().checked_sub(2880).ok_or_else(|| anyhow!("{} is not a FITS", path.display()))?;
+    for b in &mut bytes[data..] {
+        *b = b.wrapping_add(1);
+    }
+    std::fs::write(path, bytes).with_context(|| format!("rewrite {}", path.display()))
+}
+
+fn write_frame(
+    dir: &Path,
+    name: &str,
+    imagetyp: &str,
+    object: Option<&str>,
+    filter: &str,
+    night: &str,
+    hour: u32,
+) -> Result<()> {
     let mut cards: Vec<String> = vec![
         "SIMPLE  =                    T".into(),
         "BITPIX  =                   16".into(),
         "NAXIS   =                    2".into(),
         "NAXIS1  =                    8".into(),
         "NAXIS2  =                    8".into(),
-        "IMAGETYP= 'LIGHT'".into(),
+        format!("IMAGETYP= '{imagetyp}'"),
         format!("FILTER  = '{filter}'"),
         "EXPTIME =                300.0".into(),
         format!("DATE-OBS= '{night}T{hour:02}:00:00'"),
@@ -126,7 +157,11 @@ fn webdriver_key(key: &str) -> &str {
 /// and the keys whose browser default does nothing on an untrusted event
 /// (Tab, Enter, Space, Escape), is dispatched as a script `KeyboardEvent`
 /// with the key's real `key` and `code`; the default action is then done here
-/// when the page did not prevent it. Returns `"driver"` or `"synthetic"`.
+/// when the page did not prevent it. Before that fallback, those keys are sent
+/// through the X server with `xdotool` ([`press_trusted`]) when a display and
+/// the tool are there, which gives trusted events and the browser's own
+/// default action (astro_plan-ujt2x). Returns `"driver"`, `"trusted"` or
+/// `"synthetic"`.
 ///
 /// shortcut: Tab order is approximated by the document's focusable elements
 /// (inside the open dialog when there is one); upgrade when a journey needs
@@ -166,9 +201,63 @@ pub async fn press(app: &E2eApp, spec: &str) -> Result<&'static str> {
             return Ok("driver");
         }
     }
+    if press_trusted(app, key, ctrl, shift).await? {
+        return Ok("trusted");
+    }
     app.driver.execute(SYNTHETIC_KEY, vec![json!(key), json!(ctrl), json!(shift)]).await?;
     tokio::time::sleep(Duration::from_millis(150)).await;
     Ok("synthetic")
+}
+
+/// The X11 keysym `xdotool` takes for a DOM `key`, for the keys the driver
+/// cannot deliver as trusted events.
+fn x11_keysym(key: &str) -> Option<&str> {
+    Some(match key {
+        "Tab" => "Tab",
+        "Enter" => "Return",
+        " " => "space",
+        "Escape" => "Escape",
+        "Home" => "Home",
+        "End" => "End",
+        "PageUp" => "Prior",
+        "PageDown" => "Next",
+        "F10" => "F10",
+        _ => return None,
+    })
+}
+
+/// Send the key through the X server (`xdotool key`, XTEST), so the browser
+/// sees a trusted event and does its own default action (Tab moves focus,
+/// Enter and Space click a button). Works only under an X display with the
+/// app window focused (the fleet-desktop-test image runs openbox under Xvfb)
+/// and `xdotool` on `PATH`; otherwise, or when the page logged no key, the
+/// caller falls back to the script event. Returns whether a trusted keydown
+/// with the real `key` reached the page.
+async fn press_trusted(app: &E2eApp, key: &str, ctrl: bool, shift: bool) -> Result<bool> {
+    let Some(sym) = x11_keysym(key) else { return Ok(false) };
+    if std::env::var_os("DISPLAY").is_none() {
+        return Ok(false);
+    }
+    let mut chord = String::new();
+    if ctrl {
+        chord.push_str("ctrl+");
+    }
+    if shift {
+        chord.push_str("shift+");
+    }
+    chord.push_str(sym);
+    let count = |v: Value| v.as_u64().unwrap_or(0);
+    let before = count(app.driver.execute("return window.__klog.length", vec![]).await?.convert()?);
+    let sent = std::process::Command::new("xdotool")
+        .args(["key", "--clearmodifiers", &chord])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !sent {
+        return Ok(false);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log: Vec<String> = app.driver.execute("return window.__klog", vec![]).await?.convert()?;
+    Ok(log.len() as u64 > before && log.last().is_some_and(|k| k == key))
 }
 
 const SYNTHETIC_KEY: &str = r"
@@ -238,6 +327,41 @@ pub async fn register_and_scan(app: &E2eApp, dir: &Path, display_name: &str) -> 
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     bail!("scan of {display_name} produced no session within 120 s")
+}
+
+/// Register `dir` as a Calibration location and scan it. Returns the location
+/// id. Same volume rule as [`register_and_scan`].
+#[cfg(unix)]
+pub async fn register_calibration(app: &E2eApp, dir: &Path, display_name: &str) -> Result<String> {
+    let location = ipc(
+        app,
+        "library_register_location",
+        json!({ "path": path_wire(dir), "displayName": display_name, "role": "calibration" }),
+    )
+    .await?;
+    let id = location["id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("register answered no location id: {location}"))?
+        .to_owned();
+    scan_and_wait(app, &id, false).await?;
+    Ok(id)
+}
+
+/// Scan a registered location and wait for the scan to end. `verify` reads
+/// every frame's bytes (`library_start_content_verify_scan`), which finds a
+/// rewrite that kept its size and path, as the drift fixture does.
+pub async fn scan_and_wait(app: &E2eApp, location_id: &str, verify: bool) -> Result<Value> {
+    let cmd = if verify { "library_start_content_verify_scan" } else { "library_start_scan" };
+    let op = ipc(app, cmd, json!({ "locationId": location_id })).await?;
+    let op_id = op["id"].clone();
+    for _ in 0..240 {
+        let status = ipc(app, "library_scan_status", json!({ "operationId": op_id })).await?;
+        if status["state"].as_str() != Some("running") {
+            return Ok(status);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    bail!("scan of {location_id} did not end within 120 s")
 }
 
 /// The J38 and J42 starting Project: `NGC 7000 HOO` with the sessions found
@@ -334,6 +458,12 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
         .ok_or_else(|| anyhow!("project_create: no id: {project}"))?
         .to_owned();
 
+    // Admission needs a finished Review (readiness NeedsReview otherwise): mark
+    // every frame Usable, then Finish Review at the listed grouping revision.
+    for s in &list_sessions(app).await? {
+        review_session(app, &s["session"]["id"]).await?;
+    }
+
     // Admission needs every calibration kind settled: scanned lights have no
     // masters, so decline each kind ("No input") like the review does.
     for s in &list_sessions(app).await? {
@@ -345,7 +475,7 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
     // Add to Project as the UI does: preview each session, then add it at the
     // basis the preview named. Each add moves the Project's revision.
     let mut session_ids = Vec::new();
-    for s in &list_sessions(app).await? {
+    for (i, s) in list_sessions(app).await?.iter().enumerate() {
         let preview = ipc(
             app,
             "project_preview_session_addition",
@@ -359,10 +489,46 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
                     "expectedRevision": preview["projectRevision"],
                     "targetId": preview["targetId"], "addsSubject": preview["addsSubject"] }),
         )
-        .await?;
+        .await
+        .with_context(|| format!("add session #{i} (preview {preview}, row {s})"))?;
         session_ids.extend(s["session"]["id"].as_str().map(str::to_owned));
     }
     Ok(SeededProject { project_id, target_id, session_ids })
+}
+
+/// The intake Review of one session as a person finishes it: open it, mark
+/// each frame Usable at the revision and fingerprint the list names, then
+/// Finish Review at the listed grouping revision.
+async fn review_session(app: &E2eApp, session_id: &Value) -> Result<()> {
+    ipc(app, "pix_open_session_review", json!({ "sessionId": session_id })).await?;
+    let list = ipc(
+        app,
+        "pix_session_review_list",
+        json!({ "sessionId": session_id, "filter": "all", "sort": null, "names": null }),
+    )
+    .await?;
+    let frames = list["frames"].as_array().ok_or_else(|| anyhow!("review list: no frames"))?;
+    for f in frames {
+        let asset = &f["asset"];
+        ipc(
+            app,
+            "pix_session_review_mark",
+            json!({ "sessionId": session_id,
+                    "mark": { "asset": { "assetId": asset["id"],
+                                         "decisionRevision": asset["decisionRevision"],
+                                         "fingerprint": asset["fingerprint"] },
+                              "quality": "usable" } }),
+        )
+        .await
+        .with_context(|| format!("mark frame {}", f["asset"]["id"]))?;
+    }
+    ipc(
+        app,
+        "pix_finish_review",
+        json!({ "sessionId": session_id, "expectedGroupingRevision": list["groupingRevision"] }),
+    )
+    .await
+    .map(drop)
 }
 
 /// Decline calibration `kind` for one session. The command wants the
