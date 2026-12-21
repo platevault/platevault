@@ -500,6 +500,27 @@ jobs:
       - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
         run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
 
+  # Seeds the clippy cache. Only a push to main saves a rust-cache entry
+  # (rust-setup), and nothing else builds in check mode, so without this job
+  # no pull request would ever find a cache for key ci-clippy-v1 and each would
+  # compile every crate cold (7.4 min). It runs the same two commands as
+  # `clippy`, off the critical path. No gate lists it in `needs`.
+  clippy-seed:
+    name: Clippy cache seed (main)
+    needs: changes
+    if: github.event_name == 'push' && needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-clippy-v1
+          system-deps: 'true'
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
+
   # --- L1 (isolated units) + L2 (real-backend integration) ---
   #
   # Three hash shards, each building and running its slice. Measured on this PR's
