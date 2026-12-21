@@ -191,13 +191,11 @@ fn verdict(
         framing.sky_angle_deg.is_none() && framing.rotator_deg.is_none()
     };
     let (anchor, frame) = if unrotated(anchor) && unrotated(frame) {
-        let assumed = |framing: &FramingEvidence| FramingEvidence {
-            sky_angle_deg: Some(0.0),
-            ..framing.clone()
-        };
+        let assumed =
+            |framing: &FramingEvidence| FramingEvidence { sky_angle_deg: Some(0.0), ..*framing };
         (assumed(anchor), assumed(frame))
     } else {
-        (anchor.clone(), frame.clone())
+        (*anchor, *frame)
     };
     coverage_certified(
         CoverageSide { framing: &anchor, rig_field: Some(field) },
