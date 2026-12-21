@@ -139,14 +139,26 @@ test.describe('onboarding find-it spotlight (spec 056 US4)', () => {
   });
 
   test('never dismisses on a timer (FR-023)', async ({ page }) => {
+    // Installed before the page loads; time keeps flowing until `runFor`
+    // jumps it, so no real waiting is needed to pass the pulse window.
+    await page.clock.install();
     await landOnMockRoute(page, '/#/projects');
     await openChecklist(page);
     await findBtn(page, 'projects.create_first').click();
     await expect(page.locator(OVERLAY)).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-onb-spotlight-pulse',
+      'on',
+    );
 
-    // Well past the pulse window (2.5s): the outline settles static but the
+    // Run the page's timers for a minute, far past the pulse window (2.5s).
+    // The pulse timer has fired (the outline settles static) but the
     // spotlight itself must persist indefinitely.
-    await page.waitForTimeout(3_500);
+    await page.clock.runFor(60_000);
+    await expect(page.locator('html')).not.toHaveAttribute(
+      'data-onb-spotlight-pulse',
+      'on',
+    );
     await expect(page.locator(OVERLAY)).toBeVisible();
   });
 

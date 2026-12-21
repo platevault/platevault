@@ -46,6 +46,20 @@ const frames = (page: Page) =>
     (window as unknown as { __frames: Frame[] }).__frames.splice(0),
   );
 
+const SETTLED_FRAMES = 30;
+
+// Reads the sample without draining it, so `frames` still returns every frame.
+const hasHeldPosition = (page: Page, count: number) =>
+  page.evaluate((n) => {
+    const all = (window as unknown as { __frames: Frame[] }).__frames;
+    const tail = all.slice(-n);
+    const end = tail[tail.length - 1];
+    return (
+      tail.length === n &&
+      tail.every((f) => f.x === end.x && f.y === end.y && f.title === end.title)
+    );
+  }, count);
+
 function expectOnePositionPerStep(all: Frame[]): void {
   expect(all.length).toBeGreaterThan(0);
   const last = new Map<string, Frame>();
@@ -77,7 +91,10 @@ test.describe('tour popover never moves once mounted', () => {
     await expect(
       page.locator('[data-testid="onboarding-tooltip"]'),
     ).toBeVisible();
-    await page.waitForTimeout(1500);
+    // The popover has settled once it has held one position for 30 frames.
+    // Every frame since it mounted is still in the sample, so a jump on the
+    // way to that position (the bug this guards) fails the check below.
+    await expect.poll(() => hasHeldPosition(page, SETTLED_FRAMES)).toBe(true);
     expectOnePositionPerStep(await frames(page));
   });
 });
