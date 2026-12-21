@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 
-use super::{is_link, same_entry, unavailable, Check};
+use super::{is_link, unavailable, Check};
 
 /// Check that every folder from `root` down to the folder of `path`'s entry
 /// is a real folder, never a link or junction. The entry itself is not
@@ -66,50 +66,6 @@ fn not_a_folder(path: &Path) -> Check {
         "{} is no longer a real folder below its location root; links are not followed",
         path.display()
     ))
-}
-
-#[cfg(unix)]
-fn open_entry(folder: &File, path: &Path) -> Result<File, Check> {
-    use rustix::fs::{openat, Mode, OFlags};
-    use rustix::io::Errno;
-    let name = path.file_name().ok_or_else(|| not_a_folder(path))?;
-    // Non-blocking, so an entry swapped for a FIFO cannot hang the open; a
-    // regular file reads as it would otherwise.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    match openat(folder, name, flags, Mode::empty()) {
-        Ok(entry) => Ok(File::from(entry)),
-        Err(Errno::LOOP) => {
-            Err(Check::Changed(format!("{} is a link; links are not followed", path.display())))
-        }
-        Err(errno) => Err(unavailable(path, &std::io::Error::from(errno))),
-    }
-}
-
-#[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-/// The entry, opened by its path through the held folders, as itself.
-#[cfg(windows)]
-fn open_entry(_folder: &File, path: &Path) -> Result<File, Check> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let entry = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|error| unavailable(path, &error))?;
-    let metadata = entry.metadata().map_err(|error| unavailable(path, &error))?;
-    if is_link(&metadata) {
-        return Err(Check::Changed(format!(
-            "{} is a link; links are not followed",
-            path.display()
-        )));
-    }
-    Ok(entry)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_entry(_folder: &File, path: &Path) -> Result<File, Check> {
-    Err(Check::Unavailable(format!("{}: no rooted lookup on this platform", path.display())))
 }
 
 // ── Folders walked through their handles ────────────────────────────────────
