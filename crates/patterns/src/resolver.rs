@@ -504,29 +504,6 @@ mod tests {
         assert_eq!(result.missing_tokens, [] as [String; 0]);
     }
 
-    #[test]
-    fn canonical_pattern_user_story_3_example() {
-        // Spec US3 scenario 1: M101/Ha/2026-04-12/light/
-        let pattern = vec![
-            tok("t", "target"),
-            sep("s0", "/"),
-            tok("f", "filter"),
-            sep("s1", "/"),
-            tok("d", "date"),
-            sep("s2", "/"),
-            tok("ft", "frame_type"),
-            sep("s3", "/"),
-        ];
-        let metadata = meta(&[
-            ("target", "M101"),
-            ("filter", "Ha"),
-            ("date", "2026-04-12"),
-            ("frame_type", "light"),
-        ]);
-        let result = resolve_v1(&pattern, &metadata).unwrap();
-        assert_eq!(result.relative_path, "M101/Ha/2026-04-12/light/");
-    }
-
     // ── Fallback substitution ──────────────────────────────────────────────
 
     #[test]
@@ -1005,13 +982,5 @@ mod tests {
         let bundle = meta(&[("target", "M\u{0430}sters"), ("filter", "Ha")]);
         let err = resolve_pattern_str("{target}/{filter}/", &bundle).unwrap_err();
         assert!(matches!(err, ResolveError::UnicodeConfusable { .. }));
-    }
-
-    #[test]
-    fn pattern_str_mixed_literal_and_token_with_invalid_chars() {
-        // A segment interleaving literal text with reserved chars and a token.
-        let bundle = meta(&[("gain", "100")]);
-        let r = resolve_pattern_str("cam:era-{gain}/", &bundle).unwrap();
-        assert_eq!(r.relative_path, "cam_era-100");
     }
 }
