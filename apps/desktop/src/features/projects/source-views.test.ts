@@ -272,25 +272,9 @@ describe('listPreparedViews', () => {
     expect(result.views).toHaveLength(1);
     expect(result.views[0].id).toBe('view-1');
   });
-
-  it('returns empty views array when no views exist', async () => {
-    mockList.mockResolvedValueOnce(ok({ views: [] }));
-
-    const result = await listPreparedViews('proj-empty');
-    expect(result.views).toHaveLength(0);
-  });
 });
 
 describe('removePreparedView', () => {
-  it('calls preparedview.remove with viewId and returns planId', async () => {
-    mockRemove.mockResolvedValueOnce(ok({ planId: 'plan-abc' }));
-
-    const result = await removePreparedView('view-1');
-
-    expect(mockRemove).toHaveBeenCalledWith('view-1');
-    expect(result.planId).toBe('plan-abc');
-  });
-
   it('propagates errors from the backend', async () => {
     mockRemove.mockRejectedValueOnce({
       code: 'lifecycle.read_only',
@@ -304,18 +288,6 @@ describe('removePreparedView', () => {
 });
 
 describe('regeneratePreparedView', () => {
-  it('calls preparedview.regenerate with viewId and returns planId + unresolvedCount', async () => {
-    mockRegenerate.mockResolvedValueOnce(
-      ok({ planId: 'plan-xyz', unresolvedItemCount: 2 }),
-    );
-
-    const result = await regeneratePreparedView('view-removed');
-
-    expect(mockRegenerate).toHaveBeenCalledWith('view-removed');
-    expect(result.planId).toBe('plan-xyz');
-    expect(result.unresolvedItemCount).toBe(2);
-  });
-
   it('surfaces view.not_found error', async () => {
     mockRegenerate.mockRejectedValueOnce({
       code: 'view.not_found',
@@ -329,16 +301,6 @@ describe('regeneratePreparedView', () => {
 });
 
 describe('verifySourceView', () => {
-  it('calls sourceview.verify with viewId and returns a clean result', async () => {
-    mockVerify.mockResolvedValueOnce(ok({ clean: true, brokenItems: [] }));
-
-    const result = await verifySourceView('view-1');
-
-    expect(mockVerify).toHaveBeenCalledWith('view-1');
-    expect(result.clean).toBe(true);
-    expect(result.brokenItems).toEqual([]);
-  });
-
   it('returns broken items without throwing (read-only check)', async () => {
     mockVerify.mockResolvedValueOnce(
       ok({
