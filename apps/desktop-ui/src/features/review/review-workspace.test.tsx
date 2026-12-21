@@ -1061,6 +1061,17 @@ describe("Mark rest usable (PIX-FR-14, PIX-AC-20, J22)", () => {
     expect(toasts).toHaveBeenCalledWith({ message: m.review_mark_rest_changed({ count: 4, marked: 3 }) })
   })
 
+  it("reads the session's intake again after a mark, so the step header's unreviewed count follows it (J22 S8)", async () => {
+    const client = createQueryClient()
+    const key = libraryKey("pixSessionIntake", SESSION_ID)
+    client.setQueryData(key, { unreviewedFrames: 6 })
+    await renderReview({ client })
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false)
+    press("x")
+    await waitFor(() => expect(marksSent()).toEqual([{ assetId: "asset-1", quality: "unusable" }]))
+    await waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true))
+  })
+
   it("says how many frames it had marked when the library refused the rest", async () => {
     await renderReview({ marked: 2 })
     const user = userEvent.setup()

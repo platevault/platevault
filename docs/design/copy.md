@@ -27,6 +27,7 @@ Spec: `specs/043-ui-redesign-platevault/spec.md` (section 3).
 - Drop any `aria-describedby` that pointed at removed text.
 - Delete the message key in every locale when its last use goes.
 - `apps/desktop-ui/src/lib/copy-rule.test.tsx` lists the strings the owner named; none may return.
+- Removed in the copy audit (batch B5): "Reopening this Project is off for now." A locked Project whose Reopen is off shows no Reopen item. Apply phases "Reserved" and "Manifest saved" show no line.
 
 ## Exempt
 

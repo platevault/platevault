@@ -36,6 +36,8 @@ const REMOVED = [
   "Sessions lists every night's frames by filter, exposure and rig.",
   "Settings holds locations, equipment, sites, naming and appearance.",
   "Targets lists what you shoot and what is good tonight from your site.",
+  "Reopening this Project is off for now.",
+  "Reabrir este projeto está desativado por enquanto.",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")
