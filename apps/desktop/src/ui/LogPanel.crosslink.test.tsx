@@ -167,6 +167,34 @@ describe('LogPanel cross-link behavior (T017)', () => {
     });
   });
 
+  it('does not link plan entities — no /plans/:id route exists yet (#626)', async () => {
+    appendLog([
+      {
+        id: 'aud:10',
+        contractVersion: '1',
+        time: '2026-01-01T00:00:00Z',
+        level: 'info',
+        source: 'plan',
+        message: 'Plan approved',
+        entityType: 'plan',
+        entityId: 'plan-abc',
+      },
+    ]);
+
+    renderPanel();
+    expandPanel();
+
+    await waitFor(() => {
+      expect(screen.getByText('Plan approved')).toBeInTheDocument();
+    });
+
+    // Subject-context text still renders (#583); it's just not clickable.
+    expect(screen.getByText('plan · plan-abc')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Plan approved.*navigate/ }),
+    ).toBeNull();
+  });
+
   it('plain row without entity or requestId is not a button', async () => {
     appendLog([
       {

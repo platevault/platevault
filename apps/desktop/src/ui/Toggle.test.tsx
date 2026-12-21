@@ -54,4 +54,22 @@ describe('Toggle', () => {
     checkbox.click();
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it('is reachable by Tab and named by an external label', async () => {
+    const user = setupUser();
+    render(
+      <>
+        <span id="toggle-name">Auto scan</span>
+        <Toggle
+          checked={false}
+          onChange={vi.fn()}
+          aria-labelledby="toggle-name"
+        />
+      </>,
+    );
+
+    await user.tab();
+
+    expect(screen.getByRole('checkbox', { name: 'Auto scan' })).toHaveFocus();
+  });
 });

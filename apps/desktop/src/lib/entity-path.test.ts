@@ -7,7 +7,8 @@ import { entityPath } from './entity-path';
 /**
  * Cases derive from the two pre-extraction implementations at 5f15a992b:
  * `AuditLog.tsx` (no fallback) and `log-panel-model.ts` (catalog + audit
- * fallback).
+ * fallback). Both built paths with bare template literals, so the absence of
+ * percent-encoding below is the pinned pre-refactor contract.
  */
 describe('entityPath', () => {
   describe('without a fallback (AuditLog boundary)', () => {
@@ -66,6 +67,17 @@ describe('entityPath', () => {
       expect(
         entityPath('equipment', 'e1', { fallback: () => null }),
       ).toBeNull();
+    });
+  });
+
+  describe('id boundaries', () => {
+    it.each([
+      ['project', '', '/projects/'],
+      ['session', 'a/b', '/sessions/a/b'],
+      ['target', '../escape', '/targets/../escape'],
+      ['target', 'M31 Andrómeda', '/targets/M31 Andrómeda'],
+    ])('interpolates %s id %j verbatim', (type, id, expected) => {
+      expect(entityPath(type, id)).toBe(expected);
     });
   });
 });

@@ -8,7 +8,7 @@ the script with exit code 1.
 J40 focus rings in j40.json are checked against their raw threshold too.
 A probe value that is null, missing, {none} or empty is a failed row with no measurement, never a crash: it prints
 UNFILED (no bead) or MISSING (row has a bead) with theme and page, and the script exits 1 after writing the tables.
-A probe value marked {unmeasured} stays unmeasured and does not stop the script.
+A probe value marked {unmeasured} stays unmeasured and does not stop the script. test_report.py checks one value of each kind.
 Run: python3 report.py  ->  writes table.md, sweep.md, table.json next to the JSON.
 """
 import json, os, re, sys

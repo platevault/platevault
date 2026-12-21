@@ -47,13 +47,14 @@ describe('Lock accessibility', () => {
   // The decorative variant is the deliberate exception: it is only correct
   // where the reason is stated in text nearby AND is identical for every
   // instance, so N focus stops would announce the same sentence N times.
-  it('decorative locks are hidden from assistive tech and out of the tab order', () => {
+  it('decorative locks are show the glyph, hidden from assistive tech and out of the tab order', () => {
     const { container } = render(<Lock decorative />);
 
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
 
     const glyph = container.querySelector('[data-testid="lock-glyph"]');
     expect(glyph).not.toBeNull();
+    expect(glyph).toHaveTextContent('\u{1F512}');
     expect(glyph).toHaveAttribute('aria-hidden', 'true');
     expect(glyph).not.toHaveAttribute('tabindex');
   });

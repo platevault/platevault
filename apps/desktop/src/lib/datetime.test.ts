@@ -21,7 +21,7 @@ describe('datetime formatters', () => {
   });
 
   it('formatTimeOfDay → 12-hour "hh:mm:ss a" (was LogPanel.formatTime)', () => {
-    expect(formatTimeOfDay('2026-04-12T22:01:00')).toBe('10:01:00 PM');
+    expect(formatTimeOfDay('2026-04-12T21:05:07')).toBe('09:05:07 PM');
   });
 
   it('formatTimeOfDay falls back to the raw input on a parse error', () => {
