@@ -51,11 +51,9 @@ export function footprintText(m: Messages, footprint: { frames: number; bytes: n
   return `${linked}${m.view_footprint_copied({ count: footprint.frames, n: formatCount(footprint.frames) })} · ${formatBytes(footprint.bytes)}${cloned}`
 }
 
-/** Where a running Apply stands, from its durable phase. The wait for a tool names itself, so it has no phase line. */
+/** Where a running Apply stands, from its durable phase. Reserving, saving the manifest and the wait for a tool have no phase line: the wait names itself. */
 export function phaseText(m: Messages, phase: ApplyPhase): string | null {
   switch (phase) {
-    case "reserved":
-      return m.view_apply_phase_reserved()
     case "sources_verified":
       return m.view_apply_phase_sources_verified()
     case "building":
@@ -66,12 +64,12 @@ export function phaseText(m: Messages, phase: ApplyPhase): string | null {
       return m.view_apply_phase_old_moved()
     case "new_installed":
       return m.view_apply_phase_new_installed()
-    case "manifest_committed":
-      return m.view_apply_phase_manifest_committed()
     case "foreign_transferred":
       return m.view_apply_phase_foreign_transferred()
     case "retiring_previous":
       return m.view_apply_phase_retiring_previous()
+    case "reserved":
+    case "manifest_committed":
     case "waiting_for_release":
     case "settled":
       return null

@@ -300,7 +300,7 @@ describe("Apply", { timeout: TEST_MS }, () => {
     renderAt(`/projects/${P}?stage=view&apply=open`)
     await enabled(m.project_apply())
     await user.click(screen.getByRole("button", { name: m.project_apply() }))
-    expect(await screen.findByText("File transfer check complete")).toBeInTheDocument()
+    expect(await screen.findByText(m.view_apply_phase_foreign_transferred())).toBeInTheDocument()
     expect(m.view_apply_phase_foreign_transferred()).not.toMatch(/moved/i)
   })
 
