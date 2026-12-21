@@ -142,30 +142,29 @@ assigned through an explicit, confirmable action — never silently.
   `0 AS size_bytes` view column).
 
 ### S4 — Open master detail {#S4}
-- **Do:** Open a master's detail panel. Resize the window across the
-  wide-window threshold.
+- **Do:** Open a master's detail panel by clicking its row (the open master is kept in the `?master=` address). Resize the window across the wide-window threshold.
 - **Expect:** The master detail uses the same adaptive dock as other list
-  pages (see J04/S4): a full-height, drag-resizable side panel on a wide
-  window (width and a per-page pin both persist across restarts), a bottom
-  dock when narrow. The panel leads with information not already on the list row
-  (full metadata, provenance, related entities, history, actions) and trims
-  echoed list columns to a small identifying summary. A "Used by" list of
-  the sessions the master is assigned to opens and navigates, and a
-  "Compatible" list names the sessions this master could calibrate. Age/created
-  date is visible as a value, not only as an aging warning. A metadata-less
-  field renders an explicit unresolved chip, never a plausible-looking zero.
+  pages (see J04/S4): a drag-resizable side panel from 1400 px wide, a bottom
+  dock when narrower. Width and the per-page pin (id `calibration-masters`)
+  persist across restarts. The panel header names the master and shows its
+  availability badge, with **Hide master** and **Move to Trash** as its actions.
+- **Expect:** The body shows a short key/value summary (Kind, Camera, Frames,
+  **Used by**), the **Versions** table (one row per version file: capture
+  date, SHA-256, origin), **Add version**, and **Assign to session**, the
+  light sessions each with the master it currently carries for this kind
+  (S5). **Used by** is plain text: the labels of the sessions pinned to this
+  master, comma-separated, or a dash when none. It is not a link list and
+  there is no "Compatible" list; the sessions a master could serve are
+  reached through each session's own match offers (S6). A field the master does not record
+  (camera, frame count) renders as a dash, never a plausible-looking zero.
+  The age badge appears in the list's **Age** column, not in the panel.
 - **Expect (negative):** The panel is never a raw dump of every available
   field with no more information than its row.
-- **Trace:** issue-619, spec-030 FR-135-FR-140; PR #849. Corrected:
-  "Used by" links sessions only, not projects — the panel's only other
-  linked-entity list is "Compatible" sessions, which is now real: `masters_get`
-  computes it (`crates/app/calibration/src/matching/masters.rs:129`,
-  `:165`) and the panel renders those session labels
-  (`apps/desktop/src/features/calibration/useMasterDetail.ts:191-193` →
-  `MasterDetail.tsx:231`). `MasterDetail.tsx`'s own file-header comment still
-  says the field is an empty stub — that comment is stale, tracked as
-  astro-plan-i0z00. spec-054/FR-001, FR-004 (adaptive side/bottom dock,
-  resizable+persistent width, per-page pin).
+- **Trace:** issue-619, spec-030 FR-135-FR-140; PR #849; spec-054/FR-001, FR-004
+  (adaptive side/bottom dock, resizable+persistent width, per-page pin);
+  `apps/desktop-ui/src/features/library/calibration-page.tsx` (`MasterDetail`,
+  `useMasterUsage`), `master-versions.tsx`,
+  `apps/desktop-ui/src/components/templates/dock.ts`.
 
 ### S5 — Use master actions {#S5}
 - **Do:** Open a master on the Calibration page and read its detail actions:
