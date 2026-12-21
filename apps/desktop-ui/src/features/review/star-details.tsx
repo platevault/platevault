@@ -53,7 +53,7 @@ function warningWord(m: Messages, warning: StarWarning): string {
     case "masked_samples_excluded":
       return m.frame_star_warning_masked_samples_excluded()
     case "near_edge":
-      return m.frame_warning_near_edge()
+      return m.frame_star_reason_near_edge()
     case "blended":
       return m.frame_star_warning_blended()
     case "saturation_unknown":

@@ -414,8 +414,8 @@ describe("Import", () => {
       return null
     })
     const progress = (importId: string | null, hashed: number, hashedBytes: number) => ({ importId, path: encode(`/Volumes/Card-1/light_00${hashed}.fits`), hashed, total: 3, hashedBytes, totalBytes: 17280 })
-    const line = (hashed: number, bytes: number, stopped = false) =>
-      (stopped ? m.import_hashing_stopped : m.import_hashing)({ done: formatCount(hashed), total: formatCount(3), bytes: formatBytes(bytes), size: formatBytes(17280) })
+    const line = (hashed: number, stopped = false) =>
+      (stopped ? m.import_hashing_stopped : m.import_hashing)({ done: formatCount(hashed), total: formatCount(3) })
     const { user } = renderAt("/import")
     const row = (await screen.findByText("Card-1")).closest("tr")!
     await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
@@ -424,25 +424,25 @@ describe("Import", () => {
     await waitFor(() => expect(host.calls).toContain("import_preview"))
 
     act(() => host.emit("import_hashing", progress(null, 1, 5760)))
-    expect(await screen.findByText(line(1, 5760))).toBeInTheDocument()
+    expect(await screen.findByText(line(1))).toBeInTheDocument()
     act(() => host.emit("import_hashing", progress("another-import", 3, 17280)))
     act(() => host.emit("import_hashing", progress(null, 2, 11520)))
-    expect(await screen.findByText(line(2, 11520))).toBeInTheDocument()
+    expect(await screen.findByText(line(2))).toBeInTheDocument()
 
     // The share drops after the second file: Preview returns with the source offline and the cut-off count stays.
     await act(async () => preview.resolve(status))
     expect(await screen.findByText(m.import_source_disconnected({ name: "/Volumes/Card-1" }))).toBeInTheDocument()
-    expect(screen.getByText(line(2, 11520, true))).toBeInTheDocument()
+    expect(screen.getByText(line(2, true))).toBeInTheDocument()
 
     // Remounted: Check again reads every file again and counts from the start.
     status = importOp({ revision: 4 })
     await user.click(screen.getByRole("button", { name: m.apps_check_again() }))
     await waitFor(() => expect(host.calls).toContain("import_recheck"))
-    expect(screen.queryByText(line(2, 11520, true))).toBeNull()
+    expect(screen.queryByText(line(2, true))).toBeNull()
     act(() => host.emit("import_hashing", progress("imp-1", 1, 5760)))
-    expect(await screen.findByText(line(1, 5760))).toBeInTheDocument()
+    expect(await screen.findByText(line(1))).toBeInTheDocument()
     await act(async () => recheck.resolve(status))
-    await waitFor(() => expect(screen.queryByText(line(1, 5760))).toBeNull())
+    await waitFor(() => expect(screen.queryByText(line(1))).toBeNull())
   })
 
   it("reads the import again when Check again finds the source offline, and the next Check again names the revision it read (STO-IMP-FR-06)", async () => {
@@ -709,11 +709,11 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
     return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, ...over } } } as LibrarySession_Serialize
   }
 
-  it("labels an offline session's values as last observed, not verified", async () => {
+  it("labels an offline session's values as last observed", async () => {
     mockHost((command) => (command === "library_session" ? withSummary({ availability: "offline", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
     renderAt(`/sessions/${SESSION_ID}`)
     expect(await screen.findByText("Showing last-observed values")).toBeInTheDocument()
-    expect(screen.getByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.getByText(/^Last observed .*2026.*$/)).toBeInTheDocument()
     expect(screen.queryByText("The folder is readable now")).toBeNull()
   })
 
@@ -727,7 +727,7 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
   it("never calls a Trashed session's folder readable now", async () => {
     mockHost((command) => (command === "library_session" ? withSummary({ availability: "trashed", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
     renderAt(`/sessions/${SESSION_ID}`)
-    expect(await screen.findByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(await screen.findByText(/^Last observed .*2026.*$/)).toBeInTheDocument()
     expect(screen.queryByText("The folder is readable now")).toBeNull()
   })
 

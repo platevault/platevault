@@ -25,7 +25,7 @@ Spec: `specs/043-ui-redesign-platevault/spec.md` (section 3).
 - Do not pass `description`, `help` or `summary` to a field or section to explain it. Pass one only for a value or a state.
 - Drop any `aria-describedby` that pointed at removed text.
 - Delete the message key in every locale when its last use goes.
-- `apps/desktop-ui/src/lib/copy-rule.test.tsx` lists the strings the owner named; none may return.
+- `apps/desktop-ui/src/lib/copy-rule.test.tsx` lists the strings the owner named; none may return. Cut with the copy audit (batches B3, B4): "PlateVault retains last-observed metadata and decisions", "Light, dark or follow the system.", "The operation was cancelled.", "Rejection decisions stay yours", "Shown next to built-in FWHM", "the export fitted a circular PSF", "The profile may extend beyond the frame", and the other sentences in that list.
 
 ## Exempt
 
