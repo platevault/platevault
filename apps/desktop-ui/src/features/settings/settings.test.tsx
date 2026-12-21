@@ -216,6 +216,28 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 
   it(
+    "saves a rig with its camera's Mono or OSC and sensor size, which the rig form no longer edits",
+    async () => {
+      const host = serve()
+      host.state.cameras = host.state.cameras.map((c) => ({ ...c, colorKind: "osc", pixelSizeUm: 2.9, sensorWidthPx: 4144, sensorHeightPx: 2822 }))
+      const { user } = renderAt("/settings/equipment")
+      const row = (await screen.findByRole("rowheader", { name: "RedCat 51" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: new RegExp("RedCat 51") }))
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      expect(within(dialog).queryByRole("spinbutton", { name: m.equipment_pixel_size() })).not.toBeInTheDocument()
+      expect(within(dialog).queryByRole("combobox", { name: m.equipment_camera_kind() })).not.toBeInTheDocument()
+      const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
+      await user.clear(name)
+      await user.type(name, "RedCat 51 b")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      await waitFor(() => expect(host.sent("library_save_equipment")).toHaveLength(1))
+      expect(host.sent("library_save_equipment")[0]?.equipment).toMatchObject({ colorKind: "osc", pixelSizeUm: 2.9, sensorWidthPx: 4144, sensorHeightPx: 2822 })
+    },
+    TEST_MS,
+  )
+
+  it(
     "keeps a rig's edits through a stale revision and saves them over the revision read again",
     async () => {
       const host = serve()
