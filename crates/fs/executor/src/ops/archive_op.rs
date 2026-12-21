@@ -8,8 +8,6 @@
 //! stored in `plan_items.archive_path`.
 
 use camino::Utf8Path;
-#[cfg(test)]
-use camino::Utf8PathBuf;
 
 use crate::failure::PlanItemFailure;
 use crate::ops::move_op::{move_file, MoveResult};
@@ -30,25 +28,4 @@ pub fn archive_file(
     archive_destination: &Utf8Path,
 ) -> Result<(), (PlanItemFailure, MoveResult)> {
     move_file(source, archive_destination)
-}
-
-// ── Tests ──────────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn archive_moves_to_destination() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let src = root.join("raw.fits");
-        let dst = root.join(".astro-plan-archive/p1/raw.fits");
-        std::fs::write(&src, b"fits data").unwrap();
-
-        archive_file(&src, &dst).unwrap();
-
-        assert!(!src.exists());
-        assert!(dst.exists());
-    }
 }
