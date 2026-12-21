@@ -1616,6 +1616,7 @@ dependencies = [
  "platevault_notify_macos",
  "platevault_picker_windows",
  "platevault_pixels",
+ "platevault_solver_seiza",
  "rfd",
  "semver",
  "serde",

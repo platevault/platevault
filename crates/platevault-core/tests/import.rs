@@ -12047,3 +12047,111 @@ async fn an_answer_on_a_rejoined_scan_formed_session_is_refused() {
         [ImportDecisionKind::Calibration { input: InputKind::Flat }]
     );
 }
+
+/// A solver that answers one fixed angle and counts its calls.
+struct FixedAngle {
+    angle: f64,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl platevault_core::solver::Solver for FixedAngle {
+    fn solve(
+        &self,
+        request: &platevault_core::solver::SolveRequest,
+    ) -> Result<platevault_core::solver::SolveSolution, platevault_core::solver::SolveError> {
+        use platevault_core::solver::{Parity, SolveSolution};
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        request.validate()?;
+        Ok(SolveSolution {
+            ra_deg: 0.0,
+            dec_deg: 0.0,
+            pixel_scale_arcsec_per_px: 1.0,
+            rotation_deg: self.angle,
+            parity: Parity::Normal,
+            field_size_deg: None,
+            solver_id: "fixed".into(),
+            match_count: Some(30),
+            confidence: Some(1.0),
+        })
+    }
+}
+
+/// Import solves a light that has no sky angle, keeps the header angle of one
+/// that has it, and never solves a calibration frame (astro_plan-z463y).
+#[tokio::test]
+async fn import_solves_only_lights_without_a_sky_angle() {
+    let fixture = Fixture::new().await;
+    let solver =
+        Arc::new(FixedAngle { angle: 200.0, calls: std::sync::atomic::AtomicUsize::default() });
+    fixture.library.set_plate_solver(Some(solver.clone()));
+    let optics = [("RA", "83.8"), ("DEC", "-5.4"), ("FOCALLEN", "500"), ("XPIXSZ", "3.76")];
+    let with = |name: &str, extra: &[(&str, &str)]| {
+        let mut keywords = vec![
+            ("IMAGETYP", "'LIGHT'"),
+            ("FILTER", "'Ha'"),
+            ("EXPTIME", "300"),
+            ("DATE-OBS", "'2026-04-12T22:00:00'"),
+            ("INSTRUME", CAMERA),
+            ("OBJECT", "'M42'"),
+        ];
+        keywords.extend_from_slice(&optics);
+        keywords.extend_from_slice(extra);
+        frame(&fixture.card.join(name), &keywords);
+    };
+    with("unsolved.fits", &[]);
+    with("header.fits", &[("OBJCTROT", "42")]);
+    dark(&fixture.card.join("dark.fits"), "2026-04-12T21:00:00");
+
+    let preview = fixture.preview().await;
+    let trash = fixture.trash();
+    fixture.run(&preview, ImportMode::Copy, &trash).await;
+
+    // The solve runs after the import returns; wait for the angle to land.
+    let mut angles = Vec::new();
+    for _ in 0..100 {
+        let lights = fixture.library.catalog().location_assets(fixture.captures_id).await.unwrap();
+        angles = lights.iter().map(|asset| asset.effective.sky_rotation_deg).collect();
+        angles.sort_by(|a: &Option<f64>, b| a.partial_cmp(b).unwrap());
+        if angles == [Some(42.0), Some(200.0)] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(angles, [Some(42.0), Some(200.0)], "header angle kept, missing one solved");
+    assert_eq!(solver.calls.load(Ordering::Relaxed), 1, "one light needed a solve");
+}
+
+/// The setting turns the automatic solve off; the frame stays unknown.
+#[tokio::test]
+async fn import_does_not_solve_when_the_setting_is_off() {
+    let fixture = Fixture::new().await;
+    let solver =
+        Arc::new(FixedAngle { angle: 200.0, calls: std::sync::atomic::AtomicUsize::default() });
+    fixture.library.set_plate_solver(Some(solver.clone()));
+    let record = fixture.library.workflow_settings().await.unwrap();
+    let mut settings = record.settings;
+    settings.plate_solve.auto = false;
+    fixture.library.save_workflow_settings(record.revision, &settings).await.unwrap();
+    let keywords = [
+        ("IMAGETYP", "'LIGHT'"),
+        ("EXPTIME", "300"),
+        ("DATE-OBS", "'2026-04-12T22:00:00'"),
+        ("INSTRUME", CAMERA),
+        ("OBJECT", "'M42'"),
+        ("RA", "83.8"),
+        ("DEC", "-5.4"),
+        ("FOCALLEN", "500"),
+        ("XPIXSZ", "3.76"),
+    ];
+    frame(&fixture.card.join("unsolved.fits"), &keywords);
+
+    let preview = fixture.preview().await;
+    let trash = fixture.trash();
+    fixture.run(&preview, ImportMode::Copy, &trash).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let lights = fixture.library.catalog().location_assets(fixture.captures_id).await.unwrap();
+    assert_eq!(lights.len(), 1);
+    assert_eq!(lights[0].effective.sky_rotation_deg, None);
+    assert_eq!(solver.calls.load(Ordering::Relaxed), 0);
+}
