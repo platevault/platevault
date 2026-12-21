@@ -11,7 +11,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 GATES=scripts/ci/check-gates.sh
 fail=0
 
-INTEGRATION_JOBS="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests"
+INTEGRATION_JOBS="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy"
 UI_JOBS="heavy release-scripts"
 UI_IDLE="heavy=skipped release-scripts=skipped"
 
@@ -50,9 +50,9 @@ case_() {
 }
 
 # Jobs the integration gate sees as skipped when nothing is active.
-IDLE="rust-guards=skipped clippy=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
+IDLE="rust-guards=skipped clippy=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped catalog-copy=skipped"
 # With the Rust lane active, only the no-Rust drift job is idle, and so on.
-RUST_ONLY_IDLE="contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
+RUST_ONLY_IDLE="contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped catalog-copy=skipped"
 FRONTEND_ONLY_IDLE="rust-guards=skipped clippy=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped generated-drift=skipped"
 
 # --- integration ---
@@ -68,7 +68,7 @@ case_ "integration: Rust lane only, the rest idle" pass integration "true false 
 case_ "integration: frontend only, contracts-drift ran, Rust jobs idle" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE"
 case_ "integration: frontend only, contracts-drift skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE contracts-drift=skipped"
 case_ "integration: frontend only, a frontend shard job skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-tests=skipped"
-case_ "integration: spec contracts only, contracts-drift ran" pass integration "false false false true" "$INTEGRATION_JOBS" success "rust-guards=skipped clippy=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped generated-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped"
+case_ "integration: spec contracts only, contracts-drift ran" pass integration "false false false true" "$INTEGRATION_JOBS" success "rust-guards=skipped clippy=skipped rust-tests=skipped rust-selection=skipped rust-doctests=skipped catalog-xvfb=skipped generated-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped catalog-copy=skipped"
 case_ "integration: scripts only, rust-guards ran" pass integration "false false true false" "$INTEGRATION_JOBS" success "$IDLE rust-guards=success"
 case_ "integration: scripts only, rust-guards skipped" fail integration "false false true false" "$INTEGRATION_JOBS" success "$IDLE"
 case_ "integration: a job outside its lane that ran and passed" pass integration "false false false false" "$INTEGRATION_JOBS" success "$IDLE clippy=success"
@@ -89,6 +89,20 @@ case_ "integration: PR, a skipped heavy job that should have run was cancelled" 
 case_ "integration: PR, frontend lane, vitest skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE" false "" pull_request
 case_ "integration: PR, frontend lane, frontend-lint skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-lint=skipped" false "" pull_request
 case_ "integration: queue (heavy), Rust tests skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-tests=skipped" false "" merge_group
+# Lint runs on the pull request only: the queue and main skip it, and a lint job that
+# ran there and failed still fails the gate.
+case_ "integration: PR, frontend lane, catalog-copy skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE catalog-copy=skipped" false "" pull_request
+case_ "integration: PR, frontend lane, catalog-copy failed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE catalog-copy=failure" false "" pull_request
+case_ "integration: PR, frontend lane, catalog-copy left out of needs" fail integration "false true false false" "${INTEGRATION_JOBS/ catalog-copy/}" success "$PR_FRONTEND_IDLE" false "" pull_request
+case_ "integration: PR, Rust lane only, catalog-copy idle" pass integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE" false "" pull_request
+for event in merge_group push; do
+  case_ "integration: $event, Rust lane, clippy skipped" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE clippy=skipped" false "" "$event"
+  case_ "integration: $event, Rust lane, clippy failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE clippy=failure" false "" "$event"
+  case_ "integration: $event, frontend lane, frontend-lint skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-lint=skipped" false "" "$event"
+  case_ "integration: $event, frontend lane, catalog-copy skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-lint=skipped catalog-copy=skipped" false "" "$event"
+  case_ "integration: $event, frontend lane, catalog-copy failed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE catalog-copy=failure" false "" "$event"
+  case_ "integration: $event, frontend lane, frontend-lint cancelled" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-lint=cancelled" false "" "$event"
+done
 case_ "integration: EVENT unset fails closed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE" false "" ""
 
 # --- ui-e2e-gate ---
@@ -178,11 +192,13 @@ baseline() { # gate event rust frontend -> "job=result ..." for every job but `c
   for job in $jobs; do
     res=skipped
     case "$job" in
-      rust-guards | clippy | generated-drift) [ "$rust" = true ] && res=success ;;
+      rust-guards | generated-drift) [ "$rust" = true ] && res=success ;;
+      clippy) [ "$rust" = true ] && [ "$event" = pull_request ] && res=success ;;
       rust-tests | rust-selection | rust-doctests | catalog-xvfb)
         [ "$rust" = true ] && [ "$event" != pull_request ] && res=success ;;
       contracts-drift) [ "$rust" != true ] && [ "$frontend" = true ] && res=success ;;
-      frontend-lint | frontend-typecheck) [ "$frontend" = true ] && res=success ;;
+      frontend-lint | catalog-copy) [ "$frontend" = true ] && [ "$event" = pull_request ] && res=success ;;
+      frontend-typecheck) [ "$frontend" = true ] && res=success ;;
       frontend-tests | frontend-workspace-tests)
         [ "$frontend" = true ] && [ "$event" != pull_request ] && res=success ;;
     esac
@@ -273,7 +289,7 @@ fi
 # selector must not stop it, which `!cancelled()` provides.
 lint_if() {
   python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml frontend="$1" draft="$2" \
-    changes_result="$3" "result.select-runner-light=$4" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
+    changes_result="$3" "result.select-runner-light=$4" heavy="${5:-false}" | awk -F'\t' '$1 == "frontend-lint" {print $2}'
 }
 lint_case() {
   local name="$1" want="$2" got
@@ -293,6 +309,7 @@ lint_case "draft" false true true success skipped
 lint_case "change detection failed" false true false failure success
 lint_case "change detection skipped" false true false skipped skipped
 lint_case "no frontend changes" false false false success success
+lint_case "merge queue or main: lint is not repeated" false true false success success true
 
 # gate-if-eval.py strips a leading `!cancelled() &&` and nothing else.
 eval_dir=$(mktemp -d)
@@ -340,7 +357,7 @@ eval_case "!cancelled() under || is left out" "" "" cancelled-or
 routed_jobs="rust-guards:light contracts-drift:light frontend-lint:light frontend-typecheck:light release-scripts:light"
 routed_eval() { # rust-lane selector-result -> "job<TAB>value" for the routed jobs
   python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml "rust=$1" frontend=true scripts=true \
-    spec_contracts=true all_files=docs/a.md "result.select-runner-light=$2" \
+    spec_contracts=true heavy=false all_files=docs/a.md "result.select-runner-light=$2" \
     | grep -E "^($(echo "$routed_jobs" | sed -E 's/:[a-z]+//g; s/ /|/g'))	"
 }
 for rust in true false; do

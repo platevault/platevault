@@ -6,6 +6,11 @@ name: Platform tests (Windows + macOS)
 # queue was waiting on a 33 min Windows leg and a 61 min macOS leg. These run
 # before a release instead, so no version ships untested on those platforms.
 #
+# nightly.yml also calls it, for the Windows leg only, when main has moved since
+# the last green nightly: a Windows-only regression then shows within a day, not
+# at the next candidate. That run also writes the Windows rust-cache the
+# candidate run restores (main's cache is readable from a candidate tag).
+#
 # release-candidate.yml calls this workflow for every release candidate, and its
 # `release/rc` verdict is red when either platform fails, which blocks the
 # release (docs/release/release-candidates.md). A manual dispatch runs it on any
@@ -20,7 +25,25 @@ permissions:
 
 on:
   workflow_call:
+    inputs:
+      os:
+        description: JSON list of runner labels for the legs. release-candidate.yml passes none (both); nightly.yml passes only windows-latest.
+        type: string
+        default: '["windows-latest","macos-latest"]'
+      release-scripts:
+        description: Also run the release publishing script tests on those OSes. The nightly leg turns them off; they read only the release scripts.
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      os:
+        description: JSON list of runner labels for the legs, for example ["windows-latest"].
+        type: string
+        default: '["windows-latest","macos-latest"]'
+      release-scripts:
+        description: Also run the release publishing script tests.
+        type: boolean
+        default: true
 
 env:
   CARGO_INCREMENTAL: 0
@@ -34,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false # report each platform distinctly (FR-011)
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     # macos-latest took 61 min on a cold cache.
     timeout-minutes: 90
@@ -149,10 +172,11 @@ jobs:
   # runner. Linux runs in ci.yml. It reads no secret and writes no release.
   release-scripts:
     name: Release scripts (${{ matrix.os }})
+    if: ${{ inputs.release-scripts }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

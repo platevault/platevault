@@ -565,7 +565,9 @@ async fn shrink(mut steps: Vec<Step>) -> Vec<Step> {
 }
 
 fn cases() -> usize {
-    std::env::var("PV_EPOCH_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(400)
+    // 400 sequences when PV_EXHAUSTIVE is set (nightly, release candidate), 100 otherwise.
+    let default = if support::exhaustive() { 400 } else { 100 };
+    std::env::var("PV_EPOCH_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(default)
 }
 
 /// STO-IMP-FR-06: generated sequences of up to six operations on two sources
@@ -878,8 +880,13 @@ async fn cell(timing: Timing, form: Form) -> Result<Cell, String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_timing_and_spelling_of_a_loss_rereads() {
     let mut failures = Vec::new();
-    for timing in TIMINGS {
-        for form in FORMS {
+    for (timing_at, timing) in TIMINGS.into_iter().enumerate() {
+        for (form_at, form) in FORMS.into_iter().enumerate() {
+            // Sampled lane: a checkerboard of the 32 cells; the r4 probes below pin
+            // the busy and mid-pass cells by name. PV_EXHAUSTIVE runs all 32.
+            if !support::exhaustive() && (timing_at + form_at) % 2 != 0 {
+                continue;
+            }
             let outcome = cell(timing, form).await;
             eprintln!("availability matrix: {timing:?} x {form:?}: {outcome:?}");
             if let Err(why) = outcome {
