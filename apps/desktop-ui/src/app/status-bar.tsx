@@ -58,6 +58,7 @@ import { formatCount, formatList, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
+import { processState } from "@/features/library/calibration-process"
 import { useRoutable } from "./navigation"
 import { useMessages } from "./preferences"
 
@@ -156,15 +157,19 @@ function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity, row
 }
 
 /** The pages one severity's issues are on, in the library's order, each with its count; a page whose route is not registered yet is left out. */
-export function counterPages(m: Messages, view: IssueView, severity: IssueSeverity, routable: (to: string) => boolean): StatusCounterPage[] {
-  return view.pages
+export function counterPages(m: Messages, view: IssueView, severity: IssueSeverity, routable: (to: string) => boolean, toStack = 0): StatusCounterPage[] {
+  // J19 S7a: the calibration processes waiting to stack are info, and open the Raw sets filtered to them.
+  const calibration: StatusCounterPage[] = severity === "info" && toStack > 0 ? [{ id: "info:calibration", link: { to: "/calibration", search: { view: "raws", filter: "to-stack" } }, label: m.status_bar_issue_page({ page: m.nav_calibration(), count: formatCount(toStack) }) }] : []
+  return [
+    ...calibration,
+    ...view.pages
     .filter((page) => page.severity === severity)
     .flatMap((page) =>
       page.page.kind === "sessions"
         ? sessionPages(m, view, severity, page.rows)
         : [{ id: `${severity}:${JSON.stringify(page.page)}`, link: issuePageLink(page.page), label: m.status_bar_issue_page({ page: pageName(m, page.page, view.issues), count: formatCount(page.count) }) }],
     )
-    .filter(({ link }) => routable(link.to))
+  ].filter(({ link }) => routable(link.to))
 }
 
 function settled(event: ScanProgressEvent): boolean {
@@ -360,10 +365,14 @@ function IssueCounters() {
   const m = useMessages()
   const routable = useRoutable()
   const read = useQuery(ISSUES_QUERY)
+  const processes = useQuery(libraryQuery("calibrationProcesses"))
+  const toStack = (processes.data ?? []).filter((p) => processState(p) === "to_stack").length
   if (read.isPending) return null
   if (read.isError) return <FailedRead text={m.status_bar_issues_failed()} onRetry={() => void read.refetch()} data-status-issues="failed" />
   const view = read.data
-  const total = view.counts.danger + view.counts.warning + view.counts.info
+  // J19 S7a: each calibration process waiting to stack counts once, as info.
+  const counts = { ...view.counts, info: view.counts.info + toStack }
+  const total = counts.danger + counts.warning + counts.info
   return (
     <StatusGroup label={m.issues_title()} data-status-issues={total === 0 ? "none" : total}>
       {total === 0 ? (
@@ -372,10 +381,10 @@ function IssueCounters() {
         </StatusText>
       ) : (
         SEVERITY_ORDER.map((severity) => {
-          const count = view.counts[severity]
+          const count = counts[severity]
           if (count === 0) return null
           const label = counterLabel(m, severity, count)
-          const pages = counterPages(m, view, severity, routable)
+          const pages = counterPages(m, view, severity, routable, toStack)
           if (pages.length === 0) return <CountOnly key={severity} label={label} severity={severity} count={count} />
           return <StatusCounter key={severity} label={label} icon={ISSUE_SEVERITY_ICON[severity]} tone={severity} count={count} pages={pages} data-status-counter={severity} data-count={count} />
         })

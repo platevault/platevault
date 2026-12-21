@@ -57,3 +57,18 @@ describe("counterPages on the Sessions page", () => {
     expect(danger.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "danger" }])
   })
 })
+
+describe("counterPages on the info counter (J19 S7a)", () => {
+  it("names Calibration with the processes to stack before Sessions, and opens the Raw sets filtered to them", () => {
+    const v = view([library("not-in-project", "info", 9)])
+    const info = counterPages(m, v, "info", () => true, 4)
+    expect(info.map((p) => p.link)).toEqual([{ to: "/calibration", search: { view: "raws", filter: "to-stack" } }, { to: "/sessions", search: { filter: "not-in-project" } }])
+    expect(info[0]?.label).toBe("Calibration · 4")
+  })
+
+  it("lists Calibration alone when nothing else is info, and not at all for none or for other severities", () => {
+    expect(counterPages(m, view([]), "info", () => true, 2).map((p) => p.label)).toEqual(["Calibration · 2"])
+    expect(counterPages(m, view([]), "info", () => true, 0)).toEqual([])
+    expect(counterPages(m, view([]), "warning", () => true, 2)).toEqual([])
+  })
+})

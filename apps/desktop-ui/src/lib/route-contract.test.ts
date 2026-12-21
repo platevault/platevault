@@ -112,6 +112,8 @@ describe("typed links", () => {
 /** A value `key` of `path` accepts. */
 function sampleValue(path: string, key: string): string | string[] {
   if (path === "/sessions" && key === "rig") return ["rig-a", "none"]
+  if (path === "/calibration" && key === "view") return "raws"
+  if (path === "/calibration" && key === "filter") return "to-stack"
   const enums: Record<string, string> = {
     sheet: "import",
     issues: "with-issues",
