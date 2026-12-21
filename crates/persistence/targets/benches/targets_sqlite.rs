@@ -17,6 +17,7 @@ use persistence_targets::repositories::target_favourites::{
     add_favourite, count_favourites, list_favourites, remove_favourite,
 };
 use persistence_targets::repositories::targets::{get_target_notes, set_target_notes};
+use sqlx::SqlitePool;
 use tokio::runtime::{Builder, Runtime};
 
 /// Targets seeded into every database.
@@ -26,6 +27,15 @@ const FAVOURITES: usize = 100;
 
 fn runtime() -> Runtime {
     Builder::new_current_thread().enable_all().build().expect("tokio runtime")
+}
+
+/// Yield to the runtime until every connection the pool can hold is idle. A
+/// dropped `PoolConnection` returns from a spawned task, and a current-thread
+/// runtime runs that task only while something awaits.
+async fn settle(pool: &SqlitePool) {
+    while pool.num_idle() < pool.options().get_max_connections() as usize {
+        tokio::task::yield_now().await;
+    }
 }
 
 /// A migrated in-memory database with `TARGETS` Targets, of which the first
@@ -52,6 +62,7 @@ fn seeded(runtime: &Runtime) -> Database {
             held.push(pool.acquire().await.expect("acquire pool connection"));
         }
         drop(held);
+        settle(db.pool()).await;
         db
     })
 }
@@ -93,8 +104,11 @@ fn favourite_then_unfavourite(bencher: divan::Bencher) {
 }
 
 /// Update a Target's notes, then read them back. Each sample starts from NULL
-/// notes, so the write changes the row instead of rewriting the same text.
-#[divan::bench]
+/// notes, so the write changes the row instead of rewriting the same text. Divan
+/// builds all the inputs of a sample before it times any iteration, so the
+/// sample holds one iteration: with more, every reset would run first and the
+/// later writes would change nothing.
+#[divan::bench(sample_size = 1)]
 fn notes_write_then_read(bencher: divan::Bencher) {
     let runtime = runtime();
     let db = seeded(&runtime);
@@ -102,6 +116,7 @@ fn notes_write_then_read(bencher: divan::Bencher) {
         .with_inputs(|| {
             runtime.block_on(async {
                 set_target_notes(db.pool(), "t-0042", None).await.expect("reset notes");
+                settle(db.pool()).await;
             });
         })
         .bench_local_values(|()| {

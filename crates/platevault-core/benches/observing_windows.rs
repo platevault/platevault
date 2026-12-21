@@ -72,6 +72,23 @@ fn query(target: &TargetRecord, site: &ObservingSite, nights: u32) -> WindowQuer
     }
 }
 
+/// Compute the windows once before timing. The first call parses and caches the
+/// site's time-zone rules, and a fixture that fails or returns the wrong number
+/// of nights would otherwise benchmark an error path.
+///
+/// # Panics
+///
+/// Panics when the computation fails or returns fewer nights than requested.
+fn warm_up(
+    target: &TargetRecord,
+    site: &ObservingSite,
+    query: &WindowQuery,
+    criteria: &PlanCriteria,
+) {
+    let set = compute_windows_fixed(target, site, query, criteria).expect("warm-up windows");
+    assert_eq!(set.nights.len(), query.nights as usize, "warm-up night count");
+}
+
 /// Windows over `nights` nights at a mid-latitude site.
 #[divan::bench(args = [1, 7, 30])]
 fn mid_latitude_site(bencher: divan::Bencher, nights: u32) {
@@ -79,6 +96,7 @@ fn mid_latitude_site(bencher: divan::Bencher, nights: u32) {
     let target = target(314.75, 44.33);
     let query = query(&target, &site, nights);
     let criteria = criteria();
+    warm_up(&target, &site, &query, &criteria);
     bencher.bench_local(|| {
         compute_windows_fixed(
             black_box(&target),
@@ -96,6 +114,7 @@ fn southern_site_one_week(bencher: divan::Bencher) {
     let target = target(83.82, -5.39);
     let query = query(&target, &site, 7);
     let criteria = criteria();
+    warm_up(&target, &site, &query, &criteria);
     bencher.bench_local(|| {
         compute_windows_fixed(
             black_box(&target),
