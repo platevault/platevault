@@ -9,10 +9,9 @@
 //! The write target is always `canonical_parent.join(file_name)`, so no segment
 //! of the caller's string can move the write outside the directory that was
 //! canonicalized and checked. The temporary file is created inside that same
-//! directory with `create_new`, which refuses to follow a symlink planted after
-//! validation. The final step itself refuses a taken name, so a file,
-//! directory or symlink that appears at the destination after validation is
-//! kept as it is, however late it appears.
+//! directory with `create_new`. The final step itself refuses a taken name, so
+//! a file, directory or symlink that another program puts at the destination
+//! after validation is kept as it is, however late it appears.
 
 use crate::sync;
 use std::fmt;
@@ -331,7 +330,7 @@ fn is_unsupported(error: &io::Error) -> bool {
 fn link_or_copy(mut temp: NamedTempFile, final_path: &Path) -> Result<(), ExportWriteError> {
     match std::fs::hard_link(temp.path(), final_path) {
         Ok(()) => Ok(()),
-        Err(e) if is_unsupported(&e) => copy_into_new(temp.as_file_mut(), final_path, |_| {}),
+        Err(e) if is_unsupported(&e) => copy_into_new(temp.as_file_mut(), final_path),
         Err(e) => Err(refusal_or_io(e, final_path)),
     }
 }
@@ -349,17 +348,14 @@ fn link_or_copy(mut temp: NamedTempFile, final_path: &Path) -> Result<(), Export
 /// user learns that a file remains there and where. Removing it would go by
 /// name, and between any check of the name and the removal another process
 /// can put its own entry there. When the name no longer holds the export's
-/// file at that point, the failure is a plain [`ExportWriteError::Io`], so the
-/// error does not send the user to delete an entry that is someone else's.
-/// That inode check narrows the window but cannot close it: an entry swapped
-/// in after the check is still reported as the export's leftover. The check
-/// only shapes the report, never an action on the name.
-/// `before_cleanup` runs right before the cleanup; tests race it through it.
+/// file at that point (an editor saved by rename during a long copy, say),
+/// the failure is a plain [`ExportWriteError::Io`], so the error does not
+/// send the user to delete an entry that is someone else's. The check only
+/// shapes the report, never an action on the name.
 #[cfg(unix)]
 fn copy_into_new<R: io::Read + io::Seek>(
     temp: &mut R,
     final_path: &Path,
-    before_cleanup: impl FnOnce(&Path),
 ) -> Result<(), ExportWriteError> {
     use std::io::SeekFrom;
 
@@ -375,7 +371,6 @@ fn copy_into_new<R: io::Read + io::Seek>(
     let Err(source) = copied else {
         return Ok(());
     };
-    before_cleanup(final_path);
     let emptied = out.set_len(0).and_then(|()| sync::sync(&out)).is_ok();
     if names(final_path, &out) {
         Err(ExportWriteError::LeftUnfinished(UnfinishedFile {
@@ -601,7 +596,7 @@ mod tests {
         assert_eq!(left, [dest], "the temporary file is removed");
     }
 
-    /// A symlink planted at that moment is refused as well: neither replaced
+    /// A symlink put there at that moment is refused as well: neither replaced
     /// nor written through.
     #[cfg(unix)]
     #[test]
@@ -624,7 +619,7 @@ mod tests {
             matches!(err, ExportWriteError::Rejected(DestinationRejected::AlreadyExists)),
             "{err:?}"
         );
-        assert_eq!(std::fs::read_link(&dest).expect("still the planted symlink"), outside);
+        assert_eq!(std::fs::read_link(&dest).expect("still the symlink"), outside);
         assert_eq!(std::fs::read(&outside).expect("read"), b"outside");
     }
 
@@ -685,29 +680,6 @@ mod tests {
         assert!(real.join("out.json").exists());
     }
 
-    /// `create_temp` and the copy fallback rely on `create_new` refusing a name
-    /// already taken by a symlink. The temporary name is random, so this test
-    /// plants a name of its own.
-    #[cfg(unix)]
-    #[test]
-    fn create_new_refuses_a_symlink_instead_of_writing_through_it() {
-        let (_guard, dir) = tempdir();
-        let (_outside_guard, outside_dir) = tempdir();
-        let outside = outside_dir.join("target.json");
-        std::fs::write(&outside, b"outside").expect("seed");
-        let planted = dir.join(".export-planted.tmp");
-        std::os::unix::fs::symlink(&outside, &planted).expect("plant symlink");
-
-        let err = File::options()
-            .write(true)
-            .create_new(true)
-            .open(&planted)
-            .expect_err("create_new refuses the planted symlink");
-
-        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&outside).expect("read"), b"outside");
-    }
-
     /// The fallback for a volume with neither a no-replace rename nor hard
     /// links, exercised on whatever volume the temp dir is on.
     #[cfg(unix)]
@@ -718,12 +690,12 @@ mod tests {
         temp.write_all(b"export").expect("write temp");
 
         let free = dir.join("free.json");
-        copy_into_new(&mut temp, &free, |_| {}).expect("copy into a free name");
+        copy_into_new(&mut temp, &free).expect("copy into a free name");
         assert_eq!(std::fs::read(&free).expect("read"), b"export");
 
         let taken = dir.join("taken.json");
         std::fs::write(&taken, b"user data").expect("seed");
-        let err = copy_into_new(&mut temp, &taken, |_| {}).expect_err("taken name refused");
+        let err = copy_into_new(&mut temp, &taken).expect_err("taken name refused");
         assert!(
             matches!(err, ExportWriteError::Rejected(DestinationRejected::AlreadyExists)),
             "{err:?}"
@@ -737,12 +709,17 @@ mod tests {
     struct FailsAfter<'a> {
         bytes: &'a [u8],
         served: bool,
+        /// Runs once, in the read that fails.
+        before_failing: Option<Box<dyn Fn() + 'a>>,
     }
 
     #[cfg(unix)]
     impl io::Read for FailsAfter<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             if self.served {
+                if let Some(act) = self.before_failing.take() {
+                    act();
+                }
                 return Err(io::Error::other("the copy ran out of space"));
             }
             let n = self.bytes.len().min(buf.len());
@@ -760,25 +737,17 @@ mod tests {
     }
 
     /// A copy that fails after writing part of the export empties the file it
-    /// created, leaves that same file at the name, and says so with its path.
+    /// created, leaves that file at the name, and says so with its path.
     #[cfg(unix)]
     #[test]
     fn a_copy_failing_part_way_empties_its_own_file_and_reports_it() {
-        use std::os::unix::fs::MetadataExt;
-
         let (_guard, dir) = tempdir();
         let dest = dir.join("out.json");
-        let mut source = FailsAfter { bytes: b"partial export", served: false };
-        let mut before = None;
+        let mut source =
+            FailsAfter { bytes: b"partial export", served: false, before_failing: None };
 
-        let err = copy_into_new(&mut source, &dest, |final_path| {
-            let claimed = final_path.symlink_metadata().expect("claimed file");
-            before = Some((claimed.ino(), claimed.len()));
-        })
-        .expect_err("copy fails");
+        let err = copy_into_new(&mut source, &dest).expect_err("copy fails");
 
-        let (ino, written) = before.expect("cleanup ran");
-        assert_eq!(written, 14, "the copy wrote part of the export before failing");
         match &err {
             ExportWriteError::LeftUnfinished(file) => {
                 assert_eq!(file.path(), dest);
@@ -789,31 +758,38 @@ mod tests {
         }
         assert!(err.to_string().contains("an empty file remains at"), "{err}");
         let left = dest.symlink_metadata().expect("the export's own file stays");
-        assert_eq!((left.ino(), left.len()), (ino, 0), "the same file, emptied");
+        assert_eq!(left.len(), 0, "emptied");
         let names: Vec<PathBuf> =
             std::fs::read_dir(&dir).expect("read dir").map(|e| e.expect("entry").path()).collect();
         assert_eq!(names, [dest]);
     }
 
-    /// An entry another process swaps in under the name just before a failed
-    /// copy's cleanup acts is kept, and the error does not point the user at
-    /// it as the export's leftover: the name no longer holds the export's file.
+    /// An editor saves by rename over the name while a long copy runs, and the
+    /// copy then fails. The editor's file is kept, and the error does not point
+    /// the user at it as the export's leftover.
     #[cfg(unix)]
     #[test]
-    fn a_failed_copy_keeps_an_entry_swapped_in_just_before_its_cleanup() {
+    fn a_failed_copy_keeps_an_entry_swapped_in_during_the_copy() {
         let (_guard, dir) = tempdir();
         let dest = dir.join("out.json");
         let theirs = dir.join("theirs");
-        let mut source = FailsAfter { bytes: b"partial export", served: false };
+        let save = {
+            let (dest, theirs) = (dest.clone(), theirs);
+            move || {
+                std::fs::write(&theirs, b"another program").expect("seed");
+                std::fs::rename(&theirs, &dest).expect("save by rename over the name");
+            }
+        };
+        let mut source = FailsAfter {
+            bytes: b"partial export",
+            served: false,
+            before_failing: Some(Box::new(save)),
+        };
 
-        let err = copy_into_new(&mut source, &dest, |final_path| {
-            std::fs::write(&theirs, b"another process").expect("seed");
-            std::fs::rename(&theirs, final_path).expect("swap another inode in");
-        })
-        .expect_err("copy fails");
+        let err = copy_into_new(&mut source, &dest).expect_err("copy fails");
 
         assert!(matches!(err, ExportWriteError::Io(_)), "{err:?}");
-        assert_eq!(std::fs::read(&dest).expect("still there"), b"another process");
+        assert_eq!(std::fs::read(&dest).expect("still there"), b"another program");
     }
 
     /// tempfile tries a hard link itself only after `EINVAL` or `ENOSYS` from

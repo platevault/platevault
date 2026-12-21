@@ -69,9 +69,8 @@ pub struct WatchRegistrationReport {
 /// When `follow_symlinks` is `false`, each path is walked via
 /// [`fs_pathsafe::real_dirs_under`] and every real (non-link) subdirectory is
 /// watched individually with `RecursiveMode::NonRecursive`. That lister
-/// leaves out a folder swapped for a link or junction while it lists, with
-/// what it found there, so no folder outside the path is watched through
-/// one.
+/// leaves out links and junctions, and a folder renamed or removed while it
+/// lists.
 ///
 /// Every path is registered in one batch ([`Watcher::paths_mut`]): `FSEvents`
 /// (macOS) stops its stream once and restarts it once with every path, where
@@ -84,7 +83,7 @@ pub struct WatchRegistrationReport {
 /// and do not abort (item d: partial start tolerance).
 ///
 /// These three behaviours came with the tree watcher (astro-plan-ef440) and
-/// hold for every caller: the one batch, the swap-checked listing, and a
+/// hold for every caller: the one batch, the listing that leaves out vanished folders, and a
 /// path that probes as a real folder yet lists no folders failing the
 /// registration instead of reporting a watch on nothing.
 ///
