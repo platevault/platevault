@@ -25,7 +25,7 @@ describe("LanguageField (061 FR-007)", () => {
         <LanguageField />
       </SettingsSection>,
     )
-    const note = screen.getByText("Português (Brasil): Machine-generated")
+    const note = screen.getByText("Português (Brasil): machine-translated, not yet reviewed by a native speaker")
     expect(note.closest("[id$='-help']")).toBeNull()
     expect(screen.getByRole("combobox").getAttribute("aria-describedby")).toBeNull()
   })
