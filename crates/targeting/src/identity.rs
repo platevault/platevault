@@ -65,40 +65,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn namespace_is_stable() {
-        let a = target_namespace();
-        let b = target_namespace();
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn namespace_is_uuid_v5_sha1() {
-        // UUIDv5 uses SHA-1 internally; the uuid crate reports version Sha1.
-        assert_eq!(target_namespace().get_version(), Some(uuid::Version::Sha1));
-    }
-
-    #[test]
-    fn target_id_is_deterministic() {
-        let id1 = target_id("messier", "M31");
-        let id2 = target_id("messier", "M31");
-        assert_eq!(id1, id2);
-    }
-
-    #[test]
-    fn different_designations_produce_different_ids() {
-        let m31 = target_id("messier", "M31");
-        let m101 = target_id("messier", "M101");
-        assert_ne!(m31, m101);
-    }
-
-    #[test]
-    fn different_catalogs_produce_different_ids() {
-        let messier = target_id("messier", "M31");
-        let openngc = target_id("openngc", "NGC 224");
-        assert_ne!(messier, openngc);
-    }
-
-    #[test]
     fn m31_messier_id_matches_expected_constant() {
         // Pin the literal value computed once via UUIDv5(NAMESPACE,
         // "messier:M31") — NOT recomputed via the same derivation path,

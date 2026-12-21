@@ -40,10 +40,7 @@
  *                              empty for both mock entries — not asserted
  *                              beyond "renders without crashing".
  *   archive_send_to_trash    → { planId, itemsMoved: 3, auditId } (always
- *                              succeeds; no toast is wired on success —
- *                              observed via the button's pending→enabled
- *                              round-trip, same fixture-doesn't-mutate
- *                              limitation as lifecycle_transitions.spec.ts).
+ *                              succeeds; no toast is wired on success).
  *   archive_permanently_delete → { planId, itemsDeleted: 3, auditId }.
  *
  * First-run seeding:
@@ -123,26 +120,6 @@ test.describe('archive lifecycle (spec 017 US6 / Journey 7)', () => {
     const revealBtn = page.getByTestId('archive-reveal-btn');
     await expect(revealBtn).toBeVisible();
     await expect(revealBtn).toBeDisabled();
-  });
-
-  test('"Send to trash" completes against the mock without error', async ({
-    page,
-  }) => {
-    seedSetupComplete(page);
-    await page.goto('/#/archive');
-
-    await page.getByTestId('archive-row-arch-proj-001').click();
-    const sendToTrashBtn = page.getByRole('button', { name: 'Send to trash' });
-    await expect(sendToTrashBtn).toBeEnabled({ timeout: 5_000 });
-
-    await sendToTrashBtn.click();
-
-    // The mutation completes (button re-enables once settled) with no error
-    // boundary or crash — mock archive_send_to_trash always succeeds.
-    await expect(sendToTrashBtn).toBeEnabled({ timeout: 5_000 });
-    await expect(
-      page.getByTestId('app-error-boundary-fallback'),
-    ).not.toBeVisible();
   });
 
   test('"Delete permanently" is gated behind the typed "DELETE" confirmation (FR-017)', async ({

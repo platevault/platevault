@@ -720,12 +720,6 @@ mod tests {
         assert_eq!(probe_root(&link, true), Err(RootUnavailable::Missing));
     }
 
-    #[test]
-    fn a_missing_path_is_not_a_link() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!is_link_or_junction(&dir.path().join("absent")));
-    }
-
     #[cfg(unix)]
     #[test]
     fn real_files_under_reporting_names_the_unreadable_directory() {

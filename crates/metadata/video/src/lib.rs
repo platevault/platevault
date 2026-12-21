@@ -49,26 +49,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_ser_extension() {
-        assert!(is_video_extension("ser"));
-        assert!(is_video_extension("SER"));
-        assert!(is_video_extension("Ser"));
+    fn the_match_ignores_case_and_surrounding_whitespace() {
+        assert!(is_video_extension(" SER "));
+        assert!(is_video_extension("Mp4"));
     }
 
     #[test]
-    fn recognizes_avi_mp4_mov() {
-        assert!(is_video_extension("avi"));
-        assert!(is_video_extension("AVI"));
-        assert!(is_video_extension("mp4"));
-        assert!(is_video_extension("MP4"));
-        assert!(is_video_extension("mov"));
-        assert!(is_video_extension("MOV"));
-    }
-
-    #[test]
-    fn rejects_fits_and_xisf() {
-        assert!(!is_video_extension("fits"));
-        assert!(!is_video_extension("fit"));
-        assert!(!is_video_extension("xisf"));
+    fn accepts_exactly_the_video_formats() {
+        for accepted in ["ser", "avi", "mp4", "mov"] {
+            assert!(is_video_extension(accepted), "{accepted}");
+        }
+        for rejected in ["fits", "fit", "fts", "xisf", "png", ""] {
+            assert!(!is_video_extension(rejected), "{rejected}");
+        }
     }
 }

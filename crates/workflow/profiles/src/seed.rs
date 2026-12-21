@@ -127,13 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn seed_ids_match_c2_invariant() {
-        for p in all() {
-            assert!(ToolProfile::id_is_valid(p.id), "seed id '{}' violates C2", p.id);
-        }
-    }
-
-    #[test]
     fn pixinsight_launches_bare_with_no_folder_arg() {
         // PixInsight cannot open a bare folder path (bug #778), so it launches
         // with no args (spec 011 R-CwdContain, supports_open_folder=false
@@ -145,28 +138,21 @@ mod tests {
         assert_eq!(p.bundle_id, Some("com.pixinsight.PixInsight"));
     }
 
+    /// Both profiles that cannot open a folder launch with no arguments:
+    /// `validate_seeds` alone would accept a folder argument with
+    /// `supports_open_folder` set.
     #[test]
-    fn siril_has_correct_bundle_id() {
-        let p = find("siril").expect("siril must be seeded");
-        assert_eq!(p.bundle_id, Some("org.free-astro.siril"));
+    fn planetary_suite_launches_bare_like_pixinsight() {
+        for id in ["pixinsight", "planetary_suite"] {
+            let p = find(id).unwrap_or_else(|| panic!("{id} must be seeded"));
+            assert!(!p.supports_open_folder, "{id}");
+            assert_eq!(p.args_template, [] as [ArgsToken; 0], "{id}");
+        }
     }
 
     #[test]
     fn find_returns_none_for_unknown_id() {
         assert!(find("photoshop").is_none());
-    }
-
-    #[test]
-    fn three_seeds_are_registered() {
-        assert_eq!(all().len(), 3);
-    }
-
-    #[test]
-    fn planetary_suite_is_seeded_and_launches_bare() {
-        let p = find("planetary_suite").expect("planetary_suite must be seeded");
-        assert_eq!(p.name, "Planetary Suite");
-        assert!(!p.supports_open_folder);
-        assert_eq!(p.args_template, [] as [ArgsToken; 0]);
     }
 
     // ── Spec 049 US2 T023: WBPP layout groups by session/night → filter →

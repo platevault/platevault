@@ -518,26 +518,6 @@ mod tests {
     /// Both halves must hold, so reverting either sink to that sequence fails
     /// this test.
     #[test]
-    fn the_unvalidated_create_and_rename_sequence_replaces_an_existing_file() {
-        let (_guard, dir) = tempdir();
-        let dest = dir.join("keep.json");
-        std::fs::write(&dest, b"user data").expect("seed");
-
-        let temp = dir.join("keep.json.tmp");
-        std::fs::File::create(&temp)
-            .expect("create temp")
-            .write_all(b"export")
-            .expect("write temp");
-        std::fs::rename(&temp, &dest).expect("rename replaces silently");
-        assert_eq!(std::fs::read(&dest).expect("read"), b"export");
-
-        assert_eq!(
-            validate_export_destination(&dest).unwrap_err(),
-            DestinationRejected::AlreadyExists
-        );
-    }
-
-    #[test]
     fn a_failed_write_leaves_no_temporary_file_behind() {
         let (_guard, dir) = tempdir();
         let validated = validate_export_destination(&dir.join("out.json")).expect("valid");

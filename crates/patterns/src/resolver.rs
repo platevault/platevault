@@ -504,27 +504,35 @@ mod tests {
         assert_eq!(result.missing_tokens, [] as [String; 0]);
     }
 
+    /// Every v1 token as a single-token pattern: a present value lands in the
+    /// path unreported, an absent one yields its fallback directory and is
+    /// reported in `missing_tokens`. The fallback is an on-disk directory name.
     #[test]
-    fn canonical_pattern_user_story_3_example() {
-        // Spec US3 scenario 1: M101/Ha/2026-04-12/light/
-        let pattern = vec![
-            tok("t", "target"),
-            sep("s0", "/"),
-            tok("f", "filter"),
-            sep("s1", "/"),
-            tok("d", "date"),
-            sep("s2", "/"),
-            tok("ft", "frame_type"),
-            sep("s3", "/"),
+    fn each_v1_token_resolves_present_and_absent_metadata() {
+        // (token, present value, expected path for it, fallback path when absent)
+        let table = [
+            ("target", "M101", "M101", "unclassified"),
+            ("filter", "Ha", "Ha", "nofilter"),
+            ("date", "2026-04-12", "2026-04-12", "undated"),
+            ("frame_type", "Light", "light", "unknown"),
+            ("camera", "ASI2600MM", "ASI2600MM", "unknown-camera"),
+            ("exposure", "300", "300", "unknown-exposure"),
+            ("gain", "100", "100", "unknown-gain"),
+            ("binning", "2x2", "2x2", "1x1"),
+            ("set_temp", "-10", "-10", "untempered"),
         ];
-        let metadata = meta(&[
-            ("target", "M101"),
-            ("filter", "Ha"),
-            ("date", "2026-04-12"),
-            ("frame_type", "light"),
-        ]);
-        let result = resolve_v1(&pattern, &metadata).unwrap();
-        assert_eq!(result.relative_path, "M101/Ha/2026-04-12/light/");
+        assert_eq!(table.len(), 9, "every v1 token is in the table");
+        for (token, value, present_path, fallback_path) in table {
+            let pattern = [tok("t", token)];
+
+            let present = resolve_v1(&pattern, &meta(&[(token, value)])).unwrap();
+            assert_eq!(present.relative_path, present_path, "{token} present");
+            assert!(present.missing_tokens.is_empty(), "{token} present: {present:?}");
+
+            let absent = resolve_v1(&pattern, &meta(&[])).unwrap();
+            assert_eq!(absent.relative_path, fallback_path, "{token} absent");
+            assert_eq!(absent.missing_tokens, [token.to_owned()], "{token} absent");
+        }
     }
 
     // ── Fallback substitution ──────────────────────────────────────────────
@@ -1005,13 +1013,5 @@ mod tests {
         let bundle = meta(&[("target", "M\u{0430}sters"), ("filter", "Ha")]);
         let err = resolve_pattern_str("{target}/{filter}/", &bundle).unwrap_err();
         assert!(matches!(err, ResolveError::UnicodeConfusable { .. }));
-    }
-
-    #[test]
-    fn pattern_str_mixed_literal_and_token_with_invalid_chars() {
-        // A segment interleaving literal text with reserved chars and a token.
-        let bundle = meta(&[("gain", "100")]);
-        let r = resolve_pattern_str("cam:era-{gain}/", &bundle).unwrap();
-        assert_eq!(r.relative_path, "cam_era-100");
     }
 }

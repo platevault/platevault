@@ -481,10 +481,12 @@ mod tests {
     }
 
     #[test]
-    fn extractor_rejects_fits_extension() {
+    fn extractor_supports_exactly_the_xisf_extension() {
         let extractor = XisfExtractor;
-        assert!(!extractor.supports_extension("fits"));
         assert!(extractor.supports_extension("xisf"));
+        for rejected in ["fits", "fit", "fts", "ser", ""] {
+            assert!(!extractor.supports_extension(rejected), "{rejected}");
+        }
     }
 
     // ── Extended extracted metadata (spec 041 T062) ───────────────────────────
