@@ -342,25 +342,26 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
         }
     }
 
-    // Association bumps each session's decision revision: read it again.
-    let listed = list_sessions(app).await?;
-    let to_add: Vec<Value> = listed
-        .iter()
-        .map(|s| {
-            json!({ "sessionId": s["session"]["id"],
-                    "decisionRevision": s["session"]["decisionRevision"],
-                    "targetId": target_id })
-        })
-        .collect();
-    let session_ids =
-        listed.iter().filter_map(|s| s["session"]["id"].as_str().map(str::to_owned)).collect();
-    ipc(
-        app,
-        "project_add_sessions",
-        json!({ "projectId": project_id, "expectedRevision": project["revision"],
-                "sessions": to_add, "groupId": null }),
-    )
-    .await?;
+    // Add to Project as the UI does: preview each session, then add it at the
+    // basis the preview named. Each add moves the Project's revision.
+    let mut session_ids = Vec::new();
+    for s in &list_sessions(app).await? {
+        let preview = ipc(
+            app,
+            "project_preview_session_addition",
+            json!({ "sessionId": s["session"]["id"], "projectId": project_id }),
+        )
+        .await?;
+        ipc(
+            app,
+            "project_add_session",
+            json!({ "session": preview["session"], "projectId": project_id,
+                    "expectedRevision": preview["projectRevision"],
+                    "targetId": preview["targetId"], "addsSubject": preview["addsSubject"] }),
+        )
+        .await?;
+        session_ids.extend(s["session"]["id"].as_str().map(str::to_owned));
+    }
     Ok(SeededProject { project_id, target_id, session_ids })
 }
 
