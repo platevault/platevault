@@ -10,6 +10,7 @@
     "pretest": "pnpm i18n:compile",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench": "vitest bench -c vitest.bench.config.ts --run",
     "test:e2e": "playwright test",
     "test:e2e:real": "bash scripts/run-e2e-real.sh",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit",
@@ -77,6 +78,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.5",
+    "@codspeed/vitest-plugin": "^6.1.1",
     "@fontsource/space-grotesk": "^5.3.0",
     "@playwright/test": "^1.61.1",
     "@size-limit/file": "^12.1.0",
