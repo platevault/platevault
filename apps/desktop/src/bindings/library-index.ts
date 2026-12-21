@@ -8266,7 +8266,10 @@ export type Issue = {
 	dismissable: boolean,
 };
 
-/**  The status-bar counters: issues not dismissed, by severity. */
+/**
+ *  The status-bar counters: the rows holding issues not dismissed, by
+ *  severity (a session with two issues is one row).
+ */
 export type IssueCounts = {
 	danger: number,
 	warning: number,
