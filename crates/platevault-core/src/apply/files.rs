@@ -612,14 +612,17 @@ fn walk_below(folder: &Path, walked: &mut Walked) {
     }
 }
 
-/// Every entry of `folder`, with whether it is a real folder, never a link
-/// or junction.
+/// Every entry of `folder`, with whether it is a real folder, never a link,
+/// a junction or another reparse point (a cloud placeholder).
 fn list(folder: &Path) -> io::Result<Vec<(std::ffi::OsString, bool)>> {
     let mut listed = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
-        match entry.file_type() {
-            Ok(kind) => listed.push((entry.file_name(), kind.is_dir())),
+        match entry.metadata() {
+            Ok(metadata) => listed.push((
+                entry.file_name(),
+                metadata.is_dir() && !fs_pathsafe::is_link_or_junction_metadata(&metadata),
+            )),
             // Gone since it was listed: nothing to account for.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -628,11 +631,13 @@ fn list(folder: &Path) -> io::Result<Vec<(std::ffi::OsString, bool)>> {
     Ok(listed)
 }
 
-/// Whether the regular file at `path` begins with `magic`; a link is never
-/// opened.
+/// Whether the regular file at `path` begins with `magic`; a link, a
+/// junction or another reparse point is never opened.
 fn starts_with(path: &Path, magic: &[u8]) -> bool {
     use std::io::Read as _;
-    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.is_file() && !fs_pathsafe::is_link_or_junction_metadata(&metadata)
+    }) {
         return false;
     }
     let Ok(mut file) = fs::File::open(path) else { return false };
@@ -1696,6 +1701,33 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("theirs.fits"), b"outside").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+
+        let walked = walk(&root);
+        assert_eq!(walked.files, [root.join("linked"), root.join("night/Light_001.fits")]);
+        assert!(walked.unreadable.is_empty(), "nothing is unreadable");
+    }
+
+    /// STO-FR-04/05 on Windows: a junction the user made inside the folder
+    /// is an entry of its own, like a symlink; a walk never lists what it
+    /// points at. The reparse-point attribute decides, so a directory reparse
+    /// point Rust does not classify as a symlink (a cloud placeholder) is
+    /// refused the same way.
+    #[cfg(windows)]
+    #[test]
+    fn a_walk_lists_a_junction_as_an_entry_and_never_follows_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("View (previous)");
+        fs::create_dir_all(root.join("night")).unwrap();
+        fs::write(root.join("night/Light_001.fits"), b"inside").unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("theirs.fits"), b"outside").unwrap();
+        let junction = root.join("linked");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", junction.to_str().unwrap(), outside.to_str().unwrap()])
+            .status()
+            .expect("mklink invocation failed");
+        assert!(status.success(), "mklink /J failed to create the test junction");
 
         let walked = walk(&root);
         assert_eq!(walked.files, [root.join("linked"), root.join("night/Light_001.fits")]);
