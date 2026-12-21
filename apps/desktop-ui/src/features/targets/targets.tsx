@@ -448,7 +448,7 @@ export function TargetsPage() {
     const nights = plan.data ? plannedNights(plan.data, kept, goalGaps(scope)) : null
     const retry = () => void (plan.error ? plan.refetch() : page.error ? page.refetch() : projectPlan.refetch())
     const emptyTitle = (review: PlanCalendarReview_Serialize) =>
-      review.planned.length === 0 ? m.targets_planned_empty() : scope ? m.targets_planned_none_in_project({ name: scope.projectName }) : m.targets_none_suitable()
+      review.planned.length === 0 ? m.targets_planned_empty() : m.targets_none_suitable()
     const plannedBody = planError ? (
       <ActionError message={readFailure(m, planError)} onRetry={retry} />
     ) : pending || !plan.data || !nights ? (

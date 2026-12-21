@@ -2435,14 +2435,14 @@ describe("Sessions location scope and per-queue row action (J19 S6, S8, S9a)", (
   it("names the locations the totals cover and reads Provisional", async () => {
     host([listed("s-1", "2026-09-30", true), listed("s-2", "2026-09-24", false)])
     renderAt("/sessions")
-    expect(await screen.findByText("2 light sessions · In Captures · 1 Provisional")).toBeInTheDocument()
+    expect(await screen.findByText("2 light sessions · In Captures · 1 from an incomplete scan")).toBeInTheDocument()
     expect(await within(await screen.findByRole("table")).findAllByText("Captures")).toHaveLength(2)
   })
 
   it("reads Provisional while a Captures location scans, before any of its rows return", async () => {
     host([], [{ id: "op-1", state: "running", incompleteScopes: [] }])
     renderAt("/sessions")
-    expect(await screen.findByText("0 light sessions · Provisional")).toBeInTheDocument()
+    expect(await screen.findByText("0 light sessions · Incomplete scan")).toBeInTheDocument()
   })
 
   it("reads No Project on a Not in any Project row and offers Create Project… with no open Project", async () => {
