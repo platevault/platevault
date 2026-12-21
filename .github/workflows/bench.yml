@@ -7,24 +7,38 @@
 #
 #   push to main       records the baseline the pull requests compare with
 #   pull_request       the report
-#   schedule           nightly, so the baseline follows main when a push run failed
-#   workflow_dispatch  CodSpeed backtests
-#   workflow_call      release-candidate.yml runs the same benchmarks on a candidate
+#   schedule           nightly: the full suite, so the baseline follows main when a push run
+#                      failed, and the walltime benchmarks on a Gen 1 macro runner
+#   workflow_dispatch  CodSpeed backtests; `macro_test: true` also runs walltime
+#   workflow_call      release-candidate.yml runs the same benchmarks on a candidate, walltime included
+#   pull_request       with the label `bench:macro`, walltime too
 #
-# Two sets of benchmarks, one job each. Both are CPU-bound, run in simulation mode on the shared
-# block's fixed hosted runner (ubuntu-24.04, x64): the simulation counts instructions, so it
-# needs a deterministic runner and the pool selectors do not apply. The block's repository is
-# public, so the upload uses OIDC (`id-token: write`) and no secret.
+# Two sets of benchmarks, one job each. Both run on the shared block's fixed hosted runner
+# (ubuntu-24.04, x64) with the CPU simulation and Memory instruments: the simulation counts
+# instructions, so it needs a deterministic runner and the pool selectors do not apply. The
+# block's repository is public, so the upload uses OIDC (`id-token: write`) and no secret.
+# A pull request always runs the full suite here, so the baseline stays complete.
 name: bench
 
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled] # `labeled` for bench:macro
   schedule:
     - cron: "47 3 * * *" # off the hour, and after nightly.yml's 03:17, UTC
   workflow_dispatch:
+    inputs:
+      macro_test:
+        description: Also run the walltime benchmarks on a CodSpeed Gen 1 macro runner.
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      release:
+        description: True for a release candidate, which also runs the walltime benchmarks.
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -37,27 +51,31 @@ jobs:
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('bench-rust-pr-{0}', github.event.pull_request.number) || format('bench-rust-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@323f81349b90b100ba91c9b8b1c1ee91a775f18d # test-pin from ci-workflows#133; re-pin to the release tag before landing
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@87c2fa6e5c1fa5836fcb4f03acf20912a4473921 # test-pin from ci-workflows#133; re-pin to the merge commit or release before landing
     permissions:
       contents: read
       id-token: write
     with:
       # The toolchain comes from rust-toolchain.toml, installed by `rustup` in the build step.
       setup: '{"tools": "node", "install": "none"}'
-      # cargo-codspeed 6.2.0 equals codspeed-divan-compat in Cargo.lock. The block's
-      # `cargo-codspeed` input fails: taiki-e/install-action has no cargo-codspeed entry
-      # ("does not support cargo-codspeed@6.2.0"), so the release binary is fetched here, by digest.
+      # The block installs cargo-codspeed 6.2.0 (the codspeed-divan-compat version in Cargo.lock)
+      # from the release binary, by sha256. One build serves both hosted instruments.
+      cargo-codspeed: 6.2.0
+      mode: simulation,memory
       build: >-
         rustup toolchain install --profile minimal &&
-        mkdir -p "$HOME/.cargo/bin" &&
-        curl --fail --silent --show-error --location
-        --output "$HOME/.cargo/bin/cargo-codspeed"
-        https://github.com/CodSpeedHQ/codspeed-rust/releases/download/v6.2.0/cargo-codspeed-x86_64-unknown-linux-musl &&
-        echo "3b1863f95f05e5285c01e23d078fdc22eee3479e0e39a57e129cd22bdbf26c4f  $HOME/.cargo/bin/cargo-codspeed" | sha256sum --check &&
-        chmod +x "$HOME/.cargo/bin/cargo-codspeed" &&
-        cargo codspeed build -m simulation
+        cargo codspeed build -m simulation -m memory
         -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
       command: cargo codspeed run
+      # Walltime runs only catalog_queries (persistence_core), whose justification sits above its
+      # benchmarks. Everything else stays on simulation and Memory.
+      macro: gen1
+      macro-schedule: "47 3 * * *"
+      macro-build: >-
+        rustup toolchain install --profile minimal &&
+        cargo codspeed build -m walltime -p persistence_core
+      macro-test: ${{ inputs.macro_test || false }}
+      release: ${{ inputs.release || false }}
 
   # Grouping, date comparison and cell formatting of the desktop UI, with
   # @codspeed/vitest-plugin (apps/desktop/vitest.bench.config.ts).
@@ -65,7 +83,7 @@ jobs:
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('bench-ui-pr-{0}', github.event.pull_request.number) || format('bench-ui-{0}', github.run_id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@323f81349b90b100ba91c9b8b1c1ee91a775f18d # test-pin from ci-workflows#133; re-pin to the release tag before landing
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@87c2fa6e5c1fa5836fcb4f03acf20912a4473921 # test-pin from ci-workflows#133; re-pin to the merge commit or release before landing
     permissions:
       contents: read
       id-token: write

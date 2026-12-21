@@ -112,6 +112,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    with:
+      release: true
   # Windows and macOS run the Layer-1 suite and the release-script tests here,
   # not on pull requests, in the merge queue or on main (ci.yml is Linux only).
   platforms:

@@ -89,6 +89,8 @@ async fn seed_aliases_and_sessions(pool: &SqlitePool) {
     tx.commit().await.expect("commit sessions");
 }
 
+// walltime-justified: the sqlx SQLite driver hands each query to a worker thread, and the
+// channel wake-ups and futex calls of that hand-off are system time the CPU simulation leaves out.
 #[divan::bench]
 fn list_sessions_first_page(bencher: divan::Bencher) {
     let runtime = runtime();
@@ -104,6 +106,8 @@ fn list_sessions_first_page(bencher: divan::Bencher) {
     });
 }
 
+// walltime-justified: the sqlx SQLite driver hands each query to a worker thread, and the
+// channel wake-ups and futex calls of that hand-off are system time the CPU simulation leaves out.
 #[divan::bench]
 fn search_targets_by_alias(bencher: divan::Bencher) {
     let runtime = runtime();

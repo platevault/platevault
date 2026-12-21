@@ -106,7 +106,7 @@ importers:
         specifier: 2.5.5
         version: 2.5.5
       '@codspeed/vitest-plugin':
-        specifier: ^6.1.1
+        specifier: 6.1.1
         version: 6.1.1(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(tinybench@6.2.2)(vite@7.3.6(@types/node@26.1.1)(jiti@2.7.0)(lightningcss@1.33.0)(yaml@2.9.0))(vitest@4.1.11)
       '@fontsource/space-grotesk':
         specifier: ^5.3.0
