@@ -10,6 +10,10 @@
 # file compiles never, runs never, and reports nothing. Three files sat that way
 # for two months, one of them hiding a wrong constant in a shipped validator.
 #
+# A second invariant covers crates that build ONE integration-test binary
+# (`autotests = false`, `[[test]] name = "it"`): every other `tests/*.rs` file is
+# a `mod` of `tests/it.rs`, so a file missing from that list is never built.
+#
 # Usage:
 #   bash scripts/check-test-targets-declared.sh   # exits 0 on pass, 1 on fail
 set -euo pipefail
@@ -19,7 +23,40 @@ cd "$(git rev-parse --show-toplevel)"
 # Test packages keeping their test targets at the package root.
 PACKAGES=(tests/contract)
 
+# Crates whose integration tests are modules of tests/it.rs.
+AGGREGATED=(crates/platevault-core crates/persistence/library)
+
 fail=0
+
+for crate in "${AGGREGATED[@]}"; do
+  root="$crate/tests/it.rs"
+  if [ ! -f "$root" ]; then
+    echo "ERROR: $root does not exist; update AGGREGATED in $0."
+    fail=1
+    continue
+  fi
+  # `#[path = "x.rs"]` lines name the files this binary builds.
+  # Files that keep their own `[[test]]` entry (a crate-root requirement, say) are
+  # accounted for too.
+  listed=$({
+    sed -n 's|^#\[path = "\([^"]*\)\.rs"\]$|\1|p' "$root"
+    sed -n '/^\[\[test\]\]/,/^$/s|^path = "tests/\([^"/]*\)\.rs"$|\1|p' "$crate/Cargo.toml"
+  } | grep -vx it | sort -u)
+  found=$(find "$crate/tests" -maxdepth 1 -name '*.rs' -type f ! -name it.rs -exec basename {} .rs \; | sort)
+  unlisted=$(comm -23 <(echo "$found") <(echo "$listed") || true)
+  gone=$(comm -13 <(echo "$found") <(echo "$listed") || true)
+  if [ -n "$unlisted" ]; then
+    echo "ERROR: $crate/tests has file(s) that $root does not list."
+    echo "       Cargo never builds these, so their assertions never run:"
+    echo "$unlisted" | sed 's/^/         /'
+    fail=1
+  fi
+  if [ -n "$gone" ]; then
+    echo "ERROR: $root lists file(s) that do not exist:"
+    echo "$gone" | sed 's/^/         /'
+    fail=1
+  fi
+done
 
 for pkg in "${PACKAGES[@]}"; do
   manifest="$pkg/Cargo.toml"
@@ -64,4 +101,4 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 
-echo "OK: every root-level test file in ${PACKAGES[*]} is declared."
+echo "OK: every root-level test file in ${PACKAGES[*]} is declared, and every file of ${AGGREGATED[*]} is listed in its tests/it.rs."

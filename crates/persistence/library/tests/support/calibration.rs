@@ -22,7 +22,7 @@ use platevault_model::{
 };
 use uuid::Uuid;
 
-use crate::support::{file_fingerprint, folder_identity, root_scope, DiskProbe, Fixture};
+use super::support::{file_fingerprint, folder_identity, root_scope, DiskProbe, Fixture};
 
 /// One scan of `files` with their own metadata, grouped by `grouping`.
 pub async fn scan_files<G>(

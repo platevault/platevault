@@ -275,14 +275,14 @@ jobs:
         env:
           PV_EXHAUSTIVE: '1'
         run: >-
-          cargo nextest run -p platevault_core --test import --test import_epochs
-          --test import_availability_model
+          cargo nextest run -p platevault_core --test it
           --profile ci --no-tests=fail
           -E 'test(every_schedule_of_two_answers) | test(a_newer_user_decision_ends_every_schedule) | test(generated_sequences_match_the_epoch_model) | test(every_run_fault_keeps) | test(every_recovery_fault_keeps) | test(every_timing_and_spelling) | test(a_run_stopped_at_any_step) | test(a_recovery_stopped_at_any_step) | test(/^matrix_/) | test(model_sampled_sequences) | test(the_digest_alone_decides) | test(every_sequence_of_three_events)'
       - name: Parked regroup perf guards (ignored in the pull-request lane)
         run: >-
-          cargo nextest run -p platevault_core --test grouping_membership_r5
+          cargo nextest run -p platevault_core --test it
           --profile ci --no-tests=fail --run-ignored only
+          -E 'test(/^grouping_membership_r5::/)'
 
   # ESLint over the whole desktop tree with no result cache. The pull-request lane
   # restores a cache from this job and lints only changed files, which cannot see
