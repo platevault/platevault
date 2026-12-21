@@ -5,10 +5,9 @@
 //!
 //! The walker never writes, renames or follows links. It reuses the
 //! `metadata_fits`/`metadata_xisf` header adapters and the `fs_pathsafe`
-//! link/junction classifier. An entry counts only while every folder from the
-//! root down to it is still the directory it was listed from, checked before
-//! and after its header is read, so a folder swapped for a link mid-scan never
-//! brings an outside file into the location.
+//! link/junction classifier. A link or junction met in the tree is never
+//! entered, and a scan whose root stops carrying its recorded stamp (a drive
+//! pulled or replaced mid-scan) does not report that root's files.
 //!
 //! # Scope semantics
 //!
@@ -245,9 +244,8 @@ thread_local! {
 /// An original's fingerprint, proven readable, from one no-follow handle
 /// ([`HeldFile`]): the file is opened once without following a link, its
 /// fingerprint is taken through that handle, and one read through it proves
-/// the user can read it. A path swapped after the open changes nothing the
-/// answer is about: the fingerprint and the readability are those of the one
-/// file held. Apply's copy step re-verifies the file against the same
+/// the user can read it: the fingerprint and the readability are those of the
+/// one file held. Apply's copy step re-verifies the file against the same
 /// recorded fingerprint (`apply::files::snapshot`). `recorded` is the volume
 /// the file was recorded on, as [`HeldFile::volume`] takes it.
 ///
@@ -533,7 +531,11 @@ fn list_folder(folder: &Folder, root: &Stamp) -> std::io::Result<FolderListing> 
         };
         match kind(&meta, &relative, root) {
             Kind::Folder => {
-                listing.folders.push(Rc::new(Folder { relative, path, excluded: Cell::new(false) }));
+                listing.folders.push(Rc::new(Folder {
+                    relative,
+                    path,
+                    excluded: Cell::new(false),
+                }));
             }
             Kind::File(ImageFormat::Fits | ImageFormat::Xisf) => {
                 let file = size_and_time(&meta);
@@ -579,7 +581,7 @@ pub(crate) fn opens(root: &Path, stamp: RootStamp, relative: &Path) -> bool {
 /// Whether `relative`, a folder below `root` (whose stamp is `stamp`), can
 /// now be listed in full: it opens, and every entry is read and `stat`ed (or
 /// was removed meanwhile). [`read_real_folder`] checks it, so a listing read
-/// through a folder swapped for a link is discarded.
+/// through a link, or after the root changed, is discarded.
 pub(crate) fn lists_fully(root: &Path, stamp: RootStamp, relative: &Path) -> bool {
     let listed = read_real_folder(root, stamp, relative, |folder| {
         fs::read_dir(folder).is_ok_and(|entries| {
