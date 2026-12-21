@@ -85,9 +85,12 @@ PV_E2E_APP_BIN=target/debug/platevault-library PV_E2E_WINDOW_LABEL=library \
 
 `tests/common/library.rs` holds what such a journey needs: `ipc` (real IPC
 through `__TAURI_INTERNALS__`), `press` (keys; the WebDriver plugin drops
-Home, End, Page Up/Down and F10 and sends untrusted events, so those are
-dispatched as script events), `register_and_scan`, and
-`seed_ngc7000_project` (the J38/J42 `NGC 7000 HOO` Project).
+Home, End, Page Up/Down and F10 and sends untrusted events. Under an X
+display with `xdotool` on `PATH`, as in `fleet-desktop-test`, those and Tab,
+Enter, Space and Escape go through the X server as trusted events; without
+it they are dispatched as script events), `register_and_scan`, and
+`seed_ngc7000_project` (the J38/J42 `NGC 7000 HOO` Project, with each
+session's Review finished so Add to Project admits it).
 `E2eApp::relaunch_keeping_user_data` keeps the catalog and settings store
 across a quit; `relaunch` keeps only webview storage.
 
