@@ -22,7 +22,7 @@ old_decide() {
   fi
   if is FORCE_FULL_SHARED || is FORCE_FULL_FRONTEND || is FRONTEND_FULL; then frontend_full=true; fi
   if [ "$rust" = false ] && [ "$frontend" = false ] && is DOCS; then docs_only=true; fi
-  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\ndocs_only=%s\ndrift_cargo=%s\n' \
+  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\nfull_suite=false\ndocs_only=%s\ndrift_cargo=%s\n' \
     "$rust" "$frontend" "$frontend_full" "$docs_only" "$rust"
 }
 
@@ -39,9 +39,9 @@ check() { # name "TRUE_INPUT..." expected
   got=${got% }
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: got [$got] want [$want]"; fail=1; fi
 }
-both='rust=true frontend=true frontend_full=false docs_only=false drift_cargo=true'
-none='rust=false frontend=false frontend_full=false docs_only=false drift_cargo=false'
-docs_only='rust=false frontend=false frontend_full=false docs_only=true drift_cargo=false'
+both='rust=true frontend=true frontend_full=true full_suite=true docs_only=false drift_cargo=true'
+none='rust=false frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
+docs_only='rust=false frontend=false frontend_full=false full_suite=false docs_only=true drift_cargo=false'
 check empty '' "$none"
 check unknown-alone 'ALL UNCLASSIFIED' "$both"
 # The bug: README.md beside Dockerfile sets docs, which hid the unknown file.
@@ -50,15 +50,21 @@ check doc-alone 'ALL DOCS' "$docs_only"
 # .config/nextest.toml matches no filter, so it is unclassified: both lanes,
 # also beside a Rust edit.
 check nextest-plus-rust 'ALL RUST UNCLASSIFIED' "$both"
+# An unknown path sets full_suite, so both consumers run everything: the Rust
+# shards with --workspace (not the changed crates) and vitest without `related`
+# (not the changed desktop modules), beside any other change.
+check unknown-plus-desktop-module 'ALL FRONTEND UNCLASSIFIED' "$both"
+check unknown-plus-crate-and-module 'ALL RUST FRONTEND UNCLASSIFIED' "$both"
+check unknown-plus-i18n 'ALL FRONTEND_FULL UNCLASSIFIED' "$both"
 # A Rust change confined to test files: the Rust lane runs, the cargo half of the
 # drift check does not. Any generator input (DRIFT_INPUTS) turns it on.
-check rust-tests-only 'ALL RUST' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=false'
-check rust-plus-doc 'ALL RUST DOCS' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=false'
-check rust-generator-input 'ALL RUST DRIFT_INPUTS' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=true'
-check cargo-lock 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false docs_only=false drift_cargo=true'
-check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' 'rust=true frontend=true frontend_full=true docs_only=false drift_cargo=true'
-check i18n-only 'ALL FRONTEND_FULL' 'rust=false frontend=true frontend_full=true docs_only=false drift_cargo=false'
-check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false docs_only=false drift_cargo=false'
+check rust-tests-only 'ALL RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
+check rust-plus-doc 'ALL RUST DOCS' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
+check rust-generator-input 'ALL RUST DRIFT_INPUTS' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
+check cargo-lock 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
+check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' 'rust=true frontend=true frontend_full=true full_suite=false docs_only=false drift_cargo=true'
+check i18n-only 'ALL FRONTEND_FULL' 'rust=false frontend=true frontend_full=true full_suite=false docs_only=false drift_cargo=false'
+check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false'
 # main's own catch-all, kept: changes but no filter answered at all.
 check all-but-nothing 'ALL' "$both"
 

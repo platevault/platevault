@@ -11,7 +11,9 @@
 # Conservative fallbacks (print the sentinel `ALL` and exit 0 — caller then runs
 # the full `cargo test --workspace`):
 #   - a rust-relevant changed file that maps to no workspace member, or
-#   - no changed files map to any crate but rust-relevant files changed.
+#   - no changed files map to any crate but rust-relevant files changed, or
+#   - FULL_SUITE=true in the environment (decide-lanes.sh found a changed path
+#     no filter recognises; it may not be a crate file, so it cannot be scoped).
 # Non-rust files (docs, frontend, etc.) on stdin are ignored.
 #
 # Usage:
@@ -57,6 +59,9 @@ edges_tsv() {
 affected_args() {
   local files members edges
   files=$(cat)
+
+  # An unknown path beside crate edits would otherwise be dropped below.
+  if [ "${FULL_SUITE:-}" = true ]; then echo "ALL"; return 0; fi
 
   members=$(members_tsv)
   edges=$(edges_tsv)
@@ -148,6 +153,12 @@ self_test() {
   # Mixed docs + one crate: docs ignored, crate scoped.
   out=$(printf 'docs/x.md\ncrates/patterns/src/lib.rs\n' | affected_args)
   assert_contains "mixed docs+crate scopes to crate" "-p patterns" "$out"
+
+  # An unknown path (FULL_SUITE=true) beside a crate edit forces ALL, not a subset.
+  out=$(printf 'crates/patterns/src/lib.rs\nDockerfile\n' | FULL_SUITE=true affected_args)
+  assert_eq "unknown path + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  out=$(printf 'crates/patterns/src/lib.rs\nDockerfile\n' | FULL_SUITE=false affected_args)
+  assert_contains "crate edit without FULL_SUITE stays scoped" "-p patterns" "$out"
 
   [ "$fail" -eq 0 ] && echo "ci-affected-crates self-test: PASS" || { echo "ci-affected-crates self-test: FAIL"; return 1; }
 }

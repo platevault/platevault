@@ -127,6 +127,9 @@ jobs:
       rust: ${{ steps.decide.outputs.rust }}
       frontend: ${{ steps.decide.outputs.frontend }}
       frontend_full: ${{ steps.decide.outputs.frontend_full }}
+      # A changed path matches no filter: run the whole Rust and vitest suites,
+      # whatever else changed beside it.
+      full_suite: ${{ steps.decide.outputs.full_suite }}
       docs_only: ${{ steps.decide.outputs.docs_only }}
       # The cargo half of the drift check (`generated-drift`) runs only when a
       # generator input changed. A Rust change confined to test files skips it.
@@ -553,6 +556,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: '3'
           EVENT: ${{ github.event_name }}
+          FULL_SUITE: ${{ needs.changes.outputs.full_suite }}
         run: |
           set -euo pipefail
           # proptest draws a random seed per run by default. Fix it in the merge
@@ -562,6 +566,7 @@ jobs:
           if [ "$EVENT" = merge_group ]; then
             export PROPTEST_RNG_SEED=20261220
           fi
+          # FULL_SUITE=true (an unknown path) makes the script print ALL.
           args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
             echo "Running the full workspace test suite."
