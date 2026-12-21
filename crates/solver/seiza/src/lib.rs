@@ -6,13 +6,13 @@
 //! Implements [`platevault_core::solver::Solver`]. It solves only around a
 //! caller-supplied centre and scale (`hinted_only` is required) and never
 //! builds a blind index. Seiza's header priors are ignored: the caller's
-//! hints are the only prior. It is wired into nothing; grouping stays
-//! fail-closed for unsolved frames.
+//! hints are the only prior. Grouping stays fail-closed for unsolved frames.
 //!
 //! The raw seiza WCS is converted to the app's rotation and parity once,
 //! in [`convert`], through `platevault_core::solver::orientation_from_cd`.
 
 mod catalog;
+mod service;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,9 +27,10 @@ use seiza::solve::{solve_with_limits, SolveHint};
 use seiza::{image_center, CancelSignal, DetectConfig, SolveLimits, Wcs};
 
 pub use catalog::{
-    ensure_catalog, CatalogError, SeizaSettings, TYCHO2_LITE_FILE, TYCHO2_LITE_SHA256,
+    ensure_catalog, CatalogError, Progress, Source, TYCHO2_LITE_FILE, TYCHO2_LITE_SHA256,
     TYCHO2_LITE_URL,
 };
+pub use service::{Service, Status};
 
 /// Provenance id stored with a solution.
 pub const SOLVER_ID: &str = "seiza-0.73.0";

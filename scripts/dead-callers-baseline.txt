@@ -253,9 +253,3 @@ deep_classify
 # in bead astro-plan-lfi1y.1 (alias astro_plan-lfi1y.1), so only tests reach it until then.
 normalize_rotation_deg
 
-# Seiza backend (crates/solver/seiza). catalog_path and ensure_catalog are
-# staged by slice 2 without wiring; their first production caller lands in
-# bead astro-plan-z463y (alias astro_plan-z463y, wire SeizaSolver into
-# import/grouping), so only tests reach them until then.
-catalog_path
-ensure_catalog

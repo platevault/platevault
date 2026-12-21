@@ -2145,6 +2145,21 @@ export const commands = {
 	 *  recognised has no `layout`: a generic device.
 	 */
 	importDevicesList: () => __TAURI_INVOKE<RemovableDevice[]>("import_devices_list"),
+	/**  The backend's status. The UI reads it again while it downloads. */
+	plateSolveStatus: () => __TAURI_INVOKE<PlateSolveStatus>("plate_solve_status"),
+	/**  Start (or after a failure, restart) the catalogue download. */
+	plateSolvePrepare: () => __TAURI_INVOKE<void>("plate_solve_prepare"),
+	/**  Stop the catalogue download. */
+	plateSolveCancel: () => __TAURI_INVOKE<void>("plate_solve_cancel"),
+	/**
+	 *  Plate-solve the lights among `asset_ids` that have no sky angle. A frame
+	 *  that cannot be solved stays unknown.
+	 * 
+	 *  # Errors
+	 *  `Unavailable`-style `InvalidInput` while the catalogue is not ready (the
+	 *  download starts); `PersistenceFailure` for an unreadable catalog.
+	 */
+	plateSolveFrames: (assetIds: string[]) => typedError<SolveReport, ErrorResponse>(__TAURI_INVOKE("plate_solve_frames", { assetIds })),
 	/**
 	 *  A rig with its filter list, the bands it captures and its field of view.
 	 * 
@@ -10357,6 +10372,26 @@ export type PlanningUnknownReason =
 /**  "This target has no catalogued coordinates, so visibility can't be computed." */
 "target_coordinates_unknown" | "unsupported_coordinate_frame";
 
+/**  Plate solving (bead astro_plan-z463y). */
+export type PlateSolveSettings = {
+	/**
+	 *  Import plate-solves lights that have no sky angle. On by default
+	 *  (owner ruling 2026-12-21); the Plate solve action works either way.
+	 */
+	auto: boolean,
+};
+
+/**  Where the plate-solver backend stands. */
+export type PlateSolveStatus = 
+/**  Not prepared, or the download was cancelled. */
+{ state: "idle" } | 
+/**  The catalogue is downloading; `total` is unknown until the server says. */
+{ state: "downloading"; received: number; total: number | null } | 
+/**  Ready to solve. */
+{ state: "ready" } | 
+/**  The catalogue could not be fetched or opened. */
+{ state: "failed"; message: string };
+
 /**  One preamble row as recorded. */
 export type PreambleEntry = {
 	key: string,
@@ -13189,6 +13224,18 @@ export type SkyCoordinates = {
 	frame: string,
 };
 
+/**  The outcome of [`Library::plate_solve_frames`]. */
+export type SolveReport = {
+	/**  Frames whose sky angle is now recorded. */
+	solved: string[],
+	/**  Frames that were tried and stay unknown. */
+	failed: string[],
+	/**  Frames that needed no solve or cannot hint one. */
+	skipped: string[],
+	/**  The first reason a session's result was refused, when one was. */
+	refused: string | null,
+};
+
 export type SortDirection = "asc" | "desc";
 
 /**
@@ -14953,6 +15000,8 @@ export type WorkflowSettings_Deserialize = {
 	 *  they existed reads them as the defaults rather than being refused.
 	 */
 	storage?: StorageSettings,
+	/**  A catalog row saved before plate solving existed reads the defaults. */
+	plateSolve?: PlateSolveSettings,
 };
 
 /**  The library's F4 workflow settings: one document under one revision. */
@@ -14970,6 +15019,8 @@ export type WorkflowSettings_Serialize = {
 	 *  they existed reads them as the defaults rather than being refused.
 	 */
 	storage: StorageSettings,
+	/**  A catalog row saved before plate solving existed reads the defaults. */
+	plateSolve: PlateSolveSettings,
 };
 
 /**  Why Wrap up doesn't open, or one of its steps can't run now. */

@@ -8360,5 +8360,12 @@
   "calibration_adopt_review_first": "Revise antes o master",
   "calibration_adopt_location": "Adicionar a",
   "calibration_versions_empty": "Nenhuma versão registrada",
-  "session_use_filter_record": "Usar registro {name}"
+  "session_use_filter_record": "Usar registro {name}",
+  "calibration_step_todo": "A fazer",
+  "calibration_detect_now": "Detectar agora",
+  "calibration_reason_import_failed": "A cópia para o armazenamento falhou",
+  "calibration_reason_register_failed": "Não foi possível registrar",
+  "calibration_stack_title": "Empilhar {kind}",
+  "calibration_stack_no_folder": "Escolha uma pasta de saída",
+  "calibration_stack_no_tool": "Escolha uma ferramenta"
 }

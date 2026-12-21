@@ -16,7 +16,8 @@ import { routeSearch } from "@/lib/route-contract"
 import { CalibrationPage } from "./calibration-page"
 
 const ID = "22222222-2222-2222-2222-222222222222"
-const process = (raws: string | null) => ({ id: ID, revision: 4, sessionId: "s", kind: "dark", profileId: null, outputFolder: null, detected: null, stored: null, masterId: "m", raws, steps: {}, createdAt: "", updatedAt: "" })
+const doneStep = { state: "done", at: null, reason: null }
+const process = (raws: string | null) => ({ id: ID, revision: 4, sessionId: "s", kind: "dark", profileId: null, outputFolder: null, detected: null, stored: null, masterId: "m", raws, steps: { stack: doneStep, detect: doneStep, import: doneStep, register: doneStep, raws: doneStep }, createdAt: "", updatedAt: "" })
 const retirement = (blockers: unknown[]) => ({ processId: ID, revision: 4, handed: 20, stackCount: 20, blockers })
 
 const original = globalThis.ResizeObserver

@@ -89,6 +89,10 @@ pub struct Library {
     frame_review: FrameReview,
     /// The issued Undo entries (063 FR-029).
     undo: crate::undo::Journal,
+    /// The plate-solver backend; none until its catalogue is ready. Import
+    /// uses it when `WorkflowSettings::plate_solve.auto` is on, and the
+    /// Plate solve action always.
+    plate_solver: std::sync::RwLock<Option<Arc<dyn crate::solver::Solver>>>,
     /// Test-only: the next N assessments are refused as if a concurrent writer
     /// had committed between the session read and the record.
     /// Test-only counters for patched-copy entry-check I/O boundaries.
@@ -287,6 +291,7 @@ impl Library {
             references: tokio::sync::RwLock::new(vec![projects, calibration, views]),
             frame_review,
             undo: crate::undo::Journal::default(),
+            plate_solver: std::sync::RwLock::new(None),
             #[cfg(test)]
             patched_entry_header_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -307,6 +312,17 @@ impl Library {
     #[must_use]
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Install (or with `None` remove) the plate-solver backend.
+    pub fn set_plate_solver(&self, solver: Option<Arc<dyn crate::solver::Solver>>) {
+        *self.plate_solver.write().unwrap_or_else(std::sync::PoisonError::into_inner) = solver;
+    }
+
+    /// The installed plate-solver backend, if its catalogue is ready.
+    #[must_use]
+    pub fn plate_solver(&self) -> Option<Arc<dyn crate::solver::Solver>> {
+        self.plate_solver.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     pub(crate) fn undo_journal(&self) -> &crate::undo::Journal {
