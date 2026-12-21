@@ -67,6 +67,7 @@ mod boot;
 mod fixtures;
 mod guard;
 mod helpers;
+pub mod library;
 
 pub use app::{E2eApp, ResetScope};
 pub use boot::{

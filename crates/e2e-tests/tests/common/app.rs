@@ -26,9 +26,10 @@ use super::boot::{
 };
 use super::guard::{Guard, GuardedClient};
 use super::helpers::{
-    app_binary_path, clean_shutdown_marker, copy_webview_storage, copy_window_state, drain_into,
-    end_driver, group_owns_listener, port_accepts, preflight, spawn_launcher, window_state_path,
-    wrapper_path, AppExited, AppSpawnFailed, Driver, ProcLog, CLEANUP_LIMIT,
+    app_binary_path, clean_shutdown_marker, copy_library_data, copy_webview_storage,
+    copy_window_state, drain_into, end_driver, group_owns_listener, port_accepts, preflight,
+    spawn_launcher, window_state_path, wrapper_path, AppExited, AppSpawnFailed, Driver, ProcLog,
+    CLEANUP_LIMIT,
 };
 #[cfg(target_os = "windows")]
 use super::helpers::{describe_stores, local_storage_dirs, local_storage_on_disk_contains};
@@ -101,6 +102,18 @@ pub struct E2eApp {
 /// and the window [`E2eApp::graceful_shutdown`] closes.
 const MAIN_WINDOW_LABEL: &str = "main";
 
+/// Env var that names another main window label. The rebuilt library shell
+/// (`apps/desktop/src-tauri/library`) opens `library`, not `main`, so a run
+/// against it sets `PV_E2E_WINDOW_LABEL=library` (astro_plan-s9d3t).
+const WINDOW_LABEL_ENV: &str = "PV_E2E_WINDOW_LABEL";
+
+fn main_window_label() -> String {
+    std::env::var(WINDOW_LABEL_ENV)
+        .ok()
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or_else(|| MAIN_WINDOW_LABEL.to_owned())
+}
+
 /// How long [`E2eApp::graceful_shutdown`] waits for the app to exit on its
 /// own before falling back to a kill. Only a failed close consumes it.
 const GRACEFUL_EXIT_DEADLINE: Duration =
@@ -133,6 +146,10 @@ pub enum ResetScope {
     PreserveWebviewStorage,
     /// A seeded window-state file.
     PreserveWindowState,
+    /// Everything a real restart keeps: the webview storage plus the library
+    /// shell's data directory (`PV_LIBRARY_DATA_DIR`: catalog and per-user
+    /// settings store). Only for the rebuilt library shell (astro_plan-s9d3t).
+    PreserveUserData,
 }
 
 /// Where each attempt of one launch gets its brand-new profile from.
@@ -170,6 +187,10 @@ impl Plan<'_> {
                         copy_webview_storage(&source.vars, &env.vars)?;
                     }
                     ResetScope::PreserveWindowState => copy_window_state(&source.vars, &env.vars)?,
+                    ResetScope::PreserveUserData => {
+                        copy_webview_storage(&source.vars, &env.vars)?;
+                        copy_library_data(&source.vars, &env.vars)?;
+                    }
                 }
             }
             if let Some(other) = self.share_with {
@@ -291,6 +312,14 @@ impl E2eApp {
     /// a fresh DB / first-run gate after "relaunching".
     pub async fn relaunch() -> Result<Self> {
         Self::launch_with(ResetScope::PreserveWebviewStorage).await
+    }
+
+    /// Restart like a user would: a fresh process that keeps the webview
+    /// storage AND the library shell's catalog and settings store, so a
+    /// choice made before the quit can be read back after it. Call it after
+    /// [`Self::graceful_shutdown`] has released the catalog.
+    pub async fn relaunch_keeping_user_data() -> Result<Self> {
+        Self::launch_with(ResetScope::PreserveUserData).await
     }
 
     /// Launch an app on an isolated instance of its own, alive at the same
@@ -612,7 +641,7 @@ impl E2eApp {
     /// and before the caller's cleanup kills anything. A lost reply ends it
     /// at once too: the driver gets no further request.
     async fn switch_to_main_window(driver: &WebDriver, ctx: &AttemptCtx<'_>) -> Result<()> {
-        let main = WindowHandle::from(MAIN_WINDOW_LABEL);
+        let main = WindowHandle::from(main_window_label());
         loop {
             let listed =
                 unless_app_exits(ctx, CALL_CAP, "the window list", driver.windows()).await?;
@@ -2130,6 +2159,7 @@ impl E2eApp {
     /// very flush the exit is for. Watching costs at most the bounded
     /// [`GRACEFUL_EXIT_DEADLINE`] when the app really is still running.
     async fn request_main_window_close(&self) -> (String, bool) {
+        let label = main_window_label();
         let script = format!(
             r"
             var bridge = window.__PV_E2E__;
@@ -2138,7 +2168,7 @@ impl E2eApp {
             }}
             window.__pvE2eCloseOutcome = 'pending';
             setTimeout(function () {{
-                bridge.invoke('plugin:window|close', {{ label: '{MAIN_WINDOW_LABEL}' }}).then(
+                bridge.invoke('plugin:window|close', {{ label: '{label}' }}).then(
                     function () {{ window.__pvE2eCloseOutcome = 'resolved'; }},
                     function (e) {{ window.__pvE2eCloseOutcome = 'rejected: ' + e; }}
                 );

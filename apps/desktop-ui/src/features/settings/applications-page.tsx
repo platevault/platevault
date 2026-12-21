@@ -313,7 +313,6 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
       <SelectField<ProfileKind> label={m.apps_col_application()} value={values.kind} options={KINDS.map((value) => ({ value, label: kindText(m, value) }))} onChange={(kind) => set({ kind }, [])} />
       <TextField
         label={m.apps_col_path()}
-        tip={m.apps_path_tip()}
         value={values.executable ? pathText(values.executable) : ""}
         onChange={() => {}}
         placeholder={m.apps_not_located()}

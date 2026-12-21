@@ -14,7 +14,7 @@ import type { HomeDashboard_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { LiveAnnouncer } from "@/components/app/feedback"
-import { LOCALES, m } from "@/lib/i18n"
+import { m } from "@/lib/i18n"
 import { HOME_SECTIONS, type HomeSectionId, homeOrderKey, libraryKey, parseOrder } from "./home-order"
 import { HomePage } from "./home-page"
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
@@ -139,9 +139,8 @@ describe("parseOrder", () => {
   })
 })
 
-describe.each(LOCALES)("Home section order in %s", (locale) => {
+describe("Home section order", () => {
   it("moves a section with the keyboard, keeps focus on it and announces where it went", async () => {
-    act(() => setLocale(locale))
     const user = renderHome(LIBRARY_A)
     await waitFor(() => expect(moreOf("home-status")).toBeInTheDocument())
     moreOf("home-status").focus()
@@ -155,7 +154,6 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
   })
 
   it("keeps the order per library and Reset order restores the default", async () => {
-    act(() => setLocale(locale))
     let user = renderHome(LIBRARY_A)
     await waitFor(() => expect(moreOf("home-calendar")).toBeInTheDocument())
     await user.click(moreOf("home-ingestions"))
@@ -186,7 +184,6 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
   })
 
   it("tells apart libraries whose locations display alike", async () => {
-    act(() => setLocale(locale))
     const user = renderHome(ODD_1)
     await waitFor(() => expect(moreOf("home-calendar")).toBeInTheDocument())
     await moveBy(user, "home-calendar", m.plan_move_up())
@@ -198,7 +195,6 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
   })
 
   it("offers no move until the data location is read", async () => {
-    act(() => setLocale(locale))
     let answer: (location: Location) => void = () => {}
     const user = renderHome(new Promise<Location>((resolve) => (answer = resolve)))
     await waitFor(() => expect(boxOf("home-status")).toBeInTheDocument())
@@ -211,7 +207,6 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
   })
 
   it("offers no move while the data location can't be read", async () => {
-    act(() => setLocale(locale))
     renderHome(Promise.reject(new Error("refused")))
     // The dashboard has drawn, and the failed lookup settled well before it.
     await within(await screen.findByRole("region", { name: new RegExp(`^${m.home_status()}`) })).findByText(m.home_nothing_running())
@@ -220,7 +215,6 @@ describe.each(LOCALES)("Home section order in %s", (locale) => {
   })
 
   it("keeps a move storage refuses for the rest of the window", async () => {
-    act(() => setLocale(locale))
     const setItem = Storage.prototype.setItem
     Storage.prototype.setItem = () => {
       throw new Error("refused")

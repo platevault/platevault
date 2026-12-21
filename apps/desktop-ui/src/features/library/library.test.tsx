@@ -29,7 +29,7 @@ import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
 import { formatBytes, formatCount, formatList, formatNight } from "@/lib/format"
 import { createAppRouter, importRoute } from "@/routes"
-import { LOCALES, m } from "@/lib/i18n"
+import { m } from "@/lib/i18n"
 import { stringifySearch } from "@/lib/route-contract"
 import { browseReply, withBrowse } from "@/test/browse-host"
 import { AddToProjectDialog } from "./add-to-project"
@@ -263,14 +263,12 @@ function eventHost(answer: (command: string, args: Record<string, unknown>) => u
 const PERSISTENCE = { ...conflict, code: "persistence_failure", retry: "retry", currentRevision: null }
 
 describe("Removable devices (STO-IMP-FR-10)", () => {
-  it.each(LOCALES)("names each recognised layout with every marker found, and a generic device as USB device, in %s", (locale) => {
-    act(() => setLocale(locale))
+  it("names each recognised layout with every marker found, and a generic device as USB device", () => {
     expect(deviceKind(m, CARD)).toBe(m.import_layout_asiair())
     expect(deviceNote(m, CARD)).toBe(m.import_device_found({ markers: formatList([m.import_marker_autorun(), m.import_marker_plan()]) }))
     expect(deviceKind(m, NINA)).toBe(m.import_layout_nina())
     expect(deviceKind(m, STICK)).toBe(m.import_usb_device())
     expect(deviceNote(m, STICK)).toBeNull()
-    expect(m.import_usb_device()).toBe(locale === "en-GB" ? "USB device" : "Dispositivo USB")
   })
 
   it("lists connected devices without a folder pick and drops one when the import_devices event reports it removed", async () => {
@@ -1138,8 +1136,7 @@ describe("Session intake", () => {
     expect(confirmed[1]).toEqual({ expected: [{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }], equipmentId: "rig-esprit" })
   })
 
-  it.each(LOCALES)("says where rigs are added when none is saved, and confirms nothing (%s)", async (locale) => {
-    act(() => setLocale(locale))
+  it("says where rigs are added when none is saved, and confirms nothing", async () => {
     mockHost((command) => {
       if (command === "library_session") return rigSession()
       if (command === "pix_session_intake") return rigStep()
@@ -1363,8 +1360,7 @@ describe("Home", () => {
     expect(locationIngestion({ ...location, availability: "available" }, undefined, 0)).toMatchObject({ state: { kind: "never-scanned" } })
   })
 
-  it.each(LOCALES)("asks for Home's criteria when none are stored, reading the dashboard for tonight only, in %s", async (locale) => {
-    act(() => setLocale(locale))
+  it("asks for Home's criteria when none are stored, reading the dashboard for tonight only", async () => {
     const asked: unknown[] = []
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") {

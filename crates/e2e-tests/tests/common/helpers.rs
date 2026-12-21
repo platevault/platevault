@@ -942,6 +942,27 @@ pub(super) fn copy_webview_storage(
     Ok(())
 }
 
+/// Copy `from`'s library data directory (`PV_LIBRARY_DATA_DIR`: catalog,
+/// per-user settings store) into `to`'s, for a restart that keeps the user's
+/// data. A directory `from` never created is skipped.
+pub(super) fn copy_library_data(
+    from: &[(&'static str, String)],
+    to: &[(&'static str, String)],
+) -> Result<()> {
+    let dir = |vars: &[(&'static str, String)]| {
+        vars.iter().find(|(k, _)| *k == "PV_LIBRARY_DATA_DIR").map(|(_, v)| PathBuf::from(v))
+    };
+    let (Some(source), Some(target)) = (dir(from), dir(to)) else {
+        anyhow::bail!("no isolated PV_LIBRARY_DATA_DIR");
+    };
+    if source.exists() {
+        copy_tree(&source, &target).with_context(|| {
+            format!("failed to copy library data {} -> {}", source.display(), target.display())
+        })?;
+    }
+    Ok(())
+}
+
 /// Copy `from`'s window-state file into `to`'s, when it has one.
 pub(super) fn copy_window_state(
     from: &[(&'static str, String)],
