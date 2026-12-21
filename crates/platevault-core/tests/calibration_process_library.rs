@@ -2172,6 +2172,7 @@ async fn an_unregistered_process_is_not_retirable() {
 
 // ── Confirmed raw retirement (astro_plan-pq6ad, CAL-FR-27) ──────────────────
 
+#[cfg(target_os = "linux")]
 fn os_trash(fx: &Fixture) -> Arc<dyn platevault_core::custody::trash::OsTrash> {
     Arc::new(platevault_core::custody::trash::SystemTrash::with_data_home(
         fx.world.temp.path().join("data-home"),
@@ -2198,6 +2199,7 @@ fn dark_raws(fx: &Fixture) -> &[(PathBuf, Vec<u8>)] {
 
 /// With nothing in the way, Trash raws moves exactly the handed frames, and
 /// the process reads Trashed. A second call is refused.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn trash_raws_moves_the_handed_frames_and_reads_trashed() {
     let fx = fixture().await;
@@ -2222,6 +2224,7 @@ async fn trash_raws_moves_the_handed_frames_and_reads_trashed() {
 
 /// A confirmable blocker needs the user's confirmation, and a read from an
 /// older revision is a conflict: nothing moves either way.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn trash_raws_needs_confirmation_and_the_revision_the_user_read() {
     let fx = fixture().await;
@@ -2242,6 +2245,7 @@ async fn trash_raws_needs_confirmation_and_the_revision_the_user_read() {
 
 /// Keep raw calibration frames turned on refuses the Trash, and a hard
 /// blocker is never cleared by the confirmation.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn trash_raws_refuses_kept_raws_and_hard_blockers() {
     let fx = fixture().await;
@@ -2253,6 +2257,7 @@ async fn trash_raws_refuses_kept_raws_and_hard_blockers() {
     assert!(fx.raws_untouched());
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn confirmation_does_not_clear_a_hard_blocker() {
     let fx = fixture().await;
@@ -2266,6 +2271,7 @@ async fn confirmation_does_not_clear_a_hard_blocker() {
 
 /// A frame changed since Stack stays, the other moves, and the process reads
 /// Partial. Once the frame is whole again, a second call moves the rest.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_changed_frame_stays_and_a_retry_moves_the_rest() {
     let fx = fixture().await;
@@ -2292,6 +2298,7 @@ async fn a_changed_frame_stays_and_a_retry_moves_the_rest() {
 
 /// A journaled intent no outcome followed reads Uncertain after the next
 /// watch pass, and the process stays Partial.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_unrecorded_move_reads_uncertain_after_a_watch_pass() {
     let fx = fixture().await;
