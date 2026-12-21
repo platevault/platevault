@@ -11,8 +11,9 @@
  * (`calibration_candidates`); No darks, No flats or No bias needs no
  * reason. Each write names the calibration generation the box read. A kind
  * the ranking places a better input above shows Better match available: a
- * hint only, nothing repins. A master has no page yet, so it reads as plain
- * text. A superseded or trashed session offers no write.
+ * hint only, nothing repins. A pinned master reads as plain text here (the
+ * Calibration page opens one by `?master=`, but this box does not link it); a
+ * raw set links to its session. A superseded or trashed session offers no write.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ActionResult, type BetterMatch_Serialize, type ErrorResponse, type InputRef, library, type LibrarySession_Serialize, type MatchOffer_Serialize, type SessionAdmission_Serialize, type SessionCalibration_Serialize } from "@/api/ipc"
