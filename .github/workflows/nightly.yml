@@ -46,6 +46,20 @@ jobs:
       contents: read
     uses: ./.github/workflows/heavy.yml
 
+  # The Windows leg of the Rust suite (platform-tests.yml), run when main has a
+  # commit since the last green nightly. It runs whole-workspace nextest on
+  # windows-latest (about 30 min warm) and no macOS leg; the candidate run keeps
+  # both. Routing does not apply: Windows has no pool runner.
+  platform-windows:
+    needs: since
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.since.outputs.changed != 'false') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      os: '["windows-latest"]'
+      release-scripts: false
+
   # Full audit of every lockfile, so a new advisory against an unchanged
   # lockfile shows up. Same report-only list as ci.yml `supply-chain-audit`:
   # cargo-deny fails the run, osv-scanner and zizmor report to code scanning.
