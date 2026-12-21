@@ -10,6 +10,7 @@ import { useMessages } from "@/app/preferences"
 import { CountBadge, Pill } from "@/components/app/pill"
 import { STATUS, type StatusKind, StatusBadge, StatusBadges, type StatusValue, type Tone } from "@/components/app/status"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const ABSORBED: StatusKind[] = ["gate", "profile", "executable", "check", "write"]
 const TONES: Tone[] = ["neutral", "muted", "info", "success", "warning", "danger"]
@@ -18,7 +19,7 @@ export function StatusCatalogue() {
   const m = useMessages()
   return (
     <>
-      <ComponentSection components={["StatusBadge"]} description={m.catalogue_status_badge_desc()}>
+      <ComponentSection components={["StatusBadge"]} description={d.catalogue_status_badge_desc()}>
         <div className="space-y-3">
           {ABSORBED.map((kind) => (
             <Specimen key={kind} caption={kind}>
@@ -27,14 +28,14 @@ export function StatusCatalogue() {
               ))}
             </Specimen>
           ))}
-          <Specimen caption={m.catalogue_status_label_override()}>
+          <Specimen caption={d.catalogue_status_label_override()}>
             <StatusBadge kind="gate" value="blocked" label={m.home_blocked_at({ step: m.project_tab_calibrate() })} />
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["StatusBadges"]} description={m.catalogue_status_badges_desc()}>
-        <Specimen caption={m.catalogue_status_badges_wrap()}>
+      <ComponentSection components={["StatusBadges"]} description={d.catalogue_status_badges_desc()}>
+        <Specimen caption={d.catalogue_status_badges_wrap()}>
           <span className="flex w-28">
             <StatusBadges>
               <StatusBadge kind="gate" value="blocked" />
@@ -44,21 +45,21 @@ export function StatusCatalogue() {
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["Pill"]} description={m.catalogue_status_pill_desc()}>
+      <ComponentSection components={["Pill"]} description={d.catalogue_status_pill_desc()}>
         <div className="space-y-3">
-          <Specimen caption={m.catalogue_status_tones()}>
+          <Specimen caption={d.catalogue_status_tones()}>
             {TONES.map((tone) => (
               <Pill key={tone} tone={tone}>
                 {m.nav_projects()}
               </Pill>
             ))}
           </Specimen>
-          <Specimen caption={m.catalogue_status_icon()}>
+          <Specimen caption={d.catalogue_status_icon()}>
             <Pill tone="info" icon={Radio}>
               {m.status_detected()}
             </Pill>
           </Specimen>
-          <Specimen caption={m.catalogue_status_truncated()}>
+          <Specimen caption={d.catalogue_status_truncated()}>
             <span className="flex w-24">
               <Pill>{m.apps_badge_writes_unknown()}</Pill>
             </span>
@@ -66,8 +67,8 @@ export function StatusCatalogue() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["CountBadge"]} description={m.catalogue_status_count_desc()}>
-        <Specimen caption={m.catalogue_status_count_caption()}>
+      <ComponentSection components={["CountBadge"]} description={d.catalogue_status_count_desc()}>
+        <Specimen caption={d.catalogue_status_count_caption()}>
           {TONES.map((tone) => (
             <CountBadge key={tone} tone={tone} count={3} />
           ))}

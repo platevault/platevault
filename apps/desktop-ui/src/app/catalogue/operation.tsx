@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { advanceRun, indexingRun, SAMPLE_LOCATIONS, stopRun } from "./fixtures/operations"
+import { d } from "./dev-copy"
 
 const STEP_MS = 600
 
@@ -34,14 +35,14 @@ export function OperationCatalogue() {
   const location = SAMPLE_LOCATIONS.find((l) => l.id === locationId)
   const start = () => location && setRun(indexingRun(location, nowIso()))
   return (
-    <Section title={m.ds_operation_title()} description={m.ds_operation_description()}>
+    <Section title={d.ds_operation_title()} description={d.ds_operation_description()}>
       <div className="space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           <div className="space-y-1">
-            <Label id="sample-op-label">{m.ds_op_location()}</Label>
+            <Label id="sample-op-label">{d.ds_op_location()}</Label>
             <Select items={SAMPLE_LOCATIONS.map((l) => ({ value: l.id, label: l.name }))} value={locationId} onValueChange={(value) => setLocationId(value as string)}>
               <SelectTrigger aria-labelledby="sample-op-label" className="w-64">
-                <SelectValue placeholder={m.ds_op_choose_location()} />
+                <SelectValue placeholder={d.ds_op_choose_location()} />
               </SelectTrigger>
               <SelectContent>
                 {SAMPLE_LOCATIONS.map((l) => (
@@ -58,7 +59,7 @@ export function OperationCatalogue() {
           </Button>
           {!location ? (
             <p id="sample-op-reason" className="pb-2 text-xs text-muted-foreground">
-              {m.ds_op_choose_first()}
+              {d.ds_op_choose_first()}
             </p>
           ) : null}
         </div>
@@ -71,7 +72,7 @@ export function OperationCatalogue() {
             onRetry={start}
           />
         ) : (
-          <p className="text-sm text-muted-foreground">{m.ds_op_none()}</p>
+          <p className="text-sm text-muted-foreground">{d.ds_op_none()}</p>
         )}
       </div>
     </Section>

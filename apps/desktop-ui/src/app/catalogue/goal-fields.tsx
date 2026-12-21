@@ -12,6 +12,7 @@ import { type DeadlineDraft, DeadlineFields, draftOfDeadline } from "@/component
 import { DEFAULT_GOAL, type GoalKinds, GoalKindsFields, type GoalTemplateValue, GoalValuesEditor, qualityBarFor } from "@/components/domain/goal-fields"
 import { GOAL_TEMPLATES } from "./fixtures/library"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const VALUES: GoalTemplateValue[] = [
   { channel: "Ha", integrationS: 10 * 3600, frameCount: null, qualityBar: qualityBarFor(2.5) },
@@ -29,39 +30,39 @@ export function GoalFieldsCatalogue() {
   const [deadline, setDeadline] = useState<DeadlineDraft>(draftOfDeadline({ kind: "finish_by", night: "2026-11-30" }))
   const templates = { items: GOAL_TEMPLATES.map((t) => ({ id: t.id, label: t.name })), apply: (id: string) => setValues(structuredClone(GOAL_TEMPLATES.find((t) => t.id === id)?.values ?? [])) }
   return (
-    <ComponentSection components={["GoalKindsFields", "GoalValuesEditor", "DeadlineFields"]} description={m.catalogue_goal_fields_desc()}>
+    <ComponentSection components={["GoalKindsFields", "GoalValuesEditor", "DeadlineFields"]} description={d.catalogue_goal_fields_desc()}>
       <div className="grid max-w-3xl gap-4">
-        <Specimen caption={m.catalogue_goal_fields_time()}>
+        <Specimen caption={d.catalogue_goal_fields_time()}>
           <div className="grid w-80 gap-3">
             <GoalKindsFields value={time} onChange={(patch) => setTime((v) => ({ ...v, ...patch }))} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_goal_fields_frames()}>
+        <Specimen caption={d.catalogue_goal_fields_frames()}>
           <div className="grid w-80 gap-3">
             <GoalKindsFields value={frames} onChange={(patch) => setFrames((v) => ({ ...v, ...patch }))} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_goal_fields_missing()}>
+        <Specimen caption={d.catalogue_goal_fields_missing()}>
           <div className="grid w-80 gap-3">
             <GoalKindsFields value={missing} onChange={(patch) => setMissing((v) => ({ ...v, ...patch }))} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_goal_fields_values()}>
+        <Specimen caption={d.catalogue_goal_fields_values()}>
           <div className="w-full">
             <GoalValuesEditor values={values} channels={[]} onChange={setValues} templates={templates} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_goal_fields_channels()}>
+        <Specimen caption={d.catalogue_goal_fields_channels()}>
           <div className="w-full">
             <GoalValuesEditor values={narrow} channels={["Ha", "OIII", "SII"]} onChange={setNarrow} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_goal_fields_empty()}>
+        <Specimen caption={d.catalogue_goal_fields_empty()}>
           <div className="w-full">
             <GoalValuesEditor values={empty} channels={[]} onChange={setEmpty} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_goal_fields_deadline()}>
+        <Specimen caption={d.catalogue_goal_fields_deadline()}>
           <div className="grid w-80 gap-3">
             <DeadlineFields m={m} draft={deadline} season={{ from: "2026-07-01", to: "2026-10-15" }} onChange={setDeadline} />
           </div>

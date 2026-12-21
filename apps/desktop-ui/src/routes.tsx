@@ -30,9 +30,8 @@
  * strict search mode, so any other key, or a value that does not parse,
  * leaves the URL. A page that reads a new key declares it there.
  */
-import { type AnyRoute, type AnyRouter, createHashHistory, createRootRoute, createRoute, createRouter, redirect, type RouterHistory } from "@tanstack/react-router"
+import { type AnyRoute, type AnyRouter, createHashHistory, createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect, type RouterHistory } from "@tanstack/react-router"
 import type { JSX } from "react"
-import { DesignSystemPage } from "@/app/catalogue/design-system-page"
 import { AppShell, NotFoundPage, RootLayout, RouteErrorPage, ShellErrorPage } from "@/app/shell"
 import { HomePage } from "@/features/library/home-page"
 import { ImportSheet, importSheetRedirect } from "@/features/library/import-sheet"
@@ -159,10 +158,16 @@ function SessionsWithNewProject() {
   return <SessionsPage newProject={NewProjectDialog} />
 }
 
+/** The design-system reference is a developer surface: it is registered, and its code bundled, only in a dev build. */
+function designSystemRoutes(appWindow: AnyRoute): AnyRoute[] {
+  if (!import.meta.env.DEV) return []
+  const component = lazyRouteComponent(() => import("@/app/catalogue/design-system-page"), "DesignSystemPage")
+  return [createRoute({ getParentRoute: () => appWindow, path: "/design-system", component, validateSearch: routeSearch("/design-system") })]
+}
+
 function appPages(appWindow: AnyRoute, behind: () => AnyRouter["state"]["resolvedLocation"]): AnyRoute[] {
   return [
-    // The design-system reference: the palette lists it, the source list does not.
-    createRoute({ getParentRoute: () => appWindow, path: "/design-system", component: DesignSystemPage, validateSearch: routeSearch("/design-system") }),
+    ...designSystemRoutes(appWindow),
     createRoute({ getParentRoute: () => appWindow, path: "/", component: HomePage, validateSearch: routeSearch("/") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions", component: SessionsWithNewProject, validateSearch: routeSearch("/sessions") }),
     createRoute({ getParentRoute: () => appWindow, path: "/sessions/$sessionId", component: () => <SessionPage review={SessionReview} unknownFilters={SessionUnknownFilters} />, validateSearch: routeSearch("/sessions/$sessionId") }),

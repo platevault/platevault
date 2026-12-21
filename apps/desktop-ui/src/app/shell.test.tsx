@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Issue, IssueView, LocationState, NativeQuitRequest, ScanOperation, ScanProgressEvent } from "@/api/ipc"
 import { NATIVE_QUIT_CONFIRM_EVENT, REMINDER_OPEN_EVENT, type ReminderOpen, SCAN_PROGRESS_EVENT } from "@/api/ipc"
 import { createQueryClient, libraryKey } from "@/api/query"
+import { d } from "@/app/catalogue/dev-copy"
 import { SessionReview } from "@/features/review/review-workspace"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { footprintsQuery } from "@/features/settings/queries"
@@ -214,7 +215,7 @@ describe("boot", () => {
     const history = createMemoryHistory({ initialEntries: ["/design-system"] })
     render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
 
-    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: d.nav_design_system() })).toBeInTheDocument()
     const status = windowStatusBar()
     // Settings › Locations is registered, so the locations line is a link to it.
     await waitFor(() => expect(status.querySelector("[data-status-locations]")).toHaveTextContent(m.status_bar_locations_online({ online: 1, total: 2 })))
@@ -280,7 +281,7 @@ describe("boot", () => {
     const user = userEvent.setup()
     libraryHost()
     // The palette path: Home is not among these pages, so not-found offers the palette (with Home it offers Home).
-    const router = createShellRouter(createMemoryHistory({ initialEntries: ["/"] }), (appWindow) => [createRoute({ getParentRoute: () => appWindow, path: "/design-system", component: testPage("/design-system") })])
+    const router = createShellRouter(createMemoryHistory({ initialEntries: ["/"] }), (appWindow) => [createRoute({ getParentRoute: () => appWindow, path: "/settings/about", component: testPage("/settings/about") })])
     render(<AppRoot router={router} client={createQueryClient()} />)
     expect(await screen.findByRole("heading", { level: 1, name: m.shell_not_found_title() })).toBeInTheDocument()
     const bar = windowStatusBar()
@@ -294,8 +295,8 @@ describe("boot", () => {
 
     await user.click(search)
     const again = await screen.findByRole("dialog", { name: m.palette_title() })
-    await user.click(within(again).getByRole("option", { name: m.nav_design_system() }))
-    expect(await screen.findByRole("heading", { level: 1, name: "page /design-system" })).toBeInTheDocument()
+    await user.click(within(again).getByRole("option", { name: m.palette_settings_destination({ name: m.settings_about() }) }))
+    expect(await screen.findByRole("heading", { level: 1, name: "page /settings/about" })).toBeInTheDocument()
     expect(windowStatusBar()).toBe(bar)
   })
 
@@ -423,7 +424,7 @@ describe("first-run routing", () => {
     const host = libraryHost({ library_setup_state: () => state })
     const history = createMemoryHistory({ initialEntries: ["/design-system"] })
     render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: d.nav_design_system() })).toBeInTheDocument()
     expect(host.calls).toContain("library_setup_state")
     await quiet(() => host.calls.length)
     expect(history.location.pathname).toBe("/design-system")
@@ -437,7 +438,7 @@ describe("first-run routing", () => {
     })
     const history = createMemoryHistory({ initialEntries: ["/design-system"] })
     render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: d.nav_design_system() })).toBeInTheDocument()
     expect(history.location.pathname).toBe("/design-system")
   })
 
@@ -456,7 +457,7 @@ describe("first-run routing", () => {
     state = "finished"
     const history = createMemoryHistory({ initialEntries: ["/design-system"] })
     render(<AppRoot router={createAppRouter(history)} client={client} />)
-    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: d.nav_design_system() })).toBeInTheDocument()
     expect(host.calls).toContain("library_setup_state")
     await quiet(() => history.location.pathname)
     expect(history.location.pathname).toBe("/design-system")
@@ -478,7 +479,7 @@ describe("startup update check (J17 S1, astro_plan-iqxyc)", () => {
     })
     const history = createMemoryHistory({ initialEntries: ["/design-system"] })
     render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: d.nav_design_system() })).toBeInTheDocument()
     await waitFor(() => expect(sent).toEqual([{ automatic: false, includeCandidates: true }]))
     await quiet(() => host.calls.length)
     expect(sent).toHaveLength(1)
@@ -520,7 +521,7 @@ describe("in-app update offer (J17 S1, astro_plan-iqxyc)", () => {
     const host = libraryHost(answers({ version: "0.7.0", channel: "system" }))
     const history = createMemoryHistory({ initialEntries: ["/design-system"] })
     render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
-    expect(await screen.findByRole("heading", { level: 1, name: m.nav_design_system() })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 1, name: d.nav_design_system() })).toBeInTheDocument()
     await waitFor(() => expect(host.calls).toContain("library_update_offer"))
     expect(screen.queryByText(m.updates_available({ version: "0.7.0" }))).toBeNull()
   })
