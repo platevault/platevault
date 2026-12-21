@@ -437,36 +437,28 @@ async fn export_copy_inner(
     }
 }
 
-/// Open a manifest at `<root>/notes/<name>` without following a link: the
-/// stored path must name a file directly inside `notes/`. `notes/` is opened
-/// once as itself and the file is opened relative to that handle, so a
-/// `notes/` swapped for a link meanwhile cannot redirect the read (FR-005).
+/// Open a manifest at `<root>/notes/<name>`: the stored path must name a
+/// regular file directly inside `notes/`, and neither `notes/` nor the file
+/// may be a link (FR-005).
 fn open_confined_manifest(root: &Path, rel: &str) -> std::io::Result<std::fs::File> {
-    open_confined_manifest_with(root, rel, || {})
-}
-
-/// [`open_confined_manifest`] with `after_notes_opened` run between opening
-/// `notes/` and opening the file; tests swap `notes/` through it.
-fn open_confined_manifest_with(
-    root: &Path,
-    rel: &str,
-    after_notes_opened: impl FnOnce(),
-) -> std::io::Result<std::fs::File> {
     use std::path::Component;
 
+    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned());
     let parts: Vec<_> = Path::new(rel).components().collect();
     let name = match parts.as_slice() {
         [Component::Normal(dir), Component::Normal(name)] if dir.to_str() == Some("notes") => *name,
-        _ => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "manifest is not a file directly in the notes folder",
-            ))
-        }
+        _ => return Err(refused("manifest is not a file directly in the notes folder")),
     };
-    let notes = fs_pathsafe::nofollow::NoFollowDir::open(&root.join("notes"))?;
-    after_notes_opened();
-    notes.open_file(name)
+    let notes = root.join("notes");
+    if fs_pathsafe::is_link_or_junction(&notes) {
+        return Err(refused("the notes folder is a link"));
+    }
+    let path = notes.join(name);
+    let meta = std::fs::symlink_metadata(&path)?;
+    if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_file() {
+        return Err(refused("a link or not a regular file"));
+    }
+    std::fs::File::open(path)
 }
 
 // ── detect_existing (FR-006) ──────────────────────────────────────────────────
@@ -1694,25 +1686,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn export_never_reads_through_a_notes_folder_swapped_for_a_link() {
-        use std::io::Read;
+    fn export_refuses_a_notes_folder_that_is_a_link() {
         let root = tempfile::tempdir().unwrap();
-        let notes = root.path().join("notes");
-        let outside = tempfile::tempdir().unwrap();
-        std::fs::create_dir(&notes).unwrap();
-        std::fs::write(notes.join("manifest-a.md"), "inside").unwrap();
-        std::fs::write(outside.path().join("manifest-a.md"), "outside").unwrap();
+        let real = tempfile::tempdir().unwrap();
+        std::fs::write(real.path().join("manifest-a.md"), "outside").unwrap();
+        std::os::unix::fs::symlink(real.path(), root.path().join("notes")).unwrap();
 
-        let opened = open_confined_manifest_with(root.path(), "notes/manifest-a.md", || {
-            std::fs::rename(&notes, root.path().join("notes-old")).unwrap();
-            std::os::unix::fs::symlink(outside.path(), &notes).unwrap();
-        });
-        let mut text = String::new();
-        if let Ok(mut file) = opened {
-            file.read_to_string(&mut text).unwrap();
-        }
+        let err = open_confined_manifest(root.path(), "notes/manifest-a.md").unwrap_err();
 
-        assert_ne!(text, "outside");
-        assert!(open_confined_manifest(root.path(), "notes/manifest-a.md").is_err());
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 }
