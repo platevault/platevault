@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 use super::project_folder;
 use crate::apply::files;
-use crate::custody::trash::{HeldEntry, MoveRefused, OsTrash};
+use crate::custody::trash::{MoveRefused, OsTrash};
 use crate::custody::{observe_entry, verify_source};
 use crate::layout::PROCESSING_FOLDER;
 use crate::library::{blocking, Library};
@@ -89,7 +89,7 @@ impl OsTrash for KeepsAll {
     fn move_to_trash(
         &self,
         entry: &Path,
-        _reviewed: &dyn Fn(&HeldEntry) -> bool,
+        _reviewed: &dyn Fn(&Path) -> bool,
     ) -> Result<(), MoveRefused> {
         Err(MoveRefused::Refused(format!("{} is only planned, never moved", entry.display())))
     }

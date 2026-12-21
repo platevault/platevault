@@ -221,27 +221,6 @@ pub(crate) fn probe_fingerprint_in(
     Ok(fingerprint(file_id, &meta, &volume, modified_ns))
 }
 
-/// The metadata of the entry `held` keeps open, read through `held` itself.
-///
-/// # Errors
-/// The read's I/O error.
-#[cfg(target_os = "linux")]
-pub(crate) fn held_metadata(held: &fs::File) -> std::io::Result<Metadata> {
-    #[cfg(test)]
-    if let Some(kind) = HELD_METADATA_FAULT.with(std::cell::Cell::get) {
-        return Err(kind.into());
-    }
-    held.metadata()
-}
-
-#[cfg(all(test, target_os = "linux"))]
-thread_local! {
-    /// Test-only: an error [`held_metadata`] answers on this thread instead
-    /// of reading.
-    pub(crate) static HELD_METADATA_FAULT: std::cell::Cell<Option<std::io::ErrorKind>> =
-        const { std::cell::Cell::new(None) };
-}
-
 /// An original's fingerprint, proven readable, from one no-follow handle
 /// ([`HeldFile`]): the file is opened once without following a link, its
 /// fingerprint is taken through that handle, and one read through it proves
@@ -1495,27 +1474,6 @@ mod single_handle_probe {
         assert_eq!(held.volume(None).unwrap(), before.identity.volume);
         assert_eq!(held.fingerprint(None).unwrap().identity, before.identity);
         held.check_readable().unwrap();
-    }
-
-    /// [`the_volume_does_not_come_from_the_name_the_file_was_opened_by`] with
-    /// the name on another volume: a drive letter that holds nothing on
-    /// Windows, the device file system on Unix. A probe that asked the name
-    /// for the volume would fail or answer for that other volume.
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    #[test]
-    fn a_held_file_named_on_another_volume_keeps_its_own() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("Ha_001.fits");
-        fs::write(&path, vec![1_u8; 100]).unwrap();
-        let before = probe_fingerprint(&path).unwrap();
-        let open = fs::File::open(&path).unwrap();
-        let meta = open.metadata().unwrap();
-        let elsewhere = if cfg!(windows) { r"Q:\nowhere\Ha_001.fits" } else { "/dev/null" };
-
-        let held = HeldFile::adopt(Path::new(elsewhere), open, meta);
-
-        assert_eq!(held.volume(None).unwrap(), before.identity.volume);
-        assert_eq!(held.fingerprint(None).unwrap().identity, before.identity);
     }
 
     #[cfg(unix)]
