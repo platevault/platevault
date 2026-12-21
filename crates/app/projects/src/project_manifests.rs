@@ -441,14 +441,7 @@ async fn export_copy_inner(
 /// regular file directly inside `notes/`, and neither `notes/` nor the file
 /// may be a link (FR-005).
 fn open_confined_manifest(root: &Path, rel: &str) -> std::io::Result<std::fs::File> {
-    use std::path::Component;
-
-    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned());
-    let parts: Vec<_> = Path::new(rel).components().collect();
-    let name = match parts.as_slice() {
-        [Component::Normal(dir), Component::Normal(name)] if dir.to_str() == Some("notes") => *name,
-        _ => return Err(refused("manifest is not a file directly in the notes folder")),
-    };
+    let name = manifest_file_name(rel)?;
     let notes = root.join("notes");
     if fs_pathsafe::is_link_or_junction(&notes) {
         return Err(refused("the notes folder is a link"));
@@ -459,6 +452,28 @@ fn open_confined_manifest(root: &Path, rel: &str) -> std::io::Result<std::fs::Fi
         return Err(refused("a link or not a regular file"));
     }
     std::fs::File::open(path)
+}
+
+fn refused(why: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned())
+}
+
+/// The file name of a stored `notes/<name>` path. The name must also be one
+/// plain component when parsed on its own: on Windows a leaf such as `C:` is
+/// a drive prefix there, and joining it onto `notes` would discard `notes`.
+fn manifest_file_name(rel: &str) -> std::io::Result<&std::ffi::OsStr> {
+    use std::path::Component;
+
+    let parts: Vec<_> = Path::new(rel).components().collect();
+    let name = match parts.as_slice() {
+        [Component::Normal(dir), Component::Normal(name)] if dir.to_str() == Some("notes") => *name,
+        _ => return Err(refused("manifest is not a file directly in the notes folder")),
+    };
+    let mut alone = Path::new(name).components();
+    if !matches!((alone.next(), alone.next()), (Some(Component::Normal(_)), None)) {
+        return Err(refused("manifest name is not a single file name"));
+    }
+    Ok(name)
 }
 
 // ── detect_existing (FR-006) ──────────────────────────────────────────────────
@@ -1695,5 +1710,58 @@ mod tests {
         let err = open_confined_manifest(root.path(), "notes/manifest-a.md").unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_manifest_path_must_be_one_plain_file_directly_in_notes() {
+        for rel in ["notes", "notes/a/b.md", "notes/../b.md", "../notes/b.md", "other/b.md", "b.md"]
+        {
+            assert_eq!(
+                manifest_file_name(rel).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{rel}"
+            );
+        }
+        assert_eq!(manifest_file_name("notes/b.md").unwrap(), "b.md");
+    }
+
+    /// A drive-prefixed leaf parses as a prefix on its own, and `join` would
+    /// then drop `notes`. The check runs on the name, with no file opened.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_prefixed_manifest_name_is_refused_before_any_join() {
+        for rel in ["notes/C:", "notes/C:b.md"] {
+            assert_eq!(
+                manifest_file_name(rel).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn export_refuses_a_directory_named_as_the_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("notes/manifest-a.md")).unwrap();
+
+        let err = open_confined_manifest(root.path(), "notes/manifest-a.md").unwrap_err();
+
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn export_opens_a_regular_manifest_in_notes() {
+        use std::io::Read;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("notes")).unwrap();
+        std::fs::write(root.path().join("notes/manifest-a.md"), "inside").unwrap();
+
+        let mut text = String::new();
+        open_confined_manifest(root.path(), "notes/manifest-a.md")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+
+        assert_eq!(text, "inside");
     }
 }

@@ -347,7 +347,9 @@ pub(crate) fn header_from_prefix(path: &Path, prefix: &[u8]) -> Option<CaptureMe
 
 /// One no-follow read of the file at `path`, reached from `root` one folder
 /// at a time: its evidence, with its digest, and the leading bytes a header
-/// adapter reads, taken from that same read.
+/// adapter reads, taken from that same read. The seam tests replace.
+type ReadHashed<'a> = &'a dyn Fn(&Path, &Path) -> Result<(EntryEvidence, Vec<u8>), LibraryError>;
+
 pub(crate) fn read_hashed(
     root: &Path,
     path: &Path,
@@ -432,10 +434,19 @@ struct Classified {
 }
 
 /// Classify each candidate of `processing` and hash each master (blocking).
-/// A file that changed while it was read is left for the next pass. A
-/// master's classification and capture date come from the header bytes of the
-/// read that hashed it, never from another read of the path.
+/// A file that changed while it was read is left for the next pass.
 fn classify(processing: &Path, candidates: Vec<MasterCandidate>) -> Vec<Classified> {
+    classify_with(&read_hashed, processing, candidates)
+}
+
+/// [`classify`] through `read`. A master's classification and capture date
+/// come from the header bytes of the read that hashed it, never from another
+/// read of the path.
+fn classify_with(
+    read: ReadHashed<'_>,
+    processing: &Path,
+    candidates: Vec<MasterCandidate>,
+) -> Vec<Classified> {
     candidates
         .into_iter()
         .filter_map(|candidate| {
@@ -443,7 +454,7 @@ fn classify(processing: &Path, candidates: Vec<MasterCandidate>) -> Vec<Classifi
             if master_classification(&candidate.path, &candidate.relative).is_none() {
                 return Some(Classified { candidate, master: None });
             }
-            let (evidence, prefix) = read_hashed(processing, &candidate.path).ok()?;
+            let (evidence, prefix) = read(processing, &candidate.path).ok()?;
             let sha256 =
                 evidence.sha256.filter(|_| evidence.fingerprint == candidate.fingerprint)?;
             let observed = header_from_prefix(&candidate.path, &prefix).unwrap_or_default();
@@ -618,7 +629,16 @@ pub(crate) fn holding(
 /// digest is `sha256`, so it is never another file's. `None` for a file that
 /// is gone, linked, rewritten or unreadable.
 fn verified_capture_date(processing: &Path, source: &Path, sha256: &str) -> Option<time::Date> {
-    let (evidence, prefix) = read_hashed(processing, source).ok()?;
+    verified_capture_date_with(&read_hashed, processing, source, sha256)
+}
+
+fn verified_capture_date_with(
+    read: ReadHashed<'_>,
+    processing: &Path,
+    source: &Path,
+    sha256: &str,
+) -> Option<time::Date> {
+    let (evidence, prefix) = read(processing, source).ok()?;
     if evidence.kind != EntryKind::File || evidence.sha256.as_deref() != Some(sha256) {
         return None;
     }
@@ -1055,10 +1075,14 @@ mod capture_date_tests {
 #[cfg(test)]
 mod single_read_tests {
     use std::fs;
+    use std::path::Path;
 
     use sha2::{Digest, Sha256};
 
-    use super::{classify, verified_capture_date, MasterCandidate, DATE};
+    use super::{
+        classify, classify_with, read_hashed, verified_capture_date, verified_capture_date_with,
+        MasterCandidate, DATE,
+    };
     use crate::inventory;
 
     /// A FITS master dark whose DATE-OBS is `date` (same length for every date).
@@ -1081,6 +1105,37 @@ mod single_read_tests {
         header
     }
 
+    /// A reader that, right after the real read, rewrites the file in place
+    /// with `other` (same size) and puts its modification time back, so no
+    /// later metadata probe can tell.
+    fn swapping_after_read(
+        other: &[u8],
+    ) -> impl Fn(&Path, &Path) -> Result<(crate::EntryEvidence, Vec<u8>), crate::LibraryError> + '_
+    {
+        move |root, path| {
+            let read = read_hashed(root, path)?;
+            let modified = fs::metadata(path).unwrap().modified().unwrap();
+            fs::write(path, other).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+            Ok(read)
+        }
+    }
+
+    /// A reader that, right before the real read, rewrites the file in place
+    /// with `other` (same size) and puts its modification time back, so the
+    /// fingerprint still matches and only a read after the first look differs.
+    fn swapping_before_read(
+        other: &[u8],
+    ) -> impl Fn(&Path, &Path) -> Result<(crate::EntryEvidence, Vec<u8>), crate::LibraryError> + '_
+    {
+        move |root, path| {
+            let modified = fs::metadata(path).unwrap().modified().unwrap();
+            fs::write(path, other).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+            read_hashed(root, path)
+        }
+    }
+
     fn day(text: &str) -> time::Date {
         time::Date::parse(text, DATE).unwrap()
     }
@@ -1091,16 +1146,17 @@ mod single_read_tests {
         let processing = place.path();
         let file = processing.join("master_dark.fits");
         let first = dark("2026-09-01");
+        let second = dark("2025-01-01");
+        assert_eq!(first.len(), second.len());
         fs::write(&file, &first).unwrap();
         let sha256 = hex::encode(Sha256::digest(&first));
 
+        let read = swapping_after_read(&second);
         assert_eq!(
-            verified_capture_date(processing, &file, &sha256),
+            verified_capture_date_with(&read, processing, &file, &sha256),
             Some(day("2026-09-01")),
-            "the date is of the hashed bytes"
+            "the date is of the hashed bytes, not of the file that replaced them"
         );
-
-        fs::write(&file, dark("2025-01-01")).unwrap();
         assert_eq!(verified_capture_date(processing, &file, &sha256), None, "digest now differs");
     }
 
@@ -1115,11 +1171,14 @@ mod single_read_tests {
         let candidate =
             MasterCandidate { path: file, relative: "master_dark.fits".into(), fingerprint };
 
-        let classified = classify(processing, vec![candidate]);
+        let second = dark("2025-01-01");
+        let read = swapping_before_read(&second);
+        let classified = classify_with(&read, processing, vec![candidate]);
         let (_, sha256, captured) =
             classified[0].master.as_ref().expect("the hashed bytes are a master dark");
-        assert_eq!(*sha256, hex::encode(Sha256::digest(&first)));
-        assert_eq!(captured.as_deref(), Some("2026-09-01"));
+        // Dating from a read before the hash would pair B's digest with A's date.
+        assert_eq!(*sha256, hex::encode(Sha256::digest(&second)));
+        assert_eq!(captured.as_deref(), Some("2025-01-01"));
     }
 
     #[test]

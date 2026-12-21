@@ -10,8 +10,8 @@
 //! of the caller's string can move the write outside the directory that was
 //! canonicalized and checked. The temporary file is created inside that same
 //! directory with `create_new`. The final step itself refuses a taken name, so
-//! a file or directory that another program puts at the destination after
-//! validation is kept as it is, however late it appears.
+//! a file, directory or symlink that another program puts at the destination
+//! after validation is kept as it is, however late it appears.
 
 use crate::sync;
 use std::fmt;
@@ -346,7 +346,12 @@ fn link_or_copy(mut temp: NamedTempFile, final_path: &Path) -> Result<(), Export
 /// A copy that fails part-way is emptied and synced through its own handle and
 /// left at the name, reported as [`ExportWriteError::LeftUnfinished`] so the
 /// user learns that a file remains there and where. Removing it would go by
-/// name, which could remove an entry another process put there.
+/// name, and between any check of the name and the removal another process
+/// can put its own entry there. When the name no longer holds the export's
+/// file at that point (an editor saved by rename during a long copy, say),
+/// the failure is a plain [`ExportWriteError::Io`], so the error does not
+/// send the user to delete an entry that is someone else's. The check only
+/// shapes the report, never an action on the name.
 #[cfg(unix)]
 fn copy_into_new<R: io::Read + io::Seek>(
     temp: &mut R,
@@ -367,11 +372,26 @@ fn copy_into_new<R: io::Read + io::Seek>(
         return Ok(());
     };
     let emptied = out.set_len(0).and_then(|()| sync::sync(&out)).is_ok();
-    Err(ExportWriteError::LeftUnfinished(UnfinishedFile {
-        path: final_path.to_path_buf(),
-        source,
-        emptied,
-    }))
+    if names(final_path, &out) {
+        Err(ExportWriteError::LeftUnfinished(UnfinishedFile {
+            path: final_path.to_path_buf(),
+            source,
+            emptied,
+        }))
+    } else {
+        Err(source.into())
+    }
+}
+
+/// Whether `path` names `file` right now.
+#[cfg(unix)]
+fn names(path: &Path, file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match (path.symlink_metadata(), file.metadata()) {
+        (Ok(named), Ok(held)) => (named.dev(), named.ino()) == (held.dev(), held.ino()),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -576,6 +596,33 @@ mod tests {
         assert_eq!(left, [dest], "the temporary file is removed");
     }
 
+    /// A symlink put there at that moment is refused as well: neither replaced
+    /// nor written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_created_just_before_the_final_step_is_kept() {
+        let (_guard, dir) = tempdir();
+        let (_outside_guard, outside_dir) = tempdir();
+        let outside = outside_dir.join("outside.json");
+        std::fs::write(&outside, b"outside").expect("seed outside");
+        let dest = dir.join("out.json");
+        let validated = validate_export_destination(&dest).expect("valid");
+
+        let err = validated
+            .write_then_install(
+                |f| f.write_all(b"export"),
+                |final_path| std::os::unix::fs::symlink(&outside, final_path).expect("plant"),
+            )
+            .expect_err("final step refused");
+
+        assert!(
+            matches!(err, ExportWriteError::Rejected(DestinationRejected::AlreadyExists)),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read_link(&dest).expect("still the symlink"), outside);
+        assert_eq!(std::fs::read(&outside).expect("read"), b"outside");
+    }
+
     /// A directory planted at that moment is refused and left alone. Whatever
     /// code the platform reports for a directory at the target, the taken name
     /// makes it the existing-destination refusal.
@@ -662,12 +709,17 @@ mod tests {
     struct FailsAfter<'a> {
         bytes: &'a [u8],
         served: bool,
+        /// Runs once, in the read that fails.
+        before_failing: Option<Box<dyn Fn() + 'a>>,
     }
 
     #[cfg(unix)]
     impl io::Read for FailsAfter<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             if self.served {
+                if let Some(act) = self.before_failing.take() {
+                    act();
+                }
                 return Err(io::Error::other("the copy ran out of space"));
             }
             let n = self.bytes.len().min(buf.len());
@@ -691,7 +743,8 @@ mod tests {
     fn a_copy_failing_part_way_empties_its_own_file_and_reports_it() {
         let (_guard, dir) = tempdir();
         let dest = dir.join("out.json");
-        let mut source = FailsAfter { bytes: b"partial export", served: false };
+        let mut source =
+            FailsAfter { bytes: b"partial export", served: false, before_failing: None };
 
         let err = copy_into_new(&mut source, &dest).expect_err("copy fails");
 
@@ -709,6 +762,34 @@ mod tests {
         let names: Vec<PathBuf> =
             std::fs::read_dir(&dir).expect("read dir").map(|e| e.expect("entry").path()).collect();
         assert_eq!(names, [dest]);
+    }
+
+    /// An editor saves by rename over the name while a long copy runs, and the
+    /// copy then fails. The editor's file is kept, and the error does not point
+    /// the user at it as the export's leftover.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_keeps_an_entry_swapped_in_during_the_copy() {
+        let (_guard, dir) = tempdir();
+        let dest = dir.join("out.json");
+        let theirs = dir.join("theirs");
+        let save = {
+            let (dest, theirs) = (dest.clone(), theirs);
+            move || {
+                std::fs::write(&theirs, b"another program").expect("seed");
+                std::fs::rename(&theirs, &dest).expect("save by rename over the name");
+            }
+        };
+        let mut source = FailsAfter {
+            bytes: b"partial export",
+            served: false,
+            before_failing: Some(Box::new(save)),
+        };
+
+        let err = copy_into_new(&mut source, &dest).expect_err("copy fails");
+
+        assert!(matches!(err, ExportWriteError::Io(_)), "{err:?}");
+        assert_eq!(std::fs::read(&dest).expect("still there"), b"another program");
     }
 
     /// tempfile tries a hard link itself only after `EINVAL` or `ENOSYS` from

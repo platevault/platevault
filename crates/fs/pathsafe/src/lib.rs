@@ -214,10 +214,26 @@ fn real_dirs(root: &Path, mut enters: impl FnMut(&Metadata) -> bool) -> Vec<Path
     let mut stack = vec![root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
-        dirs.push(dir.clone());
-        let Ok(entries) = fs::read_dir(&dir) else {
+        // A folder renamed, removed or replaced by a file since it was queued
+        // is not in the tree any more.
+        let is_root = dirs.is_empty();
+        if !is_root
+            && !fs::symlink_metadata(&dir)
+                .is_ok_and(|now| !is_link_or_junction_metadata(&now) && now.is_dir())
+        {
             continue;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // Gone between the check and the listing.
+            Err(error) if !is_root && error.kind() == io::ErrorKind::NotFound => continue,
+            // Unreadable: listed without its contents.
+            Err(_) => {
+                dirs.push(dir);
+                continue;
+            }
         };
+        dirs.push(dir);
         for entry in entries.flatten() {
             let path = entry.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -514,6 +530,28 @@ mod tests {
         assert!(dirs.contains(&dir.path().to_path_buf()));
         assert!(dirs.contains(&dir.path().join("a")));
         assert!(dirs.contains(&nested));
+    }
+
+    /// A user renames a folder the walk has queued but not yet listed: the
+    /// old name is no longer in the tree and is not returned.
+    #[test]
+    fn real_dirs_leaves_out_a_queued_folder_renamed_before_it_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("a/inner")).unwrap();
+        fs::create_dir(root.join("c")).unwrap();
+        let mut offered = 0;
+
+        let dirs = real_dirs(&root, |_| {
+            offered += 1;
+            if offered == 2 {
+                fs::rename(root.join("a"), root.join("renamed")).unwrap();
+            }
+            true
+        });
+
+        assert_eq!(offered, 2, "both children were queued before the rename");
+        assert_eq!(dirs, [root.clone(), root.join("c")]);
     }
 
     #[test]
