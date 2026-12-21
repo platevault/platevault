@@ -2721,7 +2721,11 @@ async fn copies_on_one_clone_capable_volume_are_cloned_in_the_sheet_and_the_repo
     );
     let frames = u64::try_from(preview.entries.len()).unwrap();
     let bytes = preview.entries.iter().map(|entry| entry.size_bytes).sum();
-    assert_eq!(preview.footprint, ViewFootprint { frames, bytes, cloned: frames }, "(cloned)");
+    assert_eq!(
+        preview.footprint,
+        ViewFootprint { frames, bytes, cloned: frames, linked: 0 },
+        "(cloned)"
+    );
     let report = world.apply().await;
     assert_eq!(report.outcome, Some(ApplyOutcome::Applied), "{report:#?}");
     assert_eq!(report.footprint, preview.footprint, "the build cloned what the sheet said");

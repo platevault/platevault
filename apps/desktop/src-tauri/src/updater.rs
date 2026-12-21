@@ -161,7 +161,11 @@ fn current_version<R: Runtime>(app: &AppHandle<R>) -> Version {
             "invalid semver in PV_E2E_VERSION_OVERRIDE; using the real version"
         );
     }
-    app.package_info().version.clone()
+    let version = app.package_info().version.clone();
+    if crate::build_identity::DEV_BUILD {
+        return desktop_services::update::dev_build_baseline(&version);
+    }
+    version
 }
 
 /// The updater settings in `config` (`plugins.updater.pubkey` and

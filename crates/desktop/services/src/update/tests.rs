@@ -477,6 +477,32 @@ fn a_release_is_not_offered_its_candidate() {
     assert_eq!(offered, None);
 }
 
+// ── Dev builds ──────────────────────────────────────────────────────────────
+// A build not made from a release tag carries the version files of the last
+// release on its branch, which can be older than a stable already shipped from
+// a release branch (main reads 0.6.0 while 0.6.1 is out). It is ahead of every
+// release of its own line, so it is only offered the next line.
+
+#[test]
+fn a_dev_build_is_not_offered_a_patch_of_its_own_line() {
+    let manifest = manifest_json("0.6.1", &[("linux-x86_64", "https://example.test/bare", "sig")]);
+    let current = super::dev_build_baseline(&Version::parse("0.6.0").expect("version"));
+    let offered =
+        manifest::newer_release(&manifest, &current, &test_platform(None), true).expect("manifest");
+    assert_eq!(offered, None);
+}
+
+#[test]
+fn a_dev_build_is_still_offered_the_next_release_line() {
+    for next in ["0.7.0", "0.7.0-rc.1"] {
+        let manifest = manifest_json(next, &[("linux-x86_64", "https://example.test/bare", "sig")]);
+        let current = super::dev_build_baseline(&Version::parse("0.6.0").expect("version"));
+        let offered = manifest::newer_release(&manifest, &current, &test_platform(None), true)
+            .expect("manifest");
+        assert_eq!(offered.map(|release| release.version_text), Some(next.to_owned()));
+    }
+}
+
 #[test]
 fn release_candidates_are_ignored_when_disabled() {
     let manifest = candidate_manifest(RELEASE, "stable", &[(CANDIDATE, "candidate")]);

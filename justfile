@@ -227,13 +227,13 @@ dev:
 # in the MCP bridge plugin that requires it. Release builds carry neither. The
 # bridge stays closed here: it needs PV_MCP_BRIDGE_ENABLE=1 (see tauri-dev-mcp).
 tauri-dev:
-    cd apps/desktop && pnpm tauri dev --config src-tauri/tauri.dev.conf.json --features dev-tools
+    cd apps/desktop && PV_DEV_BUILD_OPT_IN=1 pnpm tauri dev --config src-tauri/tauri.dev.conf.json --features dev-tools
 
 # Start the desktop app with the MCP bridge open so an agent can drive it.
 # The bridge is unauthenticated and reaches every command handler; BIND defaults
 # to loopback and takes an address (0.0.0.0) only for cross-host validation.
 tauri-dev-mcp bind="127.0.0.1":
-    cd apps/desktop && PV_MCP_BRIDGE_ENABLE=1 PV_MCP_BRIDGE_BIND={{quote(bind)}} pnpm tauri dev --config src-tauri/tauri.dev.conf.json --features dev-tools
+    cd apps/desktop && PV_DEV_BUILD_OPT_IN=1 PV_MCP_BRIDGE_ENABLE=1 PV_MCP_BRIDGE_BIND={{quote(bind)}} pnpm tauri dev --config src-tauri/tauri.dev.conf.json --features dev-tools
 
 # Debug `.app` bundle of the isolated library shell with the dev bridge (spec 072
 # R26). macOS authorizes notifications only for a process with a bundle
@@ -264,7 +264,7 @@ library-dev-bundle:
             exit 1
         fi
     done
-    cargo build -p desktop_shell --features dev-tools --bin platevault-library
+    PV_DEV_BUILD_OPT_IN=1 cargo build -p desktop_shell --features dev-tools --bin platevault-library
     target=$(cargo metadata --format-version 1 --no-deps | plutil -extract target_directory raw -o - -)
     version=$(cargo pkgid -p desktop_shell)
     version=${version##*@}
