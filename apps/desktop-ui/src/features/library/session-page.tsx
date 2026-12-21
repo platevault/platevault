@@ -166,7 +166,7 @@ function SessionDetail({ session, admission, refreshError, unknownFilters: Unkno
           { id: "facts", title: m.session_details(), content: <KeyValueList items={sessionFacts(m, session)} columns={2} /> },
           { id: "intake", title: m.session_intake(), actions: intakeActions, content: (
               <>
-                {observedOnly ? <Notice tone="warning" title={m.session_observed_notice_title()}>{m.session_observed_notice_detail()}</Notice> : null}
+                {observedOnly ? <Notice tone="warning" title={m.session_observed_notice_title()} /> : null}
                 <KeyValueList items={intakeItems} columns={2} />
                 {UnknownFilters && intake.rigId && !superseded && !trashed ? <UnknownFilters rigId={intake.rigId} sessionId={summary.session.id} /> : null}
               </>

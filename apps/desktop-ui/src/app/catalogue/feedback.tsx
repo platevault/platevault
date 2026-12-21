@@ -79,7 +79,7 @@ export function FeedbackCatalogue() {
       <ComponentSection components={["ActionError"]} description={d.catalogue_feedback_action_error_desc()}>
         <div className="space-y-3">
           <Specimen caption={d.catalogue_feedback_with_retry()}>
-            <ActionError message={m.op_index_offline()} onRetry={() => undefined} />
+            <ActionError message={m.op_index_access_denied()} onRetry={() => undefined} />
           </Specimen>
           <Specimen caption={d.catalogue_feedback_message_only()}>
             <ActionError message={m.importdlg_blocked_unsupported()} />

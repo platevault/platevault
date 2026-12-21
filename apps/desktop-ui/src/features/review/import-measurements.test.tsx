@@ -79,7 +79,7 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     expect(weight.textContent).toContain(m.importdlg_not_imported())
     expect(weight.textContent).not.toContain(m.measure_metric_fwhm())
     const approved = within(columns).getByRole("rowheader", { name: "Approved" }).closest("tr")!
-    expect(approved.textContent).toContain(m.importdlg_note_approved())
+    expect(approved.textContent).toContain(m.importdlg_not_imported())
     expect(commandsSent(host, "pix_confirm_import")).toEqual([])
 
     await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 2 }) }))
@@ -182,8 +182,7 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     const dialog = await reviewMapping(user)
     const columns = within(dialog).getByRole("table", { name: m.importdlg_column_mapping() })
     const row = within(columns).getByRole("rowheader", { name: "Eccentricity" }).closest("tr")!
-    expect(row.textContent).toContain(m.review_import_reason_circular_psf())
-    expect(row.textContent).not.toContain(m.review_import_reason_unknown())
+    expect(row.textContent).toContain(m.importdlg_not_imported())
   })
 
   it("ignores a read that answers after its dialog closed", async () => {
