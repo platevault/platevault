@@ -38,6 +38,8 @@ const REMOVED = [
   "A location counts as low on space",
   "Template for the names of this frame type",
   "Largest distance between the frame centres",
+  "Reopening this Project is off for now.",
+  "Reabrir este projeto está desativado por enquanto.",
 ]
 
 const MESSAGES = path.resolve(__dirname, "../../messages")

@@ -238,6 +238,8 @@ export function useReviewWrites(sessionId: string) {
       Promise.all([
         client.invalidateQueries({ queryKey: libraryKey("pixSessionReviewList", sessionId) }),
         client.invalidateQueries({ queryKey: libraryKey("librarySession", sessionId) }),
+        // The step header's "N frames unreviewed" reads the session's intake.
+        client.invalidateQueries({ queryKey: libraryKey("pixSessionIntake", sessionId) }),
         client.invalidateQueries({ queryKey: libraryKey("libraryListSessions") }),
         client.invalidateQueries({ queryKey: libraryKey("librarySessionsBrowse") }),
         client.invalidateQueries({ queryKey: libraryKey("homeDashboard") }),

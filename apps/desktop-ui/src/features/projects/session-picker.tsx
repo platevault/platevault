@@ -157,8 +157,9 @@ export function SessionPicker(props: SessionPickerProps) {
   const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: matching.length })
 
   const evidence = (r: PickerRow): string => {
-    if (r.footprint) return r.field?.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header()
-    if (r.pointing) return r.field ? m.project_add_pointing_only() : m.ds_fov_unknown()
+    // A known field names its provenance even when no sky angle yields a footprint; "Pointing only" means no field.
+    if (r.field) return r.field.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header()
+    if (r.pointing) return m.project_add_pointing_only()
     return m.project_search_position_unknown()
   }
   const columns: Column<PickerRow>[] = [

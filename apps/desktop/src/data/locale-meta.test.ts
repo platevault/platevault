@@ -6,11 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import {
-  LOCALE_META,
-  localeDisplayLabel,
-  needsReviewNotice,
-} from './locale-meta';
+import { LOCALE_META, localeDisplayLabel } from './locale-meta';
 import { BASE_LOCALE, SHIPPED_LOCALES } from './locale';
 
 describe('LOCALE_META', () => {
@@ -53,12 +49,7 @@ describe('review status (FR-013)', () => {
     expect(LOCALE_META[BASE_LOCALE].reviewStatus).toBe('source');
   });
 
-  it('marks pt-BR as machine-generated so it carries a review notice', () => {
+  it('marks pt-BR as machine-generated', () => {
     expect(LOCALE_META['pt-BR'].reviewStatus).toBe('machine-generated');
-    expect(needsReviewNotice('pt-BR')).toBe(true);
-  });
-
-  it('does not flag the source catalogue as needing review', () => {
-    expect(needsReviewNotice(BASE_LOCALE)).toBe(false);
   });
 });
