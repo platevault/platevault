@@ -16,7 +16,8 @@ import { CalibrationPage } from "./calibration-page"
 import { OwnCopyTrash } from "./calibration-own-copy"
 
 const path = (display: string) => ({ encoding: "unix-bytes", payload: [], display })
-const row = (fileName: string, status: unknown, chooseCamera: unknown[] = []) => ({ path: path(`/in/${fileName}`), fileName, kind: "dark", camera: "ASI", gain: null, offset: null, setTemperatureC: null, exposureSeconds: null, status, chooseCamera })
+const row = (fileName: string, status: unknown, chooseCamera: unknown[] = []) => ({ path: path(`/in/${fileName}`), fileName, kind: "dark", camera: "ASI", gain: null, offset: null, setTemperatureC: null, exposureSeconds: null, status, chooseCamera, receiving: { usedFor: [], suggestedFor: [], alsoUseFor: [], betterFor: [] } })
+const receiver = (sessionId: string, night: string, generation: number) => ({ sessionId, generation, filter: "Ha", night })
 const location = (role: string, lifecycle = "active") => ({ location: { id: `loc-${role}`, name: `${role} place`, path: path("/cal"), role, lifecycle, availability: "available" }, failure: null })
 
 const original = globalThis.ResizeObserver
@@ -134,6 +135,56 @@ describe("Import masters", () => {
     expect((confirms[1]!.picks as { path: { display: string } }[]).map((p) => p.path.display)).toEqual(["/in/a.fits"])
     await waitFor(() => expect(screen.queryByText(m.calibration_import_own_copy({ file: "a.fits" }))).toBeNull())
     expect(await screen.findByText(m.calibration_import_imported({ count: "1" }))).toBeTruthy()
+  })
+
+  describe("Used for and Better for (J23 S7d, LIB-AC-41)", () => {
+    const master = { ...row("MasterDark_2026-09-25.xisf", { status: "new" }), receiving: { usedFor: [], suggestedFor: [], alsoUseFor: [receiver("s0", "2026-09-22", 2)], betterFor: [receiver("s1", "2026-09-24", 3), receiver("s2", "2026-09-26", 4)] } }
+    const run = async (reassign: (fields: Record<string, unknown>) => unknown) => {
+      mockIPC((command, args) => {
+        const fields = (args ?? {}) as Record<string, unknown>
+        if (command === "plugin:event|listen") return fields.handler
+        if (command === "calibration_list_inputs") return []
+        if (command === "library_list_locations") return [location("calibration")]
+        if (command === "calibration_import_masters_pick") return [master.path]
+        if (command === "calibration_import_masters_preview") return [master]
+        if (command === "calibration_import_masters_confirm") return [{ path: master.path, outcome: { outcome: "imported", masterId: "m9" }, masterRevision: 1 }]
+        if (command === "calibration_reassign") return reassign(fields)
+        return null
+      })
+      mount(<CalibrationPage />)
+      await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.calibration_import_masters()}`) }))
+      await userEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.calibration_import_choose_files()}`) }))
+    }
+
+    it("lists no session under Used for, and the sessions it outranks under an unticked Better for choice", async () => {
+      const reassigned: Record<string, unknown>[] = []
+      await run((fields) => void reassigned.push(fields))
+      expect(await screen.findByText(m.import_used_for_none())).toBeTruthy()
+      const better = await screen.findByRole("checkbox", { name: m.calibration_import_better_for({ sessions: "Ha · 24 Sep, Ha · 26 Sep" }) })
+      expect(better.getAttribute("aria-checked") ?? (better as HTMLInputElement).checked).toMatch(/false/)
+      expect(screen.getByRole("checkbox", { name: m.calibration_import_also_use({ sessions: "Ha · 22 Sep" }) })).toBeTruthy()
+      // Left unticked, the import changes no pin.
+      await userEvent.click(screen.getByRole("button", { name: m.calibration_import_confirm({ count: "1" }) }))
+      expect(await screen.findByText(m.calibration_import_imported({ count: "1" }))).toBeTruthy()
+      expect(reassigned).toHaveLength(0)
+    })
+
+    it("reassigns the ticked sessions at the generation shown, and says so when one changed since", async () => {
+      const reassigned: Record<string, unknown>[] = []
+      await run((fields) => {
+        reassigned.push(fields)
+        if (fields.sessionId === "s2") throw { code: "conflict", identity: "s2", scope: null, retry: "review", currentRevision: 5, successors: [], window: null, correction: null, field: null, drift: null, refused: [], masterRefusal: null }
+        return null
+      })
+      await userEvent.click(await screen.findByRole("checkbox", { name: m.calibration_import_better_for({ sessions: "Ha · 24 Sep, Ha · 26 Sep" }) }))
+      await userEvent.click(screen.getByRole("button", { name: m.calibration_import_confirm({ count: "1" }) }))
+      await waitFor(() => expect(reassigned).toHaveLength(2))
+      expect(reassigned.map((r) => [r.sessionId, r.expectedGeneration, r.input])).toEqual([
+        ["s1", 3, { form: "master", masterId: "m9", revision: 1 }],
+        ["s2", 4, { form: "master", masterId: "m9", revision: 1 }],
+      ])
+      expect(await screen.findByText(new RegExp(m.calibration_import_repin_kept()))).toBeTruthy()
+    })
   })
 
   it("keeps Import unavailable while a file waits for its camera", async () => {

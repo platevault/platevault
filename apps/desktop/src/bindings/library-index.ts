@@ -8751,6 +8751,8 @@ export type MasterImportPick = {
 export type MasterImportResult = {
 	path: NativePathWire,
 	outcome: MasterImportOutcome,
+	/**  The imported master's revision, for the Reassign of a ticked session. */
+	masterRevision?: number | null,
 };
 
 /**  One preview row: the headers read from the file and its match. */
@@ -8769,6 +8771,11 @@ export type MasterImportRow = {
 	 *  none is chosen (LIB-FR-26); empty otherwise.
 	 */
 	chooseCamera: CameraChoice[],
+	/**
+	 *  The library sessions the file would serve (LIB-AC-41); empty for a
+	 *  file that is not imported or still needs its camera.
+	 */
+	receiving: MasterReceiving,
 };
 
 /**  How one picked file stands. */
@@ -8847,6 +8854,37 @@ export type MasterProvenance_Serialize = {
 	 *  file it was copied from (J36 S11), apart from the installed copy.
 	 */
 	toolOutput?: ToolOutput_Serialize | null,
+};
+
+/**
+ *  A library session a picked master is offered to, with the calibration
+ *  generation a Reassign checks.
+ */
+export type MasterReceiver = {
+	sessionId: string,
+	generation: number,
+	filter: string | null,
+	/**  The session's night, `YYYY-MM-DD`. */
+	night: string | null,
+};
+
+/**
+ *  What importing one master does to the library's sessions: nothing changes
+ *  silently, so only the waiting sessions are pinned by matching, and the
+ *  other two lists are opt-ins the user ticks (LIB-FR-25, LIB-FR-29).
+ */
+export type MasterReceiving = {
+	/**  "Used for: …": waiting sessions it will pin. */
+	usedFor: MasterReceiver[],
+	/**
+	 *  Waiting sessions it becomes the suggestion of (outside the window or
+	 *  with a caution): shown with Used for, never pinned.
+	 */
+	suggestedFor: MasterReceiver[],
+	/**  "Also use for these sessions": sessions set to No it matches. */
+	alsoUseFor: MasterReceiver[],
+	/**  "Better for: …": pinned sessions it ranks strictly above. */
+	betterFor: MasterReceiver[],
 };
 
 /**

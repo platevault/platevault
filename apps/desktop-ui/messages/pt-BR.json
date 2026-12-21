@@ -6276,7 +6276,6 @@
   "calibration_versions": "Versões",
   "import_match": "Correspondência",
   "import_also_use": "Usar também",
-  "calibration_also_use_title": "Usar também nestas sessões",
   "equipment_used_by_projects": [
     {
       "declarations": [
@@ -6772,6 +6771,9 @@
     }
   ],
   "calibration_import_files_label": "Arquivos master",
+  "calibration_import_also_use": "Usar também para estas sessões: {sessions}",
+  "calibration_import_better_for": "Melhor para: {sessions}",
+  "calibration_import_repin_kept": "Algumas sessões mantiveram a calibração porque ela mudou desde a revisão.",
   "calibration_import_preview_label": "Arquivos master escolhidos",
   "store_cal_camera_needed": "Os equipamentos têm {cameras} câmeras {model}. Escolha de qual câmera veio este master.",
   "calibration_raw_sets": "Conjuntos brutos",

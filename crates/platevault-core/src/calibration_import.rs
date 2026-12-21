@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use persistence_library::{CameraChoice, ImportRead, ImportVerdict};
+use persistence_library::{CameraChoice, ImportRead, ImportVerdict, Receiver, Receiving};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ use crate::library::{blocking, InventoryProbe, Library};
 use crate::project_output::{header_from_prefix, read_hashed};
 use crate::{
     AdoptionDestination, CalibrationRules, CaptureMetadata, EntryKind, InputKind, LibraryError,
-    NativePath,
+    NativePath, Revision,
 };
 
 /// One picked file, and the camera the user named for it when the rigs hold
@@ -75,6 +75,63 @@ pub struct MasterImportRow {
     /// The cameras of the file's model, when the rigs hold two or more and
     /// none is chosen (LIB-FR-26); empty otherwise.
     pub choose_camera: Vec<CameraChoice>,
+    /// The library sessions the file would serve (LIB-AC-41); empty for a
+    /// file that is not imported or still needs its camera.
+    pub receiving: MasterReceiving,
+}
+
+/// A library session a picked master is offered to, with the calibration
+/// generation a Reassign checks.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterReceiver {
+    pub session_id: Uuid,
+    pub generation: Revision,
+    pub filter: Option<String>,
+    /// The session's night, `YYYY-MM-DD`.
+    pub night: Option<String>,
+}
+
+/// What importing one master does to the library's sessions: nothing changes
+/// silently, so only the waiting sessions are pinned by matching, and the
+/// other two lists are opt-ins the user ticks (LIB-FR-25, LIB-FR-29).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MasterReceiving {
+    /// "Used for: …": waiting sessions it will pin.
+    pub used_for: Vec<MasterReceiver>,
+    /// Waiting sessions it becomes the suggestion of (outside the window or
+    /// with a caution): shown with Used for, never pinned.
+    pub suggested_for: Vec<MasterReceiver>,
+    /// "Also use for these sessions": sessions set to No it matches.
+    pub also_use_for: Vec<MasterReceiver>,
+    /// "Better for: …": pinned sessions it ranks strictly above.
+    pub better_for: Vec<MasterReceiver>,
+}
+
+fn receivers(found: &[Receiver]) -> Vec<MasterReceiver> {
+    found
+        .iter()
+        .map(|receiver| MasterReceiver {
+            session_id: receiver.session_id,
+            generation: receiver.generation,
+            filter: receiver.filter.clone(),
+            night: receiver.night.map(|night| night.to_string()),
+        })
+        .collect()
+}
+
+impl From<&Receiving> for MasterReceiving {
+    fn from(found: &Receiving) -> Self {
+        Self {
+            used_for: receivers(&found.used_for),
+            suggested_for: receivers(&found.suggested_for),
+            also_use_for: receivers(&found.also_use_for),
+            better_for: receivers(&found.better_for),
+        }
+    }
 }
 
 /// What confirming did with one picked file.
@@ -120,6 +177,9 @@ impl MasterImportOutcome {
 pub struct MasterImportResult {
     pub path: NativePath,
     pub outcome: MasterImportOutcome,
+    /// The imported master's revision, for the Reassign of a ticked session.
+    #[serde(default)]
+    pub master_revision: Option<Revision>,
 }
 
 /// A picked file read once.
@@ -145,6 +205,7 @@ fn row(path: &NativePath, file_name: String, status: MasterImportStatus) -> Mast
         exposure_seconds: None,
         status,
         choose_camera: Vec::new(),
+        receiving: MasterReceiving::default(),
     }
 }
 
@@ -273,8 +334,22 @@ impl Library {
                         None => self.catalog().camera_chosen_for(&sha256).await?,
                     };
                     let matched = self.catalog().match_import(&picked.read, chosen).await?;
+                    // A Duplicate imports nothing, and a file waiting for its
+                    // camera has no camera to match by.
+                    let receiving = if matches!(matched.verdict, ImportVerdict::Duplicate { .. })
+                        || !matched.choose_camera.is_empty()
+                    {
+                        MasterReceiving::default()
+                    } else {
+                        let found = self
+                            .catalog()
+                            .preview_master_receiving(&Rules, &picked.read, chosen)
+                            .await?;
+                        MasterReceiving::from(&found)
+                    };
                     MasterImportRow {
                         choose_camera: matched.choose_camera,
+                        receiving,
                         ..describe(
                             &pick.path,
                             picked.file_name,
@@ -310,7 +385,23 @@ impl Library {
                 Ok(outcome) => outcome,
                 Err(error) => MasterImportOutcome::refused(&error),
             };
-            results.push(MasterImportResult { path, outcome });
+            let imported = match &outcome {
+                MasterImportOutcome::Imported { master_id }
+                | MasterImportOutcome::ImportedVersion { master_id, .. } => Some(*master_id),
+                _ => None,
+            };
+            // The revision a Reassign of the new master names.
+            let master_revision = match imported {
+                Some(id) => self
+                    .catalog()
+                    .library_masters()
+                    .await?
+                    .into_iter()
+                    .find(|master| master.id == id)
+                    .map(|master| master.revision),
+                None => None,
+            };
+            results.push(MasterImportResult { path, outcome, master_revision });
         }
         Ok(results)
     }

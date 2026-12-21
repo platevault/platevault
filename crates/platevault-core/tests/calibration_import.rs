@@ -126,6 +126,7 @@ async fn the_preview_names_new_version_duplicate_and_non_masters_and_confirm_imp
         })
         .collect();
     assert_eq!(files_in(&world.root), 2);
+    assert!(first.iter().all(|result| result.master_revision.is_some()), "a Reassign names it");
 
     // Three picked files: a new dark, a copy of A, a bias matching B; and a
     // raw dark, which is no master.

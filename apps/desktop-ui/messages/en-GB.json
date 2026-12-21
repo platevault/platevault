@@ -5877,7 +5877,6 @@
   "calibration_versions": "Versions",
   "import_match": "Match",
   "import_also_use": "Also use",
-  "calibration_also_use_title": "Also use for these sessions",
   "equipment_used_by_projects": [
     {
       "declarations": [
@@ -6334,6 +6333,9 @@
     }
   ],
   "calibration_import_files_label": "Master files",
+  "calibration_import_also_use": "Also use for these sessions: {sessions}",
+  "calibration_import_better_for": "Better for: {sessions}",
+  "calibration_import_repin_kept": "Some sessions kept their calibration because it changed since the review.",
   "calibration_import_preview_label": "Chosen master files",
   "store_cal_camera_needed": "The rigs hold {cameras} {model} cameras. Choose which camera this master came from.",
   "calibration_raw_sets": "Raw sets",
