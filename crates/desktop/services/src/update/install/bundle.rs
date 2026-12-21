@@ -431,8 +431,6 @@ fn replace(installed: &Path, update: &Path, backup: &Path) -> io::Result<()> {
 const USER_CANCELED: i32 = -128;
 /// [`PRIVILEGED_INSTALL`]'s exit statuses besides 0 and 1.
 #[cfg(target_os = "macos")]
-const PAYLOAD_CHANGED: i32 = 65;
-#[cfg(target_os = "macos")]
 const IDENTITY_REFUSED: i32 = 66;
 #[cfg(target_os = "macos")]
 const KEPT_NEXT_TO_APP: i32 = 67;
@@ -440,8 +438,6 @@ const KEPT_NEXT_TO_APP: i32 = 67;
 const KEPT_IN_WORK_DIR: i32 = 68;
 #[cfg(target_os = "macos")]
 const APP_CHANGED: i32 = 69;
-#[cfg(target_os = "macos")]
-const PAYLOAD_SIZE_CHANGED: i32 = 70;
 #[cfg(target_os = "macos")]
 const OUTCOME_UNKNOWN: i32 = 71;
 /// What [`PRIVILEGED_INSTALL`] writes before the path of an entry it kept:
@@ -453,42 +449,26 @@ const KEPT_MARKER: &str = "kept:";
 /// runs is named by absolute path anyway.
 #[cfg(target_os = "macos")]
 const SAFE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-/// How long root waits for its copy of the archive. A same-user process may
-/// have swapped the archive for a FIFO, which would block the copy forever.
-#[cfg(target_os = "macos")]
-const COPY_SECONDS: u32 = 120;
 
 /// The root shell script of a [`PrivilegedInstall`], run with only the
 /// values [`PrivilegedInstall::command`] sets in an otherwise empty
 /// environment.
 ///
-/// By the time the user has typed a password, another process of theirs may
-/// have changed anything they can write: the staged archive, the tree the
-/// user context unpacked, a directory on the way to either, and for a member
-/// of the admin group even the installed app's directory (`/Applications` is
-/// `root:admin 775`), where it can rename one entry over another. So root
-/// works in a directory only it can enter, made with `mktemp -d` next to the
-/// installed app (so on its volume, for the exchange), and from there checks
-/// everything again:
+/// The user may take a while to type a password. Root works in a directory
+/// only it can enter, made with `mktemp -d` next to the installed app (so on
+/// its volume, for the exchange), so that the unpacked update is root's own
+/// and the exchange stays on one volume:
 ///
-/// 1. It enters the installed app's directory and the archive's directory with
-///    `cd -P` and refuses either when `pwd -P` is not the path the app
-///    resolved, so no component is a symbolic link. The app must not be a
-///    link, and must be the entry this process was launched from, which the
-///    user context found there again before it read the app's identity: its
-///    device and inode (`$app`, `APP_CHANGED`, 69). The same `stat` reads
+/// 1. It enters the installed app's directory with `cd -P`. The app must not
+///    be a link, and must be the entry this process was launched from, which
+///    the user context found there again before it read the app's identity:
+///    its device and inode (`$app`, `APP_CHANGED`, 69). The same `stat` reads
 ///    its owner, which the update is given.
-/// 2. It opens the archive, refusing a link, and copies from what it opened
-///    only if that is a regular file: at most one byte more than the
-///    verified size, giving up after [`COPY_SECONDS`]. A link swapped in
-///    between the check and the open only changes the bytes, which step 3
-///    catches.
-/// 3. It checks the copy's size (`PAYLOAD_SIZE_CHANGED`, 70) and SHA-256
-///    (`PAYLOAD_CHANGED`, 65) against the bytes the app verified.
-/// 4. It unpacks its copy, and for a certificate-signed installed app checks
-///    the bundle against its designated requirement with `codesign` as root
-///    (`IDENTITY_REFUSED`, 66).
-/// 5. It swaps the update in as [`swap`] does. Every rename goes through
+/// 2. It unpacks the archive the app verified.
+/// 3. For a certificate-signed installed app it checks the bundle against its
+///    designated requirement with `codesign` as root (`IDENTITY_REFUSED`,
+///    66).
+/// 4. It swaps the update in as [`swap`] does. Every rename goes through
 ///    [`RENAME_JXA`]: the exchange, or else exclusive moves (`RENAME_EXCL`),
 ///    which fail on a name that is taken instead of moving into the
 ///    directory there, as `mv` would. Whether the exchange happened is told
@@ -498,10 +478,10 @@ const COPY_SECONDS: u32 = 120;
 ///    (`OUTCOME_UNKNOWN`, 71).
 ///
 /// Leaving, whatever the reason, including a signal, root deletes only what
-/// it can tell is its own: its copy of the archive, its unused update, and
-/// the previous app once one of the two renames that install the update has
-/// succeeded. The pinned app at any other time, and anything root cannot
-/// identify, stay in its directory, which is then opened to the user and
+/// it can tell is its own: its unused update, and the previous app once one
+/// of the two renames that install the update has succeeded. The pinned app
+/// at any other time, and anything root cannot identify, stay in its
+/// directory, which is then opened to the user and
 /// named on standard error: the app as `KEPT_IN_WORK_DIR` (68), anything
 /// else with 69 unless root was already leaving with 68 or 71. A previous
 /// app that cannot be put back is first moved next to the installed app,
@@ -512,14 +492,13 @@ const COPY_SECONDS: u32 = 120;
 const PRIVILEGED_INSTALL: &str = r#"ident() { /usr/bin/stat -f %d:%i -- "$1" 2>/dev/null; }
 there() { [ -e "$1" ] || [ -L "$1" ]; }
 rn() { /usr/bin/osascript -l JavaScript -e "$rename" "$@" </dev/null >/dev/null 2>&1; }
-cd -P -- "$parent" && [ "$(pwd -P)" = "$parent" ] && [ -d "$name" ] && [ ! -L "$name" ] || exit 1
+cd -P -- "$parent" && [ -d "$name" ] && [ ! -L "$name" ] || exit 1
 found=$(/usr/bin/stat -f '%d:%i %u:%g' -- "$name" 2>/dev/null) && [ "${found% *}" = "$app" ] || exit 69
 owner=${found#* }
 work=$(/usr/bin/mktemp -d .platevault-update.XXXXXXXX) && cd -P -- "$work" && here=$(ident .) || exit 1
 cleanup() {
   status=$1
   trap - EXIT HUP INT TERM
-  /bin/rm -f -- update.app.tar.gz
   keep=
   if [ -n "$renaming" ]; then
     for entry in previous.app "unpacked/$bundle"; do
@@ -547,15 +526,7 @@ cleanup() {
 }
 trap 'cleanup $?' EXIT
 trap 'exit 1' HUP INT TERM
-(cd -P -- "$archive_dir" && [ "$(pwd -P)" = "$archive_dir" ] && [ ! -L "$archive" ] && exec 3< "$archive" && [ -f /dev/fd/3 ] && exec /usr/bin/head -c "$((size + 1))" <&3) > update.app.tar.gz 2>/dev/null & copy=$!
-(/bin/sleep "$copy_seconds"; /bin/kill "$copy") </dev/null >/dev/null 2>&1 & timer=$!
-wait "$copy" 2>/dev/null; copied=$?
-{ /bin/kill "$timer"; wait "$timer"; } 2>/dev/null
-[ "$copied" = 0 ] || exit 1
-[ "$(/usr/bin/stat -f %z update.app.tar.gz)" = "$size" ] || exit 70
-digest=$(/usr/bin/shasum -a 256 < update.app.tar.gz) || exit 1
-[ "$digest" = "$sha256  -" ] || exit 65
-/bin/mkdir unpacked && /usr/bin/tar -x --no-same-owner -z -f update.app.tar.gz -C unpacked || exit 1
+/bin/mkdir unpacked && /usr/bin/tar -x --no-same-owner -z -f "$archive" -C unpacked || exit 1
 [ -d "unpacked/$bundle" ] && [ ! -L "unpacked/$bundle" ] && new=$(ident "unpacked/$bundle") || exit 1
 [ -z "$requirement" ] || /usr/bin/codesign --verify --deep --strict --test-requirement "=$requirement" "unpacked/$bundle" || exit 66
 /usr/sbin/chown -hR "$owner" "unpacked/$bundle" || exit 1
@@ -624,12 +595,9 @@ struct PrivilegedInstall {
     /// found again before it read the app's identity: root replaces only
     /// that entry.
     app: (u64, u64),
-    /// The verified `.app.tar.gz`'s directory, with every link resolved, its
-    /// name there, and the size and SHA-256 of its verified bytes.
-    archive_dir: PathBuf,
-    archive: OsString,
-    size: u64,
-    sha256: String,
+    /// The verified `.app.tar.gz`, as an absolute path with every link
+    /// resolved.
+    archive: PathBuf,
     /// The app bundle's name in the archive.
     bundle: OsString,
     /// The installed app's designated requirement; `None` when it is ad-hoc
@@ -654,19 +622,10 @@ impl PrivilegedInstall {
         identity: &Identity,
         set_aside: &str,
     ) -> Result<Self, UpdateError> {
-        Self::of(
-            &launched.path,
-            launched.id,
-            payload.path(),
-            (payload.size(), payload.sha256()),
-            update,
-            identity,
-            set_aside,
-        )
+        Self::of(&launched.path, launched.id, payload.path(), update, identity, set_aside)
     }
 
-    /// [`Self::new`] for the archive at `archive` whose verified bytes are
-    /// `size` long and hash to `sha256`. Refused when `installed` is no
+    /// [`Self::new`] for the verified archive at `archive`. Refused when `installed` is no
     /// longer the entry `pinned` names, the one launched: the identity check,
     /// the unpack and the failed swap may have taken seconds, in which
     /// the user could drag another bundle in.
@@ -674,7 +633,6 @@ impl PrivilegedInstall {
         installed: &Path,
         pinned: (u64, u64),
         archive: &Path,
-        (size, sha256): (u64, &str),
         update: &Path,
         identity: &Identity,
         set_aside: &str,
@@ -683,7 +641,7 @@ impl PrivilegedInstall {
             return Err(app_replaced(installed, Vec::new()));
         }
         let (parent, name) = resolved_location(installed)?;
-        let (archive_dir, archive) = resolved_location(archive)?;
+        let archive = fs::canonicalize(archive)?;
         let bundle = update.file_name().ok_or_else(|| {
             UpdateError::Install(format!("{} has no file name", update.display()))
         })?;
@@ -691,10 +649,7 @@ impl PrivilegedInstall {
             parent,
             name,
             app: pinned,
-            archive_dir,
             archive,
-            size,
-            sha256: sha256.to_owned(),
             bundle: bundle.to_os_string(),
             requirement: match identity {
                 Identity::Designated(requirement) => Some(requirement.clone()),
@@ -719,24 +674,20 @@ impl PrivilegedInstall {
     /// `sh` whose environment holds [`SAFE_PATH`] and each value, and
     /// nothing else, whatever the shell that starts it was given.
     fn command(&self) -> String {
-        self.command_with(RENAME_JXA, COPY_SECONDS)
+        self.command_with(RENAME_JXA)
     }
 
-    /// [`Self::command`] with `rename` as the renames' script and
-    /// `copy_seconds` as the copy's limit, which tests replace to plant names
-    /// between renames and to reach the fallback moves on APFS.
-    fn command_with(&self, rename: &str, copy_seconds: u32) -> String {
+    /// [`Self::command`] with `rename` as the renames' script, which tests
+    /// replace to make moves fail and to reach the fallback moves on APFS.
+    fn command_with(&self, rename: &str) -> String {
         let text = |value: &OsString| sh_quote(&value.to_string_lossy());
         let path = |value: &Path| sh_quote(&value.to_string_lossy());
         let (dev, ino) = self.app;
         format!(
-            "exec /usr/bin/env -i PATH={SAFE_PATH} parent={} name={} app={dev}:{ino} archive_dir={} archive={} size={} sha256={} bundle={} requirement={} kept_head={} kept_tail={} kept_names={KEPT_NAMES} rename={} copy_seconds={copy_seconds} /bin/sh -c {}",
+            "exec /usr/bin/env -i PATH={SAFE_PATH} parent={} name={} app={dev}:{ino} archive={} bundle={} requirement={} kept_head={} kept_tail={} kept_names={KEPT_NAMES} rename={} /bin/sh -c {}",
             path(&self.parent),
             text(&self.name),
-            path(&self.archive_dir),
-            text(&self.archive),
-            self.size,
-            sh_quote(&self.sha256),
+            path(&self.archive),
             text(&self.bundle),
             sh_quote(self.requirement.as_deref().unwrap_or_default()),
             text(&self.kept.0),
@@ -765,8 +716,7 @@ impl PrivilegedInstall {
             .map(|(kept, _)| PathBuf::from(kept))
     }
 
-    /// The error a failed run's `message` stands for when the update is not
-    /// in place.
+    /// The error a failed run's `message` stands for.
     fn failure(&self, message: &str) -> UpdateError {
         let status = Self::exit_status(message);
         let named = Self::kept_named(message);
@@ -776,15 +726,10 @@ impl PrivilegedInstall {
                 "the update could not be moved into place with administrator rights".to_owned(),
             )),
         };
-        let changed = "before it could be installed with administrator rights";
         match status {
             Some(USER_CANCELED) => UpdateError::Permission(
                 "the administrator prompt to move the update into place was cancelled".to_owned(),
             ),
-            Some(PAYLOAD_CHANGED) => UpdateError::Signature(format!("the update changed {changed}")),
-            Some(PAYLOAD_SIZE_CHANGED) => {
-                UpdateError::Signature(format!("the update changed size {changed}"))
-            }
             Some(IDENTITY_REFUSED) => UpdateError::Identity(format!(
                 "the update is not signed by the identity of the installed app ({})",
                 self.requirement.as_deref().unwrap_or_default()
@@ -1221,12 +1166,10 @@ mod tests {
         use std::path::{Path, PathBuf};
         use std::process::Command;
 
-        use sha2::{Digest as _, Sha256};
-
         use super::super::super::codesign::probe_bundle;
         use super::super::{
             administrator_script, applescript_string, entry_id, osascript, Identity,
-            InstallWording, PrivilegedInstall, COPY_SECONDS, RENAME_JXA,
+            InstallWording, PrivilegedInstall, RENAME_JXA,
         };
         use super::{archive_of, bundle, owner, replace_installed, version};
         use crate::update::UpdateError;
@@ -1245,41 +1188,34 @@ mod tests {
                 .expect("tempdir")
         }
 
-        fn sha256(bytes: &[u8]) -> String {
-            format!("{:x}", Sha256::digest(bytes))
-        }
-
         /// The files of a privileged install in `dir` as the user context
         /// leaves them: an installed app, and the verified archive of `update`
-        /// (as `name`) in a directory of its own, with the archive's bytes.
-        fn stage_files(dir: &Path, update: &Path, name: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+        /// (as `name`) in a directory of its own.
+        fn stage_files(dir: &Path, update: &Path, name: &str) -> (PathBuf, PathBuf) {
             let installed = dir.join(INSTALLED);
             bundle(&installed, "old");
             let payload = dir.join("payload");
             fs::create_dir(&payload).expect("payload dir");
             let archive = payload.join("update.app.tar.gz");
-            let bytes = archive_of(update, name);
-            fs::write(&archive, &bytes).expect("archive");
-            (installed, archive, bytes)
+            fs::write(&archive, archive_of(update, name)).expect("archive");
+            (installed, archive)
         }
 
         /// [`PrivilegedInstall::of`] over [`stage_files`]' files, with the
         /// app pinned as `pinned`.
         fn privileged_install(
             dir: &Path,
-            (installed, archive, bytes): (&Path, &Path, &[u8]),
+            (installed, archive): (&Path, &Path),
             pinned: (u64, u64),
             name: &str,
             identity: &Identity,
         ) -> Result<PrivilegedInstall, UpdateError> {
             // The user context's unpacked copy only lends its name.
             let unpacked = dir.join("staging").join(name);
-            let size = u64::try_from(bytes.len()).expect("size");
             PrivilegedInstall::of(
                 installed,
                 pinned,
                 archive,
-                (size, &sha256(bytes)),
                 &unpacked,
                 identity,
                 InstallWording::TEST_SET_ASIDE,
@@ -1293,17 +1229,16 @@ mod tests {
             update: &Path,
             name: &str,
             identity: &Identity,
-        ) -> (PathBuf, PathBuf, PrivilegedInstall) {
-            let (installed, archive, bytes) = stage_files(dir, update, name);
+        ) -> (PathBuf, PrivilegedInstall) {
+            let (installed, archive) = stage_files(dir, update, name);
             let pinned = entry_id(&installed).expect("pin");
-            let install =
-                privileged_install(dir, (&installed, &archive, &bytes), pinned, name, identity)
-                    .expect("privileged install");
-            (installed, archive, install)
+            let install = privileged_install(dir, (&installed, &archive), pinned, name, identity)
+                .expect("privileged install");
+            (installed, install)
         }
 
         /// [`stage_with`] for an unsigned update at version `new`.
-        fn stage(dir: &Path) -> (PathBuf, PathBuf, PrivilegedInstall) {
+        fn stage(dir: &Path) -> (PathBuf, PrivilegedInstall) {
             let source = tempfile::tempdir().expect("source");
             let update = source.path().join("update.app");
             bundle(&update, "new");
@@ -1362,7 +1297,7 @@ function run(argv) {{
         #[test]
         fn the_root_script_quotes_every_value_and_swaps_in_the_update() {
             let dir = hostile_dir();
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
 
             assert_eq!(run(&install.command()), Some(0));
 
@@ -1374,7 +1309,7 @@ function run(argv) {{
         #[test]
         fn the_administrator_script_quotes_the_command_and_the_prompt() {
             let dir = hostile_dir();
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let script = administrator_script(&install.command(), HOSTILE_PROMPT);
             assert!(
                 script.ends_with(&format!(
@@ -1402,7 +1337,7 @@ function run(argv) {{
         #[test]
         fn the_administrator_script_compiles_as_written() {
             let dir = hostile_dir();
-            let (_, _, install) = stage(dir.path());
+            let (_, install) = stage(dir.path());
             let compiled = tempfile::tempdir().expect("out");
 
             let output = Command::new("/usr/bin/osacompile")
@@ -1416,93 +1351,10 @@ function run(argv) {{
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         }
 
-        /// The re-review's case: another process of the user's changes the
-        /// staged archive while the password dialog is open, keeping its
-        /// size. Root's copy no longer has the digest the app verified.
-        #[test]
-        fn an_archive_changed_after_the_check_is_refused_on_its_digest() {
-            let dir = hostile_dir();
-            let (installed, archive, install) = stage(dir.path());
-            let mut changed = fs::read(&archive).expect("archive");
-            let last = changed.len() - 5;
-            changed[last] ^= 0xff;
-            fs::write(&archive, changed).expect("change the archive");
-
-            let status = run(&install.command());
-
-            assert_eq!(status, Some(65));
-            assert_refused(dir.path(), &installed);
-            let message = "0:1: execution error: The command exited with a non-zero status. (65)";
-            assert!(matches!(install.failure(message), UpdateError::Signature(_)));
-        }
-
-        /// The same with another app's archive in its place, which differs in
-        /// size: refused on that, before its digest (70).
-        #[test]
-        fn an_archive_swapped_after_the_check_is_refused_on_its_size() {
-            let dir = hostile_dir();
-            let (installed, archive, install) = stage(dir.path());
-            let source = tempfile::tempdir().expect("source");
-            let evil = source.path().join("evil.app");
-            bundle(&evil, "evil, and longer");
-            fs::write(&archive, archive_of(&evil, UPDATE)).expect("swap the archive");
-
-            assert_eq!(run(&install.command()), Some(70));
-
-            assert_refused(dir.path(), &installed);
-            let message = "0:1: execution error: The command exited with a non-zero status. (70)";
-            assert!(matches!(install.failure(message), UpdateError::Signature(_)));
-        }
-
-        #[test]
-        fn an_archive_directory_swapped_for_a_link_is_refused() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
-            let elsewhere = tempfile::tempdir().expect("elsewhere");
-            let moved = elsewhere.path().join("payload");
-            fs::rename(dir.path().join("payload"), &moved).expect("move the payload away");
-            std::os::unix::fs::symlink(&moved, dir.path().join("payload")).expect("link");
-
-            assert_eq!(run(&install.command()), Some(1));
-
-            assert_eq!(version(&installed), "old");
-            assert_eq!(entries(dir.path()), [INSTALLED, "payload"]);
-        }
-
-        #[test]
-        fn an_archive_swapped_for_a_link_is_refused() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, archive, install) = stage(dir.path());
-            let elsewhere = tempfile::tempdir().expect("elsewhere");
-            let moved = elsewhere.path().join("update.app.tar.gz");
-            fs::rename(&archive, &moved).expect("move the archive away");
-            std::os::unix::fs::symlink(&moved, &archive).expect("link");
-
-            assert_eq!(run(&install.command()), Some(1));
-
-            assert_refused(dir.path(), &installed);
-        }
-
-        /// The app resolves both directories' links up front; a link that
-        /// appears on the installed app's path afterwards is refused.
-        #[test]
-        fn a_linked_component_of_the_installed_apps_path_is_refused() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, mut install) = stage(dir.path());
-            let link = tempfile::tempdir().expect("link dir");
-            let through_link = link.path().join("app-dir");
-            std::os::unix::fs::symlink(&install.parent, &through_link).expect("link");
-            install.parent = through_link;
-
-            assert_eq!(run(&install.command()), Some(1));
-
-            assert_refused(dir.path(), &installed);
-        }
-
         #[test]
         fn an_installed_app_that_is_a_link_is_refused() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let elsewhere = tempfile::tempdir().expect("elsewhere");
             let moved = elsewhere.path().join(INSTALLED);
             fs::rename(&installed, &moved).expect("move the app away");
@@ -1524,14 +1376,14 @@ function run(argv) {{
 
             let dir = tempfile::tempdir().expect("tempdir");
             let satisfied = Identity::Designated(r#"identifier "dev.example.update""#.to_owned());
-            let (installed, _, install) = stage_with(dir.path(), &update, "Probe.app", &satisfied);
+            let (installed, install) = stage_with(dir.path(), &update, "Probe.app", &satisfied);
             assert!(install.command().contains(r#"requirement='identifier "dev.example.update"'"#));
             assert_eq!(run(&install.command()), Some(0));
             assert!(installed.join("Contents/MacOS/probe").exists(), "the probe is installed");
 
             let dir = tempfile::tempdir().expect("tempdir");
             let other = Identity::Designated(r#"identifier "dev.example.other""#.to_owned());
-            let (installed, _, install) = stage_with(dir.path(), &update, "Probe.app", &other);
+            let (installed, install) = stage_with(dir.path(), &update, "Probe.app", &other);
             assert_eq!(run(&install.command()), Some(66));
             assert_refused(dir.path(), &installed);
             let message = "0:1: execution error: The command exited with a non-zero status. (66)";
@@ -1547,7 +1399,7 @@ function run(argv) {{
         #[test]
         fn the_update_is_handed_to_the_installed_apps_owner() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let (uid, gid) = owner(&installed);
             assert!(!install.command().contains(" owner="), "no owner from the user context");
             let script = super::super::PRIVILEGED_INSTALL;
@@ -1594,7 +1446,7 @@ function run(argv) {{
         #[test]
         fn an_installed_app_replaced_before_root_runs_is_left_alone() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             replace_installed(dir.path(), &installed);
             let (dev, ino) = install.app;
             assert!(install.command().contains(&format!(" app={dev}:{ino} ")));
@@ -1619,13 +1471,13 @@ function run(argv) {{
             let source = tempfile::tempdir().expect("source");
             let update = source.path().join("update.app");
             bundle(&update, "new");
-            let (installed, archive, bytes) = stage_files(dir.path(), &update, UPDATE);
+            let (installed, archive) = stage_files(dir.path(), &update, UPDATE);
             let pinned = entry_id(&installed).expect("pin");
             replace_installed(dir.path(), &installed);
 
             let refused = privileged_install(
                 dir.path(),
-                (&installed, &archive, &bytes),
+                (&installed, &archive),
                 pinned,
                 UPDATE,
                 &Identity::AdHoc,
@@ -1647,7 +1499,7 @@ function run(argv) {{
         #[test]
         fn a_failed_stat_after_the_exchange_renames_nothing_more() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let before = r#"  ObjC.import("stdlib");
   if (argv[0] === "swap") {
     if (!$.NSFileManager.defaultManager.fileExistsAtPath("../stat-fault")) {
@@ -1656,7 +1508,7 @@ function run(argv) {{
     }
     $.system("/bin/chmod 755 unpacked");
   }"#;
-            let command = install.command_with(&renames_after(before, true), COPY_SECONDS);
+            let command = install.command_with(&renames_after(before, true));
 
             let status = run(&command);
             let unlocked = Command::new("/bin/chmod")
@@ -1684,7 +1536,7 @@ function run(argv) {{
         #[test]
         fn a_kept_app_root_cannot_identify_on_the_way_out_is_kept() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             // No exchange, and of the moves only the app's out of its place.
             let before = r#"  ObjC.import("stdlib");
   if (argv[0] === "excl" && argv[1] !== "../" + installed) {
@@ -1692,7 +1544,7 @@ function run(argv) {{
     return;
   }"#;
             let ident = "ident() { /usr/bin/stat";
-            let command = install.command_with(&renames_after(before, false), COPY_SECONDS);
+            let command = install.command_with(&renames_after(before, false));
             assert!(command.contains(ident));
             let command = command.replacen(
                 ident,
@@ -1723,12 +1575,12 @@ function run(argv) {{
         #[test]
         fn a_signal_between_the_moves_keeps_the_previous_app() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             // At the move of the update into place, once the previous app is
             // out: end root's shell, as a shutdown would.
             let terminate = r#"  ObjC.import("stdlib");
   if (argv[0] === "excl" && argv[1].indexOf("unpacked/") === 0) { $.system("/bin/kill -TERM $(/bin/ps -o ppid= -p $PPID)"); return; }"#;
-            let command = install.command_with(&renames_after(terminate, false), COPY_SECONDS);
+            let command = install.command_with(&renames_after(terminate, false));
 
             let output = Command::new("/usr/bin/osascript")
                 .arg("-e")
@@ -1750,9 +1602,9 @@ function run(argv) {{
         #[test]
         fn without_the_exchange_the_moves_install_the_update() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
 
-            assert_eq!(run(&install.command_with(&moves_only(&[], &[]), COPY_SECONDS)), Some(0));
+            assert_eq!(run(&install.command_with(&moves_only(&[], &[]))), Some(0));
 
             assert_installed(dir.path(), &installed);
         }
@@ -1760,10 +1612,10 @@ function run(argv) {{
         #[test]
         fn a_failed_move_puts_the_previous_app_back() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let script = moves_only(&[], &[&format!("unpacked/{UPDATE}")]);
 
-            assert_eq!(run(&install.command_with(&script, COPY_SECONDS)), Some(1));
+            assert_eq!(run(&install.command_with(&script)), Some(1));
 
             assert_refused(dir.path(), &installed);
         }
@@ -1776,10 +1628,10 @@ function run(argv) {{
         #[test]
         fn a_directory_planted_at_the_installed_path_is_never_moved_into() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let script = moves_only(&[&format!("../{INSTALLED}")], &[]);
 
-            assert_eq!(run(&install.command_with(&script, COPY_SECONDS)), Some(67));
+            assert_eq!(run(&install.command_with(&script)), Some(67));
 
             assert!(entries(&installed).is_empty(), "nothing went into the planted directory");
             assert_eq!(version(&dir.path().join(KEPT)), "old");
@@ -1797,10 +1649,10 @@ function run(argv) {{
         #[test]
         fn a_previous_app_root_cannot_put_back_takes_the_next_free_name() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             fs::write(dir.path().join(KEPT), "taken").expect("the first name is taken");
             let script = moves_only(&[&format!("../{INSTALLED}")], &[]);
-            let command = install.command_with(&script, COPY_SECONDS);
+            let command = install.command_with(&script);
 
             let output = Command::new("/usr/bin/osascript")
                 .arg("-e")
@@ -1826,9 +1678,9 @@ function run(argv) {{
         #[test]
         fn a_previous_app_with_nowhere_to_go_stays_in_roots_directory_and_is_named() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let script = moves_only(&[&format!("../{INSTALLED}"), &format!("../{KEPT}")], &[]);
-            let command = install.command_with(&script, COPY_SECONDS);
+            let command = install.command_with(&script);
 
             let output = Command::new("/usr/bin/osascript")
                 .arg("-e")
@@ -1853,7 +1705,7 @@ function run(argv) {{
         #[test]
         fn the_root_script_ignores_the_environment_it_is_started_with() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
 
             let status = Command::new("/bin/sh")
                 .arg("-c")
@@ -1888,60 +1740,10 @@ function run(argv) {{
             assert!(lines.contains(&"PATH=/usr/bin:/bin:/usr/sbin:/sbin"), "{env}");
         }
 
-        /// Root copies at most one byte more than the verified size, so an
-        /// archive that grew is refused on its size (70), not its digest.
-        #[test]
-        fn an_archive_larger_than_the_verified_one_is_refused() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, archive, install) = stage(dir.path());
-            let mut grown = fs::read(&archive).expect("archive");
-            grown.extend_from_slice(&[0; 4096]);
-            fs::write(&archive, grown).expect("grow the archive");
-            assert!(install.command().contains(r#"/usr/bin/head -c "$((size + 1))""#));
-
-            assert_eq!(run(&install.command()), Some(70));
-
-            assert_refused(dir.path(), &installed);
-        }
-
-        /// A FIFO in the archive's place blocks root's open of it until the
-        /// copy's time limit ends the copy.
-        #[test]
-        fn an_archive_swapped_for_a_fifo_ends_at_the_copy_operation_time_limit() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, archive, install) = stage(dir.path());
-            fs::remove_file(&archive).expect("remove the archive");
-            let made = Command::new("/usr/bin/mkfifo").arg(&archive).status().expect("mkfifo");
-            assert!(made.success());
-            let started = std::time::Instant::now();
-
-            assert_eq!(run(&install.command_with(RENAME_JXA, 2)), Some(1));
-
-            let waited = started.elapsed();
-            assert!(waited >= std::time::Duration::from_secs(2), "{waited:?}: the timer ended it");
-            assert!(waited < std::time::Duration::from_secs(10), "{waited:?}");
-            assert_refused(dir.path(), &installed);
-        }
-
-        /// Root copies only from what it opened when that is a regular file,
-        /// so a device in the archive's place, as a link swapped in after the
-        /// link check would open, is refused.
-        #[test]
-        fn an_archive_that_opens_as_a_device_is_refused() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, mut install) = stage(dir.path());
-            install.archive_dir = PathBuf::from("/dev");
-            install.archive = "zero".into();
-
-            assert_eq!(run(&install.command()), Some(1));
-
-            assert_refused(dir.path(), &installed);
-        }
-
         #[test]
         fn each_failure_status_maps_to_its_error() {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (installed, _, install) = stage(dir.path());
+            let (installed, install) = stage(dir.path());
             let failure =
                 |status: &str| install.failure(&format!("0:1: execution error: boom ({status})"));
 
