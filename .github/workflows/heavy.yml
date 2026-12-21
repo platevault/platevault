@@ -221,6 +221,38 @@ jobs:
     with:
       suite: smoke
 
+  # The enumerating Rust tests at their full size. The merge queue and main run a
+  # fixed sample of them (crates/platevault-core/tests/support/mod.rs `exhaustive`,
+  # `sampled`): every fourth fault point, a third of the race schedules, a quarter
+  # of the generated sequences. Nightly and every release candidate run the whole
+  # space here, which is the only full run of these tests. A miss in the sample
+  # shows up here within a day. Add a test to the filter when it starts reading
+  # PV_EXHAUSTIVE.
+  exhaustive-tests:
+    name: Exhaustive Rust tests (platevault_core import)
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-exhaustive-v1
+          system-deps: 'true'
+          tools: nextest
+      # Some tests shell out to node for contract parity, as in the queue shards.
+      - uses: ./.github/actions/js-setup
+      - name: Every schedule, fault point and timing (PV_EXHAUSTIVE=1)
+        env:
+          PV_EXHAUSTIVE: '1'
+        run: >-
+          cargo nextest run -p platevault_core --test import --test import_epochs
+          --profile ci --no-tests=fail
+          -E 'test(every_schedule_of_two_answers) | test(generated_sequences_match_the_epoch_model) | test(every_run_fault_keeps) | test(every_recovery_fault_keeps) | test(every_timing_and_spelling)'
+
   # ESLint over the whole desktop tree with no result cache. The pull-request lane
   # restores a cache from this job and lints only changed files, which cannot see
   # a type-aware error in an unchanged file whose imported types changed
@@ -254,7 +286,7 @@ jobs:
   # the smoke call may be skipped, and only when the caller turned it off.
   heavy-gate:
     if: ${{ always() }}
-    needs: [release-check, mcp-bridge, perf-gate, eslint-full, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
+    needs: [release-check, mcp-bridge, perf-gate, exhaustive-tests, eslint-full, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
