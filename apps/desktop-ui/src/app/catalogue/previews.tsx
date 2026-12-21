@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { DARK_MAY as OLDER, DARK_SEP as NEWER, MASTER_DARK as DARK, MASTER_DARK_FILE as DARK_FILE, MASTER_DARK_OLD as OLD_DARK } from "./fixtures/calibration"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 // eslint-disable-next-line pv/no-user-string -- sample Projects: Target and filter names with a night
 const PROJECTS = [{ label: "M 42 · Ha · 2026-09-14", link: { to: "/projects" } }, { label: "NGC 7000 · OIII · 2026-09-02", link: { to: "/projects" } }, { label: "IC 1396 · SII · 2026-08-28" }]
@@ -27,9 +28,9 @@ export function PreviewsCatalogue() {
   const archive = { action: m.sessions_cant_archive(), reason: m.sessions_in_a_project({ count: HELD.length }), blockers: HELD, columns: { item: m.session_label(), where: m.project_noun() } }
   return (
     <>
-      <ComponentSection components={["BlockersPreview"]} description={m.catalogue_previews_blockers_desc()}>
+      <ComponentSection components={["BlockersPreview"]} description={d.catalogue_previews_blockers_desc()}>
         <div className="space-y-3">
-          <Specimen caption={m.catalogue_previews_disabled_control()}>
+          <Specimen caption={d.catalogue_previews_disabled_control()}>
             <BlockersPreview action={m.sessions_cant_archive()} reason={m.sessions_in_a_project({ count: HELD.length })} blockers={HELD} columns={{ item: m.session_label(), where: m.project_noun() }}>
               <Button variant="outline" size="sm" disabled focusableWhenDisabled>
                 <Archive aria-hidden="true" data-icon="inline-start" />
@@ -37,7 +38,7 @@ export function PreviewsCatalogue() {
               </Button>
             </BlockersPreview>
           </Specimen>
-          <Specimen caption={m.catalogue_previews_own_trigger()}>
+          <Specimen caption={d.catalogue_previews_own_trigger()}>
             <BlockersPreview
               action={m.project_refusal_remove_rig()}
               reason={m.equipment_used_by_projects({ count: 3 })}
@@ -49,58 +50,58 @@ export function PreviewsCatalogue() {
               }
             />
           </Specimen>
-          <Specimen caption={m.catalogue_previews_empty_reason()}>
+          <Specimen caption={d.catalogue_previews_empty_reason()}>
             <BlockersPreview action={m.trash_cant()} reason={m.wrapup_used_by_other_reason()} blockers={[]} />
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Blockable"]} description={m.catalogue_previews_blockable_desc()}>
-        <Specimen caption={m.catalogue_previews_blockable_caption()}>
+      <ComponentSection components={["Blockable"]} description={d.catalogue_previews_blockable_desc()}>
+        <Specimen caption={d.catalogue_previews_blockable_caption()}>
           <ActionButton action={{ id: "archive", label: m.wrapup_archive_title(), icon: Archive, run: () => undefined, unavailable: blocked ? archive : undefined }} />
-          <SwitchField label={m.catalogue_previews_blockable_toggle()} checked={blocked} onChange={setBlocked} />
+          <SwitchField label={d.catalogue_previews_blockable_toggle()} checked={blocked} onChange={setBlocked} />
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["BlockersBody"]} description={m.catalogue_previews_blockers_body_desc()}>
-        <Specimen caption={m.catalogue_previews_blockers_body_caption()}>
+      <ComponentSection components={["BlockersBody"]} description={d.catalogue_previews_blockers_body_desc()}>
+        <Specimen caption={d.catalogue_previews_blockers_body_caption()}>
           <div className="w-full max-w-md">
             <BlockersBody {...archive} />
           </div>
         </Specimen>
       </ComponentSection>
 
-      <ComponentSection components={["UsedByPreview"]} description={m.catalogue_previews_used_by_desc()}>
+      <ComponentSection components={["UsedByPreview"]} description={d.catalogue_previews_used_by_desc()}>
         <div className="space-y-3">
-          <Specimen caption={m.catalogue_previews_with_users()}>
+          <Specimen caption={d.catalogue_previews_with_users()}>
             <UsedByPreview label={m.equipment_used_by_projects({ count: PROJECTS.length })} link={{ to: "/projects" }} items={PROJECTS} />
           </Specimen>
-          <Specimen caption={m.catalogue_previews_empty_link()}>
+          <Specimen caption={d.catalogue_previews_empty_link()}>
             <UsedByPreview label={m.equipment_used_by_projects({ count: 0 })} link={{ to: "/projects" }} items={[]} />
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["MasterPreview"]} description={m.catalogue_previews_master_version_desc()}>
+      <ComponentSection components={["MasterPreview"]} description={d.catalogue_previews_master_version_desc()}>
         <div className="space-y-3">
-          <Specimen caption={m.catalogue_previews_master_newer()}>
+          <Specimen caption={d.catalogue_previews_master_newer()}>
             <MasterPreview label={DARK_FILE} link={{ to: "/calibration" }} master={DARK} version={NEWER} age={null} usedBy={2} />
           </Specimen>
-          <Specimen caption={m.catalogue_previews_master_older()}>
+          <Specimen caption={d.catalogue_previews_master_older()}>
             <MasterPreview label={DARK_FILE} link={{ to: "/calibration" }} master={DARK} version={OLDER} age={null} usedBy={2} />
           </Specimen>
-          <Specimen caption={m.catalogue_previews_master_old_only()}>
+          <Specimen caption={d.catalogue_previews_master_old_only()}>
             <MasterPreview label={DARK_FILE} link={{ to: "/calibration" }} master={OLD_DARK} version={OLDER} age={m.flow_master_old({ n: 165 })} usedBy={0} />
           </Specimen>
-          <Specimen caption={m.catalogue_previews_master_compact()}>
+          <Specimen caption={d.catalogue_previews_master_compact()}>
             <MasterPreview compact label={DARK_FILE} link={{ to: "/calibration" }} master={DARK} version={NEWER} age={null} usedBy={2} />
           </Specimen>
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["Preview", "HoverCard"]} description={m.catalogue_previews_preview_desc()}>
+      <ComponentSection components={["Preview", "HoverCard"]} description={d.catalogue_previews_preview_desc()}>
         <div className="space-y-3">
-          <Specimen caption={m.catalogue_previews_with_title()}>
+          <Specimen caption={d.catalogue_previews_with_title()}>
             <Preview title={m.calibration_used_by()} trigger={<Button variant="outline" size="sm">{m.calibration_used_by()}</Button>}>
               <p className="text-muted-foreground">{m.op_trash_moved()}</p>
             </Preview>
