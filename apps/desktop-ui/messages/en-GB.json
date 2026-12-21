@@ -7844,5 +7844,12 @@
   "calibration_adopt_review_first": "Review the master first",
   "calibration_adopt_location": "Add to",
   "calibration_versions_empty": "No versions recorded",
-  "session_use_filter_record": "Use record {name}"
+  "session_use_filter_record": "Use record {name}",
+  "calibration_step_todo": "To do",
+  "calibration_detect_now": "Detect now",
+  "calibration_reason_import_failed": "Copy to storage failed",
+  "calibration_reason_register_failed": "Could not register",
+  "calibration_stack_title": "Stack {kind}",
+  "calibration_stack_no_folder": "Choose an output folder",
+  "calibration_stack_no_tool": "Choose a tool"
 }
