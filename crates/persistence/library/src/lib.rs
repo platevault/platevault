@@ -386,6 +386,7 @@ use scan::{
     running_operation, uncount_departed, verify_root, walked_progress, AssetMatch, FinishInput,
     Pending,
 };
+pub use source_read::ContainedRead;
 use source_read::{
     blocking, current_digest, device_of, file_id_matches, hash_contained, hash_observed,
     hash_recorded, lstat, open_contained, real_directory, require_unchanged_contained, stamp_of,
