@@ -86,13 +86,19 @@ esac
 expected() {
   case "$1" in
     rust-guards) [ "$RUST" = true ] || [ "$SCRIPTS" = true ] ;;
-    clippy | generated-drift)
+    generated-drift)
       [ "$RUST" = true ] ;;
+    # Lint runs on the pull request only: the merge queue and main do not lint again.
+    # `${HEAVY:-}` because the drift test sources this function alone.
+    clippy)
+      [ "$RUST" = true ] && [ "${HEAVY:-}" != true ] ;;
     rust-tests | rust-selection | rust-doctests | catalog-xvfb)
       [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
     contracts-drift)
       [ "$RUST" != true ] && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
-    frontend-lint | frontend-typecheck)
+    frontend-lint | catalog-copy)
+      [ "$FRONTEND" = true ] && [ "${HEAVY:-}" != true ] ;;
+    frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
     frontend-tests)
       [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] ;;
@@ -150,7 +156,7 @@ fi
 # it has to see.
 case "$GATE" in
   integration)
-    must_need="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests" ;;
+    must_need="rust-guards clippy rust-tests rust-selection rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
   ui) must_need="heavy release-scripts" ;;
 esac
 for job in $must_need; do

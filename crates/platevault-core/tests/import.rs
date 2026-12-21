@@ -10822,6 +10822,9 @@ async fn every_run_fault_ends_as_no_fault(library: bool) {
     assert!(steps.iter().any(|step| step == "answer"), "the run applies the answer: {steps:?}");
     for (fault, names) in [(Fault::Crash, &steps), (Fault::FailedWrite, &writes)] {
         for (k, name) in names.iter().enumerate().map(|(at, name)| (at + 1, name)) {
+            if !support::sampled(k, names.len()) {
+                continue;
+            }
             let label = format!("{fault:?} at run step {k} ({name})");
             let (fixture, import, f1) = accepted_flat(library).await;
             let ran = run_faulted(&fixture, import, planned(Some((fault, k)))).await;
@@ -10858,6 +10861,9 @@ async fn every_recovery_fault_ends_as_no_fault(library: bool) {
     assert!(recovery.iter().any(|step| step == "answer"), "recovery applies: {recovery:?}");
     for (fault, names) in [(Fault::Crash, &recovery), (Fault::FailedWrite, &recovery_writes)] {
         for (k, name) in names.iter().enumerate().map(|(at, name)| (at + 1, name)) {
+            if !support::sampled(k, names.len()) {
+                continue;
+            }
             let label = format!("{fault:?} at recovery step {k} ({name})");
             let (fixture, import, f1) = stopped().await;
             let catalog = fixture.temp.path().join("catalog.sqlite");
@@ -11588,8 +11594,15 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
     let mut runs = tokio::task::JoinSet::new();
     let gate = Arc::new(tokio::sync::Semaphore::new(8));
     let mut count = 0;
-    for pair in [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept] {
-        for schedule in schedules() {
+    for (pair_at, pair) in
+        [Pair::NoLater, Pair::NoAccept, Pair::LaterAccept].into_iter().enumerate()
+    {
+        for (at, schedule) in schedules().into_iter().enumerate() {
+            // Sampled lane: each schedule runs under one pair, a third of the
+            // 540 runs. The full product runs when PV_EXHAUSTIVE is set.
+            if !support::exhaustive() && at % 3 != pair_at {
+                continue;
+            }
             count += 1;
             let gate = Arc::clone(&gate);
             runs.spawn(async move {
@@ -11599,7 +11612,9 @@ async fn every_schedule_of_two_answers_ends_at_the_newer_one() {
             });
         }
     }
-    assert_eq!(count, 3 * 180, "every schedule of the six steps");
+    // The six steps have 180 orders. The sampled lane runs each under one pair.
+    let expected = if support::exhaustive() { 3 * 180 } else { 180 };
+    assert_eq!(count, expected, "every schedule of the six steps");
     let mut failed = Vec::new();
     while let Some(done) = runs.join_next().await {
         let (shown, result) = done.unwrap();

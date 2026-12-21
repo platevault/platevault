@@ -469,7 +469,10 @@ jobs:
   clippy:
     name: Clippy (workspace + dev-tools)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # Lint runs on the pull request only (docs/test-tiers.md): the merge queue
+    # and main build and test the merge result, they do not lint it again.
+    # `heavy` is true on every event except a pull request.
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -822,7 +825,8 @@ jobs:
       ${{ !cancelled()
       && !github.event.pull_request.draft
       && needs.changes.result == 'success'
-      && needs.changes.outputs.frontend == 'true' }}
+      && needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.heavy != 'true' }}
     runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
     # Pool-routed runs have a shorter bound (observed 5 min).
     timeout-minutes: ${{ contains(needs.select-runner-light.outputs.runs-on, 'self-hosted') && 10 || 20 }}
@@ -838,6 +842,22 @@ jobs:
       - name: Locale catalogue parity
         run: pnpm --filter @astro-plan/desktop run lint:i18n-drift
 
+      # ESLint's result cache, restored from the last full run on main (the
+      # `eslint-full` job of heavy.yml, nightly, saves it). A pull request only
+      # re-lints the files whose content changed. The type-aware rules can miss
+      # an error in an UNCHANGED file whose imported types changed (measured:
+      # a callee turned async leaves the caller's no-floating-promises unflagged
+      # from the cache), so the nightly run lints everything cold. Never saved
+      # from here, so a PR cannot poison it.
+      - name: Restore the ESLint cache
+        id: eslint-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/eslintcache
+          key: eslint-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/eslint.config.js', 'apps/desktop/eslint-rules/**', 'apps/desktop/tsconfig*.json', 'scripts/check-eslint-baseline.mjs') }}-none
+          restore-keys: |
+            eslint-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/eslint.config.js', 'apps/desktop/eslint-rules/**', 'apps/desktop/tsconfig*.json', 'scripts/check-eslint-baseline.mjs') }}-
+
       # Biome (format check + syntactic rules) first, then the slimmed ESLint
       # layer Biome cannot replicate: the spec-046 `alm/no-user-string` i18n rule
       # (fails on any NEW hardcoded user-facing string, gated through
@@ -846,6 +866,8 @@ jobs:
       # stylelint, the only tool that parses CSS, the design-token guard and the
       # i18n catalog lint (check-i18n-catalog.mjs).
       - name: Frontend lint (Biome + ESLint gates + stylelint + tokens)
+        env:
+          ESLINT_CACHE_LOCATION: ${{ runner.temp }}/eslintcache
         run: pnpm --filter @astro-plan/desktop run lint
 
       # Unused exports fail here; circular imports already fail in `lint`
@@ -1075,6 +1097,7 @@ jobs:
       - frontend-typecheck
       - frontend-tests
       - frontend-workspace-tests
+      - catalog-copy
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1100,11 +1123,12 @@ jobs:
         run: bash scripts/ci/check-gates.sh
 
   # Copy lint (spec 063 FR-030): slopvac over the en-GB UI catalogue. Fails the
-  # pull request on a finding. Runs whenever the frontend lane is active.
+  # pull request on a finding. Runs on a pull request whenever the frontend lane is active.
   catalog-copy:
     name: Catalogue copy (slopvac)
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Copy lint is lint: pull request only, like clippy and frontend-lint.
+    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

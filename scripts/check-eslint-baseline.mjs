@@ -112,7 +112,15 @@ function lintedFileFloorError(count, target) {
 }
 
 async function main() {
-  const eslint = new ESLint({ cwd: DESKTOP_ROOT });
+  // ESLINT_CACHE_LOCATION turns on ESLint's result cache (content strategy, so a
+  // fresh checkout's mtimes do not matter). Without it every run lints from scratch.
+  const cacheLocation = process.env.ESLINT_CACHE_LOCATION;
+  const eslint = new ESLint({
+    cwd: DESKTOP_ROOT,
+    ...(cacheLocation
+      ? { cache: true, cacheLocation, cacheStrategy: 'content' }
+      : {}),
+  });
   const results = await eslint.lintFiles([LINT_TARGET]);
 
   const floorError = lintedFileFloorError(results.length, LINT_TARGET);
