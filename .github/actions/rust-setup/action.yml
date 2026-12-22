@@ -57,7 +57,7 @@ runs:
       if: inputs.cache == 'true'
       with:
         shared-key: ${{ inputs.shared-key }}
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/scratch/ci-wall-harness-2' }}
 
     - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
       if: inputs.tools != ''
