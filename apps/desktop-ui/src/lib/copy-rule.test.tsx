@@ -1,6 +1,7 @@
 /**
  * House rule (docs/design/copy.md): a UI needs no description. These owner-named
- * strings were removed; none may render and none may return to a message file.
+ * strings were removed and none may render or return to a message file. Tour steps
+ * are exempt and must explain their page, so the six walk_stop_* bodies are not listed.
  */
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
