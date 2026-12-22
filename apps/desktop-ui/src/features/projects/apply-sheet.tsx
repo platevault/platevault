@@ -39,7 +39,7 @@ import type { Messages } from "@/lib/i18n"
 import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { CAPABILITY, sheetBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
-import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
+import { applyMissing, applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
 import { CalibrationPlacedSection, reviewItems } from "./apply-review"
 import { PreviousTable } from "./previous-panel"
 import { footprintText, modeText, pathText } from "./words"
@@ -157,7 +157,9 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   // VSEL-FR-09: a held input the build can't place holds Apply until it is reconnected, located or removed.
   const unresolved = shown?.unresolved ?? []
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
-  const missing = missingInputs(m, header)
+  // The same check as the header action: the sheet also opens from the URL. The page already reads this; the sheet adds no read of its own.
+  const sessionInputs = useQuery({ ...inputsQuery(header.id), refetchOnMount: false })
+  const missing = applyMissing(m, header, sessionInputs.data?.desired.sessions.length)
   const apply: Action = {
     id: "apply",
     label,
