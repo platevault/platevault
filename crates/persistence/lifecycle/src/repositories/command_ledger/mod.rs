@@ -25,6 +25,7 @@ mod recovery;
 mod validate;
 
 mod internals;
+#[allow(clippy::wildcard_imports)]
 use internals::*;
 mod payload;
 pub use payload::*;

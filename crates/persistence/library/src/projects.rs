@@ -39,6 +39,7 @@ use super::{
 };
 
 mod duplicate;
+#[allow(clippy::wildcard_imports)]
 use duplicate::*;
 mod progress;
 pub use progress::*;

@@ -43,6 +43,7 @@ use super::{
 mod inputs;
 pub use inputs::*;
 mod writes;
+#[allow(clippy::wildcard_imports)]
 use writes::*;
 
 /// Where one original is now: its location and absolute path.

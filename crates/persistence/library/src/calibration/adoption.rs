@@ -36,6 +36,7 @@ use crate::{
 mod adoption_io;
 pub use adoption_io::*;
 mod attempt;
+#[allow(clippy::wildcard_imports)]
 use attempt::*;
 mod own_copy;
 pub use own_copy::*;

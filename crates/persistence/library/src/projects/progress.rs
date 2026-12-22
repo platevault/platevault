@@ -1,3 +1,7 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#[allow(clippy::wildcard_imports)]
 use super::*;
 
 /// A Project's goal progress, read from one catalog snapshot at the

@@ -46,8 +46,10 @@ use super::{
 mod archive;
 pub use archive::*;
 mod archive_read;
+#[allow(clippy::wildcard_imports)]
 use archive_read::*;
 mod clean_up;
+#[allow(clippy::wildcard_imports)]
 use clean_up::*;
 mod move_record;
 pub use move_record::*;
