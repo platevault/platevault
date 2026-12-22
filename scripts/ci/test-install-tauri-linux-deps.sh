@@ -17,11 +17,20 @@ fail=0
 
 mkdir "$tmp/bin"
 # sudo runs the command unprivileged: apt-get and dpkg resolve to the stubs
-# below, sed edits the fixture.
-printf '#!/usr/bin/env bash\nexec "$@"\n' >"$tmp/bin/sudo"
-# The stub apt-get records each subcommand. APT_SCENARIO decides what the first
-# `update` does: `stall` sleeps past any budget the test sets, as a throttled
-# mirror does. Every later call succeeds, or exits 100 under `stall-then-fail`.
+# below, sed edits the fixture. It refuses any other command, so a command the
+# test does not know about can never reach the host.
+cat >"$tmp/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  apt-get | dpkg | sed) exec "$@" ;;
+  *) echo "stub sudo: refusing $*" >&2; exit 99 ;;
+esac
+STUB
+# The stub apt-get records each subcommand. APT_SCENARIO decides what happens:
+# `stall` makes the first `update` sleep past any budget the test sets, as a
+# throttled mirror does; `stall-then-fail` then fails every later `update`;
+# `install-fails-once` and `install-fails-always` make `install` exit 100 once
+# or every time after a successful `update`. Anything else succeeds.
 cat >"$tmp/bin/apt-get" <<'STUB'
 #!/usr/bin/env bash
 for arg in "$@"; do
@@ -35,6 +44,16 @@ if [ "$sub" = update ] && [ "$APT_SCENARIO" = stall-then-fail ]; then
   echo "E: Failed to fetch" >&2
   exit 100
 fi
+if [ "$sub" = install ]; then
+  case "$APT_SCENARIO" in
+    install-fails-always) echo "E: Unable to fetch some archives" >&2; exit 100 ;;
+    install-fails-once)
+      if [ "$(grep -c '^install$' "$STUB_CALLS")" = 1 ]; then
+        echo "E: Unable to fetch some archives" >&2
+        exit 100
+      fi ;;
+  esac
+fi
 echo "Get:1 http://azure.archive.ubuntu.com/ubuntu noble InRelease"
 STUB
 cat >"$tmp/bin/dpkg" <<'STUB'
@@ -45,6 +64,15 @@ chmod +x "$tmp/bin/"*
 # BSD sed has no `sed -i EXPR FILE`; use GNU sed from Homebrew on a Mac.
 if ! sed --version >/dev/null 2>&1 && command -v gsed >/dev/null; then
   ln -s "$(command -v gsed)" "$tmp/bin/sed"
+fi
+
+# Prove, through the same timeout and bash -c wrapper the script uses, that the
+# stubs and not the host's sudo, apt-get or dpkg resolve. Nothing below runs
+# until this holds.
+resolved=$(PATH="$tmp/bin:$PATH" timeout 10 bash -c 'command -v sudo apt-get dpkg')
+if [ "$(grep -vc "^$tmp/bin/" <<<"$resolved")" != 0 ] || [ "$(wc -l <<<"$resolved")" -ne 3 ]; then
+  echo "FAIL: sudo, apt-get and dpkg do not all resolve to the stubs: $resolved" >&2
+  exit 1
 fi
 
 # run NAME SCENARIO -- script args...: runs the script against a fresh apt
@@ -87,6 +115,16 @@ run both-fail stall-then-fail -- --first-attempt-budget 1s libfoo
 check "both attempts fail: exits non-zero" "$([ "$rc" != 0 ] && echo true || echo false)"
 check "both attempts fail: says so" "$(has 'failed after both mirrors' && echo true || echo false)"
 
+# --- a failed install: dpkg is reconfigured between the attempts, in order ---
+run install-retry install-fails-once -- libfoo
+check "failed install then retry: exits 0" "$([ "$rc" = 0 ] && echo true || echo false)"
+check "failed install then retry: update, install, dpkg --configure -a, update, install" \
+  "$([ "$(paste -sd, "$calls")" = 'update,install,dpkg --configure -a,update,install' ] && echo true || echo false)"
+run install-both-fail install-fails-always -- libfoo
+check "failed install on both attempts: exits non-zero" "$([ "$rc" != 0 ] && echo true || echo false)"
+check "failed install on both attempts: says so, after exactly two installs" \
+  "$(has 'failed after both mirrors' && [ "$(grep -c '^install$' "$calls")" = 2 ] && echo true || echo false)"
+
 # --- a healthy first attempt makes one attempt, with the production budget ---
 run healthy ok -- libfoo
 check "healthy: exits 0" "$([ "$rc" = 0 ] && echo true || echo false)"
@@ -95,8 +133,9 @@ check "healthy: single attempt, no retry" \
 check "default attempt-1 budget is 90 s" "$(has 'attempt 1/2, initial mirror azure.archive.ubuntu.com, budget 90s' && echo true || echo false)"
 
 # --- usage ---
-rc=0
-bash "$SCRIPT" >/dev/null 2>&1 || rc=$?
+# Through the fixture, so a regressed guard reaches the stubs, never real apt.
+run usage ok --
 check "no packages: usage error (exit 2)" "$([ "$rc" = 2 ] && echo true || echo false)"
+check "no packages: no apt-get or dpkg call was made" "$([ ! -s "$calls" ] && echo true || echo false)"
 
 exit "$fail"
