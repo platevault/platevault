@@ -779,7 +779,7 @@ Disposition vocabulary:
 | `source_view_journeys` | 1 | #17 | Preserve | Generating a source view creates a reviewable WBPP plan | Project View and Output |
 | `sessions_journeys` | 1 | #6 | Preserve | Derived sessions view invariants | Home and Sessions |
 | `inventory_journeys` | 1 | #4 | Preserve | Reconcile drops an externally deleted frame from the visible count | Home and library indexing |
-| `calibration_ui_journeys` | 2 | #5 | Preserve | Masters ingest as individual items; a confirmed master shows kind-conditional detail | Calibration library (`astro-plan-fd7y7`) |
+| `calibration_ui_journeys` | 2 | #5 | Preserve | Masters ingest as individual items; a confirmed master shows kind-conditional detail | Calibration library (`astro-plan-fd7y7`). Partly re-homed in `library_rebuild_journeys` (empty states per view, raw flats are inputs not masters, real-webview axe per view); still Preserve: masters enter only through the OS file chooser, so "a confirmed master shows kind-conditional detail" has no real-UI journey yet (component coverage: `calibration-page.test.tsx`) |
 | `targets_journeys` | 5 | #12, #13 | Preserve | No duplicate on reconfirm, astronomy placeholder without a site, real astronomy after site creation, pinned identity columns, dock pin and width survive restart | Targets and observing plans |
 | `settings_journeys` | 2 | #19 | Preserve | Ingestion toggle autosaves with no global save button; theme applies live and persists | Settings |
 | `onboarding_journey` | 1 | #24 | Preserve | Orientation walk then a real confirm renders a live auto-tick | Setup and Home |
