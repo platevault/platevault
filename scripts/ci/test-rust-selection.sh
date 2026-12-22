@@ -89,7 +89,7 @@ shards k "$SCOPE_CRATES" 0 0 0 0 0 0 >/dev/null
 printf '0\n-p other\n' >"$tmp/k/rust-count-3/rust-count.txt"
 expect "selection: the shards disagree on the scope" 1 - -- sel "$tmp/k"
 
-# ci.yml runs three shards: the `rust-tests` matrix, its SHARDS value and shard
+# ci.yml runs several shards: the `rust-tests` matrix, its SHARDS value and shard
 # denominators, and the SHARDS value of the `integration` gate that checks the
 # counts must all name the same number. The cases below run the selection check
 # with that many reports.

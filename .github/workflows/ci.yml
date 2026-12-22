@@ -499,9 +499,37 @@ jobs:
       - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
         run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
 
+  # Fills the clippy cache. rust-setup saves a cache only on main, and clippy
+  # runs on pull requests only, so before this job no run ever saved
+  # `ci-clippy-v1`: every PR clippy started cold ("No cache found.") and compiled
+  # 313 crates and checked 569 more, 4.5 + 1.8 min (run 50983776745). This job
+  # runs the same two commands on a push to main, so PR clippy restores the
+  # dependency artifacts from main. It is not a gate: no aggregate lists it.
+  clippy-cache:
+    name: Clippy cache (main)
+    needs: changes
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'push'
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-clippy-v1
+          system-deps: 'true'
+          components: clippy
+      - name: Clippy (workspace, all targets, deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
+        run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
+
   # --- L1 (isolated units) + L2 (real-backend integration) ---
   #
-  # Three hash shards, each building and running its slice. Measured on this PR's
+  # Six hash shards, each building and running its slice. Measured on this PR's
   # first run: compiling every test binary took 13 min cold, and a nextest
   # archive of them was 4.9 GB, so sharing it cost each shard about 5 min to
   # download and extract before it ran a test. Building in the shard instead
@@ -509,10 +537,17 @@ jobs:
   # push run): a warm shard recompiles just the changed crates, a cold one
   # recompiles everything, in parallel with the other two.
   #
-  # Scope the run to the changed workspace members plus their
-  # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
+  # The merge queue and main run the whole workspace. On a pull request the run
+  # would be scoped to the changed workspace members plus their
+  # reverse-dependency closure (see scripts/ci-affected-crates.sh); any
   # force_full trigger (Cargo.lock, workflows, ...) or a rust-relevant file
-  # outside every member yields the full-workspace fallback.
+  # outside every member yields the full-workspace fallback. (`heavy` keeps this
+  # job off pull requests today.)
+  #
+  # Six shards, not three: in run 50988439411 the 6,615 tests took 714, 700 and
+  # 740 CPU-seconds on the three shards (6% apart, so the hash split is already
+  # balanced by duration), about 3.2 min each on top of a build that every shard
+  # pays in full. Six shards halve the test half of each shard.
   #
   # nextest --profile ci: fail-fast off (report every failing leg), JUnit output,
   # and retries=2 scoped to the real-SQLite integration binaries only (see
@@ -522,7 +557,7 @@ jobs:
   # spread evenly whatever their binary. `count:` round-robins inside each
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
-    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/3)
+    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
     needs: changes
     if: >-
       ${{ !cancelled()
@@ -534,7 +569,7 @@ jobs:
       # there. Pull requests and main keep every shard's result.
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -547,14 +582,14 @@ jobs:
       # Some tests shell out to node for cross-language contract parity
       # (coverage.yml explains why), so the shards need the JS deps too.
       - uses: ./.github/actions/js-setup
-      - name: Rust tests, shard ${{ matrix.shard }}/3
+      - name: Rust tests, shard ${{ matrix.shard }}/6
         shell: bash
         # CHANGED_FILES is passed via env (never interpolated into the script
         # body) so an attacker-crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: '3'
+          SHARDS: '6'
           EVENT: ${{ github.event_name }}
           FULL_SUITE: ${{ needs.changes.outputs.full_suite }}
         run: |
@@ -566,8 +601,13 @@ jobs:
           if [ "$EVENT" = merge_group ]; then
             export PROPTEST_RNG_SEED=20261220
           fi
+          # The merge queue and main run the full workspace. On a pull request,
           # FULL_SUITE=true (an unknown path) makes the script print ALL.
-          args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
+          if [ "$EVENT" != pull_request ]; then
+            args=ALL
+          else
+            args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
+          fi
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
             echo "Running the full workspace test suite."
             args="--workspace"
@@ -839,6 +879,7 @@ jobs:
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           FRONTEND_FULL: ${{ needs.changes.outputs.frontend_full }}
+          EVENT: ${{ github.event_name }}
           SHARD: ${{ matrix.shard }}
           SHARDS: '4'
         run: |
@@ -850,8 +891,10 @@ jobs:
           # skips npm lifecycle hooks, so compile explicitly.
           pnpm i18n:compile
 
-          if [ "$FRONTEND_FULL" = "true" ]; then
-            echo "frontend_full=true -> running shard $SHARD/$SHARDS of the complete vitest suite."
+          # The merge queue and main run the complete suite; only a pull request
+          # is scoped to the specs related to the change.
+          if [ "$FRONTEND_FULL" = "true" ] || [ "$EVENT" != pull_request ]; then
+            echo "full run (frontend_full=$FRONTEND_FULL, event=$EVENT) -> shard $SHARD/$SHARDS of the complete vitest suite."
             pnpm exec vitest run --shard="$SHARD/$SHARDS"
             exit 0
           fi
@@ -996,8 +1039,8 @@ jobs:
           DRIFT_CARGO: ${{ needs.changes.outputs.drift_cargo }}
           ALL_FILES: ${{ needs.changes.outputs.all_files }}
         run: bash scripts/ci/check-gates.sh
-      # Whether the whole Rust selection was empty, decided once from the three
-      # shard counts. An empty partition is normal; an empty selection is not,
+      # Whether the whole Rust selection was empty, decided once from the shard
+      # counts. An empty partition is normal; an empty selection is not,
       # except for the documented case: a scoped change whose crate set holds no
       # runnable test, for example an e2e_tests-only change, since all of that
       # crate's tests are #[ignore]d for the Layer-2 e2e.yml job. That is
@@ -1016,7 +1059,7 @@ jobs:
         shell: bash
         env:
           COUNTS_DIR: counts
-          SHARDS: '3'
+          SHARDS: '6'
         run: bash scripts/ci/check-rust-selection.sh
 
   # Copy lint (spec 063 FR-030): slopvac over the en-GB UI catalogue. Fails the
