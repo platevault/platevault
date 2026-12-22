@@ -17,7 +17,7 @@ use reqwest::Url;
 use semver::Version;
 use serde_json::json;
 
-use super::http::{BoxFuture, ChunkSink, ReleasesFailure, Source};
+use super::http::{BoxFuture, ChunkSink, Hosts, ReleasesFailure, Source};
 use super::install::{InstallMode, InstallWording, Installed, Installer};
 use super::manifest::Release;
 use super::signature::{self, Payload, Staged, TrustedKey};
@@ -31,7 +31,8 @@ const RELEASE: &str = "0.7.0";
 const RUNNING: &str = "0.6.0";
 const CANDIDATE: &str = "0.8.0-rc.3";
 const PAYLOAD_URL: &str = "https://example.test/PlateVault_0.7.0_amd64.AppImage";
-const CANDIDATE_PAYLOAD_URL: &str = "https://example.test/PlateVault_0.8.0-rc.3_amd64.AppImage";
+const CANDIDATE_PAYLOAD_URL: &str =
+    "https://github.com/platevault/platevault/releases/download/rc/v0.8.0-rc.3/PlateVault_0.8.0-rc.3_amd64.AppImage";
 const CANDIDATE_MANIFEST_URL: &str =
     "https://github.com/platevault/platevault/releases/download/rc/v0.8.0-rc.3/latest.json";
 const NOTES: &str = "Faster imports.";
@@ -148,7 +149,8 @@ struct FakeSource {
     manifest_requests: AtomicUsize,
     candidate_manifest_requests: Mutex<Vec<Url>>,
     release_list_requests: Mutex<Vec<Url>>,
-    downloads: Mutex<Vec<Url>>,
+    /// Each payload download, with the hosts it was allowed to reach.
+    downloads: Mutex<Vec<(Url, Hosts)>>,
 }
 
 impl FakeSource {
@@ -201,11 +203,24 @@ impl FakeSource {
     fn downloads(&self) -> usize {
         self.downloads.lock().expect("downloads").len()
     }
+
+    fn download_requests(&self) -> Vec<(Url, Hosts)> {
+        self.downloads.lock().expect("downloads").clone()
+    }
 }
 
 impl Source for Arc<FakeSource> {
-    fn manifest<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<Vec<u8>>, UpdateError>> {
-        let candidate = self.candidate_manifests.iter().find(|(served, _)| served == url);
+    /// A candidate manifest is served only to a GitHub-release-hosts request,
+    /// the stable one only to a configured one.
+    fn manifest<'a>(
+        &'a self,
+        url: &'a Url,
+        hosts: Hosts,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, UpdateError>> {
+        let candidate = self
+            .candidate_manifests
+            .iter()
+            .find(|(served, _)| served == url && hosts == Hosts::GitHubReleases);
         if candidate.is_some() || url.host_str() != Some("example.test") {
             self.candidate_manifest_requests.lock().expect("candidate manifests").push(url.clone());
         } else {
@@ -214,7 +229,9 @@ impl Source for Arc<FakeSource> {
         Box::pin(async move {
             match candidate {
                 Some((_, bytes)) => Ok(Some(bytes.clone())),
-                None if url.host_str() == Some("example.test") => Ok(self.manifest.clone()),
+                None if url.host_str() == Some("example.test") && hosts == Hosts::Configured => {
+                    Ok(self.manifest.clone())
+                }
                 None => Err(UpdateError::Network(format!("{url}: 404 Not Found"))),
             }
         })
@@ -236,9 +253,10 @@ impl Source for Arc<FakeSource> {
     fn download<'a>(
         &'a self,
         url: &'a Url,
+        hosts: Hosts,
         sink: &'a mut ChunkSink<'_>,
     ) -> BoxFuture<'a, Result<(), UpdateError>> {
-        self.downloads.lock().expect("downloads").push(url.clone());
+        self.downloads.lock().expect("downloads").push((url.clone(), hosts));
         Box::pin(async move {
             // Two chunks, so the streaming verifier sees a split payload.
             let (head, tail) = self.payload.split_at(self.payload.len() / 2);
@@ -312,6 +330,7 @@ pub(super) async fn stage(package: Package, bytes: &[u8]) -> Staged {
         notes: None,
         url: Url::parse(PAYLOAD_URL).expect("url"),
         signature: signer.sign(bytes),
+        hosts: Hosts::Configured,
     };
     let source = FakeSource::new(None, bytes);
     let key = TrustedKey::from_config(&signer.public_key()).expect("key");
@@ -634,6 +653,11 @@ async fn an_opted_in_check_offers_a_candidate_newer_than_stable() {
     assert_eq!(source.candidate_manifest_requests(), [url(CANDIDATE_MANIFEST_URL)]);
     rig.updater.install_now().await;
     assert_eq!(installer.calls().len(), 1, "the candidate's payload verified and installed");
+    assert_eq!(
+        source.download_requests(),
+        [(url(CANDIDATE_PAYLOAD_URL), Hosts::GitHubReleases)],
+        "the candidate's own payload, held to the GitHub release hosts"
+    );
 }
 
 #[tokio::test]
@@ -648,7 +672,7 @@ async fn a_stable_release_newer_than_the_candidate_is_offered() {
 }
 
 #[tokio::test]
-async fn a_candidate_is_offered_when_the_stable_endpoint_fails() {
+async fn a_failed_stable_check_fails_even_with_a_candidate() {
     let signer = Signer::new();
     let source = FakeSource::with_candidates(
         Some(b"not json".to_vec()),
@@ -660,7 +684,47 @@ async fn a_candidate_is_offered_when_the_stable_endpoint_fails() {
 
     rig.updater.check(true).await;
 
-    assert_eq!(rig.updater.current_status().version.as_deref(), Some(CANDIDATE));
+    // Without the stable version, a candidate older than it could be offered.
+    let status = rig.updater.current_status();
+    assert_eq!(
+        (status.phase, status.error),
+        (UpdatePhase::CheckFailed, Some(UpdateFailure::Manifest))
+    );
+}
+
+#[tokio::test]
+async fn a_candidate_payload_off_the_github_release_hosts_falls_back_to_stable() {
+    let signer = Signer::new();
+    let signature = signer.sign_for(b"new AppImage", CANDIDATE);
+    let foreign = manifest_json(
+        CANDIDATE,
+        &[("linux-x86_64-appimage", "https://example.org/PlateVault.AppImage", &signature)],
+    );
+    let source = FakeSource::with_candidates(
+        Some(manifest_json(
+            RELEASE,
+            &[("linux-x86_64-appimage", PAYLOAD_URL, &signer.sign(b"new AppImage"))],
+        )),
+        b"new AppImage",
+        listing(&[published_candidate()]),
+        vec![(CANDIDATE_MANIFEST_URL, foreign)],
+    );
+    let rig = assert_stable_offered(&source, &signer).await;
+    rig.updater.install_now().await;
+    assert_eq!(source.download_requests(), [(url(PAYLOAD_URL), Hosts::Configured)]);
+}
+
+#[tokio::test]
+async fn a_rate_limit_reset_past_the_clock_falls_back_to_stable() {
+    let signer = Signer::new();
+    let source =
+        candidate_source(&signer, RELEASE, FakeReleases::RateLimited { reset: Some(u64::MAX) });
+    let rig = assert_stable_offered(&source, &signer).await;
+
+    rig.updater.check(true).await;
+
+    assert_eq!(source.release_list_requests().len(), 2, "an unrepresentable reset pauses nothing");
+    assert_eq!(rig.phase(), UpdatePhase::Available);
 }
 
 #[tokio::test]
@@ -806,7 +870,11 @@ fn a_release_list_without_a_candidate_chooses_none() {
 }
 
 #[test]
-fn the_asset_store_host_is_accepted() {
+fn the_asset_store_hosts_are_accepted() {
+    let asset = "https://release-assets.githubusercontent.com/github-production-release-asset/1/latest.json";
+    let list = release_list(&[api_release("rc/v0.8.0-rc.3", false, true, Some(asset))]);
+    let chosen = candidates::newest_candidate(&list).expect("list").expect("a candidate");
+    assert_eq!(chosen.url, url(asset));
     let asset =
         "https://objects.githubusercontent.com/github-production-release-asset/1/latest.json";
     let list = release_list(&[api_release("rc/v0.8.0-rc.3", false, true, Some(asset))]);

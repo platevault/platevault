@@ -15,16 +15,13 @@ use reqwest::Url;
 use semver::Version;
 use serde::Deserialize;
 
+use super::http::{is_release_asset_url, RELEASE_HOSTS};
 use super::UpdateError;
 
 /// The newest releases of the repository, newest first. Twenty reaches past
 /// any run of stable releases between two candidates.
 pub const RELEASES_URL: &str =
     "https://api.github.com/repos/platevault/platevault/releases?per_page=20";
-
-/// The hosts a candidate's `latest.json` download may start at: the release
-/// download URL, and the asset store it redirects to.
-const ASSET_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
 
 const MANIFEST_ASSET: &str = "latest.json";
 
@@ -79,15 +76,12 @@ pub fn newest_candidate(bytes: &[u8]) -> Result<Option<CandidateManifest>, Updat
     let Some((version, asset)) = newest else { return Ok(None) };
     let url = Url::parse(&asset.browser_download_url)
         .ok()
-        .filter(|url| {
-            url.scheme() == "https"
-                && url.host_str().is_some_and(|host| ASSET_HOSTS.contains(&host))
-        })
+        .filter(is_release_asset_url)
         .ok_or_else(|| {
             UpdateError::Manifest(format!(
                 "the candidate manifest URL {} is not an HTTPS URL on {}",
                 asset.browser_download_url,
-                ASSET_HOSTS.join(" or ")
+                RELEASE_HOSTS.join(", ")
             ))
         })?;
     Ok(Some(CandidateManifest { version, url }))

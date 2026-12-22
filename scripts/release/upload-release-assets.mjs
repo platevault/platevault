@@ -137,7 +137,7 @@ function gh(args, options = {}) {
 // The release is a draft until every asset is on it, and `releases/tags/TAG`
 // finds published releases only, so look the tag up in the list, which has drafts.
 function getRelease(repo, tag) {
-  const lines = String(gh(['api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {id, tag_name} | @json'], { encoding: 'utf8' }));
+  const lines = String(gh(['api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {id, tag_name, draft} | @json'], { encoding: 'utf8' }));
   const matches = lines.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line)).filter((release) => release.tag_name === tag);
   if (matches.length !== 1) throw new Error(`expected one release for ${tag}, found ${matches.length}`);
   return matches[0];
@@ -178,6 +178,17 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     if (conflicts.length > 0) {
       for (const message of conflicts) console.error(`::error::${message}`);
       console.error(`::error::touched nothing on ${tag}: ${conflicts.length} conflicting asset(s)`);
+      process.exit(1);
+    }
+    // A published release is read-only: with immutable releases GitHub refuses
+    // the write, and before that it would change what clients already read. A
+    // re-run against a complete published release is a no-op.
+    if (release.draft !== true) {
+      if (upload.length === 0) {
+        console.log(`${tag} is published and has every asset; nothing to upload`);
+        process.exit(0);
+      }
+      console.error(`::error::touched nothing on ${tag}: it is published, so ${upload.length} missing asset(s) cannot be added`);
       process.exit(1);
     }
     if (upload.length > 0) {

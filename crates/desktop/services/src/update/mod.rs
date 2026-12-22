@@ -79,7 +79,7 @@ use reqwest::Url;
 use semver::Version;
 use tokio::sync::{oneshot, watch};
 
-use self::http::{Http, ReleasesFailure, Source};
+use self::http::{is_release_asset_url, Hosts, Http, ReleasesFailure, Source};
 pub use self::install::LaunchedApp;
 use self::install::{InstallMode, InstallWording, Installed, Installer, OsInstaller};
 use self::manifest::Release;
@@ -922,18 +922,21 @@ impl Updater {
 
     /// The newest release above this copy: the stable one, or with
     /// `include_candidates` the newest candidate when that is newer. A
-    /// failed candidate lookup leaves the stable answer as it is.
+    /// failed candidate lookup leaves the stable answer as it is. A failed
+    /// stable check fails the check, even with a candidate: without the
+    /// stable version, a candidate older than the published release could be
+    /// offered.
     async fn fetch_release(
         &self,
         include_candidates: bool,
     ) -> Result<Option<Release>, UpdateError> {
-        let stable = self.fetch_stable_release().await;
+        let stable = self.fetch_stable_release().await?;
         if !include_candidates {
-            return stable;
+            return Ok(stable);
         }
-        let Some(candidate) = self.fetch_candidate().await else { return stable };
+        let Some(candidate) = self.fetch_candidate().await else { return Ok(stable) };
         Ok(match stable {
-            Ok(Some(stable)) if stable.version() >= candidate.version() => Some(stable),
+            Some(stable) if stable.version() >= candidate.version() => Some(stable),
             _ => Some(candidate),
         })
     }
@@ -943,7 +946,7 @@ impl Updater {
         let inner = &*self.inner;
         let mut failure = UpdateError::Config("no update endpoint is configured".to_owned());
         for url in &inner.endpoints {
-            let found = match inner.source.manifest(url).await {
+            let found = match inner.source.manifest(url, Hosts::Configured).await {
                 Ok(None) => return Ok(None),
                 Ok(Some(manifest)) => {
                     manifest::newer_release(&manifest, &inner.current_version, &inner.platform)
@@ -986,8 +989,10 @@ impl Updater {
                     ?reset,
                     "the GitHub release list is rate limited; offering stable releases only"
                 );
-                *self.candidates_paused_until() =
-                    reset.map(|reset| SystemTime::UNIX_EPOCH + Duration::from_secs(reset));
+                // A reset the clock cannot represent counts as absent.
+                *self.candidates_paused_until() = reset.and_then(|reset| {
+                    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(reset))
+                });
             }
             ReleasesFailure::Other(error) => {
                 tracing::warn!(%error, "release candidate lookup failed; offering stable releases only");
@@ -1012,22 +1017,33 @@ impl Updater {
         if candidate.version <= inner.current_version {
             return Ok(None);
         }
-        let Some(bytes) =
-            inner.source.manifest(&candidate.url).await.map_err(ReleasesFailure::Other)?
+        let Some(bytes) = inner
+            .source
+            .manifest(&candidate.url, Hosts::GitHubReleases)
+            .await
+            .map_err(ReleasesFailure::Other)?
         else {
             return Ok(None);
         };
         let release = manifest::newer_release(&bytes, &inner.current_version, &inner.platform)
             .map_err(ReleasesFailure::Other)?;
-        match release {
-            Some(release) if release.version().as_ref() != Some(&candidate.version) => {
-                Err(ReleasesFailure::Other(UpdateError::Manifest(format!(
-                    "the latest.json of rc/v{} announces version {}",
-                    candidate.version, release.version_text
-                ))))
-            }
-            release => Ok(release),
+        let Some(mut release) = release else { return Ok(None) };
+        if release.version().as_ref() != Some(&candidate.version) {
+            return Err(ReleasesFailure::Other(UpdateError::Manifest(format!(
+                "the latest.json of rc/v{} announces version {}",
+                candidate.version, release.version_text
+            ))));
         }
+        // The payload, and every redirect its download follows, stays on
+        // GitHub's release hosts, as the manifest did.
+        if !is_release_asset_url(&release.url) {
+            return Err(ReleasesFailure::Other(UpdateError::Manifest(format!(
+                "the payload URL {} of rc/v{} is not on the GitHub release hosts",
+                release.url, candidate.version
+            ))));
+        }
+        release.hosts = Hosts::GitHubReleases;
+        Ok(Some(release))
     }
 
     /// Take the release the user may install toward `intent`, downloading

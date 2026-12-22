@@ -241,7 +241,7 @@ esac
 exit 0
 `);
     chmodSync(join(bin, 'gh'), 0o755);
-    const cli = (legs, { release = { id: 7, name: 'v0.8.0', body: 'notes a maintainer corrected' }, assets = '' } = {}) => {
+    const cli = (legs, { release = { id: 7, name: 'v0.8.0', body: 'notes a maintainer corrected', draft: true }, assets = '' } = {}) => {
       rmSync(ghLog, { force: true });
       const legArgs = Object.entries(legs).flatMap(([os, dir]) => ['--leg', `${os}=${dir}`]);
       const r = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', ...legArgs], {
@@ -278,12 +278,20 @@ exit 0
     // A release with no notes or title yet (a maintainer may be filling them
     // in while the upload runs) gets its assets and nothing else: the caller
     // that created it owns the notes and title.
-    const bare = cli(full, { release: { id: 7, name: '', body: '' } });
+    const bare = cli(full, { release: { id: 7, name: '', body: '', draft: true } });
     check(bare.status === 0 && /release upload v0\.8\.0 /.test(bare.calls) && !/release edit/.test(bare.calls),
       `a release without notes or title gets assets only, no edit: ${bare.status} ${bare.stderr} ${bare.calls}`);
-    const retry = cli(full, { release: { id: 7, name: '', body: '' }, assets: JSON.stringify({ id: 1, name: LEG_FILES.linux[0], state: 'uploaded', digest: `sha256:${sha(`bytes of ${LEG_FILES.linux[0]}`)}` }) });
+    const retry = cli(full, { release: { id: 7, name: '', body: '', draft: true }, assets: JSON.stringify({ id: 1, name: LEG_FILES.linux[0], state: 'uploaded', digest: `sha256:${sha(`bytes of ${LEG_FILES.linux[0]}`)}` }) });
     check(retry.status === 0 && !/release edit/.test(retry.calls) && !new RegExp(`upload v0\\.8\\.0 [^\\n]*/${LEG_FILES.linux[0]} `).test(retry.calls) && /AppImage\.sig /.test(retry.calls),
       `a retry uploads only the missing assets and edits nothing: ${retry.status} ${retry.stderr} ${retry.calls}`);
+    // A published release takes no write: missing assets fail, a complete one is a no-op.
+    const published = cli(full, { release: { id: 7, name: 'v0.8.0', body: 'notes', draft: false } });
+    check(published.status === 1 && /it is published/.test(published.stderr) && !/release (upload|edit)/.test(published.calls),
+      `a published release gets no upload and no edit: ${published.status} ${published.stderr} ${published.calls}`);
+    const allOn = Object.values(full).flatMap((dir) => readdirSync(dir)).map((name, id) => JSON.stringify({ id, name, state: 'uploaded', digest: `sha256:${sha(`bytes of ${name}`)}` })).join('\n');
+    const complete = cli(full, { release: { id: 7, name: 'v0.8.0', body: 'notes', draft: false }, assets: allOn });
+    check(complete.status === 0 && /nothing to upload/.test(complete.stdout) && !/release (upload|edit)/.test(complete.calls),
+      `a complete published release is read-only and the re-run succeeds: ${complete.status} ${complete.stderr} ${complete.calls}`);
     const notesArg = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', '--notes-file', join(root, 'notes.md')],
       { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog } });
     check(notesArg.status === 1 && /unknown argument --notes-file/.test(notesArg.stderr), `the uploader takes no notes: ${notesArg.stderr}`);
@@ -378,6 +386,62 @@ function jobs(file) {
   check(/MACOS_REQUIRE_SIGNED: '1'/.test(j.macos ?? ''), 'the signed check refuses an ad-hoc bundle');
   check(/ref: \$\{\{ needs\.guard\.outputs\.sha \}\}/.test(j.macos ?? '') && !/github\.sha|github\.ref \}\}|inputs\./.test(j.macos ?? ''),
     'the signed job checks out exactly the resolved SHA');
+}
+
+// --- releases are written only while they are drafts ---------------------------
+
+/** The steps of a job block, each with its text. */
+function steps(block) {
+  return block.split(/\n(?= {6}- )/).slice(1);
+}
+
+/** Job ids whose steps write a release with gh, each write step guarded or not. */
+function releaseWrites(file) {
+  const { jobs: j } = jobs(file);
+  const out = [];
+  for (const [id, block] of Object.entries(j)) {
+    for (const step of steps(block)) {
+      const code = step.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n');
+      if (!/gh release (upload|edit)/.test(code)) continue;
+      const guarded = /\n {8}if: steps\.state\.outputs\.draft == 'true'\n/.test(step)
+        || /--json isDraft --jq \.isDraft\)" != true \]; then[\s\S]*?exit 0/.test(code);
+      out.push({ id, guarded, draftChecked: /--json isDraft/.test(block) });
+    }
+  }
+  return out;
+}
+
+for (const file of ['release-candidate.yml', 'release-please.yml']) {
+  const writes = releaseWrites(file);
+  check(writes.length > 0, `${file} has release writes to check`);
+  for (const { id, guarded, draftChecked } of writes) {
+    check(guarded && draftChecked, `${file} ${id}: every gh release upload or edit runs only while the release is a draft`);
+  }
+}
+
+{
+  // The prerelease is published only when every job the verdict counts passed:
+  // no job-level `if:` (the default needs every `needs` job to succeed), and
+  // every counted job is in `needs`. So a failure of any of them leaves the
+  // candidate a draft.
+  const { jobs: j } = jobs('release-candidate.yml');
+  const needsOf = (block) => (/\n {4}needs: \[([^\]]*)\]\n/.exec(block ?? '')?.[1] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const publish = j['publish-prerelease'] ?? '';
+  check(publish !== '' && !/\n {4}if:/.test(publish), 'publish-prerelease keeps the default all-needs-succeeded condition');
+  const counted = needsOf(j.verdict).filter((id) => id !== 'publish-prerelease');
+  const publishNeeds = new Set(needsOf(publish));
+  check(counted.length >= 7, `the verdict counts the release suites: ${counted}`);
+  for (const id of counted) {
+    check(publishNeeds.has(id), `a failed ${id} leaves the candidate a draft: publish-prerelease needs it`);
+  }
+}
+
+{
+  // A late stable retry never moves `latest` back to an older release.
+  const { jobs: j } = jobs('release-please.yml');
+  const publish = j['publish-release'] ?? '';
+  check(/"--latest=\$\{latest\}"/.test(publish) && /sort -V/.test(publish) && !/--latest\s*$/m.test(publish),
+    'publish-release makes the release latest only when no newer stable release is published');
 }
 
 if (failures.length > 0) {

@@ -45,10 +45,10 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
+# Read-only by default; each job that writes asks for it. release-please itself
+# writes with the release app's token, not GITHUB_TOKEN.
 permissions:
-  contents: write
-  pull-requests: write
-  statuses: read # the provenance check reads the candidate's release/rc status
+  contents: read
 
 concurrency:
   group: release-please-${{ github.ref }}
@@ -60,6 +60,9 @@ jobs:
   release-please:
     name: Release Please
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # gh pr list finds a merged release PR not yet published
     outputs:
       release_commit: ${{ steps.release-commit.outputs.release_commit }}
       version: ${{ steps.release-commit.outputs.version }}
@@ -141,6 +144,9 @@ jobs:
     if: needs.release-please.outputs.release_commit == 'true'
     runs-on: ubuntu-latest
     environment: release
+    permissions:
+      contents: write # gh release edit adds the code signing policy link to the draft
+      statuses: read # the provenance check reads the candidate's release/rc status
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -198,6 +204,11 @@ jobs:
           set -euo pipefail
           body="$(printf '%s\n\n%s' "${RELEASE_PLEASE_BODY}" \
             '[Code signing policy](https://github.com/platevault/platevault/blob/main/docs/release/code-signing-policy.md)')"
+          # A published release is read-only, so only the draft gets the link.
+          if [ "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)" != true ]; then
+            echo "::warning::${TAG} is already published; its notes are left as they are"
+            exit 0
+          fi
           gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes "${body}" \
             || echo "::warning::could not add the code signing policy link to ${TAG}; the build never edits the notes, so add it by hand"
 
@@ -236,15 +247,32 @@ jobs:
     permissions:
       contents: write # gh release upload latest.json
     steps:
-      - uses: actions/checkout@v4
+      # A published release is read-only: a re-run of this job writes nothing.
+      - name: Check the release is still a draft
+        id: state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
+          echo "draft=${draft}" >> "${GITHUB_OUTPUT}"
+          if [ "${draft}" != true ]; then
+            echo "${TAG} is already published; nothing is written to it."
+          fi
+
+      - if: steps.state.outputs.draft == 'true'
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - if: steps.state.outputs.draft == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Download release assets
+        if: steps.state.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
@@ -260,6 +288,7 @@ jobs:
       # The stable release's manifest announces this release only. Release
       # candidates carry their own latest.json (release-candidate.yml).
       - name: Assemble and verify latest.json
+        if: steps.state.outputs.draft == 'true'
         run: |
           set -euo pipefail
           node scripts/assemble-updater-manifest.mjs \
@@ -269,6 +298,7 @@ jobs:
             --out latest.json
 
       - name: Upload latest.json to the release
+        if: steps.state.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
@@ -278,7 +308,9 @@ jobs:
   # assets. It needs the whole build and latest.json, so a failed leg leaves the draft in
   # place (re-run the failed jobs) and `releases/latest/download/latest.json` keeps
   # pointing at the previous release. Winget and the Homebrew bump read the published
-  # release, so they run after this.
+  # release, so they run after this. A draft older than the newest published stable
+  # release (a late retry) is published without becoming latest, so
+  # releases/latest/download/latest.json never moves backwards.
   publish-release:
     name: Publish the release
     needs: [release, build, updater-manifest]
@@ -288,11 +320,35 @@ jobs:
     permissions:
       contents: write # gh release edit
     steps:
-      - name: Publish the draft release
+      - name: Check the release is still a draft
+        id: state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
-        run: gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false --latest
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
+          echo "draft=${draft}" >> "${GITHUB_OUTPUT}"
+          if [ "${draft}" != true ]; then
+            echo "${TAG} is already published; nothing is written to it."
+          fi
+
+      - name: Publish the draft release
+        if: steps.state.outputs.draft == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          newest=$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --exclude-pre-releases \
+            --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
+            | sort -V | tail -n 1)
+          latest=true
+          if [ -n "${newest}" ] && [ "$(printf '%s\n%s\n' "${newest}" "${TAG}" | sort -V | tail -n 1)" != "${TAG}" ]; then
+            echo "::warning::${TAG} is older than the published ${newest}; publishing it without making it latest."
+            latest=false
+          fi
+          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false "--latest=${latest}"
 
   # Submits the release to the Windows Package Manager community repository
   # (microsoft/winget-pkgs) as PlateVault.PlateVault with Komac, which writes

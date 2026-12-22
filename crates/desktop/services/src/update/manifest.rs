@@ -12,6 +12,7 @@ use reqwest::Url;
 use semver::Version;
 use serde::Deserialize;
 
+use super::http::Hosts;
 use super::{Platform, UpdateError};
 
 #[derive(Deserialize)]
@@ -38,6 +39,8 @@ pub struct Release {
     pub url: Url,
     /// Base64 of the payload's minisign `.sig` file.
     pub signature: String,
+    /// Which hosts the payload download, and its redirects, may reach.
+    pub hosts: Hosts,
 }
 
 impl Release {
@@ -91,5 +94,6 @@ pub fn newer_release(
         notes: manifest.notes.clone().filter(|notes| !notes.trim().is_empty()),
         url,
         signature: entry.signature.clone(),
+        hosts: Hosts::Configured,
     }))
 }

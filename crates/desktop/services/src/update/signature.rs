@@ -255,7 +255,7 @@ pub async fn download_verified(
     // Staging is under `temp_dir`, never a user-chosen destination.
     let mut out = File::create(&staged.file)?;
     source
-        .download(&release.url, &mut |chunk| {
+        .download(&release.url, release.hosts, &mut |chunk| {
             verifier.update(chunk);
             out.write_all(chunk)
         })

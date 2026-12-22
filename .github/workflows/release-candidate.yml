@@ -161,8 +161,12 @@ jobs:
           NOTES: ${{ needs.candidate.outputs.notes }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "$TAG already has a release; a re-run uploads to it."
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" = true ]; then
+              echo "$TAG already has a draft release; a re-run uploads to it."
+            else
+              echo "$TAG is already published; it is read-only, and the jobs after this write nothing to it."
+            fi
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
               --title "$TAG" --notes "$NOTES"
@@ -188,31 +192,43 @@ jobs:
   # candidate's X.Y.Z-rc.N, the version its trusted comments must name. A
   # published prerelease is how opted-in clients find the candidate (the
   # GitHub release list), so it is published last, with latest.json in place.
+  # No `if:`: the default runs it only when every job in `needs` succeeded. Every
+  # job the verdict counts, apart from this one, is in `needs`
+  # (scripts/release/release-publish.test.mjs checks both).
   publish-prerelease:
     name: Publish the prerelease with its updater manifest
     needs: [candidate, e2e, heavy, coverage, platforms, real-volume-probe, build]
-    if: >-
-      ${{ !cancelled()
-        && needs.candidate.result == 'success'
-        && needs.e2e.result == 'success'
-        && needs.heavy.result == 'success'
-        && needs.coverage.result == 'success'
-        && needs.platforms.result == 'success'
-        && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write # gh release upload and edit on the draft
     steps:
-      - uses: actions/checkout@v4
+      # A published prerelease is read-only: a re-run of this job writes nothing.
+      - name: Check the prerelease is still a draft
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
+          echo "draft=${draft}" >> "${GITHUB_OUTPUT}"
+          if [ "${draft}" != true ]; then
+            echo "${TAG} is already published; nothing is written to it."
+          fi
+
+      - if: steps.state.outputs.draft == 'true'
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - if: steps.state.outputs.draft == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Download the draft's assets
+        if: steps.state.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.candidate.outputs.tag }}
@@ -226,6 +242,7 @@ jobs:
           gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir release-assets
 
       - name: Assemble and verify the candidate's latest.json
+        if: steps.state.outputs.draft == 'true'
         env:
           APP_VERSION: ${{ needs.candidate.outputs.app_version }}
         run: |
@@ -238,6 +255,7 @@ jobs:
             --out latest.json
 
       - name: Upload latest.json and publish the prerelease
+        if: steps.state.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.candidate.outputs.tag }}
