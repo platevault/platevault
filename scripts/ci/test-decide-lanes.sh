@@ -64,7 +64,7 @@ check rust-generator-input 'ALL RUST DRIFT_INPUTS' 'rust=true frontend=false fro
 # A crate or package manifest forces its own lane only, still scoped to the
 # changed crates.
 check crate-manifest 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
-# A shared driver (Cargo.lock, pnpm-lock.yaml, the root manifests, justfile,
+# A shared driver (Cargo.lock, pnpm-lock.yaml, the root manifests, Taskfile.yml,
 # scripts, ci.yml) runs both whole suites, also beside a crate edit.
 check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' "$both"
 check lockfile 'ALL FORCE_FULL_SHARED' "$both"
@@ -202,8 +202,8 @@ if [ "$mode" != --against-main ]; then
   cmp -s "$ci" "$scratch/missing.yml" && { echo "FAIL drift-missing: fixture not built"; fail=1; }
   check_drift drift-missing-exclusion-fails "$scratch/missing.yml" fail
   # A trailing tab inside the quotes of a known pattern, its exclusion intact.
-  awk '$0 == "              - '\''justfile'\''" { sub(/justfile/, "justfile\t") } { print }' "$ci" >"$scratch/tab.yml"
-  grep -q "'justfile"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
+  awk '$0 == "              - '\''Taskfile.yml'\''" { sub(/Taskfile.yml/, "Taskfile.yml\t") } { print }' "$ci" >"$scratch/tab.yml"
+  grep -q "'Taskfile.yml"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
   check_drift drift-trailing-tab-fails "$scratch/tab.yml" fail
 
   # The planner's answer against the test lanes' job guards in ci.yml. In the

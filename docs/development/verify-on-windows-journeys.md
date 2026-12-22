@@ -33,7 +33,7 @@ blocked on an open PR. Re-check `gh pr view <n>` if this doc ages.
 ## Automated coverage baseline (what you do NOT need to re-prove by hand)
 
 Layer-2 real-backend, real-UI journeys (`crates/e2e-tests/tests/journeys.rs`,
-`tests/smoke.rs`, run via `just test-e2e` / tauri-driver, Windows or CI Stage B
+`tests/smoke.rs`, run via `task test-e2e` / tauri-driver, Windows or CI Stage B
 only — WSL has no webview):
 
 | Test | Covers |

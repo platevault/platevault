@@ -46,7 +46,7 @@ use specta_typescript::Typescript;
 // the desktop dev-tools screens can call them through the generated bindings like
 // every other command). Only the `specta_builder()` compiled WITH `dev-tools`
 // enumerates those commands, so regeneration MUST run under that feature — the
-// `just check-generated` gate passes `--features dev-tools`. A plain
+// `task check-generated` gate passes `--features dev-tools`. A plain
 // `cargo test` (no feature) skips this writer so it can never overwrite the
 // committed bindings with a narrower, dev-less surface.
 #[cfg(feature = "dev-tools")]

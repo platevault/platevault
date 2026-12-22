@@ -94,7 +94,7 @@ not this table, as authoritative — it will drift as unrelated work lands.)
    and CI builds with `SQLX_OFFLINE=true`.
 6. **Lint ratchet.** ✅ **Done + wired into CI.** The boundary script (+ a
    secondary clippy signal) runs as the `DB boundary ratchet` step in
-   `.github/workflows/ci.yml` via `just db-boundary`; the baseline is now sealed
+   `.github/workflows/ci.yml` via `task db-boundary`; the baseline is now sealed
    empty.
 
 ---
@@ -143,7 +143,7 @@ Commands:
 bash scripts/check-db-boundary.sh            # CI check (exit 1 on ANY production SQL / non-empty baseline)
 bash scripts/check-db-boundary.sh --generate # re-seal the empty baseline (refuses to record leakage)
 bash scripts/check-db-boundary.sh --list     # print current per-file counts (now empty)
-just db-boundary                             # = the CI check
+task db-boundary                             # = the CI check
 ```
 
 Current state: **green, sealed at zero** — 0 files / 0 production query sites
@@ -165,15 +165,15 @@ cargo clippy -- -W clippy::disallowed_methods
 
 ### CI wiring — DONE
 
-`just db-boundary` is wired into CI as the **DB boundary ratchet** step in
+`task db-boundary` is wired into CI as the **DB boundary ratchet** step in
 `.github/workflows/ci.yml`:
 
 ```yaml
       - name: DB boundary ratchet
-        run: just db-boundary
+        run: task db-boundary
 ```
 
-`just` is installed in CI via `taiki-e/install-action`. The step is fast (pure
+`task` is installed in CI via `go-task/setup-task`. The step is fast (pure
 grep, no compile). It runs on every change so any new production SQL outside
 `persistence/db` fails the build.
 
@@ -299,7 +299,7 @@ time. To avoid requiring a live DB during normal/CI builds, sqlx supports an
 
    ```bash
    cargo install sqlx-cli --no-default-features --features sqlite   # one-time
-   just sqlx-prepare        # = cargo sqlx prepare --workspace -- --all-targets
+   task sqlx-prepare        # = cargo sqlx prepare --workspace -- --all-targets
    ```
 
    `sqlx prepare` needs either a `DATABASE_URL` env var pointing at a migrated
@@ -322,14 +322,14 @@ time. To avoid requiring a live DB during normal/CI builds, sqlx supports an
 ### 5.3 Sequencing the relocation effort
 
 The offline cache encodes the schema, so it must be regenerated whenever
-migrations change — run `just sqlx-prepare` against the latest migrated schema,
+migrations change — run `task sqlx-prepare` against the latest migrated schema,
 not a stale one. Sequence for the migration effort:
 
 1. Regenerate the boundary baseline (`§3`) against the current `main`/base
    branch immediately before starting relocation work.
 2. Begin relocating queries into `persistence/db`, converting static ones to
    `query!`/`query_as!` macros.
-3. `just sqlx-prepare`, commit `.sqlx/`, enable `SQLX_OFFLINE=true` in CI once
+3. `task sqlx-prepare`, commit `.sqlx/`, enable `SQLX_OFFLINE=true` in CI once
    the workflow step from §3 exists.
 
 ---
@@ -344,7 +344,7 @@ not a stale one. Sequence for the migration effort:
 - `crates/persistence/db/Cargo.toml`: `sea-query.workspace = true`.
 - `crates/persistence/db/src/query_builder_example.rs`: reference pattern
   (`#[cfg(test)]`, not wired into repos) + smoke tests.
-- `justfile`: `db-boundary` and `sqlx-prepare` recipes.
+- `Taskfile.yml`: `db-boundary` and `sqlx-prepare` recipes.
 - `.gitignore`: note that `.sqlx/` is intentionally committed.
 
 No existing query was migrated, converted, or relocated *by that scaffolding

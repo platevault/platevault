@@ -22,7 +22,7 @@
 //! redb cache (a process-wide `OnceCell` — each `simbad_resolver::Cache::
 //! upsert` is its own fsync'd write transaction, so warming the FULL
 //! ~14k-object popular seed is a multi-minute operation in an unoptimised
-//! debug test build, and this file alone would blow the `just check` budget).
+//! debug test build, and this file alone would blow the `task check` budget).
 //! No network is touched — the seed is embedded in the binary at compile time.
 
 use app_core::target_search;

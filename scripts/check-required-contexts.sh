@@ -165,7 +165,7 @@ fi
 
 # Advisory, and it has to be. A PR that updates the policy and the watcher
 # together is correct while live protection still names the old contexts, because
-# protection is applied at merge, not at lint. Failing here would make `just lint`
+# protection is applied at merge, not at lint. Failing here would make `task lint`
 # red for exactly that PR -- the case the gating comparison above was rewritten to
 # admit.
 echo "WARN: ruleset $RULESET_ID on $REPO@$BRANCH differs from $POLICY."

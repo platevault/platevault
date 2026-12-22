@@ -519,7 +519,7 @@ else
   echo "FAIL: rust-tests no longer has the six-shard matrix"
   fail=1
 fi
-# release-scripts runs every script test that `just test` runs and that no other
+# release-scripts runs every script test that `task test` runs and that no other
 # job runs. Dropping one from the job would silently stop testing it in CI.
 release_scripts_job=$(python3 -c '
 import re

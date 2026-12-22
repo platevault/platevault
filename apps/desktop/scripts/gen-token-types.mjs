@@ -21,7 +21,7 @@
 //
 // `extractTokenNames`/`renderTokenTypesDts` are exported so
 // src/styles/gen-token-types.test.ts can snapshot the generation logic on a
-// synthetic input. `just check-generated` is the one check that the committed
+// synthetic input. `task check-generated` is the one check that the committed
 // tokens.d.ts matches tokens.css.
 
 import { readFileSync, writeFileSync } from 'node:fs';
