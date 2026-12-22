@@ -752,6 +752,8 @@ describe("Settings › Equipment sections", () => {
       await screen.findByRole("rowheader", { name: "RedCat 51" })
       const dialog = await addFromMenu(user, m.equipment_rig())
       await user.type(within(dialog).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit")
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_camera() }))
+      await user.click(await screen.findByRole("option", { name: "ASI2600MM" }))
       await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
       await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
       const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
