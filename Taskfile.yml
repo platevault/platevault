@@ -5,6 +5,8 @@ version: '3'
 # Differences a caller must know:
 #   - A recipe argument is a variable. `just hygiene-api foo` is
 #     `task hygiene-api CRATE=foo`; `just precommit a b` is `task precommit -- a b`.
+#     `tauri-dev-mcp` takes its bind address after `--`, because an inherited
+#     environment variable overrides a Task variable and a task `env:` entry.
 #   - `deps` run in parallel in Task, so a recipe that ran several others in order
 #     (`check`, `hygiene`) calls them as sequential `task:` commands instead.
 #
@@ -293,20 +295,19 @@ tasks:
     cmds:
       - pnpm tauri dev --config src-tauri/tauri.dev.conf.json --features dev-tools
 
-  # The bridge is unauthenticated and reaches every command handler; BIND defaults
-  # to loopback and takes an address (0.0.0.0) only for cross-host validation.
-  # Usage: task tauri-dev-mcp [BIND=<address>]
+  # The bridge is unauthenticated and reaches every command handler; the bind
+  # address defaults to loopback and takes another (0.0.0.0) only for cross-host
+  # validation. The assignments are inline, not Task `env:`, and the address is a
+  # `--` argument, not a variable: Task lets an inherited environment variable
+  # override both `env:` and a variable default, so a leftover setting from an
+  # earlier cross-host session would otherwise win over a loopback request.
+  # Usage: task tauri-dev-mcp [-- <address>]
   tauri-dev-mcp:
-    desc: Start the desktop app with the MCP bridge open so an agent can drive it (BIND defaults to 127.0.0.1).
+    desc: Start the desktop app with the MCP bridge open so an agent can drive it (task tauri-dev-mcp [-- <address>]; defaults to 127.0.0.1).
     interactive: true
     dir: apps/desktop
-    vars:
-      BIND: '{{.BIND | default "127.0.0.1"}}'
-    env:
-      PV_MCP_BRIDGE_ENABLE: '1'
-      PV_MCP_BRIDGE_BIND: '{{.BIND}}'
     cmds:
-      - pnpm tauri dev --config src-tauri/tauri.dev.conf.json --features dev-tools
+      - PV_MCP_BRIDGE_ENABLE=1 PV_MCP_BRIDGE_BIND={{shellQuote (default "127.0.0.1" .CLI_ARGS)}} pnpm tauri dev --config src-tauri/tauri.dev.conf.json --features dev-tools
 
   # macOS authorizes notifications only for a process with a bundle
   # identifier, and `cargo run` starts the shell unbundled. The bundle wraps the
