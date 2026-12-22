@@ -8,7 +8,7 @@ The aggregates in ci.yml decide which jobs a change needs from the lane outputs 
 evaluates the second against the same outputs so test-check-gates.sh can prove
 the two agree.
 
-Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [event=pull_request] [heavy=true] [heavy_tier=true] [queue_covered=true] [drift_cargo=false] [draft=true] [changes_result=success] [result.<job>=<result> ...]
+Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [event=pull_request] [heavy=true] [heavy_tier=true] [queue_covered=true] [drift_cargo=false] [ui_vitest=none] [draft=true] [changes_result=success] [result.<job>=<result> ...]
 A `needs.<job>.result` read (any job but `changes`) takes the value of `result.<job>`,
 and `success` when that argument is absent. This lets a test model a failed shard.
 `github.event_name` reads `event` (default merge_group).
@@ -130,7 +130,7 @@ def main():
     path = sys.argv[1]
     outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "", "heavy": "true",
                "heavy_tier": "false", "draft": "false", "changes_result": "success", "queue_covered": "false",
-               "drift_cargo": "true", "event": "merge_group"}
+               "drift_cargo": "true", "event": "merge_group", "ui_vitest": "related"}
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
         outputs[key] = value

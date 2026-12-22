@@ -142,6 +142,12 @@ jobs:
       drift_cargo: ${{ steps.decide.outputs.drift_cargo }}
       scripts: ${{ steps.filter.outputs.scripts }}
       spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
+      # How a pull request scopes the two vitest jobs (decide-lanes.sh). The
+      # merge queue and main run both in full and never read these.
+      # desktop_vitest: related | full. ui_vitest: related | full | none, where
+      # none skips the desktop-ui job: no desktop-ui spec can be affected.
+      desktop_vitest: ${{ steps.decide.outputs.desktop_vitest }}
+      ui_vitest: ${{ steps.decide.outputs.ui_vitest }}
       all_files: ${{ steps.filter.outputs.all_files }}
       # True in the merge queue and on main. Lint (clippy, frontend-lint,
       # catalog-copy) runs only when it is false, on the pull request. The test
@@ -258,6 +264,20 @@ jobs:
               - '**/*.ts'
               - '**/*.tsx'
               - '**/*.css'
+            # These three narrow `frontend` and scope the two vitest jobs on a
+            # pull request only (decide-lanes.sh): the desktop and desktop-ui
+            # source modules, which `vitest related` follows, and any other
+            # desktop-ui file, which runs the whole desktop-ui suite.
+            desktop_src:
+              - 'apps/desktop/src/**/*.ts'
+              - 'apps/desktop/src/**/*.tsx'
+            desktop_ui_src:
+              - 'apps/desktop-ui/src/**/*.ts'
+              - 'apps/desktop-ui/src/**/*.tsx'
+            desktop_ui_other:
+              - 'apps/desktop-ui/**'
+              - '!apps/desktop-ui/src/**/*.ts'
+              - '!apps/desktop-ui/src/**/*.tsx'
             scripts:
               - 'scripts/**'
             # Feeds the TypeScript declaration generator, so it has to trigger
@@ -276,7 +296,9 @@ jobs:
               - 'AGENTS.md'
             # True when some changed file matches none of the patterns above,
             # so a doc beside it cannot hide it. The '!' list is every pattern
-            # of the other filters (except `all`), verbatim;
+            # of the other filters (except `all` and the four that only narrow
+            # another: drift_inputs, desktop_src, desktop_ui_src, desktop_ui_other),
+            # verbatim;
             # scripts/ci/test-decide-lanes.sh fails when the two drift.
             # Accepted gap: a filename containing a line break matches no filter, so it is not flagged here.
             unclassified:
@@ -333,6 +355,9 @@ jobs:
           DOCS: ${{ steps.filter.outputs.docs }}
           UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
           DRIFT_INPUTS: ${{ steps.filter.outputs.drift_inputs }}
+          DESKTOP_SRC: ${{ steps.filter.outputs.desktop_src }}
+          DESKTOP_UI_SRC: ${{ steps.filter.outputs.desktop_ui_src }}
+          DESKTOP_UI_OTHER: ${{ steps.filter.outputs.desktop_ui_other }}
         run: |
           set -euo pipefail
           # These test the CI scripts and ci.yml's own `if:` expressions, not the
@@ -853,26 +878,28 @@ jobs:
   # catalogues, shared packages) set frontend_full and fall back to the whole
   # suite, see the `frontend_full` filter above.
   #
-  # The whole suite is split four ways with `vitest --shard`. A scoped run is a
-  # handful of specs, and `--shard` can leave a shard with nothing (vitest then
-  # exits non-zero) while `No test files found` is how the scoped run detects a
-  # change nothing tests. So a scoped run stays whole on shard 1 and the other
-  # shards stop at once.
+  # The merge queue and main run the complete suite whatever the change and even
+  # when `changes` failed, split four ways with `vitest --shard`. A pull request
+  # runs on the frontend lane. When a desktop source module changed and nothing
+  # widens the run (`desktop_vitest` is `related`), the matrix is one job that
+  # runs `vitest related`: a scoped run is a handful of specs, and `--shard` can
+  # leave a shard with nothing. Otherwise the pull request runs the four shards of
+  # the whole suite too.
   #
   # shortcut: a scoped run is not split, and when `vitest related` selects no
-  # specs shard 1 runs the whole suite alone (about 8 min); split that fallback
-  # if it shows up on the critical path.
+  # specs that one job runs the whole suite alone (about 6 min); split that
+  # fallback if it shows up on the critical path.
   #
-  # The merge queue and main run the complete suite whatever the change and
-  # even when `changes` failed; a pull request runs on the frontend lane.
-  # max-parallel: in the queue and on main two shards at a time. One merge group
-  # then peaks at 19 concurrent jobs, under the org's cap of 20: at most 7 single
-  # jobs here (rust-guards, a drift job, frontend-typecheck, release-scripts,
-  # the supply-chain audit, rust-doctests, catalog-xvfb), 6 Rust shards, 2 + 2
-  # vitest shards, and one job each of e2e.yml and release-gate.yml. The vitest
-  # shards (2-3 min) still end inside the Rust shards' wall.
+  # max-parallel: two shards at a time, here and in the workspace tests. One
+  # merge group then peaks at 19 concurrent jobs, under the org's cap of 20: at
+  # most 7 single jobs here (rust-guards, a drift job, frontend-typecheck,
+  # release-scripts, the supply-chain audit, rust-doctests, catalog-xvfb), 6 Rust
+  # shards, 2 + 2 vitest shards, and one job each of e2e.yml and
+  # release-gate.yml. A pull request has no doctests or Xvfb job but adds clippy,
+  # frontend-lint and catalogue copy, so this workflow peaks at 18 jobs there.
+  # The vitest shards (1.5 to 3 min each) still end inside the Rust shards' wall.
   frontend-tests:
-    name: Frontend unit tests (${{ matrix.shard }}/4)
+    name: Frontend unit tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: >-
       ${{ !cancelled()
@@ -882,9 +909,9 @@ jobs:
       # One failed shard already ejects the merge group, so the other shards stop
       # there. Pull requests and main keep every shard's result.
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: ${{ github.event_name == 'pull_request' && 4 || 2 }}
+      max-parallel: 2
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.outputs.desktop_vitest == 'related' && '[1]' || '[1, 2, 3, 4]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -898,10 +925,10 @@ jobs:
         # body, so a crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
-          FRONTEND_FULL: ${{ needs.changes.outputs.frontend_full }}
+          DESKTOP_VITEST: ${{ needs.changes.outputs.desktop_vitest }}
           EVENT: ${{ github.event_name }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: '4'
+          SHARDS: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
           cd apps/desktop
@@ -911,10 +938,10 @@ jobs:
           # skips npm lifecycle hooks, so compile explicitly.
           pnpm i18n:compile
 
-          # The merge queue and main run the complete suite; only a pull request
-          # is scoped to the specs related to the change.
-          if [ "$FRONTEND_FULL" = "true" ] || [ "$EVENT" != pull_request ]; then
-            echo "full run (frontend_full=$FRONTEND_FULL, event=$EVENT) -> shard $SHARD/$SHARDS of the complete vitest suite."
+          # The merge queue and main run the complete suite; a pull request runs
+          # it too unless the planner scoped it to the related specs.
+          if [ "$EVENT" != pull_request ] || [ "$DESKTOP_VITEST" != related ]; then
+            echo "full run (desktop_vitest=${DESKTOP_VITEST:-none}, event=$EVENT) -> shard $SHARD/$SHARDS of the complete vitest suite."
             pnpm exec vitest run --shard="$SHARD/$SHARDS"
             exit 0
           fi
@@ -933,15 +960,8 @@ jobs:
           )
 
           if [ ${#existing[@]} -eq 0 ]; then
-            echo "No existing apps/desktop/src TS files changed -> shard $SHARD/$SHARDS of the full suite (conservative)."
-            pnpm exec vitest run --shard="$SHARD/$SHARDS"
-            exit 0
-          fi
-
-          # Every shard reaches this point with the same answer, so only shard 1
-          # does the scoped run.
-          if [ "$SHARD" != 1 ]; then
-            echo "Scoped run: shard 1 runs the ${#existing[@]} related spec file(s); nothing for shard $SHARD."
+            echo "Every changed apps/desktop/src TS file was deleted -> the full suite (conservative)."
+            pnpm exec vitest run
             exit 0
           fi
 
@@ -978,65 +998,51 @@ jobs:
   #
   # The merge queue and main run them in full whatever the change and even when
   # `changes` failed (a main push already covered by the queue skips them, see
-  # `queue_covered`). A pull request on the frontend lane runs the whole set on a
-  # full-suite change (`frontend_full`) or any desktop-ui change outside its
-  # source modules (config, setup, messages, styles, scripts). Otherwise shard 1
-  # runs `vitest related` over the changed desktop and desktop-ui source modules
-  # (desktop-ui imports the desktop bindings) and the other shards stop at once.
+  # `queue_covered`). A pull request follows `ui_vitest` from the planner: `full`
+  # (a full-suite change, or a desktop-ui file outside its source modules:
+  # config, setup, messages, tokens, scripts) runs the four shards of the whole
+  # set; `related` runs one job with `vitest related` over the changed desktop
+  # and desktop-ui source modules (desktop-ui imports the desktop bindings);
+  # `none` skips the job, since no desktop-ui spec can be affected.
   # max-parallel: as for `frontend-tests`.
   frontend-workspace-tests:
-    name: Frontend workspace tests (${{ matrix.shard }}/4)
+    name: Frontend workspace tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: >-
       ${{ !cancelled()
       && ((github.event_name != 'pull_request' && needs.changes.outputs.queue_covered != 'true')
-      || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true')) }}
+      || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true'
+      && (needs.changes.outputs.ui_vitest == 'full' || needs.changes.outputs.ui_vitest == 'related'))) }}
     strategy:
       # One failed shard already ejects the merge group, so the other shards stop
       # there. Pull requests and main keep every shard's result.
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: ${{ github.event_name == 'pull_request' && 4 || 2 }}
+      max-parallel: 2
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.outputs.ui_vitest == 'related' && '[1]' || '[1, 2, 3, 4]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/js-setup
-      - name: Workspace tests (shard ${{ matrix.shard }}/4)
+      - name: Workspace tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         shell: bash
         # CHANGED_FILES is passed via env, never interpolated into the script
         # body, so a crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
-          FRONTEND_FULL: ${{ needs.changes.outputs.frontend_full }}
+          UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
           EVENT: ${{ github.event_name }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: '4'
+          SHARDS: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
-          full=true
-          if [ "$EVENT" = pull_request ] && [ "$FRONTEND_FULL" != true ]; then
-            full=false
-            while IFS= read -r f; do
-              case "$f" in
-                apps/desktop-ui/*)
-                  [[ "$f" =~ ^apps/desktop-ui/src/.*\.(ts|tsx)$ ]] || full=true ;;
-              esac
-            done < <(printf '%s' "$CHANGED_FILES" | tr ',' '\n')
-          fi
-
-          if [ "$full" = true ]; then
-            echo "full run (frontend_full=$FRONTEND_FULL, event=$EVENT) -> shard $SHARD/$SHARDS of the workspace tests."
+          if [ "$EVENT" != pull_request ] || [ "$UI_VITEST" != related ]; then
+            echo "full run (ui_vitest=${UI_VITEST:-none}, event=$EVENT) -> shard $SHARD/$SHARDS of the workspace tests."
             if [ "$SHARD" = 1 ]; then
               pnpm --filter='!./apps/desktop' --filter='!./apps/desktop-ui' --filter='!.' -r --if-present test
             fi
             pnpm --filter @platevault/desktop-ui exec vitest run --shard="$SHARD/$SHARDS"
-            exit 0
-          fi
-
-          if [ "$SHARD" != 1 ]; then
-            echo "Scoped run: shard 1 runs the desktop-ui specs related to the change; nothing for shard $SHARD."
             exit 0
           fi
 
@@ -1057,7 +1063,9 @@ jobs:
           done < <(printf '%s' "$CHANGED_FILES" | tr ',' '\n')
 
           if [ ${#related[@]} -eq 0 ]; then
-            echo "No desktop or desktop-ui source module changed, so no desktop-ui spec is affected."
+            # The planner saw a changed source module, so each one was deleted. A
+            # spec that imported one fails frontend-typecheck instead.
+            echo "Every changed desktop or desktop-ui source module was deleted; no desktop-ui spec is left to relate."
             exit 0
           fi
           echo "Running the desktop-ui specs related to ${#related[@]} changed file(s):"
@@ -1137,6 +1145,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
+          UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -1294,6 +1303,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
+          UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}

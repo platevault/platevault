@@ -28,17 +28,17 @@ needs_json() {
   } | jq -Rn '[inputs | split("\t") | {key: .[0], value: (if .[1] == "__nokey__" then {} else {result: .[1]} end)}] | from_entries'
 }
 
-# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES] [EVENT] [QUEUE_COVERED] [HEAVY_TIER] [DRIFT_CARGO]
+# case_ NAME EXPECT(pass|fail) GATE LANES JOBS DEFAULT OVERRIDES [DRAFT] [ALL_FILES] [EVENT] [QUEUE_COVERED] [HEAVY_TIER] [DRIFT_CARGO] [UI_VITEST]
 # LANES is "rust frontend scripts spec_contracts" as true/false (or any other word,
 # to model a missing output). EVENT defaults to merge_group, HEAVY_TIER to false. A job result of
 # __nokey__ drops the result field of that job in NEEDS.
 case_() {
   local name="$1" expect="$2" gate="$3" lanes="$4" jobs="$5" default="$6" overrides="$7"
-  local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}" queue_covered="${11-}" heavy_tier="${12-false}" drift_cargo="${13-}"
+  local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}" queue_covered="${11-}" heavy_tier="${12-false}" drift_cargo="${13-}" ui_vitest="${14-related}"
   local needs rust frontend scripts spec rc=0 out
   read -r rust frontend scripts spec <<<"$lanes"
   needs=$(needs_json "$jobs" "$default" "$overrides")
-  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" QUEUE_COVERED="$queue_covered" HEAVY_TIER="$heavy_tier" DRIFT_CARGO="$drift_cargo" \
+  out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" QUEUE_COVERED="$queue_covered" HEAVY_TIER="$heavy_tier" DRIFT_CARGO="$drift_cargo" UI_VITEST="$ui_vitest" \
     SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" ALL_FILES="$all_files" bash "$GATES" 2>&1) || rc=$?
   if { [ "$expect" = pass ] && [ "$rc" -ne 0 ]; } || { [ "$expect" = fail ] && [ "$rc" -eq 0 ]; }; then
     echo "FAIL: $name (expected $expect, exit $rc)"
@@ -116,6 +116,17 @@ case_ "integration: PR, an idle queue-only job was cancelled" fail integration "
 case_ "integration: PR, frontend lane, vitest ran" pass integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE" false "" pull_request
 case_ "integration: PR, frontend lane, frontend-tests skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-tests=skipped" false "" pull_request
 case_ "integration: PR, frontend lane, workspace tests skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-workspace-tests=skipped" false "" pull_request
+# ui_vitest none: no desktop-ui spec can be affected, so the workspace tests may skip.
+case_ "integration: PR, ui_vitest none, workspace tests skipped" pass integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-workspace-tests=skipped" false "" pull_request "" false "" none
+case_ "integration: PR, ui_vitest none, workspace tests failed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-workspace-tests=failure" false "" pull_request "" false "" none
+case_ "integration: PR, ui_vitest full, workspace tests skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-workspace-tests=skipped" false "" pull_request "" false "" full
+for event in merge_group push; do
+  case_ "integration: $event, ui_vitest none, workspace tests still needed" fail integration "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE frontend-workspace-tests=skipped" false "" "$event" "" false "" none
+done
+for bad in "" maybe; do
+  case_ "integration: PR, ui_vitest '$bad' is refused" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE" false "" pull_request "" false "" "$bad"
+  case_ "ui: merge_group, ui_vitest '$bad' is refused" fail ui "false true false false" "$UI_JOBS" success "$UI_IDLE" false "" merge_group "" false "" "$bad"
+done
 case_ "integration: PR, frontend lane, frontend-lint skipped" fail integration "false true false false" "$INTEGRATION_JOBS" success "$PR_FRONTEND_IDLE frontend-lint=skipped" false "" pull_request
 case_ "integration: queue (heavy), Rust tests skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-tests=skipped" false "" merge_group
 # Lint runs on the pull request only: the queue and main skip it, and a lint job that
@@ -281,27 +292,38 @@ echo "ok   $matrix_cases matrix cases ran (event x lane x test-lane job x result
 # must be the jobs check-gates.sh expects, for the jobs both name. `heavy` is the
 # `changes` output, true on every event but pull_request. queue_covered=true is
 # evaluated on push only: check-gates.sh refuses it on the other events.
+# ui_vitest takes all three values on pull_request; the queue and main ignore it.
+# expected() is sourced once and called in this shell, with the lane values as
+# temporary assignments, so the grid costs one python run per combination.
+# shellcheck source=/dev/null
+source <(sed -n "/^expected() {/,/^}/p" scripts/ci/check-gates.sh)
 drift=0
+combos=0
 bools="true false"
 for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do for event in pull_request merge_group push; do for covered in $bools; do for dcargo in $bools; do
   [ "$covered" = true ] && [ "$event" != push ] && continue
   heavy=true
   [ "$event" = pull_request ] && heavy=false
+  ui_values=related
+  [ "$event" = pull_request ] && ui_values="full related none"
+  for ui_vitest in $ui_values; do
   for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml" "docs/a.md,.GitHub/Workflows/BUILD-Installers.yml"; do
+    combos=$((combos + 1))
     evaluated=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml \
-      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "event=$event" "heavy=$heavy" "queue_covered=$covered" "drift_cargo=$dcargo" "all_files=$all_files")
+      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "event=$event" "heavy=$heavy" "queue_covered=$covered" "drift_cargo=$dcargo" "ui_vitest=$ui_vitest" "all_files=$all_files")
     while IFS=$'\t' read -r job cond; do
       case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
       want=false
-      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" ALL_FILES="$all_files" \
-        bash -c 'source <(sed -n "/^expected() {/,/^}/p" scripts/ci/check-gates.sh); expected "$1"' _ "$job"; then
+      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" UI_VITEST="$ui_vitest" ALL_FILES="$all_files" \
+        expected "$job"; then
         want=true
       fi
       if [ "$cond" != "$want" ]; then
-        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec event=$event queue_covered=$covered drift_cargo=$dcargo all_files=$all_files)"
+        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec event=$event queue_covered=$covered drift_cargo=$dcargo ui_vitest=$ui_vitest all_files=$all_files)"
         drift=1
       fi
     done <<<"$evaluated"
+  done
   done
 done; done; done; done; done; done; done
 # The `heavy` job reads only heavy_tier, so two evaluations cover it; the grid above
@@ -319,7 +341,7 @@ for heavy_tier in $bools; do
   fi
 done
 if [ "$drift" -eq 0 ]; then
-  echo "ok   every gated job's if: matches the expectation table in all 384 lane, event, queue-coverage, drift and file combinations, and on both heavy-tier values"
+  echo "ok   every gated job's if: matches the expectation table in all $combos lane, event, queue-coverage, drift, ui_vitest and file combinations, and on both heavy-tier values"
 else
   fail=1
 fi
@@ -385,7 +407,10 @@ test_lane_case "pull_request, draft (change detection skipped)" "$all_off" pull_
 test_lane_case "pull_request, docs-only" "$all_off" pull_request success false "${docs_lanes[@]}"
 test_lane_case "pull_request, Rust and frontend lanes" \
   "rust-tests=true rust-doctests=false catalog-xvfb=false frontend-tests=true frontend-workspace-tests=true" \
-  pull_request success false rust=true frontend=true queue_covered=false
+  pull_request success false rust=true frontend=true queue_covered=false ui_vitest=related
+test_lane_case "pull_request, frontend lane, no desktop-ui spec affected" \
+  "rust-tests=false rust-doctests=false catalog-xvfb=false frontend-tests=true frontend-workspace-tests=false" \
+  pull_request success false rust=false frontend=true queue_covered=false ui_vitest=none
 
 # gate-if-eval.py strips a leading `!cancelled() &&` and nothing else.
 eval_dir=$(mktemp -d)

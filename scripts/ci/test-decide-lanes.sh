@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/decide-lanes.sh"
 set +e
 mode=${1:-}
-inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS)
+inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS DESKTOP_SRC DESKTOP_UI_SRC DESKTOP_UI_OTHER)
 
 # main's decision before this change, verbatim except for reading env vars.
 old_decide() {
@@ -74,6 +74,32 @@ check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false full
 # main's own catch-all, kept: changes but no filter answered at all.
 check all-but-nothing 'ALL' "$both"
 
+# How a pull request scopes the two vitest jobs (vitest_scope), from the
+# frontend_full that decide printed and the three source filters.
+scope_check() { # name frontend_full "TRUE_INPUT..." expected
+  local name=$1 ff=$2 set_true=$3 want=$4 got v
+  for v in "${inputs[@]}"; do unset "$v"; done
+  for v in $set_true; do export "$v=true"; done
+  got=$(vitest_scope "$ff" | tr '\n' ' ')
+  got=${got% }
+  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: got [$got] want [$want]"; fail=1; fi
+}
+if [ "$mode" != --against-main ]; then
+  scope_check scope-desktop-module false 'DESKTOP_SRC' 'desktop_vitest=related ui_vitest=related'
+  scope_check scope-desktop-ui-module false 'DESKTOP_UI_SRC' 'desktop_vitest=full ui_vitest=related'
+  scope_check scope-desktop-ui-config false 'DESKTOP_UI_SRC DESKTOP_UI_OTHER' 'desktop_vitest=full ui_vitest=full'
+  scope_check scope-full-suite true 'DESKTOP_SRC DESKTOP_UI_SRC' 'desktop_vitest=full ui_vitest=full'
+  # A frontend change outside both apps (a tests/ spec, a stylesheet elsewhere):
+  # the desktop suite runs whole, no desktop-ui spec can be affected.
+  scope_check scope-other-frontend false '' 'desktop_vitest=full ui_vitest=none'
+  # The script prints both blocks, in this order.
+  got=$(env -i PATH="$PATH" ALL=true FRONTEND=true DESKTOP_SRC=true FORCE_FULL_SHARED=false FORCE_FULL_RUST=false \
+    FORCE_FULL_FRONTEND=false FRONTEND_FULL=false RUST=false SCRIPTS=false DOCS=false UNCLASSIFIED=false \
+    DRIFT_INPUTS=false DESKTOP_UI_SRC=false DESKTOP_UI_OTHER=false bash "$here/decide-lanes.sh" | tr '\n' ' ')
+  want='rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false desktop_vitest=related ui_vitest=related '
+  if [ "$got" = "$want" ]; then echo "ok   script-prints-lanes-then-vitest-scope"; else echo "FAIL script-prints-lanes-then-vitest-scope: got [$got] want [$want]"; fail=1; fi
+fi
+
 # Input validation: every raw filter boolean must be exactly true or false.
 # Explicit false stays valid (a docs-only change sets most of them false).
 vcheck() { # name want(pass|fail) "VAR=value ..." (VAR=unset removes it)
@@ -134,8 +160,9 @@ drift_check() { # ci.yml path; prints the reason and returns 1 on drift
     echo "filter lines that are not single-quoted list entries:"; echo "$bad"
     return 1
   fi
-  # `drift_inputs` only narrows the `rust` patterns, so it adds nothing to the known set.
-  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" && $1 != "drift_inputs" { print $2 }' <<<"$listed" | sort -u)
+  # `drift_inputs` only narrows the `rust` patterns, and the desktop_* filters only
+  # narrow `frontend`, so they add nothing to the known set.
+  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" && $1 != "drift_inputs" && $1 !~ /^desktop_/ { print $2 }' <<<"$listed" | sort -u)
   excluded=$(awk -F'\t' '$1 == "unclassified" && $2 ~ /^!/ { print substr($2, 2) }' <<<"$listed" | sort -u)
   head_pat=$(awk -F'\t' '$1 == "unclassified" && $2 !~ /^!/ { print $2 }' <<<"$listed")
   if [ -n "$known" ] && [ "$known" = "$excluded" ] && [ "$head_pat" = '**' ]; then

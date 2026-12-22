@@ -9,6 +9,8 @@
 # root manifests, justfile, scripts, ci.yml) or an unknown path changed: both
 # consumers must run their whole suite (cargo test --workspace, vitest run) and
 # not scope to the other changed files. frontend_full is true whenever full_suite is.
+# Then desktop_vitest= and ui_vitest= lines (vitest_scope below): how a pull
+# request scopes the two vitest jobs.
 set -euo pipefail
 
 is() { [ "${!1:-}" = true ]; }
@@ -19,7 +21,7 @@ is() { [ "${!1:-}" = true ]; }
 validate_inputs() {
   local v bad=0
   for v in ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL \
-    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS; do
+    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS DESKTOP_SRC DESKTOP_UI_SRC DESKTOP_UI_OTHER; do
     case "${!v:-}" in
       true | false) ;;
       *) echo "::error::paths-filter output '$v' is '${!v:-}', expected true or false." >&2; bad=1 ;;
@@ -71,7 +73,30 @@ decide() {
     "$rust" "$frontend" "$frontend_full" "$full_suite" "$docs_only" "$drift_cargo"
 }
 
+# How a pull request scopes the two vitest jobs; the merge queue and main run both
+# in full and never read this. Argument: the frontend_full that decide printed.
+#   desktop_vitest  `related` when a desktop source module changed and nothing
+#                   widens the run (shard 1 runs `vitest related`), else `full`.
+#                   The job itself still follows the frontend lane.
+#   ui_vitest       `full` on frontend_full or any desktop-ui file outside its
+#                   source modules (config, setup, messages, tokens, scripts);
+#                   `related` when a desktop or desktop-ui source module changed
+#                   (desktop-ui imports the desktop bindings); else `none`, which
+#                   skips the desktop-ui job: no desktop-ui spec can be affected.
+vitest_scope() {
+  local frontend_full=$1 desktop_vitest=full ui_vitest=none
+  if [ "$frontend_full" != true ] && is DESKTOP_SRC; then desktop_vitest=related; fi
+  if [ "$frontend_full" = true ] || is DESKTOP_UI_OTHER; then
+    ui_vitest=full
+  elif is DESKTOP_SRC || is DESKTOP_UI_SRC; then
+    ui_vitest=related
+  fi
+  printf 'desktop_vitest=%s\nui_vitest=%s\n' "$desktop_vitest" "$ui_vitest"
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   validate_inputs
-  decide
+  lanes=$(decide)
+  printf '%s\n' "$lanes"
+  vitest_scope "$(sed -n 's/^frontend_full=//p' <<<"$lanes")"
 fi
