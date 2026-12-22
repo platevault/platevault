@@ -376,17 +376,17 @@ else
   echo "FAIL: gate-if-eval treats an undeclared needs.<job>.result as success (got '$stale')"
   fail=1
 fi
-# The Rust test shards: three of them, the matrix the counts check expects.
+# The Rust test shards: six of them, the matrix the counts check expects.
 rust_tests_job=$(python3 -c '
 import re
 s = open(".github/workflows/ci.yml", encoding="utf-8").read()
 m = re.search(r"^  rust-tests:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", s, re.M | re.S)
 print(m.group(1) if m else "")
 ')
-if grep -qE '^        shard: \[1, 2, 3\]$' <<<"$rust_tests_job"; then
-  echo "ok   rust-tests still runs three shards"
+if grep -qE '^        shard: \[1, 2, 3, 4, 5, 6\]$' <<<"$rust_tests_job"; then
+  echo "ok   rust-tests still runs six shards"
 else
-  echo "FAIL: rust-tests no longer has the three-shard matrix"
+  echo "FAIL: rust-tests no longer has the six-shard matrix"
   fail=1
 fi
 # release-scripts runs every script test that `just test` runs and that no other
