@@ -406,6 +406,12 @@ artifact at that endpoint is rejected and never installed.
    config, capability) is complete and ready, while the actual signing
    key/pipeline stand-up is tracked as a documented follow-up (see plan.md /
    research.md) rather than blocking this spec's other nine stories.
+6. **Given** "Include release candidates" is on, **When** the app checks for
+   updates, **Then** it also finds the newest published `rc/vX.Y.Z-rc.N`
+   prerelease through the GitHub release list and reads its own `latest.json`.
+   It offers the newer of that candidate and the stable release, verified the
+   same way. A failed or rate-limited lookup falls back to the stable release
+   (docs/release/release-candidates.md).
 
 ---
 
@@ -554,7 +560,10 @@ artifact at that endpoint is rejected and never installed.
 **Auto-update (US10)**
 
 - **FR-029**: The system MUST be able to check a configured update endpoint for
-  a newer signed release and report whether one is available.
+  a newer signed release and report whether one is available. With release
+  candidates opted into, it MUST also check the newest release candidate's own
+  manifest, found through the GitHub release list, without that lookup ever
+  failing the stable check.
 - **FR-030**: The system MUST verify an update's signature against the app's
   embedded public key before installing it, and MUST refuse installation on
   verification failure.

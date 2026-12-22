@@ -36,6 +36,7 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { UPDATER_BUNDLES } from '../assemble-updater-manifest.mjs';
+import { readRelease } from './release-state.mjs';
 
 /** The legs a complete release has, by UPDATER_BUNDLES os. */
 export const LEGS = ['linux', 'darwin', 'windows'];
@@ -134,10 +135,6 @@ function gh(args, options = {}) {
   return result.stdout;
 }
 
-function getRelease(repo, tag) {
-  return JSON.parse(String(gh(['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' })));
-}
-
 function listAssets(repo, id) {
   const lines = String(gh(['api', '--paginate', `repos/${repo}/releases/${id}/assets?per_page=100`, '--jq', '.[] | @json'], { encoding: 'utf8' }));
   return lines.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
@@ -166,7 +163,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       throw new Error(`touched nothing on ${tag}: the staged assets are not the complete platform set`);
     }
     const local = collectLocal(LEGS.map((os) => legs[os]));
-    const release = getRelease(repo, tag);
+    const release = readRelease(repo, tag);
     const fetchBytes = (id) => gh(['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${id}`]);
     const { upload, skip, conflicts } = plan(local, listAssets(repo, release.id), fetchBytes);
     for (const name of skip) console.log(`already on ${tag} with the same bytes: ${name}`);
@@ -175,11 +172,30 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       console.error(`::error::touched nothing on ${tag}: ${conflicts.length} conflicting asset(s)`);
       process.exit(1);
     }
-    if (upload.length > 0) {
-      for (const path of upload) console.log(`uploading ${basename(path)}`);
+    // A published release is read-only: with immutable releases GitHub refuses
+    // the write, and before that it would change what clients already read. A
+    // re-run against a complete published release is a no-op.
+    if (release.draft !== true) {
+      if (upload.length === 0) {
+        console.log(`${tag} is published and has every asset; nothing to upload`);
+        process.exit(0);
+      }
+      console.error(`::error::touched nothing on ${tag}: it is published, so ${upload.length} missing asset(s) cannot be added`);
+      process.exit(1);
+    }
+    // One file per upload, each after a fresh draft read: a maintainer may
+    // publish the draft at any point, and the window that remains is one
+    // write, the accepted gap release-write.mjs describes.
+    for (const [index, path] of upload.entries()) {
+      if (readRelease(repo, tag).draft !== true) {
+        const what = index === 0 ? 'touched nothing on' : `stopped after ${index} upload(s) to`;
+        console.error(`::error::${what} ${tag}: it was published while this run compared or uploaded its assets`);
+        process.exit(1);
+      }
+      console.log(`uploading ${basename(path)}`);
       // No --clobber: an asset that appeared since the listing fails the
       // upload rather than being replaced.
-      gh(['release', 'upload', tag, ...upload, '--repo', repo], { stdio: ['ignore', 'inherit', 'inherit'] });
+      gh(['release', 'upload', tag, path, '--repo', repo], { stdio: ['ignore', 'inherit', 'inherit'] });
     }
     console.log(`${tag}: ${upload.length} uploaded, ${skip.length} already present`);
   } catch (error) {
