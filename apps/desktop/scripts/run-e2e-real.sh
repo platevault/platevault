@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Layer-2 real-UI E2E — local runner, mirrors .github/workflows/e2e.yml.
 #
-# Backs the `test:e2e:real` package.json script (invoked by `just test-e2e`,
+# Backs the `test:e2e:real` package.json script (invoked by `task test-e2e`,
 # spec 037 T030/T032). Builds the frontend with VITE_E2E=1, serves it on
 # :5173, builds desktop_shell with the `e2e` feature, then runs the
 # thirtyfour+nextest suite (crates/e2e-tests). See that crate's README.md for
 # prerequisites (`tauri-webdriver` on $PATH, Linux webview/GTK system deps).
 #
-# Linux/macOS only (bash) — matches spec 037 T038's "just test-e2e (Linux)"
+# Linux/macOS only (bash) — matches spec 037 T038's "task test-e2e (Linux)"
 # local gate; Windows verification runs in CI (e2e.yml).
 set -euo pipefail
 

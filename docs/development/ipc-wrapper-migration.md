@@ -10,7 +10,7 @@
 > SC-001 (no `invoke('...')` outside the `api/ipc.ts` switcher) and SC-005 (no
 > `@/api/commands` imports) are now enforced in CI by
 > `apps/desktop/src/api/ipc-boundary.guard.test.ts`. The dev-tools commands are
-> generated under `--features dev-tools` (see `tests/bindings.rs` + `justfile`).
+> generated under `--features dev-tools` (see `tests/bindings.rs` + `Taskfile.yml`).
 > The historical planning notes below are kept for context.
 
 

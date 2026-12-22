@@ -726,12 +726,12 @@ checkout_depth_self_test() {
         $1 == "fetch-depth:" {
             if (depth[job] == "none" || $2 + 0 < depth[job] + 0) depth[job] = $2
         }
-        /run:[[:space:]]*just dead-callers[[:space:]]*$/ { ratchet[job] = 1 }
+        /run:[[:space:]]*task dead-callers[[:space:]]*$/ { ratchet[job] = 1 }
         END { for (j in ratchet) print j "\t" depth[j] }
     ' "$workflow" | sort)"
 
     if [ -z "$report" ]; then
-        echo "FAIL: checkout-depth self-test: no ci.yml job runs \`just dead-callers\`, so the depth requirement is unenforced." >&2
+        echo "FAIL: checkout-depth self-test: no ci.yml job runs \`task dead-callers\`, so the depth requirement is unenforced." >&2
         return 1
     fi
 

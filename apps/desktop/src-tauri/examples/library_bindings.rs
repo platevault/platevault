@@ -6,10 +6,10 @@
 //! `apps/desktop/src/bindings/library-index.ts` is generated from
 //! `desktop_shell::library_shell::library_specta_builder()`, the same
 //! `library_commands!` list `run` registers, and committed. This generator is
-//! the only writer: `just library-bindings` runs it alone, and `just
+//! the only writer: `task library-bindings` runs it alone, and `task
 //! check-generated` runs it before `scripts/check-generated-drift.sh`, which is
 //! the one check that the file matches the command list. No test writes the
-//! file, so `just test` can never overwrite an uncommitted edit. It stays
+//! file, so `task test` can never overwrite an uncommitted edit. It stays
 //! separate from the legacy `index.ts` (`tests/bindings.rs`).
 //!
 //! Like `index.ts`, the file carries no SPDX header: the exporter never emits

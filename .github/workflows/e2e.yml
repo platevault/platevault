@@ -246,7 +246,7 @@ jobs:
   # `needs` is not supported, so each workflow detects changes itself. The E2E
   # build (frontend + Rust app) is skipped when the change cannot affect either.
   # `run` is true when a frontend OR Rust change is present, any full-suite
-  # trigger fires (workflows, Cargo/lockfiles, package manifests, justfile,
+  # trigger fires (workflows, Cargo/lockfiles, package manifests, Taskfile.yml,
   # scripts), or the run was dispatched by hand.
   #
   # `run` gates whole JOBS (`if:` at job level), never individual steps. A job
@@ -297,7 +297,7 @@ jobs:
               - 'Cargo.lock'
               - '**/package.json'
               - 'pnpm-lock.yaml'
-              - 'justfile'
+              - 'Taskfile.yml'
               - 'scripts/**'
             rust:
               - 'crates/**'

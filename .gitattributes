@@ -28,7 +28,7 @@ apps/desktop/biome.json text eol=lf
 *.css text eol=lf
 apps/desktop/tokens/*.json text eol=lf
 
-# Generated contract JSON artifacts. `just check-generated` re-runs the
+# Generated contract JSON artifacts. `task check-generated` re-runs the
 # generator (which always emits LF) then diffs against the committed file
 # byte-for-byte. Without this a Windows checkout converts these to CRLF and
 # the gate fails there — and only there — with a spurious drift that is not

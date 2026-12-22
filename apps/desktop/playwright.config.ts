@@ -10,7 +10,7 @@ const repoRoot = path.resolve(__dirname, "..", "..");
 
 // Dedicated e2e port, distinct from the interactive dev-server port (5173,
 // hardcoded+strictPort in vite.config.ts). Concurrent worktrees on this host
-// routinely leave a `pnpm dev`/`just dev` server bound to 5173; sharing that
+// routinely leave a `pnpm dev`/`task dev` server bound to 5173; sharing that
 // port let Playwright's reuseExistingServer probe treat a FOREIGN worktree's
 // unrelated server as "the" server, producing silent phantom failures
 // (deterministic 0-row assertions) instead of a clear connection error.
@@ -22,7 +22,7 @@ const BASE_URL =
  * Spec 002 T025 — Playwright e2e config for the desktop browser mockup.
  *
  * The webServer block spawns the `@astro-plan/desktop` dev server from the
- * repo root via pnpm filter so it runs identically to `just dev`. Playwright
+ * repo root via pnpm filter so it runs identically to `task dev`. Playwright
  * waits for the configured URL before launching specs and tears the server
  * down on exit.
  */

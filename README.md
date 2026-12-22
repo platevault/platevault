@@ -140,6 +140,9 @@ pnpm install
 pnpm --dir apps/desktop tauri dev
 ```
 
+The repository's other commands (lint, test, checks) are tasks in
+`Taskfile.yml`; run `task --list` to see them.
+
 ## License
 
 PlateVault is licensed under the [GNU AGPL v3.0](LICENSE). If you modify this

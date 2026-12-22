@@ -4,7 +4,7 @@
 /**
  * gen-token-types.test.ts — behaviour of `scripts/gen-token-types.mjs`.
  *
- * The committed `tokens.d.ts` is checked by `just check-generated`, which
+ * The committed `tokens.d.ts` is checked by `task check-generated`, which
  * regenerates it with `pnpm tokens:types` and fails on any diff. This test does
  * not read the committed file. It runs the generator's own functions on a tiny
  * synthetic input and snapshots the rendered output.
