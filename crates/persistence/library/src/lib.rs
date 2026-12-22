@@ -629,6 +629,12 @@ mod setup;
 // Wrap up's catalog side: step records, Clean up removals, Trash and archive
 // journals, Close with its snapshot, and kept-View repoints
 // (project_wrap_up.sql).
+mod copy_queries;
+mod coverage_counts;
+mod scan_work;
+use copy_queries::{ASSETS_BY_IDS, BRIEFS_BY_DIGEST, BRIEFS_BY_IDS, COPIES_BY_DIGEST};
+use coverage_counts::{contributions_for, instant, latest, oldest, CountedCapture};
+use scan_work::record_progress;
 mod session_listing;
 use session_listing::{listed_sessions, session_page, session_quality_states, Members};
 mod project_wrap_up;
@@ -1006,47 +1012,6 @@ impl Catalog {
     }
 }
 
-impl Catalog {
-    /// Record the scan's duplicate-candidate verification work: the unhashed
-    /// cross-location duplicate candidates involving the operation's location that
-    /// are readable now. Their count goes into the scan's progress. Each
-    /// unambiguous candidate pair (exactly one partner per other location on both
-    /// sides) is recorded as one logical capture, so differing digests make it a
-    /// pair of conflicting copies rather than two captures (D16).
-    ///
-    /// # Errors
-    /// `InvalidInput` when the scan is not running; `PersistenceFailure` otherwise.
-    pub async fn duplicate_verification_work(&self, operation_id: Uuid) -> Result<Vec<Uuid>> {
-        let work = write_txn!(self, |conn| {
-            let op = load_operation_row(conn, operation_id).await?;
-            require_running(&op)?;
-            let matches = matches_of_location(conn, op.location_id).await?;
-            let mut ids = BTreeSet::new();
-            for found in matches.iter().filter(|found| found.candidate) {
-                ids.extend([found.id, found.partner]);
-            }
-            for (left, right) in unambiguous_candidates(&matches, op.location_id) {
-                record_copy_link(conn, left, right, "candidate").await?;
-            }
-            let mut work = Vec::new();
-            for id in ids {
-                let asset = load_asset(conn, id).await?;
-                if asset.fingerprint.content_sha256.is_none()
-                    && asset.availability == Availability::Available
-                {
-                    work.push(id);
-                }
-            }
-            let mut progress = op.progress.clone();
-            progress.duplicate_candidates = u64::try_from(work.len()).unwrap_or(u64::MAX);
-            progress.duplicates_verified = 0;
-            record_progress(conn, op.id, &progress).await?;
-            work
-        });
-        Ok(work)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Scan helpers
 // ---------------------------------------------------------------------------
@@ -1071,51 +1036,6 @@ async fn next_counter(conn: &mut SqliteConnection, key: &'static str) -> Result<
     revision(value)
 }
 
-/// Each D16 copy query, read as full assets (`$full`) and as copy briefs
-/// (`$brief`), so both readings select the same copies.
-macro_rules! copy_queries {
-    ($(#[$doc:meta])* $full:ident, $brief:ident, $tail:literal) => {
-        $(#[$doc])*
-        const $full: &str = asset_sql!(live $tail);
-        $(#[$doc])*
-        const $brief: &str = asset_sql!(brief live $tail);
-    };
-}
-
-copy_queries!(
-    /// Every recorded live copy, Missing included, of the given digests in Active
-    /// locations: a retired copy is never joined to another (no decision transfers),
-    /// and a Trashed copy never joins a live one (LIB-FR-18).
-    COPIES_BY_DIGEST,
-    BRIEFS_BY_DIGEST,
-    "WHERE a.content_sha256 IN (SELECT value FROM json_each(?1)) \
-     AND a.session_id IS NOT NULL AND l.lifecycle = 'active' \
-     AND EXISTS (SELECT 1 FROM live_assets o JOIN locations ol ON ol.id = o.location_id \
-                 WHERE o.content_sha256 = a.content_sha256 AND o.session_id IS NOT NULL \
-                 AND o.location_id <> a.location_id AND ol.lifecycle = 'active') \
-     ORDER BY a.location_id, a.id"
-);
-
-copy_queries!(
-    /// The live copies with the given ids.
-    ASSETS_BY_IDS,
-    BRIEFS_BY_IDS,
-    "WHERE a.id IN (SELECT value FROM json_each(?1))"
-);
-
-async fn record_progress(
-    conn: &mut SqliteConnection,
-    operation_id: Uuid,
-    progress: &ScanProgress,
-) -> Result<()> {
-    sqlx::query("UPDATE scan_operations SET progress = ?1, revision = revision + 1 WHERE id = ?2")
-        .bind(to_json(progress)?)
-        .bind(operation_id.to_string())
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
 #[cfg(test)]
 thread_local! {
     static READS: std::cell::RefCell<HashMap<&'static str, usize>> =
@@ -1130,100 +1050,6 @@ fn count_read(name: &'static str) {
 
 #[cfg(not(test))]
 const fn count_read(_name: &'static str) {}
-
-/// One logical capture counted toward coverage, on its primary copy.
-struct CountedCapture {
-    asset: Asset,
-    quality: ApplicableQuality,
-    /// Oldest last completed verification behind a Usable capture.
-    verified_at: Option<String>,
-}
-
-/// Recorded times are RFC 3339 with trailing fractional zeros trimmed, so their
-/// text order is not their time order: compare the instants.
-fn instant(text: &str) -> Option<time::OffsetDateTime> {
-    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).ok()
-}
-
-fn oldest<'a>(times: impl IntoIterator<Item = &'a String>) -> Option<String> {
-    times.into_iter().min_by_key(|text| instant(text)).cloned()
-}
-
-fn latest<'a>(times: impl IntoIterator<Item = &'a String>) -> Option<String> {
-    times.into_iter().max_by_key(|text| instant(text)).cloned()
-}
-
-fn contributions_for(
-    session_id: Uuid,
-    date_basis: Option<&String>,
-    entries: &[CountedCapture],
-    candidates: &BTreeSet<Uuid>,
-) -> Vec<CoverageContribution> {
-    let mut groups: BTreeMap<(Uuid, String, Option<String>), CoverageContribution> =
-        BTreeMap::new();
-    for CountedCapture { asset, quality, verified_at } in entries {
-        let quality = *quality;
-        let light = asset.effective.is_light();
-        if light == Some(false) {
-            continue;
-        }
-        let channel = asset.effective.filter.clone();
-        let availability = format!("{:?}", asset.availability);
-        let entry = groups
-            .entry((asset.location_id, availability, channel.clone()))
-            .or_insert_with(|| CoverageContribution {
-                session_id,
-                location_id: asset.location_id,
-                date_basis: date_basis.cloned(),
-                channel,
-                captured_seconds: 0.0,
-                usable_seconds: 0.0,
-                unreviewed_seconds: 0.0,
-                unknown_exposure_count: 0,
-                drifted_decisions: 0,
-                verification_pending: 0,
-                duplicate_candidates: 0,
-                conflicting_decisions: 0,
-                conflicting_copies: 0,
-                availability: asset.availability,
-                last_observed_at: asset.last_observed_at.clone(),
-                last_verified_at: None,
-            });
-        if instant(&asset.last_observed_at) > instant(&entry.last_observed_at) {
-            entry.last_observed_at.clone_from(&asset.last_observed_at);
-        }
-        match quality {
-            ApplicableQuality::ChangedContent { .. } => entry.drifted_decisions += 1,
-            ApplicableQuality::VerificationPending { .. } => entry.verification_pending += 1,
-            ApplicableQuality::Conflicting => entry.conflicting_decisions += 1,
-            ApplicableQuality::ConflictingCopies => entry.conflicting_copies += 1,
-            _ => {}
-        }
-        if candidates.contains(&asset.id) {
-            entry.duplicate_candidates += 1;
-        }
-        match (light, asset.effective.exposure_seconds) {
-            (Some(true), Some(exposure)) => {
-                entry.captured_seconds += exposure;
-                match quality {
-                    ApplicableQuality::Usable => {
-                        entry.usable_seconds += exposure;
-                        let behind = entry.last_verified_at.iter().chain(verified_at);
-                        entry.last_verified_at = oldest(behind);
-                    }
-                    ApplicableQuality::Unreviewed => entry.unreviewed_seconds += exposure,
-                    ApplicableQuality::Unusable
-                    | ApplicableQuality::ChangedContent { .. }
-                    | ApplicableQuality::VerificationPending { .. }
-                    | ApplicableQuality::Conflicting
-                    | ApplicableQuality::ConflictingCopies => {}
-                }
-            }
-            _ => entry.unknown_exposure_count += 1,
-        }
-    }
-    groups.into_values().collect()
-}
 
 // One read transaction for the whole Activity page: a scan's state, issues and
 // reasons come from one snapshot, so a commit between the reads (an abort adding
