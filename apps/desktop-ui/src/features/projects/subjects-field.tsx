@@ -29,6 +29,22 @@ function pickerSource(result: TargetsSearchResult): TargetSource {
   return result.source === "simbad" || result.source === "sesame" || result.source === "catalogue" ? result.source : "mine"
 }
 
+const squash = (text: string | null | undefined) => (text ?? "").toLowerCase().replace(/\s+/g, "")
+
+/**
+ * Orders one source's results for the typed text: an exact designation or matched alias first, then the shorter
+ * designation ("M 10" before "M 100"), then the order core gave. shortcut: the UI only reorders; dropping noisy
+ * catalogue matches and localising names is the resolver's job (backend lane).
+ */
+export function rankResults(results: readonly TargetsSearchResult[], query: string): TargetsSearchResult[] {
+  const wanted = squash(query)
+  const rank = (r: TargetsSearchResult) => (squash(r.target.designation) === wanted || squash(r.matchedAlias) === wanted ? 0 : 1)
+  return results
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank(a.r) - rank(b.r) || a.r.target.designation.length - b.r.target.designation.length || a.i - b.i)
+    .map(({ r }) => r)
+}
+
 export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onChange: (update: (was: Subject[]) => Subject[]) => void }) {
   const m = useMessages()
   const [query, setQuery] = useState("")
@@ -43,9 +59,10 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
   // Online results group under the provider that answered; the lookup's state shows once, on the first online group.
   const groups: TargetResultGroup[] = (["mine", "catalogue", "sesame", "simbad"] as const).map((source) => ({
     source,
-    items: results
-      .filter((r) => pickerSource(r) === source)
-      .map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
+    items: rankResults(
+      results.filter((r) => pickerSource(r) === source),
+      text,
+    ).map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
     status: source === "sesame" ? (search.isFetching ? "loading" : skipped) : undefined,
   }))
   const add = (targetId: string, name: string) => onChange((was) => (was.some((s) => s.targetId === targetId) ? was : [...was, { targetId, name }]))
