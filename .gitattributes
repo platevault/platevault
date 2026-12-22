@@ -48,5 +48,5 @@ specs/**/contracts/*.generated.json text eol=lf
 # there. The committed blobs are already LF, so the pinned digests are unchanged.
 assets/seed/*.json text eol=lf
 
-# Golden fixture compared byte-for-byte with LF output.
-crates/calibration/core/tests/golden/engine.txt text eol=lf
+# insta snapshots, compared with LF output.
+crates/calibration/core/tests/snapshots/*.snap text eol=lf
