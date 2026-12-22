@@ -4834,6 +4834,10 @@
   "domain_join_choose_bias": "Choose its bias first",
   "domain_join_choose_darks": "Choose its darks first",
   "domain_join_choose_flats": "Choose its flats first",
+  "domain_join_choose_kinds": "Choose its {kinds} first",
+  "domain_join_kind_bias": "bias",
+  "domain_join_kind_darks": "darks",
+  "domain_join_kind_flats": "flats",
   "domain_join_needs_review": [
     {
       "declarations": [

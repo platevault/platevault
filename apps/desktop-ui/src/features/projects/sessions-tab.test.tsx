@@ -103,6 +103,11 @@ describe("suggestion admission text (PRJ-FR-09, PRJ-AC-39)", () => {
     expect(admissionText(m, unsettled(kind))).toBe(text)
   })
 
+  it("names every unsettled kind in one line, not one per round trip (F-40)", () => {
+    const all = suggestion([{ blocker: "calibration_unsettled", kinds: ["bias", "dark", "flat"] }] as ProjectSuggestion["blockers"])
+    expect(admissionText(m, all)).toBe("Choose its bias, darks and flats first")
+  })
+
   it("reads Ready once nothing blocks the session", () => {
     expect(admissionText(m, suggestion([]))).toBe(m.status_ready())
   })
