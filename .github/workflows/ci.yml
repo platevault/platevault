@@ -642,7 +642,9 @@ jobs:
           if [ "$EVENT" != pull_request ]; then
             args=ALL
           else
-            args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
+            # csv-paths.py decodes the CSV (a quoted name may hold a comma); a
+            # decode failure fails the step under pipefail.
+            args=$(printf '%s' "$CHANGED_FILES" | python3 scripts/ci/csv-paths.py | bash scripts/ci-affected-crates.sh)
           fi
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
             echo "Running the full workspace test suite."
@@ -889,9 +891,9 @@ jobs:
   # when `changes` failed, split four ways with `vitest --shard`. A pull request
   # follows `desktop_vitest` from the planner (decide-lanes.sh): `full` runs the
   # four shards; `related` (any other Rust, frontend or spec-contract change) is
-  # one job running `vitest related` over the changed desktop source modules
-  # plus every spec that reads files from disk, since `--shard` can leave a
-  # scoped shard with nothing; `none` (docs only) skips the job.
+  # one job running `vitest related` over every changed file plus every spec
+  # that reads files from disk, since `--shard` can leave a scoped shard with
+  # nothing; `none` (docs only) skips the job.
   #
   # shortcut: a scoped run is not split, and when `vitest related` selects no
   # specs that one job runs the whole suite alone (about 6 min); split that
@@ -954,9 +956,10 @@ jobs:
             exit 0
           fi
 
-          # The changed source modules plus every spec that reads files from disk,
-          # which the import graph cannot see (scripts/ci/vitest-related-args.sh,
-          # run from the repository root). Nothing selected runs the full suite.
+          # Every changed file that still exists plus every spec that reads files
+          # from disk, which the import graph cannot see
+          # (scripts/ci/vitest-related-args.sh, run from the repository root). No
+          # usable selection runs the full suite.
           if ! related=$(cd ../.. && bash scripts/ci/vitest-related-args.sh apps/desktop); then
             echo "::notice::No related spec could be selected; running the full suite instead."
             pnpm exec vitest run
@@ -999,8 +1002,8 @@ jobs:
   # `ui_vitest` from the planner (decide-lanes.sh): `full` (a full-suite change, a
   # spec contract, the setup file, or a desktop-ui file outside its source
   # modules) runs the four shards of the whole set; `related` (any other Rust or
-  # frontend change) runs one job with `vitest related` over the changed desktop
-  # and desktop-ui source modules (desktop-ui imports the desktop bindings),
+  # frontend change) runs one job: the plain-node workspaces, then `vitest
+  # related` over every changed file (desktop-ui imports the desktop bindings)
   # plus every desktop-ui spec that reads files from disk; `none` (docs only)
   # skips the job.
   # max-parallel: as for `frontend-tests`.
@@ -1046,10 +1049,16 @@ jobs:
             exit 0
           fi
 
-          # The changed desktop and desktop-ui source modules plus every
-          # desktop-ui spec that reads files from disk, which the import graph
-          # cannot see (scripts/ci/vitest-related-args.sh). Nothing selected runs
-          # the whole desktop-ui suite.
+          # The plain-node workspaces (packages/contracts, packages/tokens) run in
+          # full in related mode too: their tests read Rust sources and spec
+          # contracts from disk (calibration.type.parity.test.mjs reads a Rust
+          # enum), and they take seconds.
+          pnpm --filter='!./apps/desktop' --filter='!./apps/desktop-ui' --filter='!.' -r --if-present test
+
+          # Every changed file that still exists plus every desktop-ui spec that
+          # reads files from disk, which the import graph cannot see
+          # (scripts/ci/vitest-related-args.sh). No usable selection runs the
+          # whole desktop-ui suite.
           if ! related=$(bash scripts/ci/vitest-related-args.sh apps/desktop-ui); then
             echo "::notice::No related desktop-ui spec could be selected; running the whole desktop-ui suite instead."
             pnpm --filter @platevault/desktop-ui exec vitest run

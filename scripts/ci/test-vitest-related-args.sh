@@ -15,9 +15,12 @@ mkdir -p "$fixture/apps/desktop/src/lib" "$fixture/apps/desktop-ui/src/a" "$fixt
 : >"$fixture/apps/desktop/src/lib/two.tsx"
 : >"$fixture/apps/desktop/src/lib/a,b.ts"
 printf "import { it } from 'vitest'\n" >"$fixture/apps/desktop/src/lib/plain.test.ts"
+printf "import fs from 'node:fs'\n" >"$fixture/apps/desktop/src/lib/scan.test.ts"
 : >"$fixture/apps/desktop-ui/src/a/mod.ts"
 printf "import { readFileSync } from 'node:fs'\n" >"$fixture/apps/desktop-ui/src/b/reads.test.ts"
 printf "const s = await import('./x.tsx?raw')\n" >"$fixture/apps/desktop-ui/scripts/raw.test.ts"
+mkdir -p "$fixture/crates/core/tests/fixtures"
+: >"$fixture/crates/core/tests/fixtures/sessions.json"
 
 fail=0
 check() { # name want-exit want-output package csv
@@ -32,16 +35,25 @@ check() { # name want-exit want-output package csv
   fi
 }
 
+# apps/desktop's fs spec, src/lib/scan.test.ts, is selected on every run.
+D=src/lib/scan.test.ts
 # The last CSV record carries no line break and must still count.
-check "one changed module" 0 "src/lib/one.ts" apps/desktop "apps/desktop/src/lib/one.ts"
-check "two changed modules" 0 "src/lib/one.ts src/lib/two.tsx" apps/desktop "apps/desktop/src/lib/two.tsx,apps/desktop/src/lib/one.ts"
-check "a quoted comma in a name" 0 "src/lib/a,b.ts src/lib/one.ts" apps/desktop '"apps/desktop/src/lib/a,b.ts",apps/desktop/src/lib/one.ts'
-check "a deleted module is dropped" 0 "src/lib/one.ts" apps/desktop "apps/desktop/src/lib/gone.ts,apps/desktop/src/lib/one.ts"
-check "non-TS and other-package files are ignored" 0 "src/lib/one.ts" apps/desktop "README.md,crates/x/src/lib.rs,apps/desktop-ui/src/a/mod.ts,apps/desktop/src/lib/one.ts"
-check "nothing selected fails" 1 "" apps/desktop "docs/a.md"
-check "nothing changed fails" 1 "" apps/desktop ""
-# desktop-ui: its own modules, the desktop modules it imports, and the specs that
-# read files from disk, whatever changed.
+check "one changed module" 0 "src/lib/one.ts $D" apps/desktop "apps/desktop/src/lib/one.ts"
+check "two changed modules" 0 "src/lib/one.ts $D src/lib/two.tsx" apps/desktop "apps/desktop/src/lib/two.tsx,apps/desktop/src/lib/one.ts"
+check "a quoted comma in a name" 0 "src/lib/a,b.ts src/lib/one.ts $D" apps/desktop '"apps/desktop/src/lib/a,b.ts",apps/desktop/src/lib/one.ts'
+check "a deleted file is dropped" 0 "src/lib/one.ts $D" apps/desktop "apps/desktop/src/lib/gone.ts,apps/desktop/src/lib/one.ts"
+# Every existing changed file is passed, other paths through the root: a spec can
+# import a fixture anywhere (a JSON file under crates/).
+check "every existing changed file, other paths via the root" 0 \
+  "../../apps/desktop-ui/src/a/mod.ts ../../crates/core/tests/fixtures/sessions.json src/lib/one.ts $D" apps/desktop \
+  "README.md,crates/core/tests/fixtures/sessions.json,apps/desktop-ui/src/a/mod.ts,apps/desktop/src/lib/one.ts"
+check "only deleted files: the fs specs alone" 0 "$D" apps/desktop "apps/desktop/src/lib/gone.ts"
+# No usable input fails, so the caller runs the whole suite, even though a
+# package's fs specs alone would make a selection.
+check "empty input fails" 1 "" apps/desktop ""
+check "empty input fails in desktop-ui" 1 "" apps/desktop-ui ""
+check "only separators fails" 1 "" apps/desktop ","
+check "an unterminated quote fails" 1 "" apps/desktop '"apps/desktop/src/lib/one.ts'
 check "desktop-ui: a desktop module and the fs specs" 0 "../../apps/desktop/src/lib/one.ts scripts/raw.test.ts src/b/reads.test.ts" apps/desktop-ui "apps/desktop/src/lib/one.ts"
 check "desktop-ui: its own module and the fs specs" 0 "scripts/raw.test.ts src/a/mod.ts src/b/reads.test.ts" apps/desktop-ui "apps/desktop-ui/src/a/mod.ts"
 check "desktop-ui: a Rust-only change still runs the fs specs" 0 "scripts/raw.test.ts src/b/reads.test.ts" apps/desktop-ui "apps/desktop/src-tauri/src/commands/first_frame.js"

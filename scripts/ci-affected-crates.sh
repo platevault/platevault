@@ -159,6 +159,14 @@ self_test() {
   assert_eq "seed + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
   out=$(printf 'apps/desktop/src/bindings/types.ts\n' | affected_args)
   assert_eq "bindings edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  # The workflow input boundary: the changes job's CSV, decoded as ci.yml's Rust
+  # step does. A quoted seed name holding a comma must still select ALL.
+  out=$(printf '"assets/seed/a,b.json",crates/e2e-tests/src/lib.rs' \
+    | python3 "$(dirname "${BASH_SOURCE[0]}")/ci/csv-paths.py" | affected_args)
+  assert_eq "CSV with a quoted seed name + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  out=$(printf 'docs/x.md,crates/patterns/src/lib.rs' \
+    | python3 "$(dirname "${BASH_SOURCE[0]}")/ci/csv-paths.py" | affected_args)
+  assert_contains "CSV: the last record is kept" "-p patterns" "$out"
 
   # Mixed docs + one crate: docs ignored, crate scoped.
   out=$(printf 'docs/x.md\ncrates/patterns/src/lib.rs\n' | affected_args)
