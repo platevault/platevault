@@ -898,6 +898,7 @@ mod tests {
                     .execute(&mut *writer)
                     .await
                     .unwrap();
+                drop(writer);
             }
             Change::NewerFrameTrashed => {
                 clone_trashed(&catalog, template, 2, 1, "2099-01-01T00:00:00.%06dZ").await;
