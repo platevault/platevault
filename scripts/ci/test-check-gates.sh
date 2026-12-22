@@ -311,12 +311,15 @@ echo "ok   $matrix_cases matrix cases ran (event x lane x test-lane job x result
 # (desktop_vitest, ui_vitest) pairs: each job's guard reads only its own. The
 # queue and main ignore both.
 # expected() is sourced once and called in this shell, with the lane values as
-# temporary assignments, so the grid costs one python run per combination.
+# temporary assignments. The grid is listed first and ci.yml is read and its `if:`
+# expressions are translated once for all of it (`gate-if-eval.py --batch`).
 # shellcheck source=/dev/null
 source <(sed -n "/^expected() {/,/^}/p" scripts/ci/check-gates.sh)
 drift=0
 combos=0
 bools="true false"
+grid_args=()
+grid_lanes=()
 for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for spec in $bools; do for event in pull_request merge_group push; do for covered in $bools; do for dcargo in $bools; do
   [ "$covered" = true ] && [ "$event" != push ] && continue
   heavy=true
@@ -326,24 +329,26 @@ for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for 
   for pair in $pairs; do
   desktop_vitest=${pair%%:*} ui_vitest=${pair#*:}
   for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml" "docs/a.md,.GitHub/Workflows/BUILD-Installers.yml"; do
-    combos=$((combos + 1))
-    evaluated=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml \
-      "rust=$rust" "frontend=$frontend" "scripts=$scripts" "spec_contracts=$spec" "event=$event" "heavy=$heavy" "queue_covered=$covered" "drift_cargo=$dcargo" "ui_vitest=$ui_vitest" "desktop_vitest=$desktop_vitest" "all_files=$all_files")
-    while IFS=$'\t' read -r job cond; do
-      case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
-      want=false
-      if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" UI_VITEST="$ui_vitest" DESKTOP_VITEST="$desktop_vitest" ALL_FILES="$all_files" \
-        expected "$job"; then
-        want=true
-      fi
-      if [ "$cond" != "$want" ]; then
-        echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec event=$event queue_covered=$covered drift_cargo=$dcargo desktop_vitest=$desktop_vitest ui_vitest=$ui_vitest all_files=$all_files)"
-        drift=1
-      fi
-    done <<<"$evaluated"
+    grid_args+=("rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec event=$event heavy=$heavy queue_covered=$covered drift_cargo=$dcargo ui_vitest=$ui_vitest desktop_vitest=$desktop_vitest all_files=$all_files")
+    grid_lanes+=("$rust $frontend $scripts $spec $heavy $covered $dcargo $ui_vitest $desktop_vitest $all_files")
   done
   done
 done; done; done; done; done; done; done
+combos=${#grid_args[@]}
+evaluated=$(printf '%s\n' "${grid_args[@]}" | python3 scripts/ci/gate-if-eval.py --batch .github/workflows/ci.yml)
+while IFS=$'\t' read -r index job cond; do
+  case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
+  read -r rust frontend scripts spec heavy covered dcargo ui_vitest desktop_vitest all_files <<<"${grid_lanes[$index]}"
+  want=false
+  if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" UI_VITEST="$ui_vitest" DESKTOP_VITEST="$desktop_vitest" ALL_FILES="$all_files" \
+    expected "$job"; then
+    want=true
+  fi
+  if [ "$cond" != "$want" ]; then
+    echo "FAIL: $job: its if: is $cond, check-gates.sh expects $want (${grid_args[$index]})"
+    drift=1
+  fi
+done <<<"$evaluated"
 # The `heavy` job reads only heavy_tier, so two evaluations cover it; the grid above
 # runs with heavy_tier false.
 for heavy_tier in $bools; do

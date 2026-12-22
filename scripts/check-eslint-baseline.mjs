@@ -34,7 +34,9 @@ import path from 'node:path';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(here, '..');
 const DESKTOP_ROOT = path.join(REPO_ROOT, 'apps/desktop');
-const LINT_TARGET = 'src/';
+// ESLINT_BASELINE_TARGET narrows the run to one path: scripts/check-eslint-baseline.test.mjs
+// lints a single file to prove the entry point runs, not the whole app.
+const LINT_TARGET = process.env.ESLINT_BASELINE_TARGET ?? 'src/';
 const BASELINE_PATH = path.join(here, 'eslint-alm-baseline.txt');
 
 // `eslint` is a devDependency of apps/desktop, not the repo root — resolve it

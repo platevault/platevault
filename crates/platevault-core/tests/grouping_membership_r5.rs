@@ -323,6 +323,7 @@ proptest! {
 /// night. 4000 frames over a mosaic (neighbouring panels do not overlap, so
 /// most pairs are far apart) regroup in a fraction of the unpruned pairing.
 #[test]
+#[ignore = "PR-justified: parked to nightly (heavy.yml). A wall-time bound over 4000 frames over a mosaic, only met at that size (4.4 s in a debug build). The PR lane keeps the membership of the same shapes at a few hundred frames: a_small_mosaic_regroups_to_one_session_per_panel and a_small_scan_at_one_pointing_regroups_to_one_session"]
 fn regroup_of_four_thousand_frames_stays_inside_its_bound() {
     let field = FieldOfView { width_deg: 1.0, height_deg: 1.0 };
     let lights: Vec<Asset> = (0..4000u16)
@@ -350,6 +351,7 @@ fn regroup_of_four_thousand_frames_stays_inside_its_bound() {
 /// a measurement, so no batch visits the pairs. 4000 frames in 63 batches
 /// took 123 s in release before; the bound is a hard one on a debug build.
 #[test]
+#[ignore = "PR-justified: parked to nightly (heavy.yml). A wall-time bound over 63 regroups of 4000 frames, only met at that size (13 s in a debug build). The PR lane keeps the membership of the same shapes at a few hundred frames: a_small_mosaic_regroups_to_one_session_per_panel and a_small_scan_at_one_pointing_regroups_to_one_session"]
 fn a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound() {
     use persistence_library::Grouping as _;
     use std::collections::HashMap;
@@ -393,6 +395,7 @@ fn a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound() {
 /// with the tests in parallel under a load average of 60. The release bounds
 /// of the last two sit below their time before (57 s and 46 s).
 #[test]
+#[ignore = "PR-justified: parked to nightly (heavy.yml). A wall-time bound over 63 regroups of 4000 frames dithered, only met at that size (6 s in a debug build). The PR lane keeps the membership of the same shapes at a few hundred frames: a_small_mosaic_regroups_to_one_session_per_panel and a_small_scan_at_one_pointing_regroups_to_one_session"]
 fn a_scan_dithered_by_four_arcmin_regroups_inside_its_bound() {
     scan_of_four_thousand_dithered_frames(0.06, 1, 1, [10.0, 60.0]);
 }
@@ -415,11 +418,13 @@ fn a_scan_dithered_past_the_certain_separation_regroups_inside_its_bound() {
 }
 
 #[test]
+#[ignore = "PR-justified: parked to nightly (heavy.yml). A wall-time bound over 63 regroups of 4000 frames, half without a sky angle, only met at that size (6 s in a debug build). The PR lane keeps the membership of the same shapes at a few hundred frames: a_small_mosaic_regroups_to_one_session_per_panel and a_small_scan_at_one_pointing_regroups_to_one_session"]
 fn a_scan_where_half_the_frames_have_no_sky_angle_regroups_inside_its_bound() {
     scan_of_four_thousand_dithered_frames(0.06, 2, 1, [30.0, 240.0]);
 }
 
 #[test]
+#[ignore = "PR-justified: parked to nightly (heavy.yml). A wall-time bound over 63 regroups of 4000 frames, none with a sky angle, only met at that size (6 s in a debug build). The PR lane keeps the membership of the same shapes at a few hundred frames: a_small_mosaic_regroups_to_one_session_per_panel and a_small_scan_at_one_pointing_regroups_to_one_session"]
 fn a_scan_where_no_frame_has_a_sky_angle_regroups_inside_its_bound() {
     scan_of_four_thousand_dithered_frames(0.06, 0, 1, [30.0, 240.0]);
 }
@@ -472,6 +477,7 @@ fn scan_of_four_thousand_dithered_frames(
 /// the certain separation and are measured: still the sessions of the exact
 /// pairing (the unit test proves equality), and still bounded.
 #[test]
+#[ignore = "PR-justified: parked to nightly (heavy.yml). A wall-time bound over 16 regroups of 1000 frames, only met at that size (4 s in a debug build). The PR lane keeps the membership of the same shapes at a few hundred frames: a_small_mosaic_regroups_to_one_session_per_panel and a_small_scan_at_one_pointing_regroups_to_one_session"]
 fn a_scan_of_one_thousand_frames_dithered_over_a_field_regroups_inside_its_bound() {
     use persistence_library::Grouping as _;
     use std::collections::HashMap;
@@ -496,4 +502,50 @@ fn a_scan_of_one_thousand_frames_dithered_over_a_field_regroups_inside_its_bound
     let elapsed = started.elapsed();
     eprintln!("1000 frames dithered over a field, 16 regroups: {elapsed:?}");
     assert!(elapsed.as_secs_f64() < 30.0, "16 regroups of 1000 frames took {elapsed:?}");
+}
+
+/// The mosaic of `regroup_of_four_thousand_frames_stays_inside_its_bound` at 3
+/// frames a panel: neighbouring panels do not overlap, so one session each.
+#[test]
+fn a_small_mosaic_regroups_to_one_session_per_panel() {
+    let field = FieldOfView { width_deg: 1.0, height_deg: 1.0 };
+    let lights: Vec<Asset> = (0..240u16)
+        .map(|index| {
+            let panel = index % 80;
+            let dither = f64::from(index / 80) * 0.0005;
+            let (column, row) = (f64::from(panel % 10), f64::from(panel / 10));
+            light(u128::from(index), 100.0 + column * 2.0, -40.0 + row * 2.0 + dither, Some(0.0))
+        })
+        .collect();
+    let sessions = on_rig(&lights, field, 90.0);
+    assert_eq!(sessions.len(), 80);
+    assert!(sessions.iter().all(|session| session.len() == 3), "{sessions:?}");
+}
+
+/// The night of `a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound`
+/// at 256 frames, regrouped after each of 4 batches of 64 through one memo: one
+/// session of the whole night.
+#[test]
+fn a_small_scan_at_one_pointing_regroups_to_one_session() {
+    use persistence_library::Grouping as _;
+    use std::collections::HashMap;
+
+    let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+    let margins = FramingMargins { min_overlap_percent: 50.0, ..FramingMargins::default() };
+    let lights: Vec<Asset> = (0..256u16)
+        .map(|index| {
+            let offset = f64::from(index % 7) * 0.01;
+            let dec = 10.0 + f64::from(index % 5) * 0.01;
+            light(u128::from(index), 100.0 + offset, dec, Some(f64::from(index % 3) * 20.0))
+        })
+        .collect();
+    let fields: HashMap<Uuid, FieldOfView> = lights.iter().map(|asset| (asset.id, field)).collect();
+    let memo = grouping::PairMemo::default();
+    let mut last = Vec::new();
+    for end in (64..=lights.len()).step_by(64) {
+        let mut on_rigs =
+            grouping::OnRigs { margins: &margins, fields: &fields, memo: Some(&memo) };
+        last = members(&on_rigs.group(&lights[..end], &[]));
+    }
+    assert_eq!(last, vec![(0..256u128).collect::<Vec<_>>()]);
 }

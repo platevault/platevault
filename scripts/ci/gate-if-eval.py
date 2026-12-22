@@ -8,10 +8,12 @@ The aggregates in ci.yml decide which jobs a change needs from the lane outputs 
 evaluates the second against the same outputs so test-check-gates.sh can prove
 the two agree.
 
-Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [event=pull_request] [heavy=true] [heavy_tier=true] [queue_covered=true] [drift_cargo=false] [ui_vitest=none] [desktop_vitest=none] [draft=true] [changes_result=success] [result.<job>=<result> ...]
+Usage: gate-if-eval.py [--batch] ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [event=pull_request] [heavy=true] [heavy_tier=true] [queue_covered=true] [drift_cargo=false] [ui_vitest=none] [desktop_vitest=none] [draft=true] [changes_result=success] [result.<job>=<result> ...]
 A `needs.<job>.result` read (any job but `changes`) takes the value of `result.<job>`,
 and `success` when that argument is absent. This lets a test model a failed shard.
 `github.event_name` reads `event` (default merge_group).
+With `--batch` the arguments after the file are ignored: each stdin line is one set of
+`key=value` arguments, and every output line is prefixed with that line's 0-based index.
 Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`,
 `needs.changes.result`, `github.event_name` and the draft flag. A job with no `if:`, or
 one using anything else, is left out.
@@ -150,30 +152,49 @@ def needs_succeeded(outputs, declared):
     return True
 
 
-def main():
-    path = sys.argv[1]
-    outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "", "heavy": "true",
-               "heavy_tier": "false", "draft": "false", "changes_result": "success", "queue_covered": "false",
-               "drift_cargo": "true", "event": "merge_group", "ui_vitest": "related",
-               "desktop_vitest": "related"}
-    for arg in sys.argv[2:]:
+DEFAULT_OUTPUTS = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "",
+                   "heavy": "true", "heavy_tier": "false", "draft": "false", "changes_result": "success",
+                   "queue_covered": "false", "drift_cargo": "true", "event": "merge_group",
+                   "ui_vitest": "related", "desktop_vitest": "related"}
+
+
+def evaluate_all(conditions, declared, args):
+    """[(job, bool)] for the `key=value` `args`, in file order; None when one job cannot be read."""
+    outputs = dict(DEFAULT_OUTPUTS)
+    for arg in args:
         key, _, value = arg.partition("=")
         outputs[key] = value
-    seen = 0
-    declared = job_needs(path)
-    for job, expr in job_conditions(path):
+    results = []
+    for job, expr in conditions:
         try:
             result = evaluate(expr, outputs, declared.get(job))
         except Exception as exc:  # noqa: BLE001 - report which job could not be read
             print("cannot evaluate %s: %s" % (job, exc), file=sys.stderr)
+            return None
+        if result is not None:
+            results.append((job, result))
+    return results
+
+
+def main():
+    """One configuration from argv, or with `--batch` one per stdin line (the file is read once)."""
+    args = sys.argv[1:]
+    batch = "--batch" in args
+    args = [arg for arg in args if arg != "--batch"]
+    path = args[0]
+    conditions = list(job_conditions(path))
+    declared = job_needs(path)
+    configs = [line.split() for line in sys.stdin.read().splitlines()] if batch else [args[1:]]
+    for index, config in enumerate(configs):
+        results = evaluate_all(conditions, declared, config)
+        if results is None:
             return 1
-        if result is None:
-            continue
-        seen += 1
-        print("%s\t%s" % (job, "true" if result else "false"))
-    if seen == 0:
-        print("no job condition could be read from %s" % path, file=sys.stderr)
-        return 1
+        if not results:
+            print("no job condition could be read from %s" % path, file=sys.stderr)
+            return 1
+        for job, result in results:
+            prefix = "%d\t" % index if batch else ""
+            print("%s%s\t%s" % (prefix, job, "true" if result else "false"))
     return 0
 
 

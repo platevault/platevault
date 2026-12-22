@@ -83,7 +83,11 @@ assertEqual(
 // `import.meta.main` bug — that version exited 0 with EMPTY stdout, which
 // every other check in this repo's lint pipeline would have read as "step
 // passed."
-const run = spawnSync(process.execPath, [SCRIPT_PATH], { encoding: 'utf8' });
+// One small file is enough to prove main() fired; linting the whole of src/ took ~30 s.
+const run = spawnSync(process.execPath, [SCRIPT_PATH], {
+  encoding: 'utf8',
+  env: { ...process.env, ESLINT_BASELINE_TARGET: 'src/main.tsx' },
+});
 const stdout = run.stdout ?? '';
 if (stdout.trim().length === 0) {
   failures.push(
