@@ -73,7 +73,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/affected.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/affected.yml@9f86604649a5cad272cb04a3dac973af9d42e1a5 # v3.1.0
     with:
       languages: '[{"language": "rust", "owns": ["assets/seed/**"]}, {"language": "typescript", "owns": ["tsconfig.base.json"]}]'
       mode: merge_group
@@ -134,7 +134,7 @@ jobs:
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'sessions')
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'platevault_core')
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'persistence_core')) }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@9f86604649a5cad272cb04a3dac973af9d42e1a5 # v3.1.0
     permissions:
       contents: read
       id-token: write
@@ -171,7 +171,7 @@ jobs:
       || needs.affected.result != 'success'
       || fromJSON(needs.affected.outputs.typescript || '{"all": true}').all
       || contains(fromJSON(needs.affected.outputs.typescript || '{"packages": []}').packages, '@astro-plan/desktop')) }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@0308ae804508bd405d77868001da64adb1812953 # v3.0.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@9f86604649a5cad272cb04a3dac973af9d42e1a5 # v3.1.0
     permissions:
       contents: read
       id-token: write
