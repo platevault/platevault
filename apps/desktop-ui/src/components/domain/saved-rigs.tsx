@@ -1,23 +1,20 @@
 /**
  * What a rig picker shows when the library holds no saved rig: there is
- * nothing to pick, so it says where rigs are added. Settings › Equipment is
- * a link once that route is registered, and plain text until then, so the
- * line never points at a page that is not there.
+ * nothing to pick, so it offers to add one. The rig form opens in an overlay
+ * over the picker's own form (F-19), so its draft stays, and `onCreated`
+ * selects the rig once it is saved. The control comes from the shell (app/add-rig.tsx).
  */
+import { type AddRigProps, useAddRig } from "@/app/add-rig"
 import { useMessages } from "@/app/preferences"
-import { useRoutable } from "@/app/navigation"
-import { PlaceLink } from "@/components/app/previews"
-
-export const EQUIPMENT_SETTINGS = "/settings/equipment"
 
 /** Inline, so it can stand as a field's empty line (`ChoiceListField` `empty`) or alone in a section. */
-export function NoSavedRigs() {
+export function NoSavedRigs({ onCreated }: AddRigProps) {
   const m = useMessages()
-  const routable = useRoutable()
+  const AddRig = useAddRig()
   return (
     <span className="inline-flex flex-wrap items-baseline gap-x-1 text-sm text-muted-foreground">
       <span>{m.rigs_none_saved()}</span>
-      {routable(EQUIPMENT_SETTINGS) ? <PlaceLink link={{ to: EQUIPMENT_SETTINGS }}>{m.rigs_add_in_settings()}</PlaceLink> : <span>{m.rigs_add_in_settings()}</span>}
+      {AddRig ? <AddRig onCreated={onCreated} /> : null}
     </span>
   )
 }
