@@ -8,13 +8,14 @@
 //! calls the [`UpdatePort`] operations when the user picks an action; the
 //! system-notification actions (astro-plan-c72oo) call the same operations.
 //!
-//! The client reads the release's `latest.json`, the manifest
-//! `tauri-plugin-updater` clients already read, and checks each payload's
+//! Every check reads one page of the GitHub release list (`releases`) and
+//! picks the newest published stable `vX.Y.Z` release, or with "Include
+//! release candidates" on the newest of those and the `rc/vX.Y.Z-rc.N`
+//! prereleases. It then reads that release's own `latest.json`, the
+//! manifest `tauri-plugin-updater` clients read, and checks each payload's
 //! minisign signature against the key the app embeds before anything is
-//! installed. With "Include release candidates" on it also finds the newest
-//! candidate's own `latest.json` through the GitHub release list
-//! (`candidates`) and offers whichever is newer. One client serves every OS
-//! (decision astro-plan-eub2i):
+//! installed. There is no other path: a failed lookup offers nothing. One
+//! client serves every OS (decision astro-plan-eub2i):
 //!
 //! - **Windows**: the NSIS or MSI installer runs, and the app exits for it.
 //! - **macOS**: the new `.app` replaces the installed one, but only while the
@@ -40,11 +41,11 @@
 //! Text the updater shows outside the webview is read from its feature-owned
 //! message cache for the shared [`ActiveLocale`].
 
-mod candidates;
 mod http;
 mod install;
 mod manifest;
 pub mod offer;
+mod releases;
 mod signature;
 #[cfg(test)]
 mod tests;
@@ -79,7 +80,7 @@ use reqwest::Url;
 use semver::Version;
 use tokio::sync::{oneshot, watch};
 
-use self::http::{is_release_asset_url, Hosts, Http, ReleasesFailure, Source};
+use self::http::{Http, ReleasesFailure, Source};
 pub use self::install::LaunchedApp;
 use self::install::{InstallMode, InstallWording, Installed, Installer, OsInstaller};
 use self::manifest::Release;
@@ -184,8 +185,9 @@ impl Platform {
 pub struct UpdaterConfig {
     /// The running app's version.
     pub current_version: Version,
-    /// HTTPS URLs of the manifest, tried in order.
-    pub endpoints: Vec<String>,
+    /// The HTTPS URL of the GitHub release list every check reads:
+    /// `plugins.updater.releases` in `tauri.conf.json`. One page is read.
+    pub releases: String,
     /// The minisign public key every payload must be signed with: base64 of a
     /// minisign public key file, as `tauri.conf.json` stores it.
     pub public_key: String,
@@ -225,10 +227,10 @@ pub trait UpdatePort: Send + Sync {
     /// place in the order the statuses were published ([`StampedStatus`]).
     fn stamped_status(&self) -> Latest<StampedStatus>;
 
-    /// Ask the endpoint whether a newer release exists, and with
-    /// `include_candidates` the GitHub release list whether a newer release
-    /// candidate does. Never downloads. A no-op while a download or install
-    /// the user chose is under way.
+    /// Ask the GitHub release list whether a newer stable release exists, or
+    /// with `include_candidates` a newer stable release or release candidate.
+    /// Never downloads. A no-op while a download or install the user chose
+    /// is under way.
     fn check(&self, include_candidates: bool) -> impl Future<Output = ()> + Send;
 
     /// Download and verify the release the last check found, without
@@ -458,7 +460,7 @@ pub struct Updater {
 
 struct Inner {
     current_version: Version,
-    endpoints: Vec<Url>,
+    releases: Url,
     key: TrustedKey,
     platform: Platform,
     source: Box<dyn Source>,
@@ -484,7 +486,7 @@ struct Inner {
     checks: AtomicU64,
     /// Until when the GitHub release list is not asked again, after it
     /// answered a rate limit with its `x-ratelimit-reset`.
-    candidates_paused_until: Mutex<Option<SystemTime>>,
+    releases_paused_until: Mutex<Option<SystemTime>>,
     locale: ActiveLocale,
 }
 
@@ -626,21 +628,20 @@ impl Intent {
     }
 }
 
-/// `config`'s endpoints, each a URL `allowed` accepts, else a configuration
-/// error saying it is not `what`.
-fn endpoints(
+/// `config`'s release list URL when `allowed` accepts it, else a
+/// configuration error saying it is not `what`.
+fn release_list_url(
     config: &UpdaterConfig,
     allowed: impl Fn(&Url) -> bool,
     what: &str,
-) -> Result<Vec<Url>, UpdateError> {
-    config
-        .endpoints
-        .iter()
-        .map(|endpoint| match Url::parse(endpoint) {
-            Ok(url) if allowed(&url) => Ok(url),
-            _ => Err(UpdateError::Config(format!("the update endpoint {endpoint} is not {what}"))),
-        })
-        .collect()
+) -> Result<Url, UpdateError> {
+    match Url::parse(&config.releases) {
+        Ok(url) if allowed(&url) => Ok(url),
+        _ => Err(UpdateError::Config(format!(
+            "the release list URL {} is not {what}",
+            config.releases
+        ))),
+    }
 }
 
 impl Updater {
@@ -649,16 +650,16 @@ impl Updater {
     ///
     /// # Errors
     ///
-    /// An endpoint that is not an HTTPS URL, a public key that is not a
+    /// A release list URL that is not an HTTPS URL, a public key that is not a
     /// minisign key, or an HTTP client that cannot be built.
     pub fn new(
         config: UpdaterConfig,
         host: impl UpdateHost,
         locale: ActiveLocale,
     ) -> Result<Self, UpdateError> {
-        let endpoints = endpoints(&config, |url| url.scheme() == "https", "an HTTPS URL")?;
+        let releases = release_list_url(&config, |url| url.scheme() == "https", "an HTTPS URL")?;
         let source = Http::new(&format!("PlateVault/{}", config.current_version))?;
-        Self::from_config(config, endpoints, source, host, locale)
+        Self::from_config(config, releases, source, host, locale)
     }
 
     /// [`Self::new`] for a test feed served over plain HTTP on the loopback
@@ -667,7 +668,7 @@ impl Updater {
     ///
     /// # Errors
     ///
-    /// An endpoint that is not an HTTP(S) URL on `127.0.0.1`, or what
+    /// A release list URL that is not an HTTP(S) URL on `127.0.0.1`, or what
     /// [`Self::new`] refuses.
     #[cfg(feature = "local-feed")]
     pub fn for_local_feed(
@@ -678,21 +679,21 @@ impl Updater {
         let loopback = |url: &Url| {
             url.host_str() == Some("127.0.0.1") && matches!(url.scheme(), "http" | "https")
         };
-        let endpoints = endpoints(&config, loopback, "a loopback URL")?;
+        let releases = release_list_url(&config, loopback, "a loopback URL")?;
         let source = Http::local(&format!("PlateVault/{}", config.current_version))?;
-        Self::from_config(config, endpoints, source, host, locale)
+        Self::from_config(config, releases, source, host, locale)
     }
 
     fn from_config(
         config: UpdaterConfig,
-        endpoints: Vec<Url>,
+        releases: Url,
         source: Http,
         host: impl UpdateHost,
         locale: ActiveLocale,
     ) -> Result<Self, UpdateError> {
         Ok(Self::assemble(Parts {
             current_version: config.current_version,
-            endpoints,
+            releases,
             key: TrustedKey::from_config(&config.public_key)?,
             installer: Box::new(OsInstaller::new(config.platform.package, config.launched)),
             platform: config.platform,
@@ -709,7 +710,7 @@ impl Updater {
         Self {
             inner: Arc::new(Inner {
                 current_version: parts.current_version,
-                endpoints: parts.endpoints,
+                releases: parts.releases,
                 key: parts.key,
                 platform: parts.platform,
                 source: parts.source,
@@ -724,7 +725,7 @@ impl Updater {
                 startup_preferences: Mutex::new(None),
                 check_waiters: Mutex::default(),
                 checks: AtomicU64::new(0),
-                candidates_paused_until: Mutex::new(None),
+                releases_paused_until: Mutex::new(None),
                 locale: parts.locale,
             }),
         }
@@ -748,7 +749,7 @@ impl Updater {
 
     /// The check at app start: runs once per process, and only when
     /// `automatic` ("Check for updates automatically") is on. With it off,
-    /// nothing contacts the update endpoint until the user checks. Either
+    /// nothing contacts the GitHub release list until the user checks. Either
     /// way, it first removes payloads earlier runs left in the temp dir.
     pub async fn check_on_startup(&self, automatic: bool, include_candidates: bool) {
         if self.inner.startup_checked.swap(true, Ordering::SeqCst) {
@@ -894,8 +895,8 @@ impl Updater {
         self.inner.startup_preferences.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn candidates_paused_until(&self) -> MutexGuard<'_, Option<SystemTime>> {
-        self.inner.candidates_paused_until.lock().unwrap_or_else(PoisonError::into_inner)
+    fn releases_paused_until(&self) -> MutexGuard<'_, Option<SystemTime>> {
+        self.inner.releases_paused_until.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Check using the user's release-candidate preference. Never downloads.
@@ -920,129 +921,101 @@ impl Updater {
         state.status()
     }
 
-    /// The newest release above this copy: the stable one, or with
-    /// `include_candidates` the newest candidate when that is newer. A
-    /// failed candidate lookup leaves the stable answer as it is. A failed
-    /// stable check fails the check, even with a candidate: without the
-    /// stable version, a candidate older than the published release could be
-    /// offered.
+    /// The newest release above this copy ([`releases::newest_release`]),
+    /// read from its own `latest.json`. A failed lookup fails the check,
+    /// never falling back to an older or another channel's release; a rate
+    /// limit also pauses the lookup until the limit resets.
     async fn fetch_release(
         &self,
         include_candidates: bool,
     ) -> Result<Option<Release>, UpdateError> {
-        let stable = self.fetch_stable_release().await?;
-        if !include_candidates {
-            return Ok(stable);
-        }
-        let Some(candidate) = self.fetch_candidate().await else { return Ok(stable) };
-        Ok(match stable {
-            Some(stable) if stable.version() >= candidate.version() => Some(stable),
-            _ => Some(candidate),
-        })
-    }
-
-    /// The newer release the first answering endpoint announces.
-    async fn fetch_stable_release(&self) -> Result<Option<Release>, UpdateError> {
-        let inner = &*self.inner;
-        let mut failure = UpdateError::Config("no update endpoint is configured".to_owned());
-        for url in &inner.endpoints {
-            let found = match inner.source.manifest(url, Hosts::Configured).await {
-                Ok(None) => return Ok(None),
-                Ok(Some(manifest)) => {
-                    manifest::newer_release(&manifest, &inner.current_version, &inner.platform)
-                }
-                Err(error) => Err(error),
-            };
-            match found {
-                Ok(release) => return Ok(release),
-                Err(error) => {
-                    tracing::warn!(endpoint = %url, %error, "update endpoint failed");
-                    failure = error;
-                }
-            }
-        }
-        Err(failure)
-    }
-
-    /// The newest release candidate above this copy, or `None`. Every failure
-    /// is logged and answers `None`; a rate limit also pauses the lookup
-    /// until the limit resets.
-    async fn fetch_candidate(&self) -> Option<Release> {
-        let paused_until = *self.candidates_paused_until();
+        let paused_until = *self.releases_paused_until();
         if paused_until.is_some_and(|until| SystemTime::now() < until) {
-            tracing::info!(
-                "the GitHub release list is rate limited; offering stable releases only"
+            let error = UpdateError::Network(
+                "the GitHub release list is rate limited; no update check until the limit resets"
+                    .to_owned(),
             );
-            return None;
+            tracing::warn!(%error, "update check skipped");
+            return Err(error);
         }
-        self.find_candidate().await.unwrap_or_else(|failure| {
-            self.note_candidate_failure(failure);
-            None
+        self.find_release(include_candidates).await.map_err(|failure| {
+            let error = self.note_release_list_failure(failure);
+            tracing::warn!(%error, "update check failed; nothing is offered");
+            error
         })
     }
 
-    /// Log why the candidate lookup failed; pause it on a rate limit.
-    fn note_candidate_failure(&self, failure: ReleasesFailure) {
+    /// The error a failed lookup reports; pause the lookup on a rate limit.
+    fn note_release_list_failure(&self, failure: ReleasesFailure) -> UpdateError {
         match failure {
             ReleasesFailure::RateLimited { reset } => {
-                tracing::warn!(
-                    ?reset,
-                    "the GitHub release list is rate limited; offering stable releases only"
-                );
                 // A reset the clock cannot represent counts as absent.
-                *self.candidates_paused_until() = reset.and_then(|reset| {
+                *self.releases_paused_until() = reset.and_then(|reset| {
                     SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(reset))
                 });
+                let reset = reset.map_or_else(
+                    || "an unknown time".to_owned(),
+                    |reset| format!("Unix time {reset}"),
+                );
+                UpdateError::Network(format!(
+                    "the GitHub release list is rate limited until {reset}"
+                ))
             }
-            ReleasesFailure::Other(error) => {
-                tracing::warn!(%error, "release candidate lookup failed; offering stable releases only");
-            }
+            ReleasesFailure::Other(error) => error,
         }
     }
 
-    /// [`Self::fetch_candidate`], failing with the reason.
-    async fn find_candidate(&self) -> Result<Option<Release>, ReleasesFailure> {
+    /// [`Self::fetch_release`], failing with the reason.
+    async fn find_release(
+        &self,
+        include_candidates: bool,
+    ) -> Result<Option<Release>, ReleasesFailure> {
         let inner = &*self.inner;
-        let list_url = Url::parse(candidates::RELEASES_URL).map_err(|error| {
-            ReleasesFailure::Other(UpdateError::Config(format!(
-                "the release list URL is not a URL: {error}"
-            )))
-        })?;
-        let list = inner.source.releases(&list_url).await?;
-        let Some(candidate) =
-            candidates::newest_candidate(&list).map_err(ReleasesFailure::Other)?
+        let fail = |message: String| ReleasesFailure::Other(UpdateError::Manifest(message));
+        let list = inner.source.releases(&inner.releases).await?;
+        let Some(chosen) =
+            releases::newest_release(&list, include_candidates).map_err(ReleasesFailure::Other)?
         else {
+            tracing::info!(include_candidates, "the GitHub release list has no published release");
             return Ok(None);
         };
-        if candidate.version <= inner.current_version {
+        if chosen.version <= inner.current_version {
+            tracing::info!(newest = %chosen.tag, current = %inner.current_version, "no newer release");
             return Ok(None);
         }
-        let Some(bytes) = inner
-            .source
-            .manifest(&candidate.url, Hosts::GitHubReleases)
-            .await
-            .map_err(ReleasesFailure::Other)?
-        else {
-            return Ok(None);
-        };
+        // The manifest, and every redirect its read follows, stays on
+        // GitHub's release hosts.
+        if !inner.source.is_release_asset(&chosen.manifest_url) {
+            return Err(fail(format!(
+                "the latest.json URL {} of {} is not on the GitHub release hosts",
+                chosen.manifest_url, chosen.tag
+            )));
+        }
+        let bytes =
+            inner.source.manifest(&chosen.manifest_url).await.map_err(ReleasesFailure::Other)?;
         let release = manifest::newer_release(&bytes, &inner.current_version, &inner.platform)
             .map_err(ReleasesFailure::Other)?;
-        let Some(mut release) = release else { return Ok(None) };
-        if release.version().as_ref() != Some(&candidate.version) {
-            return Err(ReleasesFailure::Other(UpdateError::Manifest(format!(
-                "the latest.json of rc/v{} announces version {}",
-                candidate.version, release.version_text
-            ))));
-        }
+        let release = match release {
+            Some(release) if release.version().as_ref() == Some(&chosen.version) => release,
+            other => {
+                let announced = other.map_or_else(
+                    || "one not newer than this copy".to_owned(),
+                    |release| release.version_text,
+                );
+                return Err(fail(format!(
+                    "the latest.json of {} announces version {announced}",
+                    chosen.tag
+                )));
+            }
+        };
         // The payload, and every redirect its download follows, stays on
         // GitHub's release hosts, as the manifest did.
-        if !is_release_asset_url(&release.url) {
-            return Err(ReleasesFailure::Other(UpdateError::Manifest(format!(
-                "the payload URL {} of rc/v{} is not on the GitHub release hosts",
-                release.url, candidate.version
-            ))));
+        if !inner.source.is_release_asset(&release.url) {
+            return Err(fail(format!(
+                "the payload URL {} of {} is not on the GitHub release hosts",
+                release.url, chosen.tag
+            )));
         }
-        release.hosts = Hosts::GitHubReleases;
         Ok(Some(release))
     }
 
@@ -1320,7 +1293,7 @@ impl UpdatePort for Updater {
 /// Everything an [`Updater`] is built from; tests swap in fakes.
 struct Parts {
     current_version: Version,
-    endpoints: Vec<Url>,
+    releases: Url,
     key: TrustedKey,
     platform: Platform,
     source: Box<dyn Source>,

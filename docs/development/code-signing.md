@@ -212,8 +212,9 @@ The Windows leg does that in step 7 above, after both signing requests, and
 
 ## Updater manifest (`latest.json`)
 
-Installed copies poll
-`https://github.com/platevault/platevault/releases/latest/download/latest.json`.
+Installed copies find the newest release through the GitHub releases API and
+read that release's own `latest.json`
+([How the app finds an update](../release/release-candidates.md#how-the-app-finds-an-update)).
 The `updater-manifest` job writes that file once per release, after every
 `build` leg has succeeded, the Windows signing steps included when they are
 on. It runs `scripts/assemble-updater-manifest.mjs`, which publishes nothing
