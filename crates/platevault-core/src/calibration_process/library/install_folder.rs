@@ -278,7 +278,8 @@ impl InstallFolder {
         #[cfg(test)]
         let lacks = tests::volume_lacks();
         #[cfg(all(not(test), feature = "test-pacing"))]
-        let lacks = super::super::pacing::volume_lacks(&self.chain.last().expect("the root is there").0);
+        let lacks =
+            super::super::pacing::volume_lacks(&self.chain.last().expect("the root is there").0);
         #[cfg(all(not(test), not(feature = "test-pacing")))]
         let lacks = 0_u8;
         let unsupported = || {
