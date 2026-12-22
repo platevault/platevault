@@ -197,8 +197,8 @@ pub(super) fn fill_copy(
         )));
     }
     #[cfg(feature = "test-pacing")]
-    if super::pacing::copy_stop(target, "written") {
-        super::pacing::record_stop(target);
+    if super::super::pacing::copy_stop(target, "written") {
+        super::super::pacing::record_stop(target);
         return Err(import_error("a test stopped the copy"));
     }
     rustix::fs::fchmod(&claim, rustix::fs::Mode::from_raw_mode((copy.mode & 0o7777) as _))
@@ -340,7 +340,7 @@ pub(super) fn resume_copied(
         // Through the proven read-only handle: a `0444` master needs no
         // write-open of its target.
         #[cfg(feature = "test-pacing")]
-        super::pacing::before_copy_chmod(target);
+        super::super::pacing::before_copy_chmod(target);
         rustix::fs::fchmod(&handle, rustix::fs::Mode::from_raw_mode((copy.mode & 0o7777) as _))
             .map_err(|error| import_error(std::io::Error::from(error)))?;
     }
