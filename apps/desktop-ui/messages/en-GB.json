@@ -6011,7 +6011,6 @@
   "apply_refused_changed": "The Project changed since this opened: review the latest changes",
   "apply_refused_developer_mode": "Symlinks need Developer Mode on Windows",
   "apply_refused_locked": "The Project is closed",
-  "apply_refused_no_folder": "Choose a processing location first",
   "apply_blocker_no_view_folder": "Choose a View folder first (View tab › Folder)",
   "apply_refused_no_inputs": "Add a session first",
   "apply_refused_nothing": "Nothing to apply",
