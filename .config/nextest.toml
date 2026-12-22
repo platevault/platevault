@@ -151,9 +151,12 @@ retries = 1
 #
 # The five run in the nightly lane instead: the smoke-ubuntu job of e2e.yml
 # runs them with `--profile e2e` and an explicit list when heavy.yml calls it
-# with `suite: smoke`. Keep the two lists identical. Both profiles select the
-# tests by exact name, so a rename fails the nightly step through
-# `--no-tests=fail` and shows as a missing journey in the release matrix.
+# with `suite: smoke`. The standalone `suite: macos` dispatch also keeps the
+# `e2e` profile, so it still runs all of them. Keep the two lists identical.
+# Both profiles select the tests by exact name. The nightly step checks each
+# of the five names against the archive before it runs, so a rename or a typo
+# in one name fails the step; in the release matrix it shows as a missing
+# journey.
 #
 # `inherits` keeps the e2e profile's retries, timeouts and overrides. A
 # `default-filter` is not inherited, so the legacy-binary exclusion repeats.

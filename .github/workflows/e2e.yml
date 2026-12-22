@@ -914,19 +914,40 @@ jobs:
       # step. Keep this list identical to the profile's default-filter.
       - name: Run L3 journey variants (5 journeys, nightly)
         if: ${{ !cancelled() && inputs.suite == 'smoke' }}
+        shell: bash
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
-        run: >-
-          xvfb-run -s "-screen 0 1600x1200x24" -a
-          cargo nextest run
-          --archive-file e2e-archive.tar.zst
-          --workspace-remap .
-          --profile e2e
-          --run-ignored all
-          --no-tests=fail
-          --filter-expr 'test(=calibration_ui_confirmed_master_shows_kind_conditional_detail) | test(=inbox_ui_unsplit_unclassified_folder_badge_is_not_classified) | test(=targets_ui_astronomy_columns_disclose_placeholder_without_site) | test(=settings_ui_ingestion_toggle_autosaves_no_global_save_button) | test(=targets_ui_identity_columns_stay_pinned_while_table_scrolls)'
+        run: |
+          set -euo pipefail
+          # `--no-tests=fail` only fails when the whole union selects nothing, so
+          # a typo in one name would leave four journeys green and the fifth
+          # unrun. Check each exact name against the archive first.
+          names=(
+            calibration_ui_confirmed_master_shows_kind_conditional_detail
+            inbox_ui_unsplit_unclassified_folder_badge_is_not_classified
+            targets_ui_astronomy_columns_disclose_placeholder_without_site
+            settings_ui_ingestion_toggle_autosaves_no_global_save_button
+            targets_ui_identity_columns_stay_pinned_while_table_scrolls
+          )
+          filter=""
+          for name in "${names[@]}"; do
+            selected=$(cargo nextest list \
+              --archive-file e2e-archive.tar.zst --workspace-remap . \
+              --profile e2e --run-ignored all --message-format oneline \
+              -E "test(=${name})" | grep -c . || true)
+            if [ "$selected" -ne 1 ]; then
+              echo "::error::nightly journey '${name}' selects ${selected} tests in the archive, expected exactly 1"
+              exit 1
+            fi
+            filter="${filter:+${filter} | }test(=${name})"
+          done
+          xvfb-run -s "-screen 0 1600x1200x24" -a \
+            cargo nextest run \
+            --archive-file e2e-archive.tar.zst --workspace-remap . \
+            --profile e2e --run-ignored all --no-tests=fail \
+            --filter-expr "$filter"
 
   # Focused manual check of restored window bounds and native window events.
   # The journey shards exclude `binary(window_runtime)`: these tests need the
@@ -1601,7 +1622,7 @@ jobs:
         shell: bash
         env:
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
-        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e-rc --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/2 -E 'not binary(window_runtime)'
+        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile ${{ inputs.suite == 'macos' && 'e2e' || 'e2e-rc' }} --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/2 -E 'not binary(window_runtime)'
 
   # ---------------------------------------------------------------------------
   # Per-OS gates preserving the pre-DAG check names ("Real-UI E2E — <os>").

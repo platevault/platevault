@@ -22,17 +22,14 @@ import { resolve } from "node:path";
  * covers every one of those paths. `pretest` is left in place: it costs
  * nothing, and it keeps `pnpm test` working if this file is ever removed.
  *
- * CI compiles the catalogue as its own fail-fast step and then sets
- * `PV_PARAGLIDE_PRECOMPILED=1`, so each shard compiles once instead of twice.
- * The flag is the same-run success signal: an existing output directory alone
- * never skips the compile, and a flag without a directory still compiles.
+ * This file is the only owner of the compile. It always compiles, so a
+ * catalogue edit is never tested against stale messages, and the CI workflow
+ * has no compile step of its own: each shard compiles once per vitest run.
+ * Under `CI` a failed compile is fatal; locally a failure falls back to the
+ * previous output with a warning.
  */
 export default function setup(): void {
   const dir = resolve(__dirname, "src/paraglide");
-
-  if (process.env.PV_PARAGLIDE_PRECOMPILED === "1" && existsSync(dir)) {
-    return;
-  }
 
   try {
     execFileSync(
@@ -55,10 +52,11 @@ export default function setup(): void {
     );
     return;
   } catch (error) {
-    // Only fatal if the catalogue is genuinely absent. If a previous compile
-    // already produced it, a failure here (offline, transient CLI problem) is
-    // not worth blocking a test run that would otherwise pass.
-    if (existsSync(dir)) {
+    // Outside CI, only fatal if the catalogue is genuinely absent. If a
+    // previous compile already produced it, a failure here (offline, transient
+    // CLI problem) is not worth blocking a test run that would otherwise pass.
+    // In CI a stale catalogue must never pass, so every failure is fatal.
+    if (!process.env.CI && existsSync(dir)) {
       console.warn(
         `[vitest] paraglide compile failed; reusing the existing ${dir}. ` +
           `Message changes may not be reflected.\n${String(error)}`,
@@ -66,7 +64,7 @@ export default function setup(): void {
       return;
     }
     throw new Error(
-      `Could not compile the Paraglide catalogue, and no previous output exists at ${dir}. ` +
+      `Could not compile the Paraglide catalogue (CI=${process.env.CI ?? ""}, output ${dir} ${existsSync(dir) ? "exists but may be stale" : "is absent"}). ` +
         `Every suite that imports '@/paraglide/messages' will fail to load. ` +
         `Run \`pnpm i18n:compile\` in apps/desktop to diagnose.\n${String(error)}`,
     );

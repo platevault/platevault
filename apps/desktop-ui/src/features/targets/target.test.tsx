@@ -118,11 +118,12 @@ afterEach(() => {
   setLocale(DEFAULT_LOCALE)
 })
 
-// These cases spell clock times ("21:15", "08:00"), and the UI formats them in
-// the process zone, so they run in a chosen zone instead of the runner's.
+// These cases spell clock times, and the UI shows them in the user's zone, so
+// they run in Asia/Dubai (UTC+4, no DST) and expect the UTC instants shifted by
+// four hours. A zone other than UTC makes a caller that hard-codes UTC fail.
 const runnerZone = process.env.TZ
 beforeAll(() => {
-  process.env.TZ = "UTC"
+  process.env.TZ = "Asia/Dubai"
 })
 afterAll(() => {
   if (runnerZone === undefined) delete process.env.TZ
@@ -884,7 +885,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       await waitFor(() => expect(cells("2026-09-12")).toEqual(["Ha", "Backyard NAS", "–", "RedCat", "6", "2 copies · 3.0 MB"]))
       expect(cells("2026-09-18")).toEqual(["Ha", "Backyard NAS", "–", "Esprit", "7", "1 copy · 1.5 MB"])
       // A suggested rig is not a confirmed one: left unnamed. The offline copy names its location and last observation.
-      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 08:00", "–", "9", "–"])
+      expect(cells("2026-09-20")).toEqual([`SII · ${m.status_offline()}`, "Cold-1", "13 Sep 2026, 12:00", "–", "9", "–"])
       expect(within(table).getAllByRole("cell").filter((c) => c.textContent?.includes(m.status_offline()))).toHaveLength(1)
       expect(within(table).getAllByRole("row")).toHaveLength(4)
     },
@@ -916,13 +917,13 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(rowsOf("2026-09-12")).toEqual(
         expect.arrayContaining([
           ["Ha", "Backyard NAS", "–"],
-          ["OIII · Offline", "Backyard NAS", "14 Sep 2026, 09:30"],
+          ["OIII · Offline", "Backyard NAS", "14 Sep 2026, 13:30"],
         ]),
       )
       expect(rowsOf("2026-09-20")).toEqual(
         expect.arrayContaining([
-          ["SII · Offline", "Cold-1", "15 Sep 2026, 10:00"],
-          ["OIII · Offline", "Cold-1", "16 Sep 2026, 11:15"],
+          ["SII · Offline", "Cold-1", "15 Sep 2026, 14:00"],
+          ["OIII · Offline", "Cold-1", "16 Sep 2026, 15:15"],
         ]),
       )
     },
@@ -948,7 +949,7 @@ describe("Add to Project and the Projects box (J20 S1, LIB-FR-08)", () => {
       expect(rows).toEqual(
         expect.arrayContaining([
           ["Ha", "Backyard NAS", "–"],
-          ["Ha · Offline", "Backyard NAS", "14 Sep 2026, 09:30"],
+          ["Ha · Offline", "Backyard NAS", "14 Sep 2026, 13:30"],
         ]),
       )
     },

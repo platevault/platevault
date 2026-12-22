@@ -65,6 +65,35 @@ describe('gen-token-types', () => {
     });
   });
 
+  it.each([
+    [
+      'a spacing token in rem',
+      ':root { --pv-sp-0: 2px; --pv-sp-7: 3rem; }',
+      '--pv-sp-7',
+    ],
+    [
+      'a text token in px',
+      ':root { --pv-sp-0: 2px; --pv-text-xs: 11px; }',
+      '--pv-text-xs',
+    ],
+    [
+      'a spacing token that is an alias',
+      ':root { --pv-sp-0: 2px; --pv-sp-1: var(--pv-sp-0); }',
+      '--pv-sp-1',
+    ],
+  ])(
+    'rejects %s instead of leaving it out of the scale table',
+    (_name, foundationCss, token) => {
+      const tokensCss = `
+      :root { --pv-row-height: 32px; }
+      .density-compact { --pv-row-height: 24px; }
+      .density-spacious { --pv-row-height: 40px; }
+    `;
+
+      expect(() => extractScaleTables(tokensCss, foundationCss)).toThrow(token);
+    },
+  );
+
   it('lists the tokens an HTML document uses that no source defines', () => {
     const html =
       '<p style="color: var(--pv-ink); fill: var(--pv-probe-missing)">';

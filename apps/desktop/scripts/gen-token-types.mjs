@@ -94,9 +94,16 @@ function rootBlock(css, label) {
 
 /** `--prefix*: <n>unit;` declarations in a block, as `{ '--name': Number }`. */
 function declaredNumbers(block, prefix, unit, toPx) {
-  const pattern = new RegExp(`(${prefix}[\\w-]+):\\s*(\\d+(?:\\.\\d+)?)${unit};`, 'g');
+  const valid = new RegExp(`^(\\d+(?:\\.\\d+)?)${unit}$`);
   const result = {};
-  for (const match of block.matchAll(pattern)) result[match[1]] = toPx(Number(match[2]));
+  for (const match of block.matchAll(new RegExp(`(${prefix}[\\w-]+):\\s*([^;]+);`, 'g'))) {
+    const [, name, value] = match;
+    const number = valid.exec(value.trim())?.[1];
+    // A declared scale token the generator cannot convert would silently stay
+    // out of the table, and density would then stop scaling it.
+    if (number === undefined) throw new Error(`${name}: ${value.trim()} is not a <number>${unit} value`);
+    result[name] = toPx(Number(number));
+  }
   return result;
 }
 

@@ -944,13 +944,10 @@ jobs:
           set -euo pipefail
           cd apps/desktop
 
-          # `apps/desktop` declares `"pretest": "pnpm i18n:compile"`, and
-          # `src/paraglide/` is gitignored. Invoking vitest through `pnpm exec`
-          # skips npm lifecycle hooks, so compile explicitly. The flag tells
-          # vitest.globalSetup.ts this step already compiled it (set -e makes a
-          # failed compile fatal before the flag is set), so the shard compiles once.
-          pnpm i18n:compile
-          export PV_PARAGLIDE_PRECOMPILED=1
+          # `src/paraglide/` is gitignored and `pnpm exec` skips the `pretest`
+          # hook. apps/desktop/vitest.globalSetup.ts is the only compile step: it
+          # runs once per vitest run and, under CI, fails the run if it cannot
+          # compile, so no step here compiles or passes a skip flag.
 
           # The merge queue and main run the complete suite; a pull request runs
           # it too unless the planner scoped it to the related specs.
