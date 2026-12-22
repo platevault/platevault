@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use super::*;
 
 /// Builds an `action = "archive"` row, the only shape a generator ever stores
