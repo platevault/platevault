@@ -1,17 +1,39 @@
 #!/usr/bin/env bash
 # Install Tauri's Linux build/runtime packages with one bounded mirror retry.
+#
+# Attempt 1 gets a short budget: a throttled azure.archive.ubuntu.com otherwise
+# burns the whole budget (4 min, about one run in three on 2026-12-22), while a
+# healthy install takes about 26 s and the archive.ubuntu.com retry 8-22 s.
+# Attempt 2 keeps its own, longer budget, and a failure there fails the job.
+#
+# The two leading options exist for scripts/ci/test-install-tauri-linux-deps.sh
+# only. They are arguments rather than environment variables so that a caller's
+# inherited environment can never change the budget or the apt directory.
 set -euo pipefail
 
-if (( $# == 0 )); then
-  echo "usage: $0 PACKAGE [PACKAGE ...]" >&2
+usage() {
+  echo "usage: $0 [--first-attempt-budget DURATION] [--apt-dir DIR] PACKAGE [PACKAGE ...]" >&2
   exit 2
+}
+
+first_attempt_budget=90s
+apt_dir=/etc/apt
+while (( $# > 0 )); do
+  case "$1" in
+    --first-attempt-budget) (( $# >= 2 )) || usage; first_attempt_budget=$2; shift 2 ;;
+    --apt-dir) (( $# >= 2 )) || usage; apt_dir=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+if (( $# == 0 )); then
+  usage
 fi
 
 # Hosted Ubuntu 24.04 uses a deb822 source with
 # `URIs: mirror+file:/etc/apt/apt-mirrors.txt`. Change only the archive mirror
 # for attempt two; keep security.ubuntu.com and all other source entries intact.
 switch_archive_mirror() {
-  local sources=(/etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list)
+  local sources=("$apt_dir/sources.list" "$apt_dir"/sources.list.d/*.sources "$apt_dir"/sources.list.d/*.list)
   local path
   local found=false
   for path in "${sources[@]}"; do
@@ -21,13 +43,13 @@ switch_archive_mirror() {
       found=true
     fi
   done
-  local mirrors=/etc/apt/apt-mirrors.txt
+  local mirrors="$apt_dir/apt-mirrors.txt"
   if [[ -f "$mirrors" ]] && grep -q 'azure.archive.ubuntu.com' "$mirrors"; then
     sudo sed -i 's|azure.archive.ubuntu.com|archive.ubuntu.com|g' "$mirrors"
     found=true
   fi
   local remaining
-  remaining=$(grep -rl 'azure.archive.ubuntu.com' /etc/apt/sources.list /etc/apt/sources.list.d /etc/apt/apt-mirrors.txt 2>/dev/null || true)
+  remaining=$(grep -rl 'azure.archive.ubuntu.com' "$apt_dir/sources.list" "$apt_dir/sources.list.d" "$apt_dir/apt-mirrors.txt" 2>/dev/null || true)
   if [[ -n "$remaining" ]]; then
     echo "Azure archive mirror remains configured after fallback rewrite: $remaining" >&2
     return 1
@@ -45,7 +67,7 @@ log_apt_mirror_activity() {
 
 for attempt in 1 2; do
   mirror=azure.archive.ubuntu.com
-  if (( attempt == 1 )); then budget=4m; else budget=5m; fi
+  if (( attempt == 1 )); then budget=$first_attempt_budget; else budget=5m; fi
   if (( attempt == 2 )); then
     switch_archive_mirror
     mirror=archive.ubuntu.com
