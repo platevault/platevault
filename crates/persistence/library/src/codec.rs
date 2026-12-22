@@ -85,9 +85,7 @@ pub fn keep_unknown(old: &serde_json::Value, next: &mut serde_json::Value) {
 pub const ELEMENT_KEYS: &[&str] = &["role"];
 
 /// An array element's stable key: its first [`ELEMENT_KEYS`] field.
-pub fn element_key(
-    element: &serde_json::Value,
-) -> Option<(&'static str, &serde_json::Value)> {
+pub fn element_key(element: &serde_json::Value) -> Option<(&'static str, &serde_json::Value)> {
     let element = element.as_object()?;
     ELEMENT_KEYS.iter().find_map(|&name| element.get(name).map(|value| (name, value)))
 }

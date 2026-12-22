@@ -89,11 +89,7 @@ pub const fn conflict(id: Uuid, current: Revision) -> LibraryError {
     LibraryError::Conflict { id, current, successors: Vec::new() }
 }
 
-pub fn scoped(
-    error: LibraryError,
-    scope: NativePath,
-    identity: Option<Uuid>,
-) -> LibraryError {
+pub fn scoped(error: LibraryError, scope: NativePath, identity: Option<Uuid>) -> LibraryError {
     if matches!(error, LibraryError::Context { .. } | LibraryError::Conflict { .. }) {
         return error;
     }
