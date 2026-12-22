@@ -51,6 +51,8 @@ selected=$(
     while IFS= read -r f; do
       [ -f "$root/$f" ] || continue
       case "$f" in
+        # A leading `-` would reach vitest as an option, so such a name gets `./`.
+        "$pkg"/-*) printf './%s\n' "${f#"$pkg"/}" ;;
         "$pkg"/*) printf '%s\n' "${f#"$pkg"/}" ;;
         *) printf '../../%s\n' "$f" ;;
       esac

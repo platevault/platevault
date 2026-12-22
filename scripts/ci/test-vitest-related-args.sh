@@ -21,6 +21,7 @@ printf "import { readFileSync } from 'node:fs'\n" >"$fixture/apps/desktop-ui/src
 printf "const s = await import('./x.tsx?raw')\n" >"$fixture/apps/desktop-ui/scripts/raw.test.ts"
 mkdir -p "$fixture/crates/core/tests/fixtures"
 : >"$fixture/crates/core/tests/fixtures/sessions.json"
+: >"$fixture/apps/desktop-ui/--notes.md"
 
 fail=0
 check() { # name want-exit want-output package csv
@@ -57,5 +58,7 @@ check "an unterminated quote fails" 1 "" apps/desktop '"apps/desktop/src/lib/one
 check "desktop-ui: a desktop module and the fs specs" 0 "../../apps/desktop/src/lib/one.ts scripts/raw.test.ts src/b/reads.test.ts" apps/desktop-ui "apps/desktop/src/lib/one.ts"
 check "desktop-ui: its own module and the fs specs" 0 "scripts/raw.test.ts src/a/mod.ts src/b/reads.test.ts" apps/desktop-ui "apps/desktop-ui/src/a/mod.ts"
 check "desktop-ui: a Rust-only change still runs the fs specs" 0 "scripts/raw.test.ts src/b/reads.test.ts" apps/desktop-ui "apps/desktop/src-tauri/src/commands/first_frame.js"
+# A name with a leading dash must not reach vitest as an option.
+check "desktop-ui: a leading dash gets ./" 0 "./--notes.md scripts/raw.test.ts src/b/reads.test.ts" apps/desktop-ui "apps/desktop-ui/--notes.md"
 check "an unknown package is refused" 2 "" apps/other "apps/other/src/x.ts"
 exit "$fail"
