@@ -253,13 +253,22 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     // reads only — interpretation lives once in
     // `metadata_core::interpret_wcs_pointing`. XISF carries the same
     // FITS-compatible WCS keywords via `<FITSKeyword>`.
+    let cd_matrix = match (
+        get(header, "CD1_1"),
+        get(header, "CD1_2"),
+        get(header, "CD2_1"),
+        get(header, "CD2_2"),
+    ) {
+        (Some(a), Some(b), Some(c), Some(d)) => Some([[a, b], [c, d]]),
+        _ => None,
+    };
     if let Some(wcs) = interpret_wcs_pointing(
         get_str(header, "CTYPE1").as_deref(),
         get_str(header, "CTYPE2").as_deref(),
         get(header, "CRVAL1"),
         get(header, "CRVAL2"),
-        get(header, "CD1_1"),
-        get(header, "CD2_1"),
+        cd_matrix,
+        true, // XISF is always stored top-down
         get(header, "CROTA2"),
     ) {
         meta.wcs_ra_deg = Some(wcs.ra_deg);
@@ -615,12 +624,15 @@ mod tests {
             ("CRVAL1", "10.684708", ""),
             ("CRVAL2", "41.26875", ""),
             ("CD1_1", "-0.0001935", ""),
-            ("CD2_1", "0.0000501", ""),
+            ("CD1_2", "0.0", ""),
+            ("CD2_1", "0.0", ""),
+            ("CD2_2", "-0.0001935", ""),
         ]);
         let meta = parse(&data);
         approx(meta.wcs_ra_deg, 10.684_708);
         approx(meta.wcs_dec_deg, 41.268_75);
-        assert!(meta.wcs_rotation_deg.is_some());
+        // XISF is top-down: +y points South for a north-up frame.
+        approx(meta.wcs_rotation_deg, 0.0);
     }
 
     #[test]
