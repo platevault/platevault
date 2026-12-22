@@ -1,4 +1,4 @@
-version: '3'
+version: '3.55'
 
 # Every recipe of the former justfile, under the same name: `just x` is `task x`.
 #
@@ -10,10 +10,28 @@ version: '3'
 #   - `deps` run in parallel in Task, so a recipe that ran several others in order
 #     (`check`, `hygiene`) calls them as sequential `task:` commands instead.
 #
-# The shared Taskfiles in sjors-agentic/ci-workflows taskfiles/ are not included:
-# their `lint`, `check` and `test` tasks would all be excluded for this repo's own
-# definitions, and their `ci` task would then run the tests twice (this repo's
-# `check` already includes `test`).
+# setup, lint-changed, check-rust, test-rust and ts-install come from sjors-agentic/ci-workflows
+# at an exact release tag, which Renovate bumps (ci-workflows docs/taskfiles.md). Excluded from
+# the shared files, and why:
+#   - lint, check, test: this repo defines its own below, and the shared `ci` would run the
+#     tests twice (this repo's `check` already includes `test`), so `ci` is excluded too;
+#   - check-ts, test-ts: the shared ones run `tsc` and `vitest` at the repository root, which has
+#     neither the JSX settings nor a Vitest dependency; the workspaces own them (see below);
+#   - test-heavy: the shared one is a placeholder that succeeds, while the heavy tier is
+#     .github/workflows/heavy.yml, which has no local equivalent.
+
+includes:
+  ci:
+    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/ci.yml?ref=v3.4.0
+    flatten: true
+    excludes: [lint, check, test, ci, test-heavy]
+  rust:
+    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/rust.yml?ref=v3.4.0
+    flatten: true
+  ts:
+    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/ts.yml?ref=v3.4.0
+    flatten: true
+    excludes: [check-ts, test-ts]
 
 tasks:
   default:
@@ -209,6 +227,18 @@ tasks:
     desc: Type-check TypeScript workspaces when present.
     cmds:
       - pnpm -r --if-present typecheck
+
+  check-ts:
+    desc: Install from the lockfile, then type-check every TypeScript workspace.
+    cmds:
+      - task: ts-install
+      - task: typecheck
+
+  test-ts:
+    desc: Install from the lockfile, then run every TypeScript workspace's tests.
+    cmds:
+      - task: ts-install
+      - pnpm -r --if-present test
 
   contracts-build:
     desc: Generate contract TypeScript declarations from JSON Schema.
