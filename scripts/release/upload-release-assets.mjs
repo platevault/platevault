@@ -183,18 +183,19 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       console.error(`::error::touched nothing on ${tag}: it is published, so ${upload.length} missing asset(s) cannot be added`);
       process.exit(1);
     }
-    if (upload.length > 0) {
-      // Read again immediately before the write: a maintainer may have
-      // published the draft since. The read-to-write window that remains is
-      // the accepted gap release-write.mjs describes.
+    // One file per upload, each after a fresh draft read: a maintainer may
+    // publish the draft at any point, and the window that remains is one
+    // write, the accepted gap release-write.mjs describes.
+    for (const [index, path] of upload.entries()) {
       if (readRelease(repo, tag).draft !== true) {
-        console.error(`::error::touched nothing on ${tag}: it was published while this run compared its assets`);
+        const what = index === 0 ? 'touched nothing on' : `stopped after ${index} upload(s) to`;
+        console.error(`::error::${what} ${tag}: it was published while this run compared or uploaded its assets`);
         process.exit(1);
       }
-      for (const path of upload) console.log(`uploading ${basename(path)}`);
+      console.log(`uploading ${basename(path)}`);
       // No --clobber: an asset that appeared since the listing fails the
       // upload rather than being replaced.
-      gh(['release', 'upload', tag, ...upload, '--repo', repo], { stdio: ['ignore', 'inherit', 'inherit'] });
+      gh(['release', 'upload', tag, path, '--repo', repo], { stdio: ['ignore', 'inherit', 'inherit'] });
     }
     console.log(`${tag}: ${upload.length} uploaded, ${skip.length} already present`);
   } catch (error) {

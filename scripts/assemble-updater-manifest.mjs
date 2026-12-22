@@ -79,6 +79,15 @@ export const UPDATER_BUNDLES = [
   { os: 'windows', arch: 'x86_64', bundle: 'msi', suffix: '_x64_en-US.msi' },
 ];
 
+/**
+ * The latest.json platform keys one UPDATER_BUNDLES row fills:
+ * `{os}-{arch}-{bundle}`, and the bare `{os}-{arch}` for the primary bundle.
+ */
+export function platformKeys(row) {
+  const key = `${row.os}-${row.arch}-${row.bundle}`;
+  return row.primary ? [`${row.os}-${row.arch}`, key] : [key];
+}
+
 const TRUSTED_COMMENT_PREFIX = 'trusted comment: ';
 const SIGNED_VERSION_FIELD = 'version:';
 
@@ -237,8 +246,7 @@ export function assembleManifest({ version, notes, pubDate, pubkey, assets, asse
       continue;
     }
     const entry = { signature, url: bundle.url };
-    if (row.primary) platforms[`${row.os}-${row.arch}`] = entry;
-    platforms[key] = entry;
+    for (const platformKey of platformKeys(row)) platforms[platformKey] = entry;
   }
 
   for (const asset of assets) {

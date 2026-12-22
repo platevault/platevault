@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { candidateRev, resolveCandidate } from './check-dispatch-ref.mjs';
 import { assetName, parsePathList, stage } from './stage-release-assets.mjs';
 import { checkLegs, collectLocal, plan } from './upload-release-assets.mjs';
+import { platformKeys, UPDATER_BUNDLES } from '../assemble-updater-manifest.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..');
@@ -268,6 +269,10 @@ if (args[0] === 'api' && args.includes('DELETE')) {
   answer({ tag_name: state.latest });
 } else if (args[0] === 'api' && /\\/releases\\/assets\\/\\d+$/.test(path)) {
   process.stdout.write((state.bodies ?? {})[path.split('/').pop()] ?? '');
+} else if (args[0] === 'release' && args[1] === 'upload') {
+  state.uploads = (state.uploads ?? 0) + 1;
+  if (state.flipAfterUploads && state.uploads >= state.flipAfterUploads) for (const release of state.releases) release.draft = false;
+  save();
 } else if (args[0] === 'release' && args[1] === 'edit' && args.includes('--draft=false')) {
   for (const release of state.releases) release.draft = false;
   save();
@@ -276,19 +281,19 @@ if (args[0] === 'api' && args.includes('DELETE')) {
     chmodSync(join(bin, 'gh'), 0o755);
     const ghEnv = () => ({ ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog, GH_STATE: statePath });
     /** Run `script` against a stub release; returns the run and the logged gh calls. */
-    const stubRun = (script, scriptArgs, { releases, flipAt, latest, bodies } = {}) => {
+    const stubRun = (script, scriptArgs, { releases, flipAt, flipAfterUploads, latest, bodies } = {}) => {
       rmSync(ghLog, { force: true });
-      writeFileSync(statePath, JSON.stringify({ releases, flipAt, latest, bodies }));
+      writeFileSync(statePath, JSON.stringify({ releases, flipAt, flipAfterUploads, latest, bodies }));
       const r = spawnSync(process.execPath, [join(HERE, script), ...scriptArgs], { encoding: 'utf8', env: ghEnv() });
       let calls = '';
       try { calls = readFileSync(ghLog, 'utf8'); } catch { /* no call */ }
       return { ...r, calls, state: JSON.parse(readFileSync(statePath, 'utf8')) };
     };
-    const cli = (legs, { release = { id: 7, name: 'v0.8.0', body: 'notes a maintainer corrected', draft: true }, assets = '', flipAt } = {}) => {
+    const cli = (legs, { release = { id: 7, name: 'v0.8.0', body: 'notes a maintainer corrected', draft: true }, assets = '', flipAt, flipAfterUploads } = {}) => {
       const legArgs = Object.entries(legs).flatMap(([os, dir]) => ['--leg', `${os}=${dir}`]);
       const parsed = assets.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
       return stubRun('upload-release-assets.mjs', ['--tag', 'v0.8.0', '--repo', 'o/r', ...legArgs],
-        { releases: [{ tag_name: 'v0.8.0', ...release, assets: parsed }], flipAt });
+        { releases: [{ tag_name: 'v0.8.0', ...release, assets: parsed }], flipAt, flipAfterUploads });
     };
 
     const partial = cli({ windows: full.windows });
@@ -334,12 +339,28 @@ if (args[0] === 'api' && args.includes('DELETE')) {
     const raced = cli(full, { flipAt: 2 });
     check(raced.status === 1 && /published while this run compared/.test(raced.stderr) && !/release upload/.test(raced.calls),
       `a draft published between the read and the upload gets no upload: ${raced.status} ${raced.stderr} ${raced.calls}`);
+    // Published after the first of the uploads: each file is its own upload after
+    // a fresh draft read, so the second never happens.
+    const halfway = cli(full, { flipAfterUploads: 1 });
+    const uploads = halfway.calls.split('\n').filter((line) => line.startsWith('release upload '));
+    check(halfway.status === 1 && uploads.length === 1 && uploads[0].split(' ').length === 6,
+      `a draft published after the first upload gets no second upload: ${halfway.status} ${uploads.length} ${halfway.stderr}`);
 
     // --- release-state.mjs: a published release is checked, never written ---
     const names = Object.values(full).flatMap((dir) => readdirSync(dir));
     const asAssets = (list) => list.map((name, id) => ({ id: id + 100, name, state: 'uploaded', digest: `sha256:${sha(name)}` }));
     const appImage = names.find((name) => name.endsWith('.AppImage'));
-    const manifestFor = (version, file = appImage) => JSON.stringify({ version, platforms: { 'linux-x86_64': { url: `https://github.com/o/r/releases/download/v0.8.0/${file}` } } });
+    const assetUrl = (name, tag = 'v0.8.0') => `https://github.com/o/r/releases/download/${tag}/${encodeURIComponent(name)}`;
+    /** A latest.json with every required platform; `edit(platforms)` may change it. */
+    const manifestFor = (version, edit = () => {}) => {
+      const platforms = {};
+      for (const row of UPDATER_BUNDLES) {
+        const file = names.find((name) => name.endsWith(row.suffix));
+        for (const key of platformKeys(row)) platforms[key] = { url: assetUrl(file), signature: `sig of ${file}` };
+      }
+      edit(platforms);
+      return JSON.stringify({ version, platforms });
+    };
     const releaseWith = (list, draft) => [{ id: 7, tag_name: 'v0.8.0', draft, assets: asAssets(list) }];
     const withManifest = [...names, 'latest.json'];
     const manifestId = String(100 + withManifest.indexOf('latest.json'));
@@ -364,8 +385,19 @@ if (args[0] === 'api' && args.includes('DELETE')) {
     check(noSig.status === 1 && /\.msi has no \.sig/.test(noSig.stderr), `a published release missing a signature fails: ${noSig.stderr}`);
     const wrongVersion = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.7.0') });
     check(wrongVersion.status === 1 && /announces 0\.7\.0, not 0\.8\.0/.test(wrongVersion.stderr), `a latest.json for another version fails: ${wrongVersion.stderr}`);
-    const foreignUrl = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.8.0', 'Other.AppImage') });
-    check(foreignUrl.status === 1 && /not on the release/.test(foreignUrl.stderr), `a latest.json naming a missing asset fails: ${foreignUrl.stderr}`);
+    const onePlatform = stateCheck(releaseWith(withManifest, false),
+      { [manifestId]: JSON.stringify({ version: '0.8.0', platforms: { 'linux-x86_64': { url: assetUrl(appImage) } } }) });
+    check(onePlatform.status === 1 && /no darwin-aarch64-app entry/.test(onePlatform.stderr) && /linux-x86_64 has no signature/.test(onePlatform.stderr),
+      `a one-platform latest.json without a signature fails: ${onePlatform.stderr}`);
+    const emptySig = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.8.0', (p) => { p['windows-x86_64-msi'].signature = ' '; }) });
+    check(emptySig.status === 1 && /windows-x86_64-msi has no signature/.test(emptySig.stderr), `an empty signature fails: ${emptySig.stderr}`);
+    const otherRelease = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.8.0', (p) => { p['linux-x86_64-deb'].url = assetUrl(names.find((n) => n.endsWith('.deb')), 'v0.7.0'); }) });
+    check(otherRelease.status === 1 && /linux-x86_64-deb points at .*not an asset of this release/.test(otherRelease.stderr), `a URL on another release fails: ${otherRelease.stderr}`);
+    const unsignedAsset = names.find((n) => n.endsWith('.dmg'));
+    const noSigAsset = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.8.0', (p) => { p['darwin-aarch64-app'].url = assetUrl(unsignedAsset); }) });
+    check(noSigAsset.status === 1 && /darwin-aarch64-app points at .*\.dmg, which has no \.sig asset/.test(noSigAsset.stderr), `a payload without a .sig asset fails: ${noSigAsset.stderr}`);
+    const foreignUrl = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.8.0', (p) => { p['linux-x86_64'].url = assetUrl('Other.AppImage'); }) });
+    check(foreignUrl.status === 1 && /not an asset of this release/.test(foreignUrl.stderr), `a latest.json naming a missing asset fails: ${foreignUrl.stderr}`);
 
     // --- release-write.mjs: every write re-reads the draft immediately before ---
     const manifestFile = join(root, 'latest.json');

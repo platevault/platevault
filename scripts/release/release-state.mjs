@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-import { UPDATER_BUNDLES } from '../assemble-updater-manifest.mjs';
+import { platformKeys, UPDATER_BUNDLES } from '../assemble-updater-manifest.mjs';
 
 export const MANIFEST_ASSET = 'latest.json';
 
@@ -73,8 +73,14 @@ export function missingAssets(names) {
   return problems;
 }
 
-/** What is wrong with a published release's latest.json. [] when it is sound. */
-export function manifestProblems(text, version, names) {
+/**
+ * What is wrong with a published release's latest.json. [] when it is sound:
+ * it announces `version`, and every platform key UPDATER_BUNDLES requires
+ * (the keys assemble-updater-manifest.mjs writes) has a nonempty signature
+ * and a URL that is an asset of this release, `repo` at `tag`, with its own
+ * .sig asset beside it.
+ */
+export function manifestProblems(text, version, names, repo, tag) {
   let manifest;
   try {
     manifest = JSON.parse(text);
@@ -83,11 +89,26 @@ export function manifestProblems(text, version, names) {
   }
   const problems = [];
   if (manifest?.version !== version) problems.push(`${MANIFEST_ASSET} announces ${manifest?.version}, not ${version}`);
-  const platforms = Object.entries(manifest?.platforms ?? {});
-  if (platforms.length === 0) problems.push(`${MANIFEST_ASSET} has no platforms`);
-  for (const [key, entry] of platforms) {
-    const name = decodeURIComponent(String(entry?.url ?? '').split('/').pop() ?? '');
-    if (!names.includes(name)) problems.push(`${MANIFEST_ASSET} ${key} points at ${entry?.url}, which is not on the release`);
+  const base = `https://github.com/${repo}/releases/download/${tag}/`;
+  for (const key of UPDATER_BUNDLES.flatMap(platformKeys)) {
+    const entry = manifest?.platforms?.[key];
+    if (!entry) {
+      problems.push(`${MANIFEST_ASSET} has no ${key} entry`);
+      continue;
+    }
+    if (typeof entry.signature !== 'string' || entry.signature.trim() === '') problems.push(`${MANIFEST_ASSET} ${key} has no signature`);
+    const url = String(entry.url ?? '');
+    let name;
+    try {
+      name = url.startsWith(base) ? decodeURIComponent(url.slice(base.length)) : undefined;
+    } catch {
+      name = undefined;
+    }
+    if (name === undefined || !names.includes(name)) {
+      problems.push(`${MANIFEST_ASSET} ${key} points at ${url}, which is not an asset of this release`);
+    } else if (!names.includes(`${name}.sig`)) {
+      problems.push(`${MANIFEST_ASSET} ${key} points at ${name}, which has no .sig asset`);
+    }
   }
   return problems;
 }
@@ -99,7 +120,7 @@ export function publishedProblems(repo, release) {
   const manifest = release.assets.find((asset) => asset.name === MANIFEST_ASSET);
   if (manifest) {
     const text = String(gh(['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${manifest.id}`], { encoding: 'utf8' }));
-    problems.push(...manifestProblems(text, tagVersion(release.tag_name), names));
+    problems.push(...manifestProblems(text, tagVersion(release.tag_name), names, repo, release.tag_name));
   }
   return problems;
 }
