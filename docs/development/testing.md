@@ -28,7 +28,7 @@ Windows or Linux machine, is tracked in `path-safety-matrix.md`.
 ### Layer 1 — integration (all OS)
 
 ```bash
-just test-integration      # cargo test --workspace (real SQLite, real migrations)
+task test-integration      # cargo test --workspace (real SQLite, real migrations)
 ```
 
 No special prerequisites beyond the Rust toolchain. The `app_core`
@@ -57,7 +57,7 @@ Tauri, no Rust build required.
 ### Layer 2 — full-stack real-UI E2E
 
 ```bash
-just test-e2e              # pnpm --filter @astro-plan/desktop test:e2e:real
+task test-e2e              # pnpm --filter @astro-plan/desktop test:e2e:real
 ```
 
 Builds the frontend (`VITE_E2E=1`), builds `desktop_shell --features e2e`,
@@ -80,7 +80,7 @@ install (`crates/e2e-tests/tests/common/mod.rs::preflight()`).
 
 - **Stage A (required)**: format, clippy (`-D warnings`), build, Layer-1
   tests, frontend unit tests, typecheck, and the generated contract/binding
-  drift gate (`just check-generated`). Each gate is its own parallel job, and
+  drift gate (`task check-generated`). Each gate is its own parallel job, and
   the `integration` job publishes the one required context
   "Unit + integration (L1+L2) — ubuntu-latest" once all of them pass.
 

@@ -1,0 +1,23 @@
+---
+source: crates/calibration/core/tests/golden.rs
+expression: out
+---
+rotation Some(90.0) Some(90.0) false RotationMatch { matched: true, warning: None }
+rotation Some(90.0) Some(91.5) false RotationMatch { matched: true, warning: Some(Deviation { deg: 1.5 }) }
+rotation None Some(90.0) false RotationMatch { matched: true, warning: Some(RotationUnavailable) }
+rotation None Some(90.0) true RotationMatch { matched: false, warning: None }
+dark_tolerance 0 1000
+dark_tolerance 1000000 1000
+dark_tolerance 300000000 100000
+dark_tolerance 600000000 100000
+dark_bias_age 0 Fresh
+dark_bias_age 30 Fresh
+dark_bias_age 90 Yellow
+dark_bias_age 200 Red
+flat_age 0 Fresh
+flat_age 1 Fresh
+flat_age 3 Yellow
+flat_age 8 Red
+night_distance 2026-03-10 2026-03-01 Some(9.0)
+night_distance 2026-03-10 bad None
+night_distance 2025-12-31 2026-01-01 Some(1.0)

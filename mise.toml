@@ -1,5 +1,6 @@
 [tools]
 node = "latest"
+task = "3.55.0"
 rust-analyzer = "latest"
 "npm:typescript" = "latest"
 "npm:typescript-language-server" = "latest"

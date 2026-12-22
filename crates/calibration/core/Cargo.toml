@@ -20,6 +20,7 @@ skymath = "0.7.2"
 time = { workspace = true }
 
 [dev-dependencies]
+insta.workspace = true
 proptest.workspace = true
 
 [lints]

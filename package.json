@@ -11,7 +11,7 @@
   "scripts": {
     "build": "cargo build --workspace && pnpm -r --if-present build",
     "test": "cargo test --workspace && pnpm -r --if-present test",
-    "lint": "just lint",
+    "lint": "task lint",
     "typecheck": "pnpm -r --if-present typecheck",
     "contracts:build": "pnpm --filter @astro-plan/contracts build",
     "desktop:dev": "pnpm --filter @astro-plan/desktop dev",

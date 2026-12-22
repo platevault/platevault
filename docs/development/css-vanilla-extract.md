@@ -103,7 +103,7 @@ Regenerate after changing token sources:
 ```sh
 pnpm --filter @astro-plan/desktop ve:themes
 # or:
-just ve-themes-check    # drift check only (CI gate)
+task ve-themes-check    # drift check only (CI gate)
 ```
 
 The file uses `createThemeContract` over 49 semantic keys and

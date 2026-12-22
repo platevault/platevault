@@ -18,8 +18,11 @@ inputs:
     description: rustup components, comma separated.
     default: ''
   tools:
-    description: Comma separated taiki-e/install-action tools (for example just,nextest). Empty installs none.
+    description: Comma separated taiki-e/install-action tools (for example nextest). Empty installs none.
     default: ''
+  task:
+    description: "'true' installs Task (go-task), which runs the repository Taskfile.yml."
+    default: 'false'
   cache:
     description: "'false' skips rust-cache, for jobs that compile nothing."
     default: 'true'
@@ -63,3 +66,9 @@ runs:
       if: inputs.tools != ''
       with:
         tool: ${{ inputs.tools }}
+
+    - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+      if: inputs.task == 'true'
+      with:
+        version: 3.55.0
+        repo-token: ${{ github.token }}

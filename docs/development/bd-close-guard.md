@@ -141,7 +141,7 @@ not a `FIX-PR:` line and does not match this rule; it falls through to the
 
 ## Where this runs
 
-Not wired into `just` or CI. Run it by hand (or from an agent's own
+Not wired into `task` or CI. Run it by hand (or from an agent's own
 pre-close check) before `bd close`, one or more bead ids at a time. There is
 no existing check aggregator or `bd preflight` hook in this repo to attach it
 to; wiring an automatic pre-close gate belongs in the beads workflow tooling

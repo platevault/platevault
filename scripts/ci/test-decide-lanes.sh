@@ -164,8 +164,8 @@ if [ "$mode" != --against-main ]; then
   cmp -s "$ci" "$scratch/missing.yml" && { echo "FAIL drift-missing: fixture not built"; fail=1; }
   check_drift drift-missing-exclusion-fails "$scratch/missing.yml" fail
   # A trailing tab inside the quotes of a known pattern, its exclusion intact.
-  awk '$0 == "              - '\''justfile'\''" { sub(/justfile/, "justfile\t") } { print }' "$ci" >"$scratch/tab.yml"
-  grep -q "'justfile"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
+  awk '$0 == "              - '\''Taskfile.yml'\''" { sub(/Taskfile.yml/, "Taskfile.yml\t") } { print }' "$ci" >"$scratch/tab.yml"
+  grep -q "'Taskfile.yml"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
   check_drift drift-trailing-tab-fails "$scratch/tab.yml" fail
 fi
 exit $fail

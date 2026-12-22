@@ -178,7 +178,7 @@ jobs:
       # secrets are absent, so without this check the bundler would ad-hoc
       # sign and the leg would stage an unsigned app. It fails the leg before
       # the build, so nothing is built, staged or published. Local builds
-      # (`just`, `tauri build` on a laptop) never run this workflow and stay
+      # (`task`, `tauri build` on a laptop) never run this workflow and stay
       # ad-hoc.
       - name: Require the imported identity
         if: runner.os == 'macOS' && vars.ENABLE_MACOS_SIGNING != 'true'
@@ -193,7 +193,7 @@ jobs:
       # lockfile inside `projectPath` — apps/desktop has no pnpm-lock.yaml of
       # its own (it lives at the workspace root), so auto-detection would fall
       # through to `npm run tauri`. `tauriScript: pnpm tauri` pins it to the
-      # same invocation the justfile already uses for `tauri dev`.
+      # same invocation the Taskfile.yml already uses for `tauri dev`.
       #
       # uploadUpdaterJson: false. Each leg used to merge its own platform into
       # the release's latest.json as it finished. A failed leg then left a

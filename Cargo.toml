@@ -193,6 +193,8 @@ strum_macros = "0.27"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # dev-dependencies (referenced via [dev-dependencies] in consuming crates):
 proptest = "1"
+# Snapshot tests (`insta::assert_snapshot!`); review changes with `cargo insta review`.
+insta = "1"
 rstest = "0.26"
 # CodSpeed benchmarks (`benches/`, `harness = false`). The compat crate runs
 # as a plain divan harness under `cargo bench` and is measured by CodSpeed in
@@ -272,7 +274,7 @@ pedantic = { level = "warn", priority = -1 }
 # crates/persistence/db crate, so leaving it at `warn` under CI's `-D warnings`
 # would break the build on today's ~200 legitimate production sites. We hold it
 # at `allow` here: the authoritative ratchet is scripts/check-db-boundary.sh
-# (`just db-boundary`). Developers can surface the clippy signal on demand with
+# (`task db-boundary`). Developers can surface the clippy signal on demand with
 #   cargo clippy -- -W clippy::disallowed_methods
 # See docs/development/persistence-layer-hardening.md.
 disallowed_methods = "allow"

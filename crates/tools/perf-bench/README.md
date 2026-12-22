@@ -10,8 +10,8 @@ stdout.
 ## Usage
 
 ```sh
-just perf-bench              # PERF_N=500 (default; CI-safe)
-PERF_N=5000 just perf-bench  # deeper run for local baselines
+task perf-bench              # PERF_N=500 (default; CI-safe)
+PERF_N=5000 task perf-bench  # deeper run for local baselines
 ```
 
 ## Output
@@ -41,5 +41,5 @@ NAXIS1/2, DATE-OBS, INSTRUME) with varied values to exercise the classify path.
 ## Not a `cargo test` target
 
 The binary is dev-only (`publish = false`). No `#[test]` functions are defined
-here, so `cargo test --workspace` is unaffected. `just perf-bench` runs the
+here, so `cargo test --workspace` is unaffected. `task perf-bench` runs the
 binary with `--release` for representative timing.

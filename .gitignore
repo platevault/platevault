@@ -299,7 +299,7 @@ debug/
 
 # sqlx offline query cache (.sqlx/) is intentionally NOT ignored: it must be
 # COMMITTED so CI can build with SQLX_OFFLINE=true (no live DB). Regenerate with
-# `just sqlx-prepare` after migrations change. See
+# `task sqlx-prepare` after migrations change. See
 # docs/development/persistence-layer-hardening.md.
 
 # Tauri / desktop outputs
@@ -395,3 +395,6 @@ apps/desktop/.ds-css/
 crates/app/core/projects/
 lcov.info
 *.gate.lock*
+
+# go-task checksum cache
+.task/
