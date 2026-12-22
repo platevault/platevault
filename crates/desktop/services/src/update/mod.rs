@@ -11,7 +11,10 @@
 //! The client reads the release's `latest.json`, the manifest
 //! `tauri-plugin-updater` clients already read, and checks each payload's
 //! minisign signature against the key the app embeds before anything is
-//! installed. One client serves every OS (decision astro-plan-eub2i):
+//! installed. With "Include release candidates" on it also finds the newest
+//! candidate's own `latest.json` through the GitHub release list
+//! (`candidates`) and offers whichever is newer. One client serves every OS
+//! (decision astro-plan-eub2i):
 //!
 //! - **Windows**: the NSIS or MSI installer runs, and the app exits for it.
 //! - **macOS**: the new `.app` replaces the installed one, but only while the
@@ -37,6 +40,7 @@
 //! Text the updater shows outside the webview is read from its feature-owned
 //! message cache for the shared [`ActiveLocale`].
 
+mod candidates;
 mod http;
 mod install;
 mod manifest;
@@ -53,7 +57,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub use contracts_core::updates::{UpdateFailure, UpdatePhase, UpdateStatus};
 
@@ -75,7 +79,7 @@ use reqwest::Url;
 use semver::Version;
 use tokio::sync::{oneshot, watch};
 
-use self::http::{Http, Source};
+use self::http::{Http, ReleasesFailure, Source};
 pub use self::install::LaunchedApp;
 use self::install::{InstallMode, InstallWording, Installed, Installer, OsInstaller};
 use self::manifest::Release;
@@ -221,8 +225,10 @@ pub trait UpdatePort: Send + Sync {
     /// place in the order the statuses were published ([`StampedStatus`]).
     fn stamped_status(&self) -> Latest<StampedStatus>;
 
-    /// Ask the endpoint whether a newer release exists. Never downloads. A
-    /// no-op while a download or install the user chose is under way.
+    /// Ask the endpoint whether a newer release exists, and with
+    /// `include_candidates` the GitHub release list whether a newer release
+    /// candidate does. Never downloads. A no-op while a download or install
+    /// the user chose is under way.
     fn check(&self, include_candidates: bool) -> impl Future<Output = ()> + Send;
 
     /// Download and verify the release the last check found, without
@@ -476,6 +482,9 @@ struct Inner {
     check_waiters: Mutex<Vec<oneshot::Sender<UpdateStatus>>>,
     /// How many checks have entered Checking: the id of the latest.
     checks: AtomicU64,
+    /// Until when the GitHub release list is not asked again, after it
+    /// answered a rate limit with its `x-ratelimit-reset`.
+    candidates_paused_until: Mutex<Option<SystemTime>>,
     locale: ActiveLocale,
 }
 
@@ -715,6 +724,7 @@ impl Updater {
                 startup_preferences: Mutex::new(None),
                 check_waiters: Mutex::default(),
                 checks: AtomicU64::new(0),
+                candidates_paused_until: Mutex::new(None),
                 locale: parts.locale,
             }),
         }
@@ -884,6 +894,10 @@ impl Updater {
         self.inner.startup_preferences.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn candidates_paused_until(&self) -> MutexGuard<'_, Option<SystemTime>> {
+        self.inner.candidates_paused_until.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Check using the user's release-candidate preference. Never downloads.
     pub async fn check_for_update(&self, include_candidates: bool) {
         if self.begin_check() {
@@ -906,22 +920,34 @@ impl Updater {
         state.status()
     }
 
-    /// The newer release the first answering endpoint announces.
+    /// The newest release above this copy: the stable one, or with
+    /// `include_candidates` the newest candidate when that is newer. A
+    /// failed candidate lookup leaves the stable answer as it is.
     async fn fetch_release(
         &self,
         include_candidates: bool,
     ) -> Result<Option<Release>, UpdateError> {
+        let stable = self.fetch_stable_release().await;
+        if !include_candidates {
+            return stable;
+        }
+        let Some(candidate) = self.fetch_candidate().await else { return stable };
+        Ok(match stable {
+            Ok(Some(stable)) if stable.version() >= candidate.version() => Some(stable),
+            _ => Some(candidate),
+        })
+    }
+
+    /// The newer release the first answering endpoint announces.
+    async fn fetch_stable_release(&self) -> Result<Option<Release>, UpdateError> {
         let inner = &*self.inner;
         let mut failure = UpdateError::Config("no update endpoint is configured".to_owned());
         for url in &inner.endpoints {
             let found = match inner.source.manifest(url).await {
                 Ok(None) => return Ok(None),
-                Ok(Some(manifest)) => manifest::newer_release(
-                    &manifest,
-                    &inner.current_version,
-                    &inner.platform,
-                    include_candidates,
-                ),
+                Ok(Some(manifest)) => {
+                    manifest::newer_release(&manifest, &inner.current_version, &inner.platform)
+                }
                 Err(error) => Err(error),
             };
             match found {
@@ -933,6 +959,75 @@ impl Updater {
             }
         }
         Err(failure)
+    }
+
+    /// The newest release candidate above this copy, or `None`. Every failure
+    /// is logged and answers `None`; a rate limit also pauses the lookup
+    /// until the limit resets.
+    async fn fetch_candidate(&self) -> Option<Release> {
+        let paused_until = *self.candidates_paused_until();
+        if paused_until.is_some_and(|until| SystemTime::now() < until) {
+            tracing::info!(
+                "the GitHub release list is rate limited; offering stable releases only"
+            );
+            return None;
+        }
+        self.find_candidate().await.unwrap_or_else(|failure| {
+            self.note_candidate_failure(failure);
+            None
+        })
+    }
+
+    /// Log why the candidate lookup failed; pause it on a rate limit.
+    fn note_candidate_failure(&self, failure: ReleasesFailure) {
+        match failure {
+            ReleasesFailure::RateLimited { reset } => {
+                tracing::warn!(
+                    ?reset,
+                    "the GitHub release list is rate limited; offering stable releases only"
+                );
+                *self.candidates_paused_until() =
+                    reset.map(|reset| SystemTime::UNIX_EPOCH + Duration::from_secs(reset));
+            }
+            ReleasesFailure::Other(error) => {
+                tracing::warn!(%error, "release candidate lookup failed; offering stable releases only");
+            }
+        }
+    }
+
+    /// [`Self::fetch_candidate`], failing with the reason.
+    async fn find_candidate(&self) -> Result<Option<Release>, ReleasesFailure> {
+        let inner = &*self.inner;
+        let list_url = Url::parse(candidates::RELEASES_URL).map_err(|error| {
+            ReleasesFailure::Other(UpdateError::Config(format!(
+                "the release list URL is not a URL: {error}"
+            )))
+        })?;
+        let list = inner.source.releases(&list_url).await?;
+        let Some(candidate) =
+            candidates::newest_candidate(&list).map_err(ReleasesFailure::Other)?
+        else {
+            return Ok(None);
+        };
+        if candidate.version <= inner.current_version {
+            return Ok(None);
+        }
+        let Some(bytes) =
+            inner.source.manifest(&candidate.url).await.map_err(ReleasesFailure::Other)?
+        else {
+            return Ok(None);
+        };
+        let release = manifest::newer_release(&bytes, &inner.current_version, &inner.platform)
+            .map_err(ReleasesFailure::Other)?;
+        match release {
+            Some(release) if release.version().as_ref() != Some(&candidate.version) => {
+                Err(ReleasesFailure::Other(UpdateError::Manifest(format!(
+                    "the latest.json of rc/v{} announces version {}",
+                    candidate.version, release.version_text
+                ))))
+            }
+            release => Ok(release),
+        }
     }
 
     /// Take the release the user may install toward `intent`, downloading

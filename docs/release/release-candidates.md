@@ -20,15 +20,28 @@ Release-please still owns versions and the changelog. It keeps an open release P
 3. The tag push starts **Release candidate** (`release-candidate.yml`) at the tagged commit. It:
    - posts a pending `release/rc` commit status on the commit;
    - runs the release suites: the full journey matrix on Ubuntu (4 shards) and Windows (3 shards), the window runtime checks on Windows at 1920x1080 and on Linux X11, the macOS journeys, Rust coverage, the Windows and macOS Layer-1 suites with the release-script tests (`platform-tests.yml`; `ci.yml` runs Linux only, so a candidate is the first run on those platforms), and the heavy tier (`heavy.yml`: mock-mode Playwright, the perf baseline, the MCP bridge tests and the release `desktop_shell` check), which the merge queue does not run;
-   - creates a draft GitHub prerelease for the tag, builds the installers on it with `build-installers.yml`, the same workflow a release uses, stamped with the candidate's version X.Y.Z-rc.N (see [Candidate versions](#candidate-versions)), and publishes it once the installers are on it (releases are immutable, so assets go to the draft first);
-   - uploads the release's updater bundles and signatures; after every release suite and installer build succeeds, a separate job verifies their trusted-comment versions against X.Y.Z-rc.N before publishing the entry in the newest stable release's `latest.json`;
+   - creates a draft GitHub prerelease for the tag and builds the installers on it with `build-installers.yml`, the same workflow a release uses, stamped with the candidate's version X.Y.Z-rc.N (see [Candidate versions](#candidate-versions));
+   - after every release suite and the installer build succeed, runs `publish-prerelease`. That job writes the candidate's own `latest.json` onto the draft, then publishes the prerelease. `scripts/assemble-updater-manifest.mjs --candidate-version X.Y.Z-rc.N` writes the file in the stable manifest format. It needs every platform, and verifies every signature over the uploaded bytes. Each trusted comment must name X.Y.Z-rc.N. Releases are immutable, so every asset goes onto the draft first. A candidate whose suites fail stays a draft.
    - posts `release/rc` as success only when every suite and the installer build passed, and as failure otherwise.
 
 The macOS journeys run but don't block yet: `tauri-plugin-webdriver` has no working macOS WebDriver on GitHub runners (#489). A red macOS leg shows in the run without failing the candidate.
 
-Release candidates are also announced in the normal updater manifest attached to the newest stable release. Testers can enable **Include release candidates** in the app's update settings; it is off by default. With the setting on, the app offers the highest available version newer than the installed version. Stable installs from older versions ignore the optional `candidates` key and continue to see the top-level stable release as before. This does not change where candidates are installed from: testers may still install them from the prerelease page.
+### How the app finds a candidate
 
-Candidate selection is provided by the newer updater client and its **Include release candidates** preference; older stable clients ignore the optional manifest key, so publishing candidates does not change their update behavior.
+Publishing a candidate changes no stable release's assets. The stable `latest.json` announces that release only. Each published `rc/vX.Y.Z-rc.N` prerelease carries its own `latest.json`.
+
+Testers enable **Include release candidates** in the app's update settings. It is off by default. Every check reads the stable endpoint, `releases/latest/download/latest.json`, as before. With the setting on, the app (`crates/desktop/services/src/update/candidates.rs`) also:
+
+1. asks the GitHub REST API for `GET /repos/platevault/platevault/releases?per_page=20`. The request is unauthenticated, with `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`.
+2. takes the highest-versioned release that meets all of these: published and not a draft, a prerelease, tagged `rc/vX.Y.Z-rc.N`, with a `latest.json` asset.
+3. downloads that asset from its `browser_download_url`, which must be an HTTPS URL on `github.com` or `objects.githubusercontent.com`. It reads the file exactly as it reads the stable manifest, and its version must be the tag's.
+4. offers whichever of the candidate and the stable release is newer than the installed version.
+
+The app does not trust the API answer for integrity: it only says where a manifest is. As for a stable release, the app installs the payload only when two checks pass. Its minisign signature must verify against the key the app embeds. Its trusted comment must name the version the manifest announces.
+
+The unauthenticated API allows 60 requests an hour per IP address. A failed lookup never touches the stable result: the app logs a warning and offers the stable release alone. Failures include a network error, a malformed answer, a refused asset URL, and a `403` or `429` rate limit. After a rate limit the app does not ask the API again until the time in the answer's `x-ratelimit-reset` header.
+
+Clients released before this change read candidates from a `candidates` key in the stable `latest.json`. That key is no longer written, so those clients see stable releases only. Testers on such a version install the next candidate from its prerelease page.
 
 A failed candidate stays failed. Fix main, then cut the next candidate; N goes up by one.
 

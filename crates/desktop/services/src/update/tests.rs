@@ -17,13 +17,13 @@ use reqwest::Url;
 use semver::Version;
 use serde_json::json;
 
-use super::http::{BoxFuture, ChunkSink, Source};
+use super::http::{BoxFuture, ChunkSink, ReleasesFailure, Source};
 use super::install::{InstallMode, InstallWording, Installed, Installer};
 use super::manifest::Release;
 use super::signature::{self, Payload, Staged, TrustedKey};
 use super::{
-    manifest, LaunchedApp, Package, Parts, Platform, QuitDecision, UpdateError, UpdateFailure,
-    UpdateHost, UpdatePhase, UpdatePort, Updater, UpdaterConfig,
+    candidates, manifest, LaunchedApp, Package, Parts, Platform, QuitDecision, UpdateError,
+    UpdateFailure, UpdateHost, UpdatePhase, UpdatePort, Updater, UpdaterConfig,
 };
 use crate::locale::ActiveLocale;
 
@@ -31,6 +31,9 @@ const RELEASE: &str = "0.7.0";
 const RUNNING: &str = "0.6.0";
 const CANDIDATE: &str = "0.8.0-rc.3";
 const PAYLOAD_URL: &str = "https://example.test/PlateVault_0.7.0_amd64.AppImage";
+const CANDIDATE_PAYLOAD_URL: &str = "https://example.test/PlateVault_0.8.0-rc.3_amd64.AppImage";
+const CANDIDATE_MANIFEST_URL: &str =
+    "https://github.com/platevault/platevault/releases/download/rc/v0.8.0-rc.3/latest.json";
 const NOTES: &str = "Faster imports.";
 /// How long a test waits for something a background thread does.
 const WAIT: Duration = Duration::from_secs(10);
@@ -67,9 +70,13 @@ impl Signer {
     }
 
     fn sign(&self, data: &[u8]) -> String {
+        self.sign_for(data, RELEASE)
+    }
+
+    fn sign_for(&self, data: &[u8], version: &str) -> String {
         self.sign_with_comment(
             data,
-            &format!("timestamp:1760000000\tfile:update\tversion:{RELEASE}"),
+            &format!("timestamp:1760000000\tfile:update\tversion:{version}"),
         )
     }
 }
@@ -90,51 +97,82 @@ fn manifest_json(version: &str, platforms: &[(&str, &str, &str)]) -> Vec<u8> {
     .expect("manifest json")
 }
 
-fn candidate_manifest(
-    top_level_version: &str,
-    top_level_signature: &str,
-    candidates: &[(&str, &str)],
-) -> Vec<u8> {
-    let candidates = candidates
-        .iter()
-        .map(|(version, signature)| {
-            json!({
-                "version": version,
-                "notes": "Candidate notes.",
-                "platforms": {
-                    "linux-x86_64-appimage": {
-                        "url": PAYLOAD_URL,
-                        "signature": signature,
-                    },
-                },
-            })
-        })
-        .collect::<Vec<_>>();
-    serde_json::to_vec(&json!({
-        "version": top_level_version,
-        "notes": NOTES,
-        "platforms": {
-            "linux-x86_64-appimage": { "url": PAYLOAD_URL, "signature": top_level_signature },
-        },
-        "candidates": candidates,
-    }))
-    .expect("candidate manifest json")
+/// One entry of the GitHub release list, with fields the client does not
+/// read, as the API sends them. `manifest_url` adds a `latest.json` asset.
+fn api_release(
+    tag: &str,
+    draft: bool,
+    prerelease: bool,
+    manifest_url: Option<&str>,
+) -> serde_json::Value {
+    let mut assets = vec![json!({
+        "id": 1,
+        "name": "PlateVault_amd64.AppImage",
+        "browser_download_url": "https://github.com/platevault/platevault/releases/download/x/PlateVault_amd64.AppImage",
+    })];
+    if let Some(url) = manifest_url {
+        assets.push(
+            json!({ "id": 2, "name": "latest.json", "size": 4096, "browser_download_url": url }),
+        );
+    }
+    json!({
+        "id": 7,
+        "tag_name": tag,
+        "draft": draft,
+        "prerelease": prerelease,
+        "published_at": if draft { serde_json::Value::Null } else { json!("2026-12-01T00:00:00Z") },
+        "body": "notes",
+        "assets": assets,
+    })
 }
 
-/// The network: one manifest (`None` answers 204) and one payload.
+fn release_list(releases: &[serde_json::Value]) -> Vec<u8> {
+    serde_json::to_vec(releases).expect("release list json")
+}
+
+/// How the fake GitHub release list answers.
+enum FakeReleases {
+    List(Vec<u8>),
+    RateLimited { reset: Option<u64> },
+}
+
+/// The network: one stable manifest (`None` answers 204), the GitHub release
+/// list, the candidate manifests it points at, and one payload.
 struct FakeSource {
     manifest: Option<Vec<u8>>,
     payload: Vec<u8>,
+    /// `None` fails the request as a network error.
+    releases: Option<FakeReleases>,
+    /// Manifests served at their own URL: a candidate's `latest.json`.
+    candidate_manifests: Vec<(Url, Vec<u8>)>,
     manifest_requests: AtomicUsize,
+    candidate_manifest_requests: Mutex<Vec<Url>>,
+    release_list_requests: Mutex<Vec<Url>>,
     downloads: Mutex<Vec<Url>>,
 }
 
 impl FakeSource {
     fn new(manifest: Option<Vec<u8>>, payload: &[u8]) -> Arc<Self> {
+        Self::with_candidates(manifest, payload, None, Vec::new())
+    }
+
+    fn with_candidates(
+        manifest: Option<Vec<u8>>,
+        payload: &[u8],
+        releases: impl Into<Option<FakeReleases>>,
+        candidate_manifests: Vec<(&str, Vec<u8>)>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             manifest,
             payload: payload.to_vec(),
+            releases: releases.into(),
+            candidate_manifests: candidate_manifests
+                .into_iter()
+                .map(|(url, bytes)| (Url::parse(url).expect("candidate url"), bytes))
+                .collect(),
             manifest_requests: AtomicUsize::new(0),
+            candidate_manifest_requests: Mutex::default(),
+            release_list_requests: Mutex::default(),
             downloads: Mutex::default(),
         })
     }
@@ -152,18 +190,47 @@ impl FakeSource {
         self.manifest_requests.load(Ordering::SeqCst)
     }
 
+    fn candidate_manifest_requests(&self) -> Vec<Url> {
+        self.candidate_manifest_requests.lock().expect("candidate manifests").clone()
+    }
+
+    fn release_list_requests(&self) -> Vec<Url> {
+        self.release_list_requests.lock().expect("release lists").clone()
+    }
+
     fn downloads(&self) -> usize {
         self.downloads.lock().expect("downloads").len()
     }
 }
 
 impl Source for Arc<FakeSource> {
-    fn manifest<'a>(
-        &'a self,
-        _url: &'a Url,
-    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, UpdateError>> {
-        self.manifest_requests.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move { Ok(self.manifest.clone()) })
+    fn manifest<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<Vec<u8>>, UpdateError>> {
+        let candidate = self.candidate_manifests.iter().find(|(served, _)| served == url);
+        if candidate.is_some() || url.host_str() != Some("example.test") {
+            self.candidate_manifest_requests.lock().expect("candidate manifests").push(url.clone());
+        } else {
+            self.manifest_requests.fetch_add(1, Ordering::SeqCst);
+        }
+        Box::pin(async move {
+            match candidate {
+                Some((_, bytes)) => Ok(Some(bytes.clone())),
+                None if url.host_str() == Some("example.test") => Ok(self.manifest.clone()),
+                None => Err(UpdateError::Network(format!("{url}: 404 Not Found"))),
+            }
+        })
+    }
+
+    fn releases<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Vec<u8>, ReleasesFailure>> {
+        self.release_list_requests.lock().expect("release lists").push(url.clone());
+        Box::pin(async move {
+            match &self.releases {
+                Some(FakeReleases::List(bytes)) => Ok(bytes.clone()),
+                Some(FakeReleases::RateLimited { reset }) => {
+                    Err(ReleasesFailure::RateLimited { reset: *reset })
+                }
+                None => Err(ReleasesFailure::Other(UpdateError::Network("offline".to_owned()))),
+            }
+        })
     }
 
     fn download<'a>(
@@ -427,14 +494,10 @@ fn the_package_entry_wins_over_the_bare_platform_entry() {
         ],
     );
     let current = Version::parse(RUNNING).expect("version");
-    let release = manifest::newer_release(
-        &manifest,
-        &current,
-        &test_platform(Some(Package::AppImage)),
-        false,
-    )
-    .expect("manifest")
-    .expect("newer");
+    let release =
+        manifest::newer_release(&manifest, &current, &test_platform(Some(Package::AppImage)))
+            .expect("manifest")
+            .expect("newer");
     assert_eq!(release.url.as_str(), "https://example.test/appimage");
     assert_eq!(release.signature, "appimage-sig");
 }
@@ -445,7 +508,7 @@ fn the_bare_platform_entry_is_the_fallback() {
         manifest_json(RELEASE, &[("linux-x86_64", "https://example.test/bare", "bare-sig")]);
     let current = Version::parse(RUNNING).expect("version");
     for package in [Some(Package::AppImage), None] {
-        let release = manifest::newer_release(&manifest, &current, &test_platform(package), false)
+        let release = manifest::newer_release(&manifest, &current, &test_platform(package))
             .expect("manifest")
             .expect("newer");
         assert_eq!(release.url.as_str(), "https://example.test/bare", "{package:?}");
@@ -461,7 +524,7 @@ fn a_release_candidate_is_offered_its_release() {
     let manifest =
         manifest_json(RELEASE, &[("linux-x86_64", "https://example.test/bare", "bare-sig")]);
     let candidate = Version::parse("0.7.0-rc.1").expect("version");
-    let release = manifest::newer_release(&manifest, &candidate, &test_platform(None), false)
+    let release = manifest::newer_release(&manifest, &candidate, &test_platform(None))
         .expect("manifest")
         .expect("the release is newer than its candidate");
     assert_eq!(release.version_text, RELEASE);
@@ -472,8 +535,8 @@ fn a_release_is_not_offered_its_candidate() {
     let manifest =
         manifest_json("0.7.0-rc.1", &[("linux-x86_64", "https://example.test/bare", "bare-sig")]);
     let current = Version::parse(RELEASE).expect("version");
-    let offered = manifest::newer_release(&manifest, &current, &test_platform(None), false)
-        .expect("manifest");
+    let offered =
+        manifest::newer_release(&manifest, &current, &test_platform(None)).expect("manifest");
     assert_eq!(offered, None);
 }
 
@@ -488,7 +551,7 @@ fn a_dev_build_is_not_offered_a_patch_of_its_own_line() {
     let manifest = manifest_json("0.6.1", &[("linux-x86_64", "https://example.test/bare", "sig")]);
     let current = super::dev_build_baseline(&Version::parse("0.6.0").expect("version"));
     let offered =
-        manifest::newer_release(&manifest, &current, &test_platform(None), true).expect("manifest");
+        manifest::newer_release(&manifest, &current, &test_platform(None)).expect("manifest");
     assert_eq!(offered, None);
 }
 
@@ -497,78 +560,267 @@ fn a_dev_build_is_still_offered_the_next_release_line() {
     for next in ["0.7.0", "0.7.0-rc.1"] {
         let manifest = manifest_json(next, &[("linux-x86_64", "https://example.test/bare", "sig")]);
         let current = super::dev_build_baseline(&Version::parse("0.6.0").expect("version"));
-        let offered = manifest::newer_release(&manifest, &current, &test_platform(None), true)
-            .expect("manifest");
+        let offered =
+            manifest::newer_release(&manifest, &current, &test_platform(None)).expect("manifest");
         assert_eq!(offered.map(|release| release.version_text), Some(next.to_owned()));
     }
 }
 
-#[test]
-fn release_candidates_are_ignored_when_disabled() {
-    let manifest = candidate_manifest(RELEASE, "stable", &[(CANDIDATE, "candidate")]);
-    let current = Version::parse(RUNNING).expect("version");
-    let release = manifest::newer_release(
-        &manifest,
-        &current,
-        &test_platform(Some(Package::AppImage)),
-        false,
-    )
-    .expect("manifest")
-    .expect("stable release");
-    assert_eq!(release.version_text, RELEASE);
-}
-#[test]
-fn enabled_release_candidates_choose_the_newest_version_above_current() {
-    let manifest = candidate_manifest(
-        RELEASE,
-        "stable",
-        &[("0.8.0-rc.2", "older"), ("0.8.0-rc.10", "newest")],
+// ── Release candidates through the GitHub release list ─────────────────────
+// Each rc/vX.Y.Z-rc.N prerelease carries its own latest.json; an opted-in
+// check finds the newest through the API and offers it when it is newer than
+// the stable release (docs/release/release-candidates.md).
+
+/// The stable endpoint announces `stable_version`; the release list is
+/// `releases`, and `CANDIDATE_MANIFEST_URL` serves CANDIDATE's own manifest.
+/// Both payloads are the same bytes, each signed for its own version.
+fn candidate_source(
+    signer: &Signer,
+    stable_version: &str,
+    releases: impl Into<Option<FakeReleases>>,
+) -> Arc<FakeSource> {
+    let payload = b"new AppImage";
+    let stable = manifest_json(
+        stable_version,
+        &[("linux-x86_64-appimage", PAYLOAD_URL, &signer.sign_for(payload, stable_version))],
     );
-    let current = Version::parse(RUNNING).expect("version");
-    let release =
-        manifest::newer_release(&manifest, &current, &test_platform(Some(Package::AppImage)), true)
-            .expect("manifest")
-            .expect("newer candidate");
-    assert_eq!(release.version_text, "0.8.0-rc.10");
-    assert_eq!(release.signature, "newest");
-}
-
-#[test]
-fn newer_stable_release_beats_a_stale_candidate() {
-    let manifest = candidate_manifest("0.9.0", "stable", &[("0.8.0-rc.3", "stale")]);
-    let current = Version::parse(RUNNING).expect("version");
-    let release =
-        manifest::newer_release(&manifest, &current, &test_platform(Some(Package::AppImage)), true)
-            .expect("manifest")
-            .expect("newer stable release");
-    assert_eq!(release.version_text, "0.9.0");
-    assert_eq!(release.signature, "stable");
-}
-
-#[test]
-fn current_equal_to_newest_candidate_is_up_to_date() {
-    let manifest = candidate_manifest(RELEASE, "stable", &[(CANDIDATE, "candidate")]);
-    let current = Version::parse(CANDIDATE).expect("version");
-    assert!(manifest::newer_release(
-        &manifest,
-        &current,
-        &test_platform(Some(Package::AppImage)),
-        true
+    FakeSource::with_candidates(
+        Some(stable),
+        payload,
+        releases,
+        vec![(CANDIDATE_MANIFEST_URL, candidate_manifest(signer))],
     )
-    .expect("manifest")
-    .is_none());
+}
+
+/// CANDIDATE's own latest.json, its payload signed for CANDIDATE.
+fn candidate_manifest(signer: &Signer) -> Vec<u8> {
+    let signature = signer.sign_for(b"new AppImage", CANDIDATE);
+    manifest_json(CANDIDATE, &[("linux-x86_64-appimage", CANDIDATE_PAYLOAD_URL, &signature)])
+}
+
+fn listing(releases: &[serde_json::Value]) -> FakeReleases {
+    FakeReleases::List(release_list(releases))
+}
+
+/// CANDIDATE's published prerelease, with its latest.json.
+fn published_candidate() -> serde_json::Value {
+    api_release("rc/v0.8.0-rc.3", false, true, Some(CANDIDATE_MANIFEST_URL))
+}
+
+fn url(text: &str) -> Url {
+    Url::parse(text).expect("url")
+}
+
+#[tokio::test]
+async fn an_opted_in_check_offers_a_candidate_newer_than_stable() {
+    let signer = Signer::new();
+    let stable_manifest =
+        "https://github.com/platevault/platevault/releases/download/v0.7.0/latest.json";
+    let source = candidate_source(
+        &signer,
+        RELEASE,
+        listing(&[
+            published_candidate(),
+            api_release("v0.7.0", false, false, Some(stable_manifest)),
+        ]),
+    );
+    let installer = FakeInstaller::answering(vec![]);
+    let rig = Rig::new(&signer, &source, Box::new(Arc::clone(&installer)));
+
+    rig.updater.check(true).await;
+
+    assert_eq!(rig.updater.current_status().version.as_deref(), Some(CANDIDATE));
+    assert_eq!(source.release_list_requests(), [url(candidates::RELEASES_URL)]);
+    assert_eq!(source.candidate_manifest_requests(), [url(CANDIDATE_MANIFEST_URL)]);
+    rig.updater.install_now().await;
+    assert_eq!(installer.calls().len(), 1, "the candidate's payload verified and installed");
+}
+
+#[tokio::test]
+async fn a_stable_release_newer_than_the_candidate_is_offered() {
+    let signer = Signer::new();
+    let source = candidate_source(&signer, "0.9.0", listing(&[published_candidate()]));
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    rig.updater.check(true).await;
+
+    assert_eq!(rig.updater.current_status().version.as_deref(), Some("0.9.0"));
+}
+
+#[tokio::test]
+async fn a_candidate_is_offered_when_the_stable_endpoint_fails() {
+    let signer = Signer::new();
+    let source = FakeSource::with_candidates(
+        Some(b"not json".to_vec()),
+        b"new AppImage",
+        listing(&[published_candidate()]),
+        vec![(CANDIDATE_MANIFEST_URL, candidate_manifest(&signer))],
+    );
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    rig.updater.check(true).await;
+
+    assert_eq!(rig.updater.current_status().version.as_deref(), Some(CANDIDATE));
+}
+
+#[tokio::test]
+async fn with_candidates_off_the_release_list_is_not_asked() {
+    let signer = Signer::new();
+    let source = candidate_source(&signer, RELEASE, listing(&[published_candidate()]));
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    rig.updater.check(false).await;
+
+    assert_eq!(rig.updater.current_status().version.as_deref(), Some(RELEASE));
+    assert_eq!(
+        source.release_list_requests(),
+        [] as [Url; 0],
+        "no API request with the opt-in off"
+    );
+    assert_eq!(source.candidate_manifest_requests(), [] as [Url; 0]);
+}
+
+/// An opted-in check whose candidate lookup fails offers the stable release,
+/// with no error shown.
+async fn assert_stable_offered(source: &Arc<FakeSource>, signer: &Signer) -> Rig {
+    let rig = Rig::new(signer, source, Box::new(FakeInstaller::answering(vec![])));
+    rig.updater.check(true).await;
+    let status = rig.updater.current_status();
+    assert_eq!((status.phase, status.version.as_deref()), (UpdatePhase::Available, Some(RELEASE)));
+    assert_eq!(status.error, None);
+    rig
+}
+
+#[tokio::test]
+async fn a_rate_limited_release_list_falls_back_to_stable_until_it_resets() {
+    let signer = Signer::new();
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        + 3600;
+    let source =
+        candidate_source(&signer, RELEASE, Some(FakeReleases::RateLimited { reset: Some(reset) }));
+    let rig = assert_stable_offered(&source, &signer).await;
+
+    rig.updater.check(true).await;
+
+    assert_eq!(source.release_list_requests().len(), 1, "no second request before the reset");
+    assert_eq!(rig.updater.current_status().version.as_deref(), Some(RELEASE));
+}
+
+#[tokio::test]
+async fn a_rate_limit_that_has_reset_is_asked_again() {
+    let signer = Signer::new();
+    let source =
+        candidate_source(&signer, RELEASE, Some(FakeReleases::RateLimited { reset: Some(1) }));
+    let rig = assert_stable_offered(&source, &signer).await;
+
+    rig.updater.check(true).await;
+
+    assert_eq!(source.release_list_requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_malformed_release_list_falls_back_to_stable() {
+    let signer = Signer::new();
+    let source =
+        candidate_source(&signer, RELEASE, Some(FakeReleases::List(b"{\"message\":".to_vec())));
+    assert_stable_offered(&source, &signer).await;
+    assert_eq!(source.candidate_manifest_requests(), [] as [Url; 0]);
+}
+
+#[tokio::test]
+async fn an_unreachable_release_list_falls_back_to_stable() {
+    let signer = Signer::new();
+    let source = candidate_source(&signer, RELEASE, None);
+    assert_stable_offered(&source, &signer).await;
+}
+
+#[tokio::test]
+async fn a_candidate_without_latest_json_is_skipped() {
+    let signer = Signer::new();
+    let source = candidate_source(
+        &signer,
+        RELEASE,
+        listing(&[api_release("rc/v0.8.0-rc.3", false, true, None)]),
+    );
+    assert_stable_offered(&source, &signer).await;
+    assert_eq!(source.candidate_manifest_requests(), [] as [Url; 0]);
+}
+
+#[tokio::test]
+async fn a_candidate_manifest_off_github_https_is_not_fetched() {
+    for foreign in [
+        "http://github.com/platevault/platevault/releases/download/rc/v0.8.0-rc.3/latest.json",
+        "https://example.org/rc/v0.8.0-rc.3/latest.json",
+        "https://github.com.example.org/latest.json",
+    ] {
+        let signer = Signer::new();
+        let source = candidate_source(
+            &signer,
+            RELEASE,
+            listing(&[api_release("rc/v0.8.0-rc.3", false, true, Some(foreign))]),
+        );
+        assert_stable_offered(&source, &signer).await;
+        assert_eq!(source.candidate_manifest_requests(), [] as [Url; 0], "{foreign} was fetched");
+    }
+}
+
+#[tokio::test]
+async fn a_candidate_manifest_for_another_version_falls_back_to_stable() {
+    let signer = Signer::new();
+    let source = candidate_source(
+        &signer,
+        RELEASE,
+        listing(&[api_release("rc/v0.9.0-rc.1", false, true, Some(CANDIDATE_MANIFEST_URL))]),
+    );
+    assert_stable_offered(&source, &signer).await;
 }
 
 #[test]
-fn manifest_without_candidate_array_keeps_stable_release_behavior() {
-    let manifest = manifest_json(RELEASE, &[("linux-x86_64-appimage", PAYLOAD_URL, "stable")]);
-    let current = Version::parse(RUNNING).expect("version");
-    let release =
-        manifest::newer_release(&manifest, &current, &test_platform(Some(Package::AppImage)), true)
-            .expect("manifest")
-            .expect("stable release");
-    assert_eq!(release.version_text, RELEASE);
-    assert_eq!(release.signature, "stable");
+fn the_newest_published_rc_prerelease_with_a_manifest_is_chosen() {
+    let manifest = |tag: &str| {
+        format!("https://github.com/platevault/platevault/releases/download/{tag}/latest.json")
+    };
+    let list = release_list(&[
+        api_release("rc/v0.9.0-rc.1", true, true, Some(&manifest("rc/v0.9.0-rc.1"))),
+        api_release("v0.9.0-beta.1", false, true, Some(&manifest("v0.9.0-beta.1"))),
+        api_release("rc/v0.9.0-beta.1", false, true, Some(&manifest("rc/v0.9.0-beta.1"))),
+        api_release("rc/v0.9.0-rc.2", false, false, Some(&manifest("rc/v0.9.0-rc.2"))),
+        api_release("rc/v0.9.0-rc.3", false, true, None),
+        api_release("rc/v0.8.0-rc.2", false, true, Some(&manifest("rc/v0.8.0-rc.2"))),
+        api_release("rc/v0.8.0-rc.10", false, true, Some(&manifest("rc/v0.8.0-rc.10"))),
+        api_release("v0.7.0", false, false, Some(&manifest("v0.7.0"))),
+    ]);
+    let chosen = candidates::newest_candidate(&list).expect("list").expect("a candidate");
+    assert_eq!(chosen.version, Version::parse("0.8.0-rc.10").expect("version"));
+    assert_eq!(chosen.url, url(&manifest("rc/v0.8.0-rc.10")));
+}
+
+#[test]
+fn a_release_list_without_a_candidate_chooses_none() {
+    let list = release_list(&[api_release("v0.7.0", false, false, Some(PAYLOAD_URL))]);
+    assert_eq!(candidates::newest_candidate(&list).expect("list"), None);
+    assert_eq!(candidates::newest_candidate(b"[]").expect("list"), None);
+}
+
+#[test]
+fn the_asset_store_host_is_accepted() {
+    let asset =
+        "https://objects.githubusercontent.com/github-production-release-asset/1/latest.json";
+    let list = release_list(&[api_release("rc/v0.8.0-rc.3", false, true, Some(asset))]);
+    let chosen = candidates::newest_candidate(&list).expect("list").expect("a candidate");
+    assert_eq!(chosen.url, url(asset));
+}
+
+#[test]
+fn a_release_list_that_is_not_a_list_is_malformed() {
+    let error = candidates::newest_candidate(b"{\"message\":\"Not Found\"}").expect_err("object");
+    assert!(
+        matches!(&error, UpdateError::Manifest(message) if message.contains("malformed")),
+        "{error}"
+    );
 }
 
 // ── "Check for updates automatically" (D8, astro-plan-bzzbp) ────────────────
@@ -616,12 +868,7 @@ async fn a_manual_check_works_with_automatic_checks_off() {
 #[tokio::test]
 async fn a_launch_check_with_automatic_checks_off_checks_once_with_the_startup_preferences() {
     let signer = Signer::new();
-    let candidate = signer.sign(b"candidate AppImage");
-    let stable = signer.sign(b"new AppImage");
-    let source = FakeSource::new(
-        Some(candidate_manifest(RELEASE, &stable, &[(CANDIDATE, &candidate)])),
-        b"new AppImage",
-    );
+    let source = candidate_source(&signer, RELEASE, listing(&[published_candidate()]));
     let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
 
     // The press arrives before the webview's startup check, which waits for
@@ -808,10 +1055,16 @@ async fn a_candidate_signed_for_another_version_is_refused() {
         b"new AppImage",
         "timestamp:1760000000\tfile:update\tversion:0.8.0-rc.2",
     );
-    let stable_signature = signer.sign(b"new AppImage");
-    let manifest =
-        candidate_manifest(RELEASE, &stable_signature, &[(CANDIDATE, &candidate_signature)]);
-    let source = FakeSource::new(Some(manifest), b"new AppImage");
+    let candidate = manifest_json(
+        CANDIDATE,
+        &[("linux-x86_64-appimage", CANDIDATE_PAYLOAD_URL, &candidate_signature)],
+    );
+    let source = FakeSource::with_candidates(
+        Some(manifest_json(RELEASE, &[("linux-x86_64-appimage", PAYLOAD_URL, "unused")])),
+        b"new AppImage",
+        listing(&[published_candidate()]),
+        vec![(CANDIDATE_MANIFEST_URL, candidate)],
+    );
     let installer = FakeInstaller::answering(vec![]);
     let rig = Rig::new(&signer, &source, Box::new(Arc::clone(&installer)));
 

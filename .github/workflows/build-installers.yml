@@ -6,7 +6,7 @@ name: Build installers
 # candidate is built exactly the way its release will be:
 #
 #   - release-please.yml's `build`, after its `release` job has checked the
-#     commit's provenance and published a stable `vX.Y.Z` (prerelease false).
+#     commit's provenance and created a draft `vX.Y.Z` (prerelease false).
 #   - release-candidate.yml, for an `rc/vX.Y.Z-rc.N` GitHub prerelease
 #     (prerelease true). It stamps `app_version`, the candidate's X.Y.Z-rc.N,
 #     into the three files release-please versions before building, because
@@ -15,8 +15,10 @@ name: Build installers
 #     X.Y.Z, so the updater offers it X.Y.Z once that is released.
 #
 # A prerelease never becomes GitHub's "latest" release, so installed copies,
-# which poll releases/latest/download/latest.json, never see a candidate. Only
-# release-please.yml's updater-manifest job writes latest.json.
+# which poll releases/latest/download/latest.json, never see a candidate there.
+# release-please.yml's updater-manifest job writes a release's latest.json, and
+# release-candidate.yml's publish-prerelease job writes a candidate's own, which
+# only copies with "Include release candidates" on look for.
 
 on:
   workflow_call:

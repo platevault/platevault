@@ -228,9 +228,6 @@ jobs:
   updater-manifest:
     name: Publish updater manifest
     needs: [release, build]
-    concurrency:
-      group: updater-latest-json
-      cancel-in-progress: false
     if: >-
       ${{ !cancelled()
         && needs.release.outputs.release_created == 'true'
@@ -247,8 +244,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Download release assets and find previous stable manifest
-        id: previous
+      - name: Download release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
@@ -260,42 +256,17 @@ jobs:
             | jq --arg base "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
                 '.assets |= map(.url = "\($base)/\(.name | @uri)")' > release.json
           gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir release-assets
-          previous_tag=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq "[.[] | select(.draft == false and .prerelease == false and .tag_name != \"${TAG}\")] | .[0].tag_name // empty")
-          has_manifest=false
-          if [ -n "${previous_tag}" ]; then
-            if gh release view "${previous_tag}" --repo "${GITHUB_REPOSITORY}" --json assets \
-              --jq '.assets | any(.name == "latest.json")' | grep -q true; then
-              if gh release download "${previous_tag}" --repo "${GITHUB_REPOSITORY}" --pattern latest.json --dir previous-release; then
-                cp previous-release/latest.json previous-latest.json
-                has_manifest=true
-              fi
-            fi
-          fi
-          if [ "${has_manifest}" = true ]; then
-            echo "has_previous_manifest=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "No previous stable latest.json; skipping candidate carry-forward."
-            echo '{}' > previous-latest.json
-            echo "has_previous_manifest=false" >> "${GITHUB_OUTPUT}"
-          fi
 
+      # The stable release's manifest announces this release only. Release
+      # candidates carry their own latest.json (release-candidate.yml).
       - name: Assemble and verify latest.json
-        env:
-          HAS_PREVIOUS_MANIFEST: ${{ steps.previous.outputs.has_previous_manifest }}
         run: |
           set -euo pipefail
-          previous_args=()
-          if [ "${HAS_PREVIOUS_MANIFEST}" = true ]; then
-            previous_args+=(--previous-manifest previous-latest.json)
-          fi
           node scripts/assemble-updater-manifest.mjs \
             --release release.json \
             --assets release-assets \
             --tauri-conf apps/desktop/src-tauri/tauri.conf.json \
-            "${previous_args[@]}" \
             --out latest.json
-
 
       - name: Upload latest.json to the release
         env:

@@ -1,14 +1,15 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Where the updater reads the manifest and the payload from.
+//! Where the updater reads the manifest, the release-candidate list and the
+//! payload from.
 
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::time::Duration;
 
-use reqwest::header::ACCEPT;
+use reqwest::header::{HeaderName, ACCEPT};
 use reqwest::{StatusCode, Url};
 
 use super::UpdateError;
@@ -25,12 +26,27 @@ pub trait Source: Send + Sync {
     /// `204 No Content` (no update).
     fn manifest<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Option<Vec<u8>>, UpdateError>>;
 
+    /// The JSON the GitHub REST API answers for the release list at `url`.
+    fn releases<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Vec<u8>, ReleasesFailure>>;
+
     /// Stream the payload at `url` into `sink`.
     fn download<'a>(
         &'a self,
         url: &'a Url,
         sink: &'a mut ChunkSink<'_>,
     ) -> BoxFuture<'a, Result<(), UpdateError>>;
+}
+
+/// Why the GitHub release list could not be read.
+#[derive(Debug)]
+pub enum ReleasesFailure {
+    /// A `403` or `429`: the unauthenticated API allows 60 requests an hour
+    /// per address. `reset` is its `x-ratelimit-reset`, in Unix seconds, when
+    /// the answer had one.
+    RateLimited {
+        reset: Option<u64>,
+    },
+    Other(UpdateError),
 }
 
 /// How long a manifest request may take in total.
@@ -42,6 +58,9 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug)]
 struct Limits {
     manifest_bytes: u64,
+    /// The GitHub release list (`releases?per_page=20`): release notes and
+    /// asset lists, tens of kilobytes per release.
+    releases_bytes: u64,
     payload_bytes: u64,
     /// How long a whole download may take, so a server that drips bytes
     /// cannot hold the updater in `Downloading`.
@@ -53,6 +72,7 @@ impl Limits {
     /// is well under 1 GiB. An hour downloads that over a slow connection.
     const APP: Self = Self {
         manifest_bytes: 1 << 20,
+        releases_bytes: 4 << 20,
         payload_bytes: 1 << 30,
         download_deadline: Duration::from_hours(1),
     };
@@ -119,6 +139,39 @@ impl Source for Http {
         })
     }
 
+    fn releases<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Vec<u8>, ReleasesFailure>> {
+        Box::pin(async move {
+            let response = self
+                .client
+                .get(url.clone())
+                .header(ACCEPT, "application/vnd.github+json")
+                .header(GITHUB_API_VERSION, "2022-11-28")
+                .timeout(MANIFEST_TIMEOUT)
+                .send()
+                .await
+                .map_err(|error| ReleasesFailure::Other(network(error)))?;
+            if matches!(response.status(), StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+                let reset = response
+                    .headers()
+                    .get("x-ratelimit-reset")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse().ok());
+                return Err(ReleasesFailure::RateLimited { reset });
+            }
+            let response = response
+                .error_for_status()
+                .map_err(|error| ReleasesFailure::Other(network(error)))?;
+            let mut body = Vec::new();
+            read_body(response, "release list", self.limits.releases_bytes, &mut |chunk| {
+                body.extend_from_slice(chunk);
+                Ok(())
+            })
+            .await
+            .map_err(ReleasesFailure::Other)?;
+            Ok(body)
+        })
+    }
+
     fn download<'a>(
         &'a self,
         url: &'a Url,
@@ -170,17 +223,20 @@ fn network(error: reqwest::Error) -> UpdateError {
     UpdateError::Network(error.without_url().to_string())
 }
 
+const GITHUB_API_VERSION: HeaderName = HeaderName::from_static("x-github-api-version");
+
 #[cfg(test)]
 mod tests {
     //! The HTTP client against a local server speaking plain HTTP/1.1.
 
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use reqwest::Url;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
 
-    use super::{Http, Limits, Source};
+    use super::{Http, Limits, ReleasesFailure, Source};
     use crate::update::UpdateError;
 
     /// How a test route answers.
@@ -194,11 +250,21 @@ mod tests {
     }
 
     /// Serve `routes` (path, status line, body) until the test ends; any
-    /// other path is a 404. Returns the server's base URL.
+    /// other path is a 404. Returns the server's base URL. A status line may
+    /// carry extra response headers after a `\r\n`.
     async fn serve(routes: Vec<(&'static str, &'static str, Body)>) -> Url {
+        serve_recording(routes).await.0
+    }
+
+    /// [`serve`], also returning the head of every request it received.
+    async fn serve_recording(
+        routes: Vec<(&'static str, &'static str, Body)>,
+    ) -> (Url, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let base = Url::parse(&format!("http://{}/", listener.local_addr().expect("address")))
             .expect("base url");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&requests);
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = Vec::new();
@@ -210,7 +276,8 @@ mod tests {
                     }
                     request.extend_from_slice(&buffer[..read]);
                 }
-                let request = String::from_utf8_lossy(&request);
+                let request = String::from_utf8_lossy(&request).into_owned();
+                received.lock().expect("requests").push(request.clone());
                 let path = request.split_whitespace().nth(1).unwrap_or_default();
                 let not_found = Body::Sized(Vec::new());
                 let (status, body) = routes
@@ -234,7 +301,7 @@ mod tests {
                 let _ = stream.shutdown().await;
             }
         });
-        base
+        (base, requests)
     }
 
     /// A client for the plain-HTTP test server.
@@ -275,6 +342,48 @@ mod tests {
         assert!(
             matches!(&error, UpdateError::Network(message) if message.contains("404")),
             "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_release_list_is_requested_as_the_github_api_asks() {
+        let (base, requests) =
+            serve_recording(vec![("/releases?per_page=20", "200 OK", Body::Sized(b"[]".to_vec()))])
+                .await;
+        let body =
+            http().releases(&base.join("releases?per_page=20").expect("url")).await.expect("list");
+        assert_eq!(body, b"[]");
+        let request = requests.lock().expect("requests")[0].to_ascii_lowercase();
+        assert!(request.contains("accept: application/vnd.github+json\r\n"), "{request}");
+        assert!(request.contains("x-github-api-version: 2022-11-28\r\n"), "{request}");
+        assert!(request.contains("user-agent: platevault/test\r\n"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_release_list_reports_its_reset() {
+        for status in [
+            "403 Forbidden\r\nx-ratelimit-reset: 1760003600",
+            "429 Too Many Requests\r\nx-ratelimit-reset: 1760003600",
+        ] {
+            let base = serve(vec![("/releases", status, Body::Sized(b"{}".to_vec()))]).await;
+            let failure =
+                http().releases(&base.join("releases").expect("url")).await.expect_err(status);
+            assert!(
+                matches!(failure, ReleasesFailure::RateLimited { reset: Some(1_760_003_600) }),
+                "{status}: {failure:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_release_list_over_its_limit_is_refused() {
+        let base = serve(vec![("/releases", "200 OK", Body::Unsized(vec![b' '; 64]))]).await;
+        let client = plain_http(Limits { releases_bytes: 32, ..Limits::APP });
+        let failure =
+            client.releases(&base.join("releases").expect("url")).await.expect_err("too large");
+        assert!(
+            matches!(&failure, ReleasesFailure::Other(UpdateError::Network(message)) if message.contains("larger than 32 bytes")),
+            "{failure:?}"
         );
     }
 

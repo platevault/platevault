@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { assembleManifest, carryForwardCandidates, mergeCandidate } from './assemble-updater-manifest.mjs';
+import { assembleManifest } from './assemble-updater-manifest.mjs';
 
 const SCRIPT_PATH = resolve(dirname(fileURLToPath(import.meta.url)), 'assemble-updater-manifest.mjs');
 const BASE_URL = 'https://github.com/platevault/platevault/releases/download/v0.7.0';
@@ -304,82 +304,10 @@ function assemble(edit = () => {}) {
 }
 
 
-function candidateManifestEntry(version, signedVersion = version) {
-  const key = makeKey();
-  const fileName = `PlateVault_${version}_aarch64.app.tar.gz`;
-  const bytes = Buffer.from(`bundle for ${version}`);
-  return {
-    version,
-    notes: `notes for ${version}`,
-    pub_date: '2026-10-27T00:00:00.000Z',
-    platforms: {
-      'darwin-aarch64-app': {
-        url: `${BASE_URL.replace('/v0.7.0', `/rc/${version}`)}/${fileName}`,
-        signature: signFile(bytes, fileName, key, signedVersion),
-      },
-    },
-  };
-}
-
-{
-  const stable = {
-    version: '0.6.1',
-    notes: 'stable notes',
-    pub_date: '2026-10-01T00:00:00.000Z',
-    platforms: { stable: { url: 'https://example.test/stable', signature: 'stable-signature' } },
-    candidates: [candidateManifestEntry('0.7.0-rc.1'), candidateManifestEntry('0.8.0-rc.4')],
-  };
-  const merged = mergeCandidate(stable, candidateManifestEntry('0.7.0-rc.2'));
-  assertEqual(merged.version, stable.version, 'candidate writer preserves stable version');
-  assertEqual(merged.notes, stable.notes, 'candidate writer preserves stable notes');
-  assertEqual(merged.pub_date, stable.pub_date, 'candidate writer preserves stable date');
-  assertEqual(JSON.stringify(merged.platforms), JSON.stringify(stable.platforms), 'candidate writer preserves stable platforms');
-  assertEqual(merged.candidates.map((candidate) => candidate.version).join(','), '0.8.0-rc.4,0.7.0-rc.2', 'candidate writer replaces the same release train');
-}
-
-{
-  try {
-    mergeCandidate({ version: '0.7.0', platforms: {} }, candidateManifestEntry('0.7.0-rc.1'));
-    failures.push('candidate at or below stable version must be refused');
-  } catch (error) {
-    assertEqual(error.message, 'candidate 0.7.0-rc.1 must be newer than top-level 0.7.0', 'stable comparison rejects a candidate not newer than top-level');
-  }
-}
-
-{
-  try {
-    mergeCandidate({ version: '0.6.1', platforms: {} }, candidateManifestEntry('0.7.0-rc.2', '0.7.0'));
-    failures.push('signature trusted-comment version mismatch must be refused');
-  } catch (error) {
-    assertEqual(error.message, 'darwin-aarch64-app: signature was signed for version 0.7.0, but candidate announces 0.7.0-rc.2', 'signature version mismatch is reported');
-  }
-}
-{
-  const stable = { version: '0.6.1', platforms: {}, candidates: [candidateManifestEntry('0.7.0-rc.3')] };
-  try {
-    mergeCandidate(stable, candidateManifestEntry('0.7.0-rc.2'));
-    failures.push('older same-train candidate retry must be refused');
-  } catch (error) {
-    assertEqual(error.message, 'candidate 0.7.0-rc.2 is older than already-published 0.7.0-rc.3', 'older same-train retry does not roll back latest RC');
-  }
-
-  const equal = mergeCandidate(stable, candidateManifestEntry('0.7.0-rc.3'));
-  assertEqual(equal.candidates.filter((candidate) => candidate.version.startsWith('0.7.0-rc.')).length, 1, 'equal retry replaces rather than duplicates');
-}
-{
-  const previous = {
-    version: '0.6.1',
-    platforms: {},
-    candidates: [candidateManifestEntry('0.7.0-rc.2'), candidateManifestEntry('0.8.0-rc.1'), candidateManifestEntry('0.9.0-rc.1')],
-  };
-  const carried = carryForwardCandidates(previous, { version: '0.8.0', platforms: {} });
-  assertEqual(carried.candidates.map((candidate) => candidate.version).join(','), '0.9.0-rc.1', 'stable writer carries only candidates newer than stable');
-  assertEqual(carryForwardCandidates(previous, { version: '0.9.0', platforms: {} }).candidates, undefined, 'stable writer omits an empty candidates key');
-}
 // ── the CLI ─────────────────────────────────────────────────────────────────
 // Also the entry-point guard: an exit-0 run that wrote nothing would read as
 // "manifest published" to the workflow (see check-mock-baseline.mjs).
-function runCli(edit, { rotateKey = false, previousManifest } = {}) {
+function runCli(edit, { rotateKey = false, signedVersion = '0.7.0', candidateVersion } = {}) {
   const key = makeKey();
   const dir = mkdtempSync(join(tmpdir(), 'updater-manifest-cli-'));
   try {
@@ -387,7 +315,7 @@ function runCli(edit, { rotateKey = false, previousManifest } = {}) {
     const files = {};
     for (const name of BUNDLE_NAMES) {
       files[name] = Buffer.from(`bundle bytes of ${name}`);
-      files[`${name}.sig`] = signFile(files[name], name, key, '0.7.0');
+      files[`${name}.sig`] = signFile(files[name], name, key, signedVersion);
     }
     edit?.(files);
     mkdirSync(assetsDir);
@@ -407,11 +335,7 @@ function runCli(edit, { rotateKey = false, previousManifest } = {}) {
       writeConf('previous.json', '0.6.0', key.pubkey);
       pubkeyFlags.push('--pubkey-conf', join(dir, 'previous.json'));
     }
-    const previousFlags = [];
-    if (previousManifest) {
-      writeFileSync(join(dir, 'previous-latest.json'), JSON.stringify(previousManifest));
-      previousFlags.push('--previous-manifest', join(dir, 'previous-latest.json'));
-    }
+    const candidateFlags = candidateVersion === undefined ? [] : ['--candidate-version', candidateVersion];
     const out = join(dir, 'latest.json');
     const run = spawnSync(
       process.execPath,
@@ -424,7 +348,7 @@ function runCli(edit, { rotateKey = false, previousManifest } = {}) {
         '--tauri-conf',
         join(dir, 'tauri.conf.json'),
         ...pubkeyFlags,
-        ...previousFlags,
+        ...candidateFlags,
         '--out',
         out,
       ],
@@ -463,6 +387,33 @@ function runCli(edit, { rotateKey = false, previousManifest } = {}) {
   const { run, written } = runCli(undefined, { rotateKey: true });
   assertEqual(run.status, 0, `the CLI verifies against --pubkey-conf's key (stderr: ${run.stderr})`);
   assertEqual(written?.version, '0.7.0', 'the CLI takes the version from --tauri-conf, not --pubkey-conf');
+}
+
+// ── the CLI for a release candidate's own latest.json ──────────────────────
+// The checkout's tauri.conf.json still names the last release; the manifest
+// announces the stamped candidate version, in the stable format, with no
+// `candidates` key, and each signature must have been made for that version.
+{
+  const { run, written } = runCli(undefined, { signedVersion: '0.8.0-rc.2', candidateVersion: '0.8.0-rc.2' });
+  assertEqual(run.status, 0, `the CLI writes a candidate's manifest (stderr: ${run.stderr})`);
+  assertEqual(written?.version, '0.8.0-rc.2', 'the candidate manifest announces --candidate-version');
+  assertEqual(Object.keys(written?.platforms ?? {}).length, 9, 'the candidate manifest has every platform key');
+  assertEqual(Object.keys(written ?? {}).join(','), 'version,notes,pub_date,platforms', 'the candidate manifest is the stable format');
+}
+
+{
+  const { run, written } = runCli(undefined, { signedVersion: '0.7.0', candidateVersion: '0.8.0-rc.2' });
+  assertEqual(run.status, 1, 'the CLI refuses payloads signed for another version than the candidate');
+  assertEqual(written, null, 'no candidate manifest is written over mis-signed payloads');
+  if (!/was signed for version 0\.7\.0, but latest\.json announces 0\.8\.0-rc\.2/.test(run.stderr ?? '')) {
+    failures.push(`the CLI did not name the trusted-comment version mismatch: ${run.stderr}`);
+  }
+}
+
+{
+  const { run, written } = runCli(undefined, { candidateVersion: '0.8.0' });
+  assertEqual(run.status, 2, 'the CLI refuses a --candidate-version that is not X.Y.Z-rc.N');
+  assertEqual(written, null, 'nothing is written for a bad --candidate-version');
 }
 
 if (failures.length > 0) {
