@@ -126,6 +126,12 @@ describe('Ingestion', () => {
     // ingestionSettingsGet() fetch can still be in flight when the user's
     // first edit fires. If the late resolution unconditionally overwrites
     // state, the user's edit reverts.
+    //
+    // The edit goes through "Follow symbolic links", the one control that is
+    // enabled (the Hashing mode select is disabled, so a change event on it is
+    // not a user edit). The pre-hydration default is false, so the click makes
+    // it true; the late read carries the opposite value, so a clobber is
+    // visible instead of being indistinguishable from success.
     let resolveGet!: (value: { status: 'ok'; data: typeof SETTINGS }) => void;
     mockGet.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -136,54 +142,22 @@ describe('Ingestion', () => {
     render(<Ingestion save={vi.fn()} />);
 
     // Edit fires before the mount fetch has resolved.
-    const select = screen.getByLabelText('Hashing mode');
+    const toggle = screen.getByRole('checkbox', { name: 'Follow symbolic links' });
+    expect(toggle).not.toBeChecked();
     await act(async () => {
-      fireEvent.change(select, { target: { value: 'off' } });
+      fireEvent.click(toggle);
       await Promise.resolve();
     });
-    expect(select).toHaveValue('off');
+    expect(toggle).toBeChecked();
 
-    // Now let the slow initial fetch resolve with the stale "eager" value —
-    // it must differ from the user's edit or this proves nothing.
+    // Now let the slow initial fetch resolve with the stale value.
     await act(async () => {
-      resolveGet({ status: 'ok', data: SETTINGS });
-      await Promise.resolve();
-    });
-
-    // The user's edit must survive — the late fetch must not stomp it.
-    expect(select).toHaveValue('off');
-  });
-
-  it('a slow initial fetch does not clobber an edit made before it resolves', async () => {
-    // Reproduces a real race, not just CI flakiness: the mount-time
-    // ingestionSettingsGet() fetch can still be in flight when the user's
-    // first edit fires. If the late resolution unconditionally overwrites
-    // state, the user's edit reverts.
-    let resolveGet!: (value: { status: 'ok'; data: typeof SETTINGS }) => void;
-    mockGet.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveGet = resolve;
-      }),
-    );
-
-    render(<Ingestion save={vi.fn()} />);
-
-    // Edit fires before the mount fetch has resolved.
-    const select = screen.getByLabelText('Hashing mode');
-    await act(async () => {
-      fireEvent.change(select, { target: { value: 'eager' } });
-      await Promise.resolve();
-    });
-    expect(select).toHaveValue('eager');
-
-    // Now let the slow initial fetch resolve with the stale "lazy" value.
-    await act(async () => {
-      resolveGet({ status: 'ok', data: SETTINGS });
+      resolveGet({ status: 'ok', data: { ...SETTINGS, followSymlinks: false } });
       await Promise.resolve();
     });
 
     // The user's edit must survive — the late fetch must not stomp it.
-    expect(select).toHaveValue('eager');
+    expect(toggle).toBeChecked();
   });
 
   it('restore defaults persists in-code defaults and re-hydrates the controls', async () => {
