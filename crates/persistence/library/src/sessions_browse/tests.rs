@@ -315,14 +315,8 @@ async fn witness_walk(pager: Pager, sort: SessionSort) -> (Vec<Uuid>, Vec<Uuid>)
     let catalog = indexed_catalog(dir.path(), 4).await;
     let query = SessionBrowseQuery { sort, limit: 1, ..Default::default() };
     let whole = SessionBrowseQuery { limit: 100, ..query.clone() };
-    let order: Vec<Uuid> = catalog
-        .sessions_browse(&whole)
-        .await
-        .unwrap()
-        .rows
-        .iter()
-        .map(|s| s.session.id)
-        .collect();
+    let order: Vec<Uuid> =
+        catalog.sessions_browse(&whole).await.unwrap().rows.iter().map(|s| s.session.id).collect();
     assert_eq!(order.len(), 4);
     let (mut read, mut after) = (Vec::new(), None);
     // Bounded, so a cursor that never advances fails the test, not hangs it.
