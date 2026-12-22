@@ -72,6 +72,12 @@ A refusal publishes nothing, so installed copies keep the previous release and n
 
 Each run looks for a merged release PR still labelled `autorelease: pending`, and only the run for that PR's merge commit may publish it. When that run never got to its `release` job, for example because a newer push cancelled it while it waited in the concurrency queue, every later run fails with "Release PR #N merged as <commit> is not published yet". Re-run the **Release Please** run for that commit; it then goes through the `release` job as usual.
 
+## Dev builds and release builds
+
+Every build is a dev build unless `PV_RELEASE_BUILD=1` is set when it compiles. A dev build shows its git sha and "Development build (not a release)" in Settings, About, and the updater treats it as ahead of its own release line, so it is never offered a release such as 0.6.1. Plain `cargo build`, `tauri build`, `just` recipes and CI builds of main are dev builds.
+
+Only `build-installers.yml` sets the flag, for releases and candidates alike. A candidate keeps its stamped `X.Y.Z-rc.N` version, so it still orders below `X.Y.Z` and updates to it. The workflow runs `scripts/release/assert-release-build.mjs` before the build (the flag must be `1`) and on the built executables (each must carry the release marker and no dev marker), so a release that forgets the flag fails instead of shipping installers that never update.
+
 ## What runs where
 
 |Suite|PRs and merge queue|Push to main|Release candidate|Manual dispatch|

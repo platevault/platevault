@@ -11,16 +11,16 @@ fn git(args: &[&str]) -> Option<String> {
 mod build_kind;
 
 /// Embed the git sha and whether this build is a dev build as `PV_GIT_SHA`
-/// and `PV_DEV_BUILD`. Only the explicit `PV_DEV_BUILD_OPT_IN=1` marks a dev
-/// build; release, rc and tarball builds never set it. The version files are
-/// not touched: release-please owns them.
+/// and `PV_DEV_BUILD`. Every build is a dev build unless `PV_RELEASE_BUILD=1`
+/// is set, which only the release workflows do (they also assert it). The
+/// version files are not touched: release-please owns them.
 fn embed_build_identity() {
-    let opt_in = std::env::var("PV_DEV_BUILD_OPT_IN").ok();
-    let dev = build_kind::is_dev_build(opt_in.as_deref());
+    let release_flag = std::env::var("PV_RELEASE_BUILD").ok();
+    let dev = build_kind::is_dev_build(release_flag.as_deref());
     let sha = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=PV_GIT_SHA={sha}");
     println!("cargo:rustc-env=PV_DEV_BUILD={}", u8::from(dev));
-    println!("cargo:rerun-if-env-changed=PV_DEV_BUILD_OPT_IN");
+    println!("cargo:rerun-if-env-changed=PV_RELEASE_BUILD");
     if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
         println!("cargo:rerun-if-changed={head}");
     }
