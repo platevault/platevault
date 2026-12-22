@@ -36,7 +36,7 @@ import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, FlowStep, StepFlow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, Notice } from "@/components/app/feedback"
+import { ActionError, Notice, toast } from "@/components/app/feedback"
 import { ComboboxField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
@@ -204,7 +204,10 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       .then(() => readReviewQueue(client))
       .then((ids) => {
         const next = nextInQueue(ids, sessionId)
-        return next ? navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } }) : navigate({ to: "/sessions" })
+        if (!next) return navigate({ to: "/sessions" })
+        // Say the page moved to another session, so the finished one is not mistaken for lost (F-39).
+        toast({ message: m.session_review_finished_next_notice() })
+        return navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } })
       })
       .catch((error: unknown) => setFinishError(error))
   }
