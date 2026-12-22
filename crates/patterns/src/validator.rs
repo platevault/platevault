@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// Scratch measurement edit for platevault#2648, do not merge.
 
 //! Structural pattern validator (spec 015 T3.5).
 //!
