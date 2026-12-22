@@ -9,11 +9,11 @@ default_stages: [pre-commit]
 
 # apps/desktop/src/bindings/ is generated (tauri-specta); its doc comments
 # carry trailing whitespace, so whitespace/EOF fixers would corrupt it and
-# break the `just check-generated` drift gate.
+# break the `task check-generated` drift gate.
 #
 # This exclude is global, so `pre-commit run --files <path under any prefix
 # below>` exits 0 with every hook reporting "(no files to check) Skipped" —
-# indistinguishable from a passing run. Use `just precommit <paths>`, which
+# indistinguishable from a passing run. Use `task precommit -- <paths>`, which
 # fails when no hook looked at the paths given.
 #
 # specs/ carries no recorded rationale (present since the initial scaffold,
@@ -39,7 +39,7 @@ repos:
       - id: detect-private-key
         stages: [pre-commit]
       # Generated outputs (specta bindings, seed catalog) must keep their
-      # generator-emitted bytes — CI's `just check-generated` drift gate
+      # generator-emitted bytes — CI's `task check-generated` drift gate
       # regenerates and `git diff --exit-code`s them, so whitespace "fixes"
       # here would fail CI.
       - id: end-of-file-fixer
@@ -79,7 +79,7 @@ repos:
   # reach bootstrap/specta.rs, which is `include!`d (see that file's header).
   # A writer running bare `cargo fmt --all --check` therefore gets a green that
   # CI contradicts, on identical bytes — this happened on spec 058 and cost a
-  # round trip. CI and `just lint` both add the standalone call; mirror it here
+  # round trip. CI and `task lint` both add the standalone call; mirror it here
   # so the gap closes at commit time rather than on a CI red.
   - repo: local
     hooks:
@@ -90,7 +90,7 @@ repos:
         files: '^apps/desktop/src-tauri/src/bootstrap/specta\.rs$'
 
   # Pre-push, before any network I/O: regenerate every committed generated
-  # artifact and fail when one differs from the tree (`just check-generated`,
+  # artifact and fail when one differs from the tree (`task check-generated`,
   # the same gate CI runs). Slow (it builds the desktop crate), so it is not a
   # commit hook. `always_run`: the global `exclude:` above drops the generated
   # trees from every hook's file list, which would otherwise skip this hook
@@ -99,7 +99,7 @@ repos:
     hooks:
       - id: check-generated
         name: generated artifacts match their generators
-        entry: just check-generated
+        entry: task check-generated
         language: system
         stages: [pre-push]
         always_run: true

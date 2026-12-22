@@ -11,8 +11,8 @@
 //! # Usage
 //!
 //! ```
-//! just perf-bench              # CI-safe defaults
-//! PERF_N=5000 just perf-bench  # larger inbox fixture for a local baseline run
+//! task perf-bench              # CI-safe defaults
+//! PERF_N=5000 task perf-bench  # larger inbox fixture for a local baseline run
 //! ```
 //!
 //! # Environment variables

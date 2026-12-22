@@ -48,9 +48,9 @@ decide() {
     echo "::notice::No path filter matched this change; running both lanes rather than assuming it is inert." >&2
     rust=true frontend=true drift_cargo=true full_suite=true
   fi
-  # The cargo half of the generated-artifact check (`just check-generated`) can
+  # The cargo half of the generated-artifact check (`task check-generated`) can
   # only change when a generator input changed: Rust outside the test files, a
-  # manifest or lockfile, or a shared driver (justfile, scripts, ci.yml). A Rust
+  # manifest or lockfile, or a shared driver (Taskfile.yml, scripts, ci.yml). A Rust
   # change confined to test files skips it. `DRIFT_INPUTS` is the paths-filter
   # answer for the first of these; the force_full filters cover the rest.
   if is FORCE_FULL_SHARED || is FORCE_FULL_RUST || is DRIFT_INPUTS; then drift_cargo=true; fi

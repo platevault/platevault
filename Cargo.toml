@@ -274,7 +274,7 @@ pedantic = { level = "warn", priority = -1 }
 # crates/persistence/db crate, so leaving it at `warn` under CI's `-D warnings`
 # would break the build on today's ~200 legitimate production sites. We hold it
 # at `allow` here: the authoritative ratchet is scripts/check-db-boundary.sh
-# (`just db-boundary`). Developers can surface the clippy signal on demand with
+# (`task db-boundary`). Developers can surface the clippy signal on demand with
 #   cargo clippy -- -W clippy::disallowed_methods
 # See docs/development/persistence-layer-hardening.md.
 disallowed_methods = "allow"

@@ -33,7 +33,7 @@
 //! its flow (`ONBOARDING_SUPPRESSED_STORE_ID` in `store.ts`).
 //!
 //! Run (CI): `cargo nextest run -p e2e_tests --profile e2e --run-ignored all`
-//! (via `just test-e2e` → `run-e2e-real.sh`). Cannot run in the WSL dev
+//! (via `task test-e2e` → `run-e2e-real.sh`). Cannot run in the WSL dev
 //! sandbox (no webview) — CI (`e2e.yml`, 3-OS matrix) is the first real run
 //! point; see `crates/e2e-tests/README.md`.
 
