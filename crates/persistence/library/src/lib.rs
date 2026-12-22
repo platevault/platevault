@@ -487,6 +487,7 @@ pub use import::{Rejoin, SessionWrite};
 mod json_patch;
 pub use import::{ImportBefore, RawRows};
 pub use json_patch::patch_text;
+mod quality_decisions;
 mod session_filters;
 mod session_quality;
 mod sessions_browse;
@@ -1872,57 +1873,6 @@ where
         .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
         .take(usize::try_from(limit).unwrap_or(usize::MAX))
         .collect())
-}
-
-// ---------------------------------------------------------------------------
-// Quality and lazy byte proof
-// ---------------------------------------------------------------------------
-
-impl Catalog {
-    /// Record a library quality decision bound to the reviewed content digest.
-    ///
-    /// Usable/Unusable decisions hash the current source (off the writer lock, read
-    /// only) after `probe` revalidates the root and proves the file still matches
-    /// the recorded observation; the decision basis carries that SHA-256.
-    /// Unreviewed clears the basis.
-    ///
-    /// # Errors
-    /// `Conflict` for stale input; `InvalidInput` for a copy of a retired location,
-    /// refused before its root is probed or its file hashed; source access errors
-    /// with path context; and `IdentityConflict` when current bytes differ from the
-    /// recorded observation.
-    pub async fn set_quality<P>(
-        &self,
-        expected: &[ExpectedAsset],
-        quality: Quality,
-        probe: P,
-    ) -> Result<Vec<Asset>>
-    where
-        P: SourceProbe,
-    {
-        require_unique_assets(expected)?;
-        {
-            let mut conn = self.reader().await?;
-            for item in expected {
-                require_decidable(&load_asset(&mut conn, item.asset_id).await?)?;
-            }
-        }
-        let digests = if quality == Quality::Unreviewed {
-            HashMap::new()
-        } else {
-            self.current_digests(expected, probe).await?
-        };
-        let ids: BTreeSet<Uuid> = expected.iter().map(|item| item.asset_id).collect();
-        let assets = write_txn!(self, |conn| {
-            let assets = check_expected_assets(conn, expected).await?;
-            let decided_at = now()?;
-            for asset in &assets {
-                decide_quality(conn, asset, quality, digests.get(&asset.id), &decided_at).await?;
-            }
-            load_assets(conn, &ids).await?
-        });
-        Ok(assets)
-    }
 }
 
 // ---------------------------------------------------------------------------
