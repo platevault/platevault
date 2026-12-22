@@ -48,7 +48,7 @@ import { StepPage } from "@/components/templates/step-page"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
 import { homeWrite, invalidateLibraryReads } from "./queries"
-import { nextInQueue, readReviewQueue } from "./review-queue"
+import { nextInQueue, readReviewQueueSessions } from "./review-queue"
 import { admissionReadiness } from "./words"
 import { FrameTypeSuggestions } from "./frame-type-suggestions"
 import { sessionLabel } from "@/components/domain/session-label"
@@ -201,12 +201,13 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     // A queue that cannot be read is shown with a retry, never taken for an empty one.
     setFinishError(null)
     void invalidateLibraryReads(client)
-      .then(() => readReviewQueue(client))
-      .then((ids) => {
+      .then(() => readReviewQueueSessions(client))
+      .then(({ sessions, ids }) => {
         const next = nextInQueue(ids, sessionId)
         if (!next) return navigate({ to: "/sessions" })
         // Say the page moved to another session, so the finished one is not mistaken for lost (F-39).
-        toast({ message: m.session_review_finished_next_notice() })
+        const target = sessions.find((s) => s.session.id === next)
+        toast({ message: m.session_review_finished_next_notice({ session: target ? sessionLabel(m, target.session) : "–" }) })
         return navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } })
       })
       .catch((error: unknown) => setFinishError(error))

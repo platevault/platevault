@@ -7540,7 +7540,7 @@
   "equipment_hidden_notice": "{value} hidden",
   "equipment_shown_notice": "{value} shown",
   "session_review_reopened_notice": "Review reopened",
-  "session_review_finished_next_notice": "Review finished. Opened the next session to review.",
+  "session_review_finished_next_notice": "Review finished. Opened {session} to review.",
   "settings_view_mode_notice": "Default View mode: {mode}",
   "import_split_settings_notice": "Split limits from Settings",
   "settings_retire_files": "Files on disk",
