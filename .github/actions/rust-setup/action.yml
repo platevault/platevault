@@ -75,9 +75,6 @@ runs:
     # SCCACHE_GHA_RW_MODE=READ_ONLY makes sccache read the Actions cache and
     # never write it. Only a push to main writes, so a pull request or merge
     # group cannot add entries to the repository's 10 GB quota.
-    #
-    # TRIAL (grp-tmu.45.1), remove before landing: also write on pull_request,
-    # to seed the cache for the warm run on this PR.
     - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       if: inputs.sccache == 'true'
       with:
@@ -86,7 +83,7 @@ runs:
       if: inputs.sccache == 'true'
       shell: bash
       env:
-        RW_MODE: ${{ ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'pull_request') && 'READ_WRITE' || 'READ_ONLY' }}
+        RW_MODE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
       run: |
         {
           echo "SCCACHE_GHA_ENABLED=true"
