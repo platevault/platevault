@@ -142,7 +142,9 @@ describe('Ingestion', () => {
     render(<Ingestion save={vi.fn()} />);
 
     // Edit fires before the mount fetch has resolved.
-    const toggle = screen.getByRole('checkbox', { name: 'Follow symbolic links' });
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Follow symbolic links',
+    });
     expect(toggle).not.toBeChecked();
     await act(async () => {
       fireEvent.click(toggle);
@@ -152,7 +154,10 @@ describe('Ingestion', () => {
 
     // Now let the slow initial fetch resolve with the stale value.
     await act(async () => {
-      resolveGet({ status: 'ok', data: { ...SETTINGS, followSymlinks: false } });
+      resolveGet({
+        status: 'ok',
+        data: { ...SETTINGS, followSymlinks: false },
+      });
       await Promise.resolve();
     });
 

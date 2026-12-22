@@ -28,7 +28,11 @@
 import { useSyncExternalStore } from 'react';
 import { getPreferences, subscribePreferences } from '@/data/preferences';
 import { m } from '@/lib/i18n';
-import { ROW_HEIGHT_PX, SPACING_BASE_PX, TEXT_SCALE_BASE_PX } from '@/styles/tokens.scale';
+import {
+  ROW_HEIGHT_PX,
+  SPACING_BASE_PX,
+  TEXT_SCALE_BASE_PX,
+} from '@/styles/tokens.scale';
 
 /**
  * Memoized dynamic import of the Tauri core API (`isTauri()`). Several

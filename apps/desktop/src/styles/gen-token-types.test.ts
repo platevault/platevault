@@ -66,8 +66,11 @@ describe('gen-token-types', () => {
   });
 
   it('lists the tokens an HTML document uses that no source defines', () => {
-    const html = '<p style="color: var(--pv-ink); fill: var(--pv-probe-missing)">';
+    const html =
+      '<p style="color: var(--pv-ink); fill: var(--pv-probe-missing)">';
 
-    expect(findUndefinedTokenRefs(html, ['pv-ink', 'pv-accent'])).toEqual(['--pv-probe-missing']);
+    expect(findUndefinedTokenRefs(html, ['pv-ink', 'pv-accent'])).toEqual([
+      '--pv-probe-missing',
+    ]);
   });
 });
