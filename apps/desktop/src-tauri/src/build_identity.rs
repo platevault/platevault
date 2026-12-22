@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Which build this is: the git sha it was made from and whether it is a dev
-//! build (opted in with `PV_DEV_BUILD_OPT_IN=1`). `build.rs` embeds both; the version
+//! build (every build is, unless `PV_RELEASE_BUILD=1`). `build.rs` embeds both; the version
 //! files stay with release-please. Settings › About shows them, and the
 //! updater treats a dev build as ahead of its own release line.
 
@@ -11,8 +11,14 @@ use serde::Serialize;
 /// The short git sha the binary was built from, or `unknown` without git.
 pub const GIT_SHA: &str = env!("PV_GIT_SHA");
 
-/// Whether the binary was built with the explicit dev opt-in.
+/// Whether the binary was built without `PV_RELEASE_BUILD=1`.
 pub const DEV_BUILD: bool = matches!(env!("PV_DEV_BUILD").as_bytes(), b"1");
+
+/// Present verbatim in the binary so the release workflows can check the
+/// artifact (`scripts/release/assert-release-build.mjs`). `black_box` in
+/// `library_build_identity` keeps the linker from dropping it.
+pub static BUILD_KIND_MARKER: &str =
+    if DEV_BUILD { "pv-build-kind:dev:marker" } else { "pv-build-kind:release:marker" };
 
 /// What Settings › About shows besides the version.
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -27,5 +33,6 @@ pub struct BuildIdentity {
 #[tauri::command]
 #[specta::specta]
 pub fn library_build_identity() -> BuildIdentity {
+    std::hint::black_box(BUILD_KIND_MARKER);
     BuildIdentity { git_sha: GIT_SHA.to_owned(), dev_build: DEV_BUILD }
 }
