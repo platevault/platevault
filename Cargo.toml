@@ -193,6 +193,8 @@ strum_macros = "0.27"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # dev-dependencies (referenced via [dev-dependencies] in consuming crates):
 proptest = "1"
+# Snapshot tests (`insta::assert_snapshot!`); review changes with `cargo insta review`.
+insta = "1"
 rstest = "0.26"
 # CodSpeed benchmarks (`benches/`, `harness = false`). The compat crate runs
 # as a plain divan harness under `cargo bench` and is measured by CodSpeed in

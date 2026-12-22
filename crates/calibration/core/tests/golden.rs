@@ -3,9 +3,10 @@
 
 //! Golden tests: pin the engine's observable output on a fixed fixture set.
 //!
-//! The golden file was recorded before the crate was prepared for
-//! publishing; any behaviour change fails here. Regenerate on purpose with
-//! `UPDATE_GOLDEN=1 cargo test -p calibration-match --test golden`.
+//! The snapshots in `snapshots/` were recorded before the crate was prepared
+//! for publishing; any behaviour change fails here. Review an intended change
+//! with `cargo insta review` (or `INSTA_UPDATE=always cargo test -p
+//! calibration-match --test golden`).
 
 use std::fmt::Write as _;
 
@@ -116,13 +117,11 @@ fn masters() -> Vec<MasterInfo> {
     ]
 }
 
-fn render() -> String {
+#[test]
+fn suggest_output_matches_snapshot() {
     let config = MatchingRuleConfig::default();
-    let sessions = sessions();
-    let masters = masters();
     let mut out = String::new();
-
-    for item in batch_suggest(&sessions, &masters, &[], &config) {
+    for item in batch_suggest(&sessions(), &masters(), &[], &config) {
         writeln!(out, "## suggest {}", item.session_id).unwrap();
         match item.result {
             Ok(matches) => {
@@ -133,8 +132,15 @@ fn render() -> String {
             Err(code) => writeln!(out, "error {code}").unwrap(),
         }
     }
+    insta::assert_snapshot!(out);
+}
 
-    for session in &sessions {
+#[test]
+fn assign_decisions_match_snapshot() {
+    let config = MatchingRuleConfig::default();
+    let masters = masters();
+    let mut out = String::new();
+    for session in &sessions() {
         for m in &masters {
             for override_flag in [false, true] {
                 let decision = evaluate_assign(session, m, override_flag, &config);
@@ -143,7 +149,12 @@ fn render() -> String {
             }
         }
     }
+    insta::assert_snapshot!(out);
+}
 
+#[test]
+fn helper_functions_match_snapshot() {
+    let mut out = String::new();
     for (flat, light, required) in [
         (Some(90.0), Some(90.0), false),
         (Some(90.0), Some(91.5), false),
@@ -157,7 +168,6 @@ fn render() -> String {
         )
         .unwrap();
     }
-
     for us in [0_u64, 1_000_000, 300_000_000, 600_000_000] {
         writeln!(out, "dark_tolerance {us} {}", dark_exposure_tolerance_us(us)).unwrap();
     }
@@ -172,19 +182,5 @@ fn render() -> String {
     {
         writeln!(out, "night_distance {a} {b} {:?}", night_distance(a, b)).unwrap();
     }
-    out
-}
-
-#[test]
-fn output_matches_golden() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/engine.txt");
-    let actual = render();
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(path, &actual).unwrap();
-        return;
-    }
-    let expected = std::fs::read_to_string(path).expect("golden file missing");
-    // A checkout may convert line endings; the fixture is LF.
-    let expected = expected.replace("\r\n", "\n");
-    assert_eq!(actual, expected, "engine output drifted from tests/golden/engine.txt");
+    insta::assert_snapshot!(out);
 }
