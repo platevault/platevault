@@ -68,8 +68,9 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug)]
 struct Limits {
     manifest_bytes: u64,
-    /// The GitHub release list: one page of up to 100 releases, each with
-    /// its notes (at most 125 000 characters) and asset list.
+    /// The GitHub release list: one page of up to 100 releases with their
+    /// notes and asset lists. 16 MiB holds today's page many times over,
+    /// not 100 near-limit notes; a larger page fails the check.
     releases_bytes: u64,
     payload_bytes: u64,
     /// How long a whole download may take, so a server that drips bytes

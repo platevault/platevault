@@ -20,16 +20,22 @@ use super::UpdateError;
 
 const MANIFEST_ASSET: &str = "latest.json";
 
+/// The `per_page` the release list URL asks for. A longer answer is not the
+/// page asked for, so the check refuses it.
+const RELEASE_PAGE_SIZE: usize = 100;
+
+/// One release of the list. Every field it is chosen by must be present: a
+/// record that leaves one out makes the whole list malformed, so a record
+/// that does not say it is published and not a prerelease is never offered.
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
-    #[serde(default)]
     draft: bool,
-    #[serde(default)]
     prerelease: bool,
-    #[serde(default)]
+    /// `null` while unpublished. `Option::deserialize` keeps serde from
+    /// reading an absent field as `None`.
+    #[serde(deserialize_with = "Option::deserialize")]
     published_at: Option<String>,
-    #[serde(default)]
     assets: Vec<ApiAsset>,
 }
 
@@ -56,8 +62,9 @@ pub struct ChosenRelease {
 ///
 /// # Errors
 ///
-/// The list is not JSON of the expected shape, or the chosen release's
-/// asset URL does not parse.
+/// The list is not JSON of the expected shape, a record lacks a field the
+/// choice reads, the list is longer than [`RELEASE_PAGE_SIZE`], or the
+/// chosen release's asset URL does not parse.
 pub fn newest_release(
     bytes: &[u8],
     include_candidates: bool,
@@ -65,6 +72,12 @@ pub fn newest_release(
     let releases: Vec<ApiRelease> = serde_json::from_slice(bytes).map_err(|error| {
         UpdateError::Manifest(format!("the GitHub release list is malformed: {error}"))
     })?;
+    if releases.len() > RELEASE_PAGE_SIZE {
+        return Err(UpdateError::Manifest(format!(
+            "the GitHub release list has {} releases, more than the {RELEASE_PAGE_SIZE} one page holds",
+            releases.len()
+        )));
+    }
     let mut eligible: Vec<(Version, &ApiRelease)> = releases
         .iter()
         .filter(|release| !release.draft && release.published_at.is_some())

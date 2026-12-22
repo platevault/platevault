@@ -782,6 +782,65 @@ async fn a_check_reads_one_page_of_the_release_list() {
     assert_eq!(source.manifest_urls(), [] as [Url; 0]);
 }
 
+/// A record that leaves out `field` says nothing about whether it is a
+/// draft, a prerelease, published or has a manifest, so the whole list is
+/// malformed: neither it nor the valid older release beside it is offered.
+#[tokio::test]
+async fn a_release_record_missing_a_required_field_fails_the_check() {
+    let signer = Signer::new();
+    for field in ["draft", "prerelease", "published_at", "assets"] {
+        let newest = manifest_at("v0.8.0");
+        let mut record = api_release("v0.8.0", false, false, Some(&newest));
+        record.as_object_mut().expect("record").remove(field);
+        let source = FakeSource::with_candidates(
+            Some(signed_manifest(&signer, RELEASE)),
+            b"new AppImage",
+            listing(&[record, stable_release(RELEASE)]),
+            vec![(newest.as_str(), signed_manifest(&signer, "0.8.0"))],
+        );
+
+        let rig = assert_check_fails(&source, &signer, false, UpdateFailure::Manifest).await;
+
+        assert_eq!(source.manifest_urls(), [] as [Url; 0], "without {field}");
+        let detail = rig.updater.error_text().expect("detail");
+        assert!(detail.contains(field), "without {field}: {detail}");
+    }
+}
+
+/// `published_at: null` is how the API lists a draft: skipped, not malformed.
+#[tokio::test]
+async fn a_release_with_a_null_publication_date_is_skipped() {
+    let signer = Signer::new();
+    let mut unpublished = api_release("v0.8.0", false, false, Some(&manifest_at("v0.8.0")));
+    unpublished["published_at"] = serde_json::Value::Null;
+    let source =
+        candidate_source(&signer, RELEASE, listing(&[unpublished, stable_release(RELEASE)]));
+    let rig = Rig::new(&signer, &source, Box::new(FakeInstaller::answering(vec![])));
+
+    rig.updater.check(false).await;
+
+    assert_eq!(rig.updater.current_status().version.as_deref(), Some(RELEASE));
+    assert_eq!(source.manifest_urls(), [url(STABLE_MANIFEST_URL)]);
+}
+
+/// The client asks for 100 releases; an answer with more is not the page it
+/// asked for, so nothing on it is offered.
+#[tokio::test]
+async fn a_release_list_longer_than_one_page_fails_the_check() {
+    let signer = Signer::new();
+    let mut page: Vec<_> = (1..=100)
+        .map(|number| api_release(&format!("rc/v0.9.0-rc.{number}"), false, true, None))
+        .collect();
+    page.push(stable_release(RELEASE));
+    let source = candidate_source(&signer, RELEASE, listing(&page));
+
+    let rig = assert_check_fails(&source, &signer, false, UpdateFailure::Manifest).await;
+
+    assert_eq!(source.manifest_urls(), [] as [Url; 0]);
+    let detail = rig.updater.error_text().expect("detail");
+    assert!(detail.contains("101"), "{detail}");
+}
+
 #[tokio::test]
 async fn a_release_without_latest_json_is_not_offered() {
     let signer = Signer::new();

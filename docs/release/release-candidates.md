@@ -50,12 +50,17 @@ The app does not trust the API answer for integrity: it only says where a manife
 The app uses one path and no fallback. After a failed lookup the check fails with a logged reason and offers nothing. The app never reads another release or the static `releases/latest/download/latest.json` URL instead. A lookup fails on any of these:
 
 - a network error;
-- a malformed answer;
+- a malformed answer, such as a release record that lacks one of `draft`, `prerelease`, `published_at` and `assets`;
+- a page of more than 100 releases;
 - a refused asset URL;
 - a manifest for another version;
-- a `403` or `429` rate limit. The unauthenticated API allows 60 requests an hour per IP address. After a rate limit the app does not ask the API again until the time in the answer's `x-ratelimit-reset` header. A reset time the clock cannot represent counts as absent, so the app doesn't pause.
+- a `403` or `429` rate limit.
 
-One page is enough. The API lists releases newest first, and far fewer than 100 releases come between two stable releases. On 2026-12-22 the repository has 11 releases in total. The newest stable release drops off the page only after 100 newer candidates. A stable-channel check then finds no release and shows no update. The release-candidate channel still finds the newest candidate. The app reads up to 16 MiB of the page, enough for 100 releases with full-length notes.
+The unauthenticated API allows 60 requests an hour per IP address. After a rate limit the app does not ask the API again until the time in the answer's `x-ratelimit-reset` header. A reset time the clock cannot represent counts as absent, so the app doesn't pause.
+
+One page is enough. The API lists releases newest first, and far fewer than 100 releases come between two stable releases. On 2026-12-22 the repository has 11 releases in total. The newest stable release drops off the page only after 100 newer candidates. A stable-channel check then finds no release and shows no update. The release-candidate channel still finds the newest candidate.
+
+The app reads at most 16 MiB of the page. On 2026-12-22 the page is 303 KB, about 27 KB per release. 100 releases with notes near GitHub's 125,000-character limit do not fit. A page over 16 MiB fails the check with no update offered, even when its JSON is valid.
 
 Stable releases keep publishing `latest.json`, so `releases/latest/download/latest.json` still serves the newest stable manifest. Clients released before this change poll that URL. They are unsupported but keep working. Clients from before the per-candidate manifests read candidates from a `candidates` key in the stable `latest.json`. That key is no longer written, so those clients see stable releases only. Testers on such a version install the next candidate from its prerelease page.
 
