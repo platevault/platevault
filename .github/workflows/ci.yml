@@ -616,6 +616,7 @@ jobs:
           shared-key: ci-rust-tests-v1
           system-deps: 'true'
           tools: nextest
+          sccache: 'true'
       # Some tests shell out to node for cross-language contract parity
       # (coverage.yml explains why), so the shards need the JS deps too.
       - uses: ./.github/actions/js-setup
@@ -664,6 +665,12 @@ jobs:
           # SC2086 quote would collapse it into one bad argument.
           # shellcheck disable=SC2086
           cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
+      - name: sccache statistics
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          sccache --show-stats
+          sccache --show-stats --stats-format json
       # nextest always writes this report, with the count on the root element,
       # even for an empty partition. A report that is missing or has no valid count
       # fails the step: absent evidence is never read as 0 tests
