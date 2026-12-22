@@ -8,4 +8,5 @@
 # count<TAB>repo-relative-path
 3	crates/app/inbox/src/attribution.rs
 1	crates/app/inbox/src/classify.rs
-2	crates/app/inbox/src/confirm.rs
+1	crates/app/inbox/src/confirm.rs
+1	crates/app/inbox/src/confirm/bundle.rs
