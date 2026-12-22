@@ -274,8 +274,13 @@ baseline() { # gate event rust frontend -> "job=result ..." for every job but `c
   printf '%s' "${out# }"
 }
 matrix_cases=0
+# On merge_group and push every test lane is required whatever the lanes (see
+# needed_test_lane), so two lane combinations stand for the four there: both
+# lanes active and neither. A pull request keeps all four, which differ.
 for event in pull_request merge_group push; do
-  for lane in "true false" "false true" "true true" "false false"; do
+  lane_combinations=("true false" "false true" "true true" "false false")
+  [ "$event" = pull_request ] || lane_combinations=("true true" "false false")
+  for lane in "${lane_combinations[@]}"; do
     read -r rust frontend <<<"$lane"
     for gate in integration ui; do
       if [ "$gate" = integration ]; then
