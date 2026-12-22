@@ -9,7 +9,8 @@ import type { ReactNode } from "react"
 import type { ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
-import { formatDateTime, formatDecimal, formatExposure } from "@/lib/format"
+import { formatDecimal, formatExposure } from "@/lib/format"
+import { localCaptureTime } from "@/lib/capture-time"
 import { QualityLabel } from "./columns"
 import { pathText } from "@/lib/path-text"
 
@@ -23,7 +24,7 @@ export function FrameInspector({ frame, stars }: { frame: ReviewFrame_Serialize;
     { label: m.review_col_quality(), value: <QualityLabel frame={frame} /> },
     { label: m.location_path(), value: pathText(frame.display.path), mono: true },
     { label: m.session_column_sha(), value: frame.asset.fingerprint.contentSha256 ?? DASH, mono: true },
-    { label: m.review_col_time(), value: meta.dateObs ? formatDateTime(meta.dateObs) : DASH },
+    { label: m.review_col_time(), value: localCaptureTime(meta.dateObs) },
     { label: m.session_filter(), value: meta.filter ?? DASH },
     { label: m.review_col_exposure(), value: meta.exposureSeconds !== null ? formatExposure(meta.exposureSeconds) : DASH },
     { label: m.session_camera(), value: meta.camera ?? DASH },
