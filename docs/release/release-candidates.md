@@ -8,7 +8,7 @@ flowchart LR
   rc --> suites["Release candidate workflow:\nrelease suites + installers"]
   suites -->|release/rc = success| gate["Release Gate on the release PR\n(required; rc-provenance, hard)"]
   gate -->|merge the release PR| approve["Release job: approve the\nrelease environment"]
-  approve -->|provenance re-checked| release["vX.Y.Z published,\nthen build + latest.json"]
+  approve -->|provenance re-checked| release["vX.Y.Z drafted, then build +\nlatest.json, then published"]
 ```
 
 Release-please still owns versions and the changelog. It keeps an open release PR whose manifest names the next version, X.Y.Z. A candidate is a tag on a commit of main, `rc/vX.Y.Z-rc.N`. Release-please never counts it as a release: with `include-component-in-tag: false` it ignores any tag that has a component, and `rc/` is one.
@@ -20,7 +20,7 @@ Release-please still owns versions and the changelog. It keeps an open release P
 3. The tag push starts **Release candidate** (`release-candidate.yml`) at the tagged commit. It:
    - posts a pending `release/rc` commit status on the commit;
    - runs the release suites: the full journey matrix on Ubuntu (4 shards) and Windows (3 shards), the window runtime checks on Windows at 1920x1080 and on Linux X11, the macOS journeys, Rust coverage, the Windows and macOS Layer-1 suites with the release-script tests (`platform-tests.yml`; `ci.yml` runs Linux only, so a candidate is the first run on those platforms), and the heavy tier (`heavy.yml`: mock-mode Playwright, the perf baseline, the MCP bridge tests and the release `desktop_shell` check), which the merge queue does not run;
-   - creates a GitHub prerelease for the tag and builds the installers on it with `build-installers.yml`, the same workflow a release uses, stamped with the candidate's version X.Y.Z-rc.N (see [Candidate versions](#candidate-versions));
+   - creates a draft GitHub prerelease for the tag, builds the installers on it with `build-installers.yml`, the same workflow a release uses, stamped with the candidate's version X.Y.Z-rc.N (see [Candidate versions](#candidate-versions)), and publishes it once the installers are on it (releases are immutable, so assets go to the draft first);
    - uploads the release's updater bundles and signatures; after every release suite and installer build succeeds, a separate job verifies their trusted-comment versions against X.Y.Z-rc.N before publishing the entry in the newest stable release's `latest.json`;
    - posts `release/rc` as success only when every suite and the installer build passed, and as failure otherwise.
 
@@ -55,7 +55,7 @@ The bundler versions a deb and an rpm with the semver only, so on Linux the cand
 
    Any other change since the candidate, such as a new commit on main, fails the check: cut a new candidate from main's new tip.
 2. Merge the release PR. Release Gate is a required check, so the merge button waits for it.
-3. The merge's push to main starts **Release Please**. Its `release-please` job only maintains the release PR and never publishes. It sees that the manifest version moved and hands the commit to the `release` job, which waits for you to approve the `release` environment. Then it re-runs the provenance check on the merged commit, and only if that passes does release-please tag and publish `vX.Y.Z`. The installers build and `latest.json` publishes after that.
+3. The merge's push to main starts **Release Please**. Its `release-please` job only maintains the release PR and never publishes. It sees that the manifest version moved and hands the commit to the `release` job, which waits for you to approve the `release` environment. Then it re-runs the provenance check on the merged commit, and only if that passes does release-please create `vX.Y.Z` as a draft, with its tag. The installers build, `latest.json` uploads, and the `publish-release` job then publishes the draft. Releases are immutable, so nothing is published until every asset is on the draft. If a build leg fails, the draft stays and installed copies keep the previous release: re-run the failed jobs.
 
 Release Gate is an early signal, but the `release` job is the check that decides. Release Gate can test an older merge result: branch protection does not require PRs to be up to date, release-please leaves its PR alone when the commits on main are ones the changelog hides (`ci`, `docs`, `chore` and others), and a re-run checks the run's original merge commit.
 

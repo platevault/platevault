@@ -235,7 +235,7 @@ throws(() => parsePathList('{"a":1}'), /JSON array/, 'a non-array is refused');
     writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$*" in
-  *releases/tags/*) printf '%s' "$STUB_RELEASE" ;;
+  *releases\?per_page*) printf '%s\n' "$STUB_RELEASE" ;;
   *assets\?per_page*) printf '%s\n' "$STUB_ASSETS" ;;
 esac
 exit 0
@@ -246,7 +246,7 @@ exit 0
       const legArgs = Object.entries(legs).flatMap(([os, dir]) => ['--leg', `${os}=${dir}`]);
       const r = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', ...legArgs], {
         encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog, STUB_RELEASE: JSON.stringify(release), STUB_ASSETS: assets },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog, STUB_RELEASE: JSON.stringify({ tag_name: 'v0.8.0', ...release }), STUB_ASSETS: assets },
       });
       let calls = '';
       try { calls = readFileSync(ghLog, 'utf8'); } catch { /* no call */ }
@@ -263,7 +263,14 @@ exit 0
     check(conflicted.status === 1 && /conflicting asset/.test(conflicted.stderr), `a conflicting retry fails: ${conflicted.stderr}`);
     check(!/release (edit|upload)/.test(conflicted.calls), `a conflicting retry edits no notes and uploads nothing: ${conflicted.calls}`);
 
+    // A draft is found in the release list (releases/tags/TAG would 404 for it);
+    // a list without the tag stops before any write.
+    const missing = cli(full, { release: { id: 7, tag_name: 'v0.7.0' } });
+    check(missing.status === 1 && /expected one release for v0\.8\.0, found 0/.test(missing.stderr) && !/release upload/.test(missing.calls),
+      `a tag with no release uploads nothing: ${missing.status} ${missing.stderr} ${missing.calls}`);
+
     const fresh = cli(full);
+    check(!/releases\/tags\//.test(fresh.calls) && /releases\?per_page=100/.test(fresh.calls), `the release is read from the list, which has drafts: ${fresh.calls}`);
     check(fresh.status === 0 && /release upload v0\.8\.0 /.test(fresh.calls) && !/release edit/.test(fresh.calls),
       `a release with notes gets its assets and keeps its notes: ${fresh.status} ${fresh.stderr} ${fresh.calls}`);
     check(!/--clobber/.test(fresh.calls), 'the upload never clobbers');

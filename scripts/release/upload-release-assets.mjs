@@ -134,8 +134,13 @@ function gh(args, options = {}) {
   return result.stdout;
 }
 
+// The release is a draft until every asset is on it, and `releases/tags/TAG`
+// finds published releases only, so look the tag up in the list, which has drafts.
 function getRelease(repo, tag) {
-  return JSON.parse(String(gh(['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' })));
+  const lines = String(gh(['api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {id, tag_name} | @json'], { encoding: 'utf8' }));
+  const matches = lines.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line)).filter((release) => release.tag_name === tag);
+  if (matches.length !== 1) throw new Error(`expected one release for ${tag}, found ${matches.length}`);
+  return matches[0];
 }
 
 function listAssets(repo, id) {

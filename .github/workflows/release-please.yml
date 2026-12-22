@@ -17,18 +17,21 @@ name: Release Please
 # job waits for an approver on the `release` environment, checks that the
 # commit came from a release candidate that passed
 # (scripts/release/check-rc-provenance.mjs, docs/release/release-candidates.md),
-# and only then has release-please tag and publish the release.
+# and only then has release-please create the release as a draft, with its tag.
+# Releases are immutable, so nothing is published until every asset is on the
+# draft: the `publish-release` job does that last.
 # Then the `build` job (spec 051 US10 / T060, in
 # build-installers.yml, which release candidates use too) build the Tauri
 # desktop app on the Windows/macOS/Linux matrix, sign the bundles + updater
 # artifact with tauri-apps/tauri-action (minisign, via the
 # TAURI_SIGNING_PRIVATE_KEY[_PASSWORD] repo secrets), and upload bundles and
-# signatures to the release that release-please just created. With
+# signatures to the draft release that release-please just created. With
 # vars.ENABLE_WINDOWS_SIGNING on, the Windows leg instead builds its installers
 # around executables SignPath has Authenticode-signed, and has SignPath sign
-# the installers before it uploads them. Last, `updater-manifest` writes the
-# `latest.json` updater manifest, but only once every leg has succeeded and
-# every updater signature verifies against the bytes on the release. This is
+# the installers before it uploads them. Then `updater-manifest` writes the
+# `latest.json` updater manifest to the draft, but only once every leg has succeeded and
+# every updater signature verifies against the bytes on the release. Last,
+# `publish-release` publishes the draft. This is
 # what makes
 # https://github.com/platevault/platevault/releases/latest/download/latest.json
 # resolve for the in-app updater: the services-crate client (0.7.0 on) and
@@ -123,7 +126,7 @@ jobs:
           done <<< "$pending"
           exit 1
 
-  # Publishes vX.Y.Z, but only from a passed release candidate
+  # Creates vX.Y.Z as a draft, but only from a passed release candidate
   # (docs/release/release-candidates.md). The `release` environment holds the
   # job for an approver before anything is published, and the provenance check
   # runs before release-please creates the release. A refusal publishes
@@ -163,6 +166,10 @@ jobs:
           app-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
+      # Draft first, publish last: a published immutable release takes no more assets, so
+      # every upload goes to a draft and `publish-release` publishes it. The config sets
+      # `draft` and `force-tag-creation`, so release-please creates a draft release and its
+      # tag now, and the tag push still starts Release Gate.
       - name: Publish the release
         id: release
         uses: googleapis/release-please-action@v5
@@ -214,9 +221,8 @@ jobs:
   # succeeded, the Windows signing steps included when they are on. It refuses
   # to publish if a platform is missing, or if any updater signature fails
   # against the public key the app embeds, checked over the bytes on the
-  # release. When a leg fails, the new release has no latest.json and the run is
-  # red. Clients' update checks then fail, as they already do in the few minutes
-  # between the release being created and the first leg finishing, rather than
+  # release. When a leg fails, the draft has no latest.json, is never published
+  # and the run is red, so installed copies keep the previous release rather than
   # some platforms silently missing the update. Re-running the failed jobs
   # finishes the release.
   updater-manifest:
@@ -248,7 +254,11 @@ jobs:
           TAG: ${{ needs.release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets,body > release.json
+          # A draft's asset URLs point at an `untagged-...` path, so rewrite them to the
+          # tag's download URLs, which are the ones that work once the release is published.
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets,body \
+            | jq --arg base "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
+                '.assets |= map(.url = "\($base)/\(.name | @uri)")' > release.json
           gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir release-assets
           previous_tag=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq "[.[] | select(.draft == false and .prerelease == false and .tag_name != \"${TAG}\")] | .[0].tag_name // empty")
@@ -293,11 +303,31 @@ jobs:
           TAG: ${{ needs.release.outputs.tag_name }}
         run: gh release upload "${TAG}" latest.json --repo "${GITHUB_REPOSITORY}" --clobber
 
+  # Publishes the draft, last: with immutable releases a published release takes no more
+  # assets. It needs the whole build and latest.json, so a failed leg leaves the draft in
+  # place (re-run the failed jobs) and `releases/latest/download/latest.json` keeps
+  # pointing at the previous release. Winget and the Homebrew bump read the published
+  # release, so they run after this.
+  publish-release:
+    name: Publish the release
+    needs: [release, build, updater-manifest]
+    if: ${{ needs.release.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # gh release edit
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag_name }}
+        run: gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false --latest
+
   # Submits the release to the Windows Package Manager community repository
   # (microsoft/winget-pkgs) as PlateVault.PlateVault with Komac, which writes
   # the new version's manifests and opens the pull request from the bot
-  # account's winget-pkgs fork. It waits for updater-manifest, so the installers
-  # are final. When enabled, SignPath replaces them before updater-manifest runs.
+  # account's winget-pkgs fork. It waits for publish-release, so the installers
+  # are final and public. When enabled, SignPath replaces them before updater-manifest runs.
   # Each manifest pins installer SHA256 values, so an earlier submission could
   # publish stale hashes.
   #
@@ -315,7 +345,7 @@ jobs:
   # job checks out nothing.
   winget:
     name: Submit to winget
-    needs: [release, updater-manifest]
+    needs: [release, publish-release]
     if: ${{ needs.release.outputs.release_created == 'true' && vars.ENABLE_WINGET_PUBLISH == 'true' }}
     # homebrew-bump.yml runs only when this whole workflow succeeds. A winget
     # failure (expired token, fork sync, API error) must not skip the cask bump:
