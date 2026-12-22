@@ -143,9 +143,8 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
       # How a pull request scopes the two vitest jobs (decide-lanes.sh). The
-      # merge queue and main run both in full and never read these.
-      # desktop_vitest: related | full. ui_vitest: related | full | none, where
-      # none skips the desktop-ui job: no desktop-ui spec can be affected.
+      # merge queue and main run both in full and never read these. Each is
+      # full, related or none: none (a docs-only change) skips the job.
       desktop_vitest: ${{ steps.decide.outputs.desktop_vitest }}
       ui_vitest: ${{ steps.decide.outputs.ui_vitest }}
       all_files: ${{ steps.filter.outputs.all_files }}
@@ -264,20 +263,25 @@ jobs:
               - '**/*.ts'
               - '**/*.tsx'
               - '**/*.css'
-            # These three narrow `frontend` and scope the two vitest jobs on a
-            # pull request only (decide-lanes.sh): the desktop and desktop-ui
-            # source modules, which `vitest related` follows, and any other
-            # desktop-ui file, which runs the whole desktop-ui suite.
-            desktop_src:
-              - 'apps/desktop/src/**/*.ts'
-              - 'apps/desktop/src/**/*.tsx'
-            desktop_ui_src:
-              - 'apps/desktop-ui/src/**/*.ts'
-              - 'apps/desktop-ui/src/**/*.tsx'
+            # These three narrow other filters and scope the two vitest jobs on a
+            # pull request only (decide-lanes.sh). Each matches a changed file
+            # that `vitest related` cannot follow, so the job runs its whole
+            # suite: a desktop file outside the source modules and the Rust
+            # crate, a desktop-ui file outside its source modules, and the
+            # desktop-ui setup file, which every desktop-ui spec loads.
+            desktop_other:
+              - 'apps/desktop/**'
+              - '!apps/desktop/src/**/*.ts'
+              - '!apps/desktop/src/**/*.tsx'
+              - '!apps/desktop/src-tauri/**'
+              - '!**/*.md'
             desktop_ui_other:
               - 'apps/desktop-ui/**'
               - '!apps/desktop-ui/src/**/*.ts'
               - '!apps/desktop-ui/src/**/*.tsx'
+              - '!**/*.md'
+            desktop_ui_setup:
+              - 'apps/desktop-ui/src/test/**'
             scripts:
               - 'scripts/**'
             # Feeds the TypeScript declaration generator, so it has to trigger
@@ -297,7 +301,7 @@ jobs:
             # True when some changed file matches none of the patterns above,
             # so a doc beside it cannot hide it. The '!' list is every pattern
             # of the other filters (except `all` and the four that only narrow
-            # another: drift_inputs, desktop_src, desktop_ui_src, desktop_ui_other),
+            # another: drift_inputs, desktop_other, desktop_ui_other, desktop_ui_setup),
             # verbatim;
             # scripts/ci/test-decide-lanes.sh fails when the two drift.
             # Accepted gap: a filename containing a line break matches no filter, so it is not flagged here.
@@ -355,15 +359,16 @@ jobs:
           DOCS: ${{ steps.filter.outputs.docs }}
           UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
           DRIFT_INPUTS: ${{ steps.filter.outputs.drift_inputs }}
-          DESKTOP_SRC: ${{ steps.filter.outputs.desktop_src }}
-          DESKTOP_UI_SRC: ${{ steps.filter.outputs.desktop_ui_src }}
+          SPEC_CONTRACTS: ${{ steps.filter.outputs.spec_contracts }}
+          DESKTOP_OTHER: ${{ steps.filter.outputs.desktop_other }}
           DESKTOP_UI_OTHER: ${{ steps.filter.outputs.desktop_ui_other }}
+          DESKTOP_UI_SETUP: ${{ steps.filter.outputs.desktop_ui_setup }}
         run: |
           set -euo pipefail
           # These test the CI scripts and ci.yml's own `if:` expressions, not the
           # app (test-check-gates.sh alone is about 30 s). The drift test for the
           # filter lists is cheap and also guards `force_full_shared` itself, so
-          # it always runs. The other three run when a file they read changed:
+          # it always runs. The other four run when a file they read changed:
           # `justfile`, `scripts/**` or ci.yml, which is `force_full_shared`.
           # A clean 'false' is the only value that skips them; an empty or
           # unexpected output runs them.
@@ -372,6 +377,7 @@ jobs:
             bash scripts/ci/test-check-gates.sh
             bash scripts/ci/test-rust-selection.sh
             bash scripts/ci/test-queue-covered.sh
+            bash scripts/ci/test-vitest-related-args.sh
           fi
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
@@ -880,11 +886,11 @@ jobs:
   #
   # The merge queue and main run the complete suite whatever the change and even
   # when `changes` failed, split four ways with `vitest --shard`. A pull request
-  # runs on the frontend lane. When a desktop source module changed and nothing
-  # widens the run (`desktop_vitest` is `related`), the matrix is one job that
-  # runs `vitest related`: a scoped run is a handful of specs, and `--shard` can
-  # leave a shard with nothing. Otherwise the pull request runs the four shards of
-  # the whole suite too.
+  # follows `desktop_vitest` from the planner (decide-lanes.sh): `full` runs the
+  # four shards; `related` (any other Rust, frontend or spec-contract change) is
+  # one job running `vitest related` over the changed desktop source modules
+  # plus every spec that reads files from disk, since `--shard` can leave a
+  # scoped shard with nothing; `none` (docs only) skips the job.
   #
   # shortcut: a scoped run is not split, and when `vitest related` selects no
   # specs that one job runs the whole suite alone (about 6 min); split that
@@ -904,7 +910,8 @@ jobs:
     if: >-
       ${{ !cancelled()
       && (github.event_name != 'pull_request'
-      || (needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true')) }}
+      || (needs.changes.result == 'success'
+      && (needs.changes.outputs.desktop_vitest == 'full' || needs.changes.outputs.desktop_vitest == 'related'))) }}
     strategy:
       # One failed shard already ejects the merge group, so the other shards stop
       # there. Pull requests and main keep every shard's result.
@@ -946,34 +953,23 @@ jobs:
             exit 0
           fi
 
-          # Changed files under this package, rebased to package-relative paths
-          # and filtered to ones that exist (a deleted file has no dependents to
-          # resolve and makes `vitest related` error).
-          existing=()
-          while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            [ -f "$f" ] && existing+=("$f")
-          done < <(
-            printf '%s' "$CHANGED_FILES" | tr ',' '\n' \
-              | sed -n 's#^apps/desktop/##p' \
-              | grep -E '^src/.*\.(ts|tsx)$' || true
-          )
-
-          if [ ${#existing[@]} -eq 0 ]; then
-            echo "Every changed apps/desktop/src TS file was deleted -> the full suite (conservative)."
+          # The changed source modules plus every spec that reads files from disk,
+          # which the import graph cannot see (scripts/ci/vitest-related-args.sh,
+          # run from the repository root). Nothing selected runs the full suite.
+          if ! related=$(cd ../.. && bash scripts/ci/vitest-related-args.sh apps/desktop); then
+            echo "::notice::No related spec could be selected; running the full suite instead."
             pnpm exec vitest run
             exit 0
           fi
-
-          echo "Running specs related to ${#existing[@]} changed file(s):"
-          printf '  %s\n' "${existing[@]}"
+          mapfile -t args <<<"$related"
+          echo "Running the specs related to ${#args[@]} path(s):"
+          printf '  %s\n' "${args[@]}"
 
           # `vitest related` prints "No test files found, exiting with code 0"
-          # when a changed module has no dependent spec, a green result having
-          # run nothing. Treat that as unscopable and fall back to the full
-          # suite rather than reporting a vacuous pass.
+          # when no spec is selected, a green result having run nothing. Treat
+          # that as unscopable and fall back to the full suite.
           set +e
-          out=$(pnpm exec vitest related --run "${existing[@]}" 2>&1)
+          out=$(pnpm exec vitest related --run "${args[@]}" 2>&1)
           rc=$?
           set -e
           printf '%s\n' "$out"
@@ -998,20 +994,23 @@ jobs:
   #
   # The merge queue and main run them in full whatever the change and even when
   # `changes` failed (a main push already covered by the queue skips them, see
-  # `queue_covered`). A pull request follows `ui_vitest` from the planner: `full`
-  # (a full-suite change, or a desktop-ui file outside its source modules:
-  # config, setup, messages, tokens, scripts) runs the four shards of the whole
-  # set; `related` runs one job with `vitest related` over the changed desktop
-  # and desktop-ui source modules (desktop-ui imports the desktop bindings);
-  # `none` skips the job, since no desktop-ui spec can be affected.
+  # `queue_covered`, but only when `changes` succeeded). A pull request follows
+  # `ui_vitest` from the planner (decide-lanes.sh): `full` (a full-suite change, a
+  # spec contract, the setup file, or a desktop-ui file outside its source
+  # modules) runs the four shards of the whole set; `related` (any other Rust or
+  # frontend change) runs one job with `vitest related` over the changed desktop
+  # and desktop-ui source modules (desktop-ui imports the desktop bindings),
+  # plus every desktop-ui spec that reads files from disk; `none` (docs only)
+  # skips the job.
   # max-parallel: as for `frontend-tests`.
   frontend-workspace-tests:
     name: Frontend workspace tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: >-
       ${{ !cancelled()
-      && ((github.event_name != 'pull_request' && needs.changes.outputs.queue_covered != 'true')
-      || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true'
+      && ((github.event_name != 'pull_request'
+      && (needs.changes.result != 'success' || needs.changes.outputs.queue_covered != 'true'))
+      || (github.event_name == 'pull_request' && needs.changes.result == 'success'
       && (needs.changes.outputs.ui_vitest == 'full' || needs.changes.outputs.ui_vitest == 'related'))) }}
     strategy:
       # One failed shard already ejects the merge group, so the other shards stop
@@ -1046,47 +1045,28 @@ jobs:
             exit 0
           fi
 
-          # Changed source modules that exist (a deleted file makes `vitest
-          # related` error), relative to apps/desktop-ui, where vitest runs.
-          related=()
-          ui_changed=false
-          while IFS= read -r f; do
-            [[ "$f" =~ \.(ts|tsx)$ ]] || continue
-            case "$f" in
-              apps/desktop-ui/src/*) rel="${f#apps/desktop-ui/}" ;;
-              apps/desktop/src/*) rel="../desktop/${f#apps/desktop/}" ;;
-              *) continue ;;
-            esac
-            [ -f "apps/desktop-ui/$rel" ] || continue
-            related+=("$rel")
-            case "$f" in apps/desktop-ui/*) ui_changed=true ;; esac
-          done < <(printf '%s' "$CHANGED_FILES" | tr ',' '\n')
-
-          if [ ${#related[@]} -eq 0 ]; then
-            # The planner saw a changed source module, so each one was deleted. A
-            # spec that imported one fails frontend-typecheck instead.
-            echo "Every changed desktop or desktop-ui source module was deleted; no desktop-ui spec is left to relate."
+          # The changed desktop and desktop-ui source modules plus every
+          # desktop-ui spec that reads files from disk, which the import graph
+          # cannot see (scripts/ci/vitest-related-args.sh). Nothing selected runs
+          # the whole desktop-ui suite.
+          if ! related=$(bash scripts/ci/vitest-related-args.sh apps/desktop-ui); then
+            echo "::notice::No related desktop-ui spec could be selected; running the whole desktop-ui suite instead."
+            pnpm --filter @platevault/desktop-ui exec vitest run
             exit 0
           fi
-          echo "Running the desktop-ui specs related to ${#related[@]} changed file(s):"
-          printf '  %s\n' "${related[@]}"
+          mapfile -t args <<<"$related"
+          echo "Running the desktop-ui specs related to ${#args[@]} path(s):"
+          printf '  %s\n' "${args[@]}"
 
           set +e
-          out=$(pnpm --filter @platevault/desktop-ui exec vitest related --run "${related[@]}" 2>&1)
+          out=$(pnpm --filter @platevault/desktop-ui exec vitest related --run "${args[@]}" 2>&1)
           rc=$?
           set -e
           printf '%s\n' "$out"
 
-          # A changed desktop-ui module that no spec reaches is treated as
-          # unscopable, as in `frontend-tests`. A desktop module that no
-          # desktop-ui spec imports is simply not this job's concern.
           if grep -q 'No test files found' <<<"$out"; then
-            if [ "$ui_changed" = true ]; then
-              echo "::notice::vitest related selected no desktop-ui spec; running the whole desktop-ui suite instead."
-              pnpm --filter @platevault/desktop-ui exec vitest run
-            else
-              echo "No desktop-ui spec imports the changed desktop modules."
-            fi
+            echo "::notice::vitest related selected no desktop-ui spec; running the whole desktop-ui suite instead."
+            pnpm --filter @platevault/desktop-ui exec vitest run
           elif [ "$rc" -ne 0 ]; then
             exit "$rc"
           fi
@@ -1146,6 +1126,7 @@ jobs:
           QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
           UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
+          DESKTOP_VITEST: ${{ needs.changes.outputs.desktop_vitest }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
@@ -1304,6 +1285,7 @@ jobs:
           QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
           UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
+          DESKTOP_VITEST: ${{ needs.changes.outputs.desktop_vitest }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}

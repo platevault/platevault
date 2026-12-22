@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/decide-lanes.sh"
 set +e
 mode=${1:-}
-inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS DESKTOP_SRC DESKTOP_UI_SRC DESKTOP_UI_OTHER)
+inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP)
 
 # main's decision before this change, verbatim except for reading env vars.
 old_decide() {
@@ -75,27 +75,32 @@ check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false full
 check all-but-nothing 'ALL' "$both"
 
 # How a pull request scopes the two vitest jobs (vitest_scope), from the
-# frontend_full that decide printed and the three source filters.
-scope_check() { # name frontend_full "TRUE_INPUT..." expected
-  local name=$1 ff=$2 set_true=$3 want=$4 got v
+# frontend_full, rust and frontend values that decide printed and the filters.
+scope_check() { # name "frontend_full rust frontend" "TRUE_INPUT..." expected
+  local name=$1 set_true=$3 want=$4 got v ff rust frontend
+  read -r ff rust frontend <<<"$2"
   for v in "${inputs[@]}"; do unset "$v"; done
   for v in $set_true; do export "$v=true"; done
-  got=$(vitest_scope "$ff" | tr '\n' ' ')
+  got=$(vitest_scope "$ff" "$rust" "$frontend" | tr '\n' ' ')
   got=${got% }
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: got [$got] want [$want]"; fail=1; fi
 }
 if [ "$mode" != --against-main ]; then
-  scope_check scope-desktop-module false 'DESKTOP_SRC' 'desktop_vitest=related ui_vitest=related'
-  scope_check scope-desktop-ui-module false 'DESKTOP_UI_SRC' 'desktop_vitest=full ui_vitest=related'
-  scope_check scope-desktop-ui-config false 'DESKTOP_UI_SRC DESKTOP_UI_OTHER' 'desktop_vitest=full ui_vitest=full'
-  scope_check scope-full-suite true 'DESKTOP_SRC DESKTOP_UI_SRC' 'desktop_vitest=full ui_vitest=full'
-  # A frontend change outside both apps (a tests/ spec, a stylesheet elsewhere):
-  # the desktop suite runs whole, no desktop-ui spec can be affected.
-  scope_check scope-other-frontend false '' 'desktop_vitest=full ui_vitest=none'
+  scope_check scope-docs-only "false false false" '' 'desktop_vitest=none ui_vitest=none'
+  scope_check scope-desktop-module "false false true" '' 'desktop_vitest=related ui_vitest=related'
+  # A Rust-only change: related, so the specs that read files from disk run.
+  scope_check scope-rust-only "false true false" '' 'desktop_vitest=related ui_vitest=related'
+  scope_check scope-desktop-other "false false true" 'DESKTOP_OTHER' 'desktop_vitest=full ui_vitest=related'
+  scope_check scope-desktop-ui-other "false false true" 'DESKTOP_UI_OTHER' 'desktop_vitest=related ui_vitest=full'
+  scope_check scope-desktop-ui-setup "false false true" 'DESKTOP_UI_SETUP' 'desktop_vitest=related ui_vitest=full'
+  # The contracts package tests read the spec contracts from disk.
+  scope_check scope-spec-contracts "false false false" 'SPEC_CONTRACTS' 'desktop_vitest=related ui_vitest=full'
+  scope_check scope-full-suite "true true true" '' 'desktop_vitest=full ui_vitest=full'
   # The script prints both blocks, in this order.
-  got=$(env -i PATH="$PATH" ALL=true FRONTEND=true DESKTOP_SRC=true FORCE_FULL_SHARED=false FORCE_FULL_RUST=false \
+  got=$(env -i PATH="$PATH" ALL=true FRONTEND=true FORCE_FULL_SHARED=false FORCE_FULL_RUST=false \
     FORCE_FULL_FRONTEND=false FRONTEND_FULL=false RUST=false SCRIPTS=false DOCS=false UNCLASSIFIED=false \
-    DRIFT_INPUTS=false DESKTOP_UI_SRC=false DESKTOP_UI_OTHER=false bash "$here/decide-lanes.sh" | tr '\n' ' ')
+    DRIFT_INPUTS=false SPEC_CONTRACTS=false DESKTOP_OTHER=false DESKTOP_UI_OTHER=false DESKTOP_UI_SETUP=false \
+    bash "$here/decide-lanes.sh" | tr '\n' ' ')
   want='rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false desktop_vitest=related ui_vitest=related '
   if [ "$got" = "$want" ]; then echo "ok   script-prints-lanes-then-vitest-scope"; else echo "FAIL script-prints-lanes-then-vitest-scope: got [$got] want [$want]"; fail=1; fi
 fi
@@ -219,7 +224,7 @@ if [ "$mode" != --against-main ]; then
   }
   for v in "${inputs[@]}"; do unset "$v"; done
   export ALL=true DOCS=true
-  docs_lanes=$(decide 2>/dev/null | tr '\n' ' ')
+  docs_lanes=$(plan 2>/dev/null | tr '\n' ' ')
   # A planner that fails prints no lane, so every output reads as empty.
   failed_rc=0
   failed_lanes=$(env -u DOCS bash "$here/decide-lanes.sh" 2>/dev/null) || failed_rc=$?
@@ -235,6 +240,8 @@ if [ "$mode" != --against-main ]; then
   done
   guard_check guards-pull_request-docs-only-runs-neither 'rust-tests=false frontend-tests=false' pull_request success "$docs_lanes"
   guard_check guards-pull_request-failed-planner-runs-neither 'rust-tests=false frontend-tests=false' pull_request failure ""
-  guard_check guards-pull_request-rust-change-runs-rust 'rust-tests=true frontend-tests=false' pull_request success 'rust=true frontend=false'
+  # A Rust-only change runs the desktop specs that read files from disk too.
+  guard_check guards-pull_request-rust-change-runs-rust 'rust-tests=true frontend-tests=true' pull_request success 'rust=true frontend=false desktop_vitest=related'
+  guard_check guards-pull_request-docs-only-skips-desktop-vitest 'rust-tests=false frontend-tests=false' pull_request success 'rust=false frontend=false desktop_vitest=none'
 fi
 exit $fail

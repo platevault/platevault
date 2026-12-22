@@ -50,10 +50,11 @@
 #                   Otherwise its `if:` skips it, and the gate accepts `skipped` or
 #                   `success`, never a failure. It must be exactly 'true' or 'false',
 #                   and 'true' only on pull_request.
-#   UI_VITEST       needs.changes.outputs.ui_vitest: full, related or none. On a pull
-#                   request frontend-workspace-tests is needed on the frontend lane
-#                   unless it is none (no desktop-ui spec can be affected). The
-#                   merge queue and main ignore it. Any other value fails.
+#   DESKTOP_VITEST  needs.changes.outputs.desktop_vitest and ui_vitest: full, related
+#   UI_VITEST       or none. On a pull request frontend-tests and
+#                   frontend-workspace-tests are needed unless theirs is none (a
+#                   docs-only change). The merge queue and main ignore them. Any
+#                   other value fails.
 #   DRIFT_CARGO     needs.changes.outputs.drift_cargo. 'false' only when a Rust change
 #                   is confined to test files: `generated-drift` is then not needed
 #                   and `contracts-drift` covers the declaration half. Anything but
@@ -73,6 +74,7 @@ EVENT="${EVENT:-}"
 QUEUE_COVERED="${QUEUE_COVERED:-false}"
 HEAVY_TIER="${HEAVY_TIER:-}"
 UI_VITEST="${UI_VITEST:-}"
+DESKTOP_VITEST="${DESKTOP_VITEST:-}"
 DRIFT_CARGO="${DRIFT_CARGO:-true}"
 case "$DRIFT_CARGO" in
   true | false) ;;
@@ -123,17 +125,17 @@ expected() {
       [ "$FRONTEND" = true ] && [ "${HEAVY:-}" != true ] ;;
     frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
+    # On a pull request the planner's vitest scope decides: none only on a
+    # docs-only change. `${..._VITEST:-}` because the drift test sources this alone.
     frontend-tests)
-      [ "$HEAVY" = true ] || [ "$FRONTEND" = true ] ;;
+      [ "$HEAVY" = true ] || [ "${DESKTOP_VITEST:-}" != none ] ;;
     frontend-workspace-tests)
       # A push covered by a queue run on the same SHA skips it: it seeds no cache.
       # `${QUEUE_COVERED:-}` because the drift test sources this function alone.
-      # A pull request needs it on the frontend lane unless the planner found no
-      # desktop-ui spec that the change can reach (UI_VITEST none).
       if [ "$HEAVY" = true ]; then
         [ "${QUEUE_COVERED:-}" != true ]
       else
-        [ "$FRONTEND" = true ] && [ "${UI_VITEST:-}" != none ]
+        [ "${UI_VITEST:-}" != none ]
       fi ;;
     heavy)
       # The heavy tier (heavy.yml) runs in full on a `ci:heavy` PR, whatever the lanes.
@@ -174,10 +176,12 @@ for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS HEAVY_TIER; do
     *) echo "::error::lane output $lane is '${!lane}', expected true or false, so no lane decision can be trusted."; failed=1 ;;
   esac
 done
-case "$UI_VITEST" in
-  full | related | none) ;;
-  *) echo "::error::ui_vitest is '$UI_VITEST', expected full, related or none, so no lane decision can be trusted."; failed=1 ;;
-esac
+for scope in DESKTOP_VITEST UI_VITEST; do
+  case "${!scope}" in
+    full | related | none) ;;
+    *) echo "::error::${scope,,} is '${!scope}', expected full, related or none, so no lane decision can be trusted."; failed=1 ;;
+  esac
+done
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi

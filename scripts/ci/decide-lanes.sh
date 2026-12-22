@@ -21,7 +21,7 @@ is() { [ "${!1:-}" = true ]; }
 validate_inputs() {
   local v bad=0
   for v in ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL \
-    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS DESKTOP_SRC DESKTOP_UI_SRC DESKTOP_UI_OTHER; do
+    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP; do
     case "${!v:-}" in
       true | false) ;;
       *) echo "::error::paths-filter output '$v' is '${!v:-}', expected true or false." >&2; bad=1 ;;
@@ -74,29 +74,44 @@ decide() {
 }
 
 # How a pull request scopes the two vitest jobs; the merge queue and main run both
-# in full and never read this. Argument: the frontend_full that decide printed.
-#   desktop_vitest  `related` when a desktop source module changed and nothing
-#                   widens the run (shard 1 runs `vitest related`), else `full`.
-#                   The job itself still follows the frontend lane.
-#   ui_vitest       `full` on frontend_full or any desktop-ui file outside its
-#                   source modules (config, setup, messages, tokens, scripts);
-#                   `related` when a desktop or desktop-ui source module changed
-#                   (desktop-ui imports the desktop bindings); else `none`, which
-#                   skips the desktop-ui job: no desktop-ui spec can be affected.
+# in full and never read this. Arguments: the frontend_full, rust and frontend
+# values that decide printed. Each output is full, related or none.
+#   full     the job runs its whole suite, four shards. desktop_vitest: on
+#            frontend_full or a desktop file outside its source modules and the
+#            Rust crate (DESKTOP_OTHER). ui_vitest: on frontend_full, a desktop-ui
+#            file outside its source modules, the desktop-ui setup file, or a spec
+#            contract, which the contracts package tests read from disk.
+#   related  one job runs `vitest related` over the changed source modules plus
+#            every spec that reads files from disk, which the import graph cannot
+#            see (scripts/ci/vitest-related-args.sh). Any other change on the Rust
+#            or frontend lane, a Rust-only one included: such a spec can read a
+#            file outside both apps (first-frame.test.ts reads
+#            src-tauri/src/commands/first_frame.js).
+#   none     no Rust, frontend or spec-contract change (a docs-only change): the
+#            job skips.
 vitest_scope() {
-  local frontend_full=$1 desktop_vitest=full ui_vitest=none
-  if [ "$frontend_full" != true ] && is DESKTOP_SRC; then desktop_vitest=related; fi
-  if [ "$frontend_full" = true ] || is DESKTOP_UI_OTHER; then
-    ui_vitest=full
-  elif is DESKTOP_SRC || is DESKTOP_UI_SRC; then
-    ui_vitest=related
+  local frontend_full=$1 rust=$2 frontend=$3 desktop_vitest=none ui_vitest=none lanes=false
+  if [ "$rust" = true ] || [ "$frontend" = true ] || is SPEC_CONTRACTS; then lanes=true; fi
+  if [ "$lanes" = true ]; then
+    desktop_vitest=related ui_vitest=related
+    if [ "$frontend_full" = true ] || is DESKTOP_OTHER; then desktop_vitest=full; fi
+    if [ "$frontend_full" = true ] || is DESKTOP_UI_OTHER || is DESKTOP_UI_SETUP || is SPEC_CONTRACTS; then
+      ui_vitest=full
+    fi
   fi
   printf 'desktop_vitest=%s\nui_vitest=%s\n' "$desktop_vitest" "$ui_vitest"
 }
 
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  validate_inputs
+# The lane block, then the vitest scope block.
+plan() {
+  local lanes
   lanes=$(decide)
   printf '%s\n' "$lanes"
-  vitest_scope "$(sed -n 's/^frontend_full=//p' <<<"$lanes")"
+  vitest_scope "$(sed -n 's/^frontend_full=//p' <<<"$lanes")" \
+    "$(sed -n 's/^rust=//p' <<<"$lanes")" "$(sed -n 's/^frontend=//p' <<<"$lanes")"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  validate_inputs
+  plan
 fi
