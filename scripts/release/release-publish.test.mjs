@@ -228,29 +228,67 @@ throws(() => parsePathList('{"a":1}'), /JSON array/, 'a non-array is refused');
     'an empty file is refused');
 
   if (process.platform !== 'win32') {
-    // A stub gh on PATH logs every call and answers the two reads.
+    // A stub gh on PATH: it logs every call, keeps the release in a state
+    // file, and answers each `--jq` read by running that expression through
+    // jq, so a projection that drops a field the scripts read fails here.
+    // `flipAt: n` publishes the draft on the n-th release read, as a
+    // maintainer publishing it from the UI mid-run would.
     const bin = join(root, 'bin');
     mkdirSync(bin);
     const ghLog = join(root, 'gh.log');
-    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$GH_LOG"
-case "$*" in
-  *releases\?per_page*) printf '%s\n' "$STUB_RELEASE" ;;
-  *assets\?per_page*) printf '%s\n' "$STUB_ASSETS" ;;
-esac
-exit 0
+    const statePath = join(root, 'gh-state.json');
+    writeFileSync(join(bin, 'gh'), `#!${process.execPath}
+const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+appendFileSync(process.env.GH_LOG, args.join(' ') + '\\n');
+const state = JSON.parse(readFileSync(process.env.GH_STATE, 'utf8'));
+const save = () => writeFileSync(process.env.GH_STATE, JSON.stringify(state));
+const jqAt = args.indexOf('--jq');
+const answer = (value) => {
+  if (jqAt < 0) return process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value));
+  const jq = spawnSync('jq', ['-r', args[jqAt + 1]], { input: JSON.stringify(value), encoding: 'utf8' });
+  if (jq.status !== 0) { process.stderr.write(jq.stderr); process.exit(1); }
+  process.stdout.write(jq.stdout);
+};
+const path = args.find((arg) => arg.startsWith('repos/')) ?? '';
+if (args[0] === 'api' && args.includes('DELETE')) {
+  const id = Number(path.split('/').pop());
+  for (const release of state.releases) release.assets = release.assets.filter((asset) => asset.id !== id);
+  save();
+} else if (args[0] === 'api' && /\\/releases\\?per_page/.test(path)) {
+  state.reads = (state.reads ?? 0) + 1;
+  if (state.flipAt && state.reads >= state.flipAt) for (const release of state.releases) release.draft = false;
+  save();
+  answer(state.releases);
+} else if (args[0] === 'api' && /\\/releases\\/\\d+\\/assets\\?per_page/.test(path)) {
+  answer(state.releases[0].assets);
+} else if (args[0] === 'api' && /\\/releases\\/latest$/.test(path)) {
+  if (!state.latest) { process.stderr.write('gh: Not Found (HTTP 404)'); process.exit(1); }
+  answer({ tag_name: state.latest });
+} else if (args[0] === 'api' && /\\/releases\\/assets\\/\\d+$/.test(path)) {
+  process.stdout.write((state.bodies ?? {})[path.split('/').pop()] ?? '');
+} else if (args[0] === 'release' && args[1] === 'edit' && args.includes('--draft=false')) {
+  for (const release of state.releases) release.draft = false;
+  save();
+}
 `);
     chmodSync(join(bin, 'gh'), 0o755);
-    const cli = (legs, { release = { id: 7, name: 'v0.8.0', body: 'notes a maintainer corrected', draft: true }, assets = '' } = {}) => {
+    const ghEnv = () => ({ ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog, GH_STATE: statePath });
+    /** Run `script` against a stub release; returns the run and the logged gh calls. */
+    const stubRun = (script, scriptArgs, { releases, flipAt, latest, bodies } = {}) => {
       rmSync(ghLog, { force: true });
-      const legArgs = Object.entries(legs).flatMap(([os, dir]) => ['--leg', `${os}=${dir}`]);
-      const r = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', ...legArgs], {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog, STUB_RELEASE: JSON.stringify({ tag_name: 'v0.8.0', ...release }), STUB_ASSETS: assets },
-      });
+      writeFileSync(statePath, JSON.stringify({ releases, flipAt, latest, bodies }));
+      const r = spawnSync(process.execPath, [join(HERE, script), ...scriptArgs], { encoding: 'utf8', env: ghEnv() });
       let calls = '';
       try { calls = readFileSync(ghLog, 'utf8'); } catch { /* no call */ }
-      return { ...r, calls };
+      return { ...r, calls, state: JSON.parse(readFileSync(statePath, 'utf8')) };
+    };
+    const cli = (legs, { release = { id: 7, name: 'v0.8.0', body: 'notes a maintainer corrected', draft: true }, assets = '', flipAt } = {}) => {
+      const legArgs = Object.entries(legs).flatMap(([os, dir]) => ['--leg', `${os}=${dir}`]);
+      const parsed = assets.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
+      return stubRun('upload-release-assets.mjs', ['--tag', 'v0.8.0', '--repo', 'o/r', ...legArgs],
+        { releases: [{ tag_name: 'v0.8.0', ...release, assets: parsed }], flipAt });
     };
 
     const partial = cli({ windows: full.windows });
@@ -292,8 +330,77 @@ exit 0
     const complete = cli(full, { release: { id: 7, name: 'v0.8.0', body: 'notes', draft: false }, assets: allOn });
     check(complete.status === 0 && /nothing to upload/.test(complete.stdout) && !/release (upload|edit)/.test(complete.calls),
       `a complete published release is read-only and the re-run succeeds: ${complete.status} ${complete.stderr} ${complete.calls}`);
+    // Published by a maintainer between the comparison and the upload: no upload, non-zero exit.
+    const raced = cli(full, { flipAt: 2 });
+    check(raced.status === 1 && /published while this run compared/.test(raced.stderr) && !/release upload/.test(raced.calls),
+      `a draft published between the read and the upload gets no upload: ${raced.status} ${raced.stderr} ${raced.calls}`);
+
+    // --- release-state.mjs: a published release is checked, never written ---
+    const names = Object.values(full).flatMap((dir) => readdirSync(dir));
+    const asAssets = (list) => list.map((name, id) => ({ id: id + 100, name, state: 'uploaded', digest: `sha256:${sha(name)}` }));
+    const appImage = names.find((name) => name.endsWith('.AppImage'));
+    const manifestFor = (version, file = appImage) => JSON.stringify({ version, platforms: { 'linux-x86_64': { url: `https://github.com/o/r/releases/download/v0.8.0/${file}` } } });
+    const releaseWith = (list, draft) => [{ id: 7, tag_name: 'v0.8.0', draft, assets: asAssets(list) }];
+    const withManifest = [...names, 'latest.json'];
+    const manifestId = String(100 + withManifest.indexOf('latest.json'));
+    const stateCheck = (releases, bodies) => {
+      const out = join(root, 'gh-output');
+      rmSync(out, { force: true });
+      writeFileSync(out, '');
+      process.env.GITHUB_OUTPUT = out;
+      const r = stubRun('release-state.mjs', ['check', '--repo', 'o/r', '--tag', 'v0.8.0'], { releases, bodies });
+      delete process.env.GITHUB_OUTPUT;
+      return { ...r, output: readFileSync(out, 'utf8') };
+    };
+    const writes = (calls) => /release (upload|edit)|DELETE/.test(calls);
+    const draftState = stateCheck(releaseWith(names, true));
+    check(draftState.status === 0 && draftState.output === 'draft=true\n' && !writes(draftState.calls), `a draft is reported as a draft: ${draftState.status} ${draftState.output}`);
+    const done = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.8.0') });
+    check(done.status === 0 && done.output === 'draft=false\n' && !writes(done.calls), `a complete published release passes with no write: ${done.status} ${done.stderr}`);
+    const noManifest = stateCheck(releaseWith(names, false));
+    check(noManifest.status === 1 && /incomplete: no latest\.json/.test(noManifest.stderr) && !writes(noManifest.calls),
+      `a published release without latest.json fails: ${noManifest.status} ${noManifest.stderr}`);
+    const noSig = stateCheck(releaseWith(withManifest.filter((name) => !name.endsWith('.msi.sig')), false), { [manifestId]: manifestFor('0.8.0') });
+    check(noSig.status === 1 && /\.msi has no \.sig/.test(noSig.stderr), `a published release missing a signature fails: ${noSig.stderr}`);
+    const wrongVersion = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.7.0') });
+    check(wrongVersion.status === 1 && /announces 0\.7\.0, not 0\.8\.0/.test(wrongVersion.stderr), `a latest.json for another version fails: ${wrongVersion.stderr}`);
+    const foreignUrl = stateCheck(releaseWith(withManifest, false), { [manifestId]: manifestFor('0.8.0', 'Other.AppImage') });
+    check(foreignUrl.status === 1 && /not on the release/.test(foreignUrl.stderr), `a latest.json naming a missing asset fails: ${foreignUrl.stderr}`);
+
+    // --- release-write.mjs: every write re-reads the draft immediately before ---
+    const manifestFile = join(root, 'latest.json');
+    writeFileSync(manifestFile, manifestFor('0.8.0'));
+    const write = (args, opts) => stubRun('release-write.mjs', [...args, '--repo', 'o/r', '--tag', 'v0.8.0'], opts);
+    const up = write(['upload', manifestFile], { releases: releaseWith(names, true) });
+    check(up.status === 0 && /release upload v0\.8\.0 \S*latest\.json --repo o\/r\n/.test(up.calls) && !/--clobber/.test(up.calls),
+      `latest.json uploads to the draft, without clobber: ${up.status} ${up.stderr} ${up.calls}`);
+    const upRaced = write(['upload', manifestFile], { releases: releaseWith(names, true), flipAt: 2 });
+    check(upRaced.status === 1 && /is published/.test(upRaced.stderr) && !writes(upRaced.calls),
+      `published between the read and the upload: no write, non-zero exit: ${upRaced.status} ${upRaced.calls}`);
+    const stale = releaseWith([...names, 'latest.json'], true);
+    const replaced = write(['upload', manifestFile], { releases: stale });
+    check(replaced.status === 0 && /DELETE repos\/o\/r\/releases\/assets\/\d+\n/.test(replaced.calls) && /release upload/.test(replaced.calls),
+      `the draft's own stale latest.json is deleted explicitly, then uploaded: ${replaced.stderr} ${replaced.calls}`);
+    const deleteRaced = write(['upload', manifestFile], { releases: releaseWith([...names, 'latest.json'], true), flipAt: 2 });
+    check(deleteRaced.status === 1 && !writes(deleteRaced.calls), `published before the delete: nothing is deleted or uploaded: ${deleteRaced.calls}`);
+    const pre = write(['publish', '--prerelease'], { releases: releaseWith(withManifest, true) });
+    check(pre.status === 0 && /release edit v0\.8\.0 --repo o\/r --draft=false --prerelease\n/.test(pre.calls), `a draft prerelease is published: ${pre.stderr} ${pre.calls}`);
+    const preRaced = write(['publish', '--prerelease'], { releases: releaseWith(withManifest, true), flipAt: 1 });
+    check(preRaced.status === 1 && !writes(preRaced.calls), `an already-published prerelease is not edited: ${preRaced.calls}`);
+    const notesFile = join(root, 'notes.md');
+    writeFileSync(notesFile, 'notes');
+    const notesRaced = write(['notes', '--notes-file', notesFile], { releases: releaseWith(withManifest, true), flipAt: 1 });
+    check(notesRaced.status === 1 && !writes(notesRaced.calls), `published notes are not edited: ${notesRaced.calls}`);
+    for (const [latest, expected] of [['v0.9.0', 'false'], ['v0.7.0', 'true'], ['v0.8.0', 'true'], [undefined, 'true'], ['v0.10.0', 'false']]) {
+      const stable = write(['publish', '--stable'], { releases: releaseWith(withManifest, true), latest });
+      check(stable.status === 0 && new RegExp(`--draft=false --latest=${expected}\\n`).test(stable.calls),
+        `publishing v0.8.0 while releases/latest is ${latest ?? 'absent'} sets --latest=${expected}: ${stable.stderr} ${stable.calls}`);
+    }
+    const stableRaced = write(['publish', '--stable'], { releases: releaseWith(withManifest, true), latest: 'v0.7.0', flipAt: 1 });
+    check(stableRaced.status === 1 && !writes(stableRaced.calls), `an already-published stable release is not edited: ${stableRaced.calls}`);
+
     const notesArg = spawnSync(process.execPath, [join(HERE, 'upload-release-assets.mjs'), '--tag', 'v0.8.0', '--repo', 'o/r', '--notes-file', join(root, 'notes.md')],
-      { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_LOG: ghLog } });
+      { encoding: 'utf8', env: ghEnv() });
     check(notesArg.status === 1 && /unknown argument --notes-file/.test(notesArg.stderr), `the uploader takes no notes: ${notesArg.stderr}`);
   }
   rmSync(root, { recursive: true, force: true });
@@ -395,27 +502,29 @@ function steps(block) {
   return block.split(/\n(?= {6}- )/).slice(1);
 }
 
-/** Job ids whose steps write a release with gh, each write step guarded or not. */
-function releaseWrites(file) {
-  const { jobs: j } = jobs(file);
-  const out = [];
-  for (const [id, block] of Object.entries(j)) {
-    for (const step of steps(block)) {
-      const code = step.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n');
-      if (!/gh release (upload|edit)/.test(code)) continue;
-      const guarded = /\n {8}if: steps\.state\.outputs\.draft == 'true'\n/.test(step)
-        || /--json isDraft --jq \.isDraft\)" != true \]; then[\s\S]*?exit 0/.test(code);
-      out.push({ id, guarded, draftChecked: /--json isDraft/.test(block) });
-    }
-  }
-  return out;
-}
+const uncommented = (text) => text.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n');
 
-for (const file of ['release-candidate.yml', 'release-please.yml']) {
-  const writes = releaseWrites(file);
-  check(writes.length > 0, `${file} has release writes to check`);
-  for (const { id, guarded, draftChecked } of writes) {
-    check(guarded && draftChecked, `${file} ${id}: every gh release upload or edit runs only while the release is a draft`);
+// Every release write goes through release-write.mjs or upload-release-assets.mjs,
+// which read the release immediately before each mutation; no workflow writes a
+// release with gh directly, and nothing clobbers. Each job that writes first runs
+// the read-only release-state.mjs check, so a published release is checked, not
+// skipped. (The behaviour of both scripts is tested above with the stub gh.)
+for (const file of ['release-candidate.yml', 'release-please.yml', 'build-installers.yml']) {
+  const { text, jobs: j } = jobs(file);
+  const code = uncommented(text);
+  check(!/--clobber/.test(code), `${file} never clobbers a release asset`);
+  check(!/gh release (upload|edit|delete)/.test(code), `${file} writes releases only through release-write.mjs or upload-release-assets.mjs`);
+  for (const [id, block] of Object.entries(j)) {
+    const all = steps(block);
+    const writeAt = all.findIndex((step) => /release-write\.mjs (upload|publish)|upload-release-assets\.mjs/.test(uncommented(step)));
+    if (writeAt < 0) continue;
+    const stateAt = all.findIndex((step) => /release-state\.mjs check/.test(step) && /\n {8}id: state\n/.test(step));
+    check(stateAt >= 0 && stateAt < writeAt, `${file} ${id}: the release-state check runs before the first write`);
+    for (const step of all.slice(stateAt + 1)) {
+      if (/actions\/download-artifact|release-write\.mjs|upload-release-assets\.mjs|gh release download/.test(step)) {
+        check(/\n {8}if: steps\.state\.outputs\.draft == 'true'\n/.test(step), `${file} ${id}: a published release skips the staged work: ${step.split('\n')[0]}`);
+      }
+    }
   }
 }
 
@@ -436,13 +545,6 @@ for (const file of ['release-candidate.yml', 'release-please.yml']) {
   }
 }
 
-{
-  // A late stable retry never moves `latest` back to an older release.
-  const { jobs: j } = jobs('release-please.yml');
-  const publish = j['publish-release'] ?? '';
-  check(/"--latest=\$\{latest\}"/.test(publish) && /sort -V/.test(publish) && !/--latest\s*$/m.test(publish),
-    'publish-release makes the release latest only when no newer stable release is published');
-}
 
 if (failures.length > 0) {
   console.error(failures.join('\n'));

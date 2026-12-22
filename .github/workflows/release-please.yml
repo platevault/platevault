@@ -145,7 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      contents: write # gh release edit adds the code signing policy link to the draft
+      contents: write # the code signing policy link on the draft (release-write.mjs notes)
       statuses: read # the provenance check reads the candidate's release/rc status
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
@@ -204,12 +204,11 @@ jobs:
           set -euo pipefail
           body="$(printf '%s\n\n%s' "${RELEASE_PLEASE_BODY}" \
             '[Code signing policy](https://github.com/platevault/platevault/blob/main/docs/release/code-signing-policy.md)')"
-          # A published release is read-only, so only the draft gets the link.
-          if [ "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)" != true ]; then
-            echo "::warning::${TAG} is already published; its notes are left as they are"
-            exit 0
-          fi
-          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes "${body}" \
+          printf '%s' "${body}" > "${RUNNER_TEMP}/release-notes.md"
+          # Only the draft gets the link: release-write.mjs reads the release
+          # immediately before the edit and refuses a published one.
+          node scripts/release/release-write.mjs notes --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" \
+            --notes-file "${RUNNER_TEMP}/release-notes.md" \
             || echo "::warning::could not add the code signing policy link to ${TAG}; the build never edits the notes, so add it by hand"
 
   build:
@@ -245,31 +244,27 @@ jobs:
         && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write # gh release upload latest.json
+      contents: write # latest.json onto the draft (release-write.mjs upload)
     steps:
-      # A published release is read-only: a re-run of this job writes nothing.
-      - name: Check the release is still a draft
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # A published release is read-only. A re-run checks it instead of writing:
+      # complete passes, and a missing latest.json, installer or signature fails.
+      # Each write below reads the release again immediately before it
+      # (scripts/release/release-write.mjs); this saved result only decides
+      # whether the read-only work runs.
+      - name: Check the release's state
         id: state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
-        run: |
-          set -euo pipefail
-          draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
-          echo "draft=${draft}" >> "${GITHUB_OUTPUT}"
-          if [ "${draft}" != true ]; then
-            echo "${TAG} is already published; nothing is written to it."
-          fi
-
-      - if: steps.state.outputs.draft == 'true'
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - if: steps.state.outputs.draft == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
+        run: node scripts/release/release-state.mjs check --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
 
       - name: Download release assets
         if: steps.state.outputs.draft == 'true'
@@ -302,15 +297,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
-        run: gh release upload "${TAG}" latest.json --repo "${GITHUB_REPOSITORY}" --clobber
+        run: node scripts/release/release-write.mjs upload --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" latest.json
 
   # Publishes the draft, last: with immutable releases a published release takes no more
   # assets. It needs the whole build and latest.json, so a failed leg leaves the draft in
   # place (re-run the failed jobs) and `releases/latest/download/latest.json` keeps
   # pointing at the previous release. Winget and the Homebrew bump read the published
-  # release, so they run after this. A draft older than the newest published stable
-  # release (a late retry) is published without becoming latest, so
-  # releases/latest/download/latest.json never moves backwards.
+  # release, so they run after this. A draft older than the release
+  # releases/latest serves (a late retry) is published without becoming latest.
   publish-release:
     name: Publish the release
     needs: [release, build, updater-manifest]
@@ -318,37 +312,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write # gh release edit
+      contents: write # publish the draft (release-write.mjs publish)
     steps:
-      - name: Check the release is still a draft
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # A published release is read-only. A re-run checks it instead of writing:
+      # complete passes, and a missing latest.json, installer or signature fails.
+      # Each write below reads the release again immediately before it
+      # (scripts/release/release-write.mjs); this saved result only decides
+      # whether the read-only work runs.
+      - name: Check the release's state
         id: state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
-        run: |
-          set -euo pipefail
-          draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
-          echo "draft=${draft}" >> "${GITHUB_OUTPUT}"
-          if [ "${draft}" != true ]; then
-            echo "${TAG} is already published; nothing is written to it."
-          fi
+        run: node scripts/release/release-state.mjs check --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
 
+      # Becomes latest unless releases/latest already serves a newer release, so
+      # a late retry never moves releases/latest/download/latest.json back.
       - name: Publish the draft release
         if: steps.state.outputs.draft == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release.outputs.tag_name }}
-        run: |
-          set -euo pipefail
-          newest=$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --exclude-pre-releases \
-            --limit 100 --json tagName --jq '.[].tagName' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } \
-            | sort -V | tail -n 1)
-          latest=true
-          if [ -n "${newest}" ] && [ "$(printf '%s\n%s\n' "${newest}" "${TAG}" | sort -V | tail -n 1)" != "${TAG}" ]; then
-            echo "::warning::${TAG} is older than the published ${newest}; publishing it without making it latest."
-            latest=false
-          fi
-          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false "--latest=${latest}"
+        run: node scripts/release/release-write.mjs publish --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" --stable
 
   # Submits the release to the Windows Package Manager community repository
   # (microsoft/winget-pkgs) as PlateVault.PlateVault with Komac, which writes

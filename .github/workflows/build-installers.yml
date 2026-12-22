@@ -749,25 +749,41 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before the staged artifacts, which expire: a published release is
+      # read-only, so a late re-run checks it instead (complete passes, anything
+      # missing fails) and needs no artifact. upload-release-assets.mjs reads the
+      # release again immediately before it uploads.
+      - name: Check the release's state
+        id: state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag_name }}
+        run: node scripts/release/release-state.mjs check --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
+
       - name: Download the Linux leg's assets
+        if: steps.state.outputs.draft == 'true'
         uses: actions/download-artifact@v4
         with:
           name: release-assets-ubuntu-latest
           path: ${{ runner.temp }}/release-assets/linux
 
       - name: Download the macOS leg's assets
+        if: steps.state.outputs.draft == 'true'
         uses: actions/download-artifact@v4
         with:
           name: release-assets-macos-latest
           path: ${{ runner.temp }}/release-assets/darwin
 
       - name: Download the Windows leg's assets
+        if: steps.state.outputs.draft == 'true'
         uses: actions/download-artifact@v4
         with:
           name: release-assets-windows-latest
           path: ${{ runner.temp }}/release-assets/windows
 
       - name: Upload the bundles to the release
+        if: steps.state.outputs.draft == 'true'
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

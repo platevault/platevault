@@ -201,31 +201,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # gh release upload and edit on the draft
+      contents: write # latest.json upload and publish, on the draft only
     steps:
-      # A published prerelease is read-only: a re-run of this job writes nothing.
-      - name: Check the prerelease is still a draft
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # A published prerelease is read-only. A re-run checks it instead of writing:
+      # complete passes, and a missing latest.json, installer or signature fails.
+      # Each write below reads the release again immediately before it
+      # (scripts/release/release-write.mjs); this saved result only decides
+      # whether the read-only work runs.
+      - name: Check the prerelease's state
         id: state
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.candidate.outputs.tag }}
-        run: |
-          set -euo pipefail
-          draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
-          echo "draft=${draft}" >> "${GITHUB_OUTPUT}"
-          if [ "${draft}" != true ]; then
-            echo "${TAG} is already published; nothing is written to it."
-          fi
-
-      - if: steps.state.outputs.draft == 'true'
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - if: steps.state.outputs.draft == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
+        run: node scripts/release/release-state.mjs check --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
 
       - name: Download the draft's assets
         if: steps.state.outputs.draft == 'true'
@@ -261,8 +257,8 @@ jobs:
           TAG: ${{ needs.candidate.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release upload "${TAG}" latest.json --repo "${GITHUB_REPOSITORY}" --clobber
-          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false --prerelease
+          node scripts/release/release-write.mjs upload --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" latest.json
+          node scripts/release/release-write.mjs publish --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" --prerelease
 
   verdict:
     name: Release candidate verdict

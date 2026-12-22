@@ -36,6 +36,7 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { UPDATER_BUNDLES } from '../assemble-updater-manifest.mjs';
+import { readRelease } from './release-state.mjs';
 
 /** The legs a complete release has, by UPDATER_BUNDLES os. */
 export const LEGS = ['linux', 'darwin', 'windows'];
@@ -134,15 +135,6 @@ function gh(args, options = {}) {
   return result.stdout;
 }
 
-// The release is a draft until every asset is on it, and `releases/tags/TAG`
-// finds published releases only, so look the tag up in the list, which has drafts.
-function getRelease(repo, tag) {
-  const lines = String(gh(['api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | {id, tag_name, draft} | @json'], { encoding: 'utf8' }));
-  const matches = lines.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line)).filter((release) => release.tag_name === tag);
-  if (matches.length !== 1) throw new Error(`expected one release for ${tag}, found ${matches.length}`);
-  return matches[0];
-}
-
 function listAssets(repo, id) {
   const lines = String(gh(['api', '--paginate', `repos/${repo}/releases/${id}/assets?per_page=100`, '--jq', '.[] | @json'], { encoding: 'utf8' }));
   return lines.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
@@ -171,7 +163,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       throw new Error(`touched nothing on ${tag}: the staged assets are not the complete platform set`);
     }
     const local = collectLocal(LEGS.map((os) => legs[os]));
-    const release = getRelease(repo, tag);
+    const release = readRelease(repo, tag);
     const fetchBytes = (id) => gh(['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${id}`]);
     const { upload, skip, conflicts } = plan(local, listAssets(repo, release.id), fetchBytes);
     for (const name of skip) console.log(`already on ${tag} with the same bytes: ${name}`);
@@ -192,6 +184,13 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       process.exit(1);
     }
     if (upload.length > 0) {
+      // Read again immediately before the write: a maintainer may have
+      // published the draft since. The read-to-write window that remains is
+      // the accepted gap release-write.mjs describes.
+      if (readRelease(repo, tag).draft !== true) {
+        console.error(`::error::touched nothing on ${tag}: it was published while this run compared its assets`);
+        process.exit(1);
+      }
       for (const path of upload) console.log(`uploading ${basename(path)}`);
       // No --clobber: an asset that appeared since the listing fails the
       // upload rather than being replaced.
