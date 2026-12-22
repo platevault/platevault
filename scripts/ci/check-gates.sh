@@ -34,10 +34,12 @@
 #   ALL_FILES       needs.changes.outputs.all_files (CSV of changed paths)
 #   EVENT           github.event_name. Decides which jobs are queue lanes, from
 #                   the event itself and not from a `changes` output that could
-#                   come back empty: on pull_request the queue lanes (Rust and
-#                   vitest tests, doctests, catalog Xvfb) are idle by design; on
-#                   merge_group and push they run, and the gate fails unless each
-#                   one the change needs succeeded. Any other value, or none, fails.
+#                   come back empty: on merge_group and push every test lane (Rust
+#                   and vitest tests, doctests, catalog Xvfb) is needed whatever
+#                   the lanes, a docs-only change included, and the gate fails
+#                   unless each one succeeded. On pull_request the Rust and vitest
+#                   tests follow their lane and the doctests and catalog Xvfb are
+#                   idle by design. Any other value, or none, fails.
 #   QUEUE_COVERED   needs.changes.outputs.queue_covered. 'true' only on a push whose
 #                   exact SHA already passed in the merge queue: the job that seeds
 #                   no cache (frontend-workspace-tests) may then be skipped, never
@@ -48,6 +50,11 @@
 #                   Otherwise its `if:` skips it, and the gate accepts `skipped` or
 #                   `success`, never a failure. It must be exactly 'true' or 'false',
 #                   and 'true' only on pull_request.
+#   DESKTOP_VITEST  needs.changes.outputs.desktop_vitest and ui_vitest: full, related
+#   UI_VITEST       or none. On a pull request frontend-tests and
+#                   frontend-workspace-tests are needed unless theirs is none (a
+#                   docs-only change). The merge queue and main ignore them. Any
+#                   other value fails.
 #   DRIFT_CARGO     needs.changes.outputs.drift_cargo. 'false' only when a Rust change
 #                   is confined to test files: `generated-drift` is then not needed
 #                   and `contracts-drift` covers the declaration half. Anything but
@@ -66,6 +73,8 @@ ALL_FILES="${ALL_FILES:-}"
 EVENT="${EVENT:-}"
 QUEUE_COVERED="${QUEUE_COVERED:-false}"
 HEAVY_TIER="${HEAVY_TIER:-}"
+UI_VITEST="${UI_VITEST:-}"
+DESKTOP_VITEST="${DESKTOP_VITEST:-}"
 DRIFT_CARGO="${DRIFT_CARGO:-true}"
 case "$DRIFT_CARGO" in
   true | false) ;;
@@ -103,8 +112,12 @@ expected() {
     # `${HEAVY:-}` because the drift test sources this function alone.
     clippy)
       [ "$RUST" = true ] && [ "${HEAVY:-}" != true ] ;;
-    rust-tests | rust-doctests | catalog-xvfb)
-      [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
+    # The test lanes: every merge_group and push needs them whatever the lanes,
+    # a pull request needs the Rust and vitest tests on their lane.
+    rust-tests)
+      [ "$HEAVY" = true ] || [ "$RUST" = true ] ;;
+    rust-doctests | catalog-xvfb)
+      [ "$HEAVY" = true ] ;;
     contracts-drift)
       { [ "$RUST" != true ] || [ "${DRIFT_CARGO:-true}" = false ]; } \
         && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
@@ -112,12 +125,18 @@ expected() {
       [ "$FRONTEND" = true ] && [ "${HEAVY:-}" != true ] ;;
     frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
+    # On a pull request the planner's vitest scope decides: none only on a
+    # docs-only change. `${..._VITEST:-}` because the drift test sources this alone.
     frontend-tests)
-      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] ;;
+      [ "$HEAVY" = true ] || [ "${DESKTOP_VITEST:-}" != none ] ;;
     frontend-workspace-tests)
       # A push covered by a queue run on the same SHA skips it: it seeds no cache.
       # `${QUEUE_COVERED:-}` because the drift test sources this function alone.
-      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] && [ "${QUEUE_COVERED:-}" != true ] ;;
+      if [ "$HEAVY" = true ]; then
+        [ "${QUEUE_COVERED:-}" != true ]
+      else
+        [ "${UI_VITEST:-}" != none ]
+      fi ;;
     heavy)
       # The heavy tier (heavy.yml) runs in full on a `ci:heavy` PR, whatever the lanes.
       [ "${HEAVY_TIER:-}" = true ] ;;
@@ -155,6 +174,12 @@ for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS HEAVY_TIER; do
   case "${!lane}" in
     true | false) ;;
     *) echo "::error::lane output $lane is '${!lane}', expected true or false, so no lane decision can be trusted."; failed=1 ;;
+  esac
+done
+for scope in DESKTOP_VITEST UI_VITEST; do
+  case "${!scope}" in
+    full | related | none) ;;
+    *) echo "::error::${scope,,} is '${!scope}', expected full, related or none, so no lane decision can be trusted."; failed=1 ;;
   esac
 done
 if [ "$failed" -ne 0 ]; then

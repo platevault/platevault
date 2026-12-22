@@ -29,6 +29,10 @@ is_rust_relevant() {
     *.rs) return 0 ;;
     */Cargo.toml | Cargo.toml) return 0 ;;
     crates/* | apps/desktop/src-tauri/* | tests/*) return 0 ;;
+    # Rust-lane inputs outside every member: tests embed the seed (include_bytes!)
+    # and generate the bindings, from crates that cannot be named from the path.
+    # They map to no member, so they select the full workspace.
+    assets/seed/* | apps/desktop/src/bindings/*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -149,6 +153,20 @@ self_test() {
   # A rust-relevant file outside any member is the conservative ALL sentinel.
   out=$(printf 'tests/orphan_top_level.rs\n' | affected_args)
   assert_eq "orphan rust file -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+
+  # A seed or bindings change beside a crate edit cannot be scoped to that crate.
+  out=$(printf 'assets/seed/seed.json\ncrates/e2e-tests/src/lib.rs\n' | affected_args)
+  assert_eq "seed + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  out=$(printf 'apps/desktop/src/bindings/types.ts\n' | affected_args)
+  assert_eq "bindings edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  # The workflow input boundary: the changes job's CSV, decoded as ci.yml's Rust
+  # step does. A quoted seed name holding a comma must still select ALL.
+  out=$(printf '"assets/seed/a,b.json",crates/e2e-tests/src/lib.rs' \
+    | python3 "$(dirname "${BASH_SOURCE[0]}")/ci/csv-paths.py" | affected_args)
+  assert_eq "CSV with a quoted seed name + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  out=$(printf 'docs/x.md,crates/patterns/src/lib.rs' \
+    | python3 "$(dirname "${BASH_SOURCE[0]}")/ci/csv-paths.py" | affected_args)
+  assert_contains "CSV: the last record is kept" "-p patterns" "$out"
 
   # Mixed docs + one crate: docs ignored, crate scoped.
   out=$(printf 'docs/x.md\ncrates/patterns/src/lib.rs\n' | affected_args)

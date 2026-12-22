@@ -39,7 +39,7 @@ runs:
         bash scripts/install-tauri-linux-deps.sh
         libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev $XVFB
 
-    - uses: dtolnay/rust-toolchain@1.99.0
+    - uses: dtolnay/rust-toolchain@c45f46d541e3dc26a86abfd256b18729ac90892f # 1.99.0
       with:
         components: ${{ inputs.components }}
 
@@ -56,7 +56,7 @@ runs:
     # each), so main's own entries were evicted and the merge queue found "No
     # cache found" and compiled all 584 crates (11 m 43 s in run 50808350840).
     # Every run still restores main's entry.
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.cache == 'true'
       with:
         shared-key: ${{ inputs.shared-key }}
