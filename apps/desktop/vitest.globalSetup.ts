@@ -21,9 +21,18 @@ import { resolve } from "node:path";
  * A globalSetup runs once per vitest process regardless of entrypoint, so it
  * covers every one of those paths. `pretest` is left in place: it costs
  * nothing, and it keeps `pnpm test` working if this file is ever removed.
+ *
+ * CI compiles the catalogue as its own fail-fast step and then sets
+ * `PV_PARAGLIDE_PRECOMPILED=1`, so each shard compiles once instead of twice.
+ * The flag is the same-run success signal: an existing output directory alone
+ * never skips the compile, and a flag without a directory still compiles.
  */
 export default function setup(): void {
   const dir = resolve(__dirname, "src/paraglide");
+
+  if (process.env.PV_PARAGLIDE_PRECOMPILED === "1" && existsSync(dir)) {
+    return;
+  }
 
   try {
     execFileSync(
