@@ -50,6 +50,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Marks installers as release builds. Without it every build is a dev
+      # build and never updates (see the dev-build-by-default change).
+      PV_RELEASE_BUILD: '1'
     permissions:
       # The legs only build, verify, attest and stage. Every release write is
       # the publish job's, after the whole matrix has passed.
