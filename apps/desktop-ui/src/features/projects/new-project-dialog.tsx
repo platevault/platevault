@@ -125,6 +125,12 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
         />
       ) : null}
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
+      {/* Why Create does nothing, in words next to the form: the blockers preview alone is invisible until hovered. */}
+      {dirty && missing ? (
+        <p role="note" data-testid="create-blocked-reason">
+          {m.actions_blocked({ action: label })} · {missing}
+        </p>
+      ) : null}
     </FormDialog>
     {asking ? (
       <ConfirmDialog

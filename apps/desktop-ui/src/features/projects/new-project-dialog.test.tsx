@@ -230,6 +230,7 @@ describe("New Project", () => {
     await nameIt(user)
     await pickSubject(user)
     expect(createButton()).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByRole("note")).toHaveTextContent(m.project_rig_required())
     await user.click(createButton())
     expect(created).toEqual([])
   })
