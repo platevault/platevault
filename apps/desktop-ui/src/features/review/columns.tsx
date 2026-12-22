@@ -12,7 +12,8 @@ import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { NoteMarker } from "@/components/app/tips"
 import { useMessages } from "@/app/preferences"
-import { formatCount, formatDateTime, formatDecimal, formatExposure, formatTime } from "@/lib/format"
+import { formatCount, formatDateTime, formatDecimal, formatExposure, formatLocalTime } from "@/lib/format"
+import { captureInstant } from "@/features/projects/session-picker-model"
 import type { Messages } from "@/lib/i18n"
 import { pathText } from "@/lib/path-text"
 
@@ -212,6 +213,12 @@ function FrameName({ m, display }: { m: Messages; display: Frame["display"] }) {
 const NONE_SAVING: ReadonlySet<string> = new Set()
 
 /** Every column of the frame table; the Frame column is the row header. */
+/** A frame's capture time in the viewer's zone with the zone named. Read as the core reads DATE-OBS (offsetless is UTC), so it matches the session picker. */
+function localCaptureTime(dateObs: string | null | undefined): string {
+  const t = captureInstant(dateObs)
+  return Number.isNaN(t) ? "–" : formatLocalTime(new Date(t).toISOString())
+}
+
 export function frameColumns(m: Messages, saving: ReadonlySet<string> = NONE_SAVING): Column<Frame>[] {
   return [
     { id: "frame", header: m.review_col_frame(), rowHeader: true, sortValue: (f) => f.display.name, cell: (f) => (
@@ -221,7 +228,7 @@ export function frameColumns(m: Messages, saving: ReadonlySet<string> = NONE_SAV
         </span>
       ),
     },
-    { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => (f.asset.effective.dateObs ? formatTime(f.asset.effective.dateObs) : "–") },
+    { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => localCaptureTime(f.asset.effective.dateObs) },
     { id: "filter", header: m.session_filter(), sortValue: (f) => f.asset.effective.filter, cell: (f) => f.asset.effective.filter ?? "–", hideable: true },
     {
       id: "exposure",

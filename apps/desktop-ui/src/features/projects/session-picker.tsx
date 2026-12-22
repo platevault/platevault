@@ -31,7 +31,7 @@ import { useFollowLink } from "@/components/app/links"
 import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { sessionLabel } from "@/components/domain/session-label"
-import { formatCount, formatDateTime, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
+import { formatCount, formatLocalDateTime, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
@@ -123,7 +123,7 @@ export function SessionPicker(props: SessionPickerProps) {
   const locationName = (id: string) => locations.data?.find((l) => l.location.id === id)?.location.name ?? id
   const facet = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "multi", options, value: (filters[id] as string[] | undefined) ?? [] })
   const bound = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "single", options, value: (filters[id] as string | undefined) ?? "" })
-  const starts = values((r) => r.startAt, (v) => formatDateTime(v))
+  const starts = values((r) => r.startAt, (v) => formatLocalDateTime(v))
   const exposures = values((r) => (r.exposureS === null ? null : String(r.exposureS)), (v) => formatExposure(Number(v)))
   const main: Facet[] = [
     facet("night", m.run_col_night(), values((r) => r.night, (v) => formatNight(v))),
@@ -192,7 +192,7 @@ export function SessionPicker(props: SessionPickerProps) {
         </>
       ),
     },
-    { id: "start", header: m.project_add_col_start(), cell: (r) => (r.startAt ? formatDateTime(r.startAt) : "–"), sortValue: (r) => r.startAt },
+    { id: "start", header: m.project_add_col_start(), cell: (r) => (r.startAt ? formatLocalDateTime(r.startAt) : "–"), sortValue: (r) => r.startAt },
     { id: "channel", header: m.run_col_channel(), cell: (r) => r.channel ?? "–", sortValue: (r) => r.channel },
     { id: "exposure", header: m.session_column_exposure(), cell: (r) => (r.exposureS === null ? "–" : formatExposure(r.exposureS)), sortValue: (r) => r.exposureS, align: "right" },
     {
