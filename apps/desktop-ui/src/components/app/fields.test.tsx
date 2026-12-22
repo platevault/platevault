@@ -4,7 +4,7 @@ import { X } from "lucide-react"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { IconButton } from "./actions"
-import { FieldGroup, NumberField, SelectField, SwitchField, TextAreaField } from "./fields"
+import { DateField, FieldGroup, formatDateInput, NumberField, parseDateInput, SelectField, SwitchField, TextAreaField } from "./fields"
 import { SettingsSection } from "./settings"
 
 const LABEL = "Notes"
@@ -153,5 +153,29 @@ describe("SelectField", () => {
     expect(onChange).toHaveBeenLastCalledWith("flat")
     expect(screen.getByRole("combobox", { name: "Kind" })).toHaveTextContent("Flat")
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
+  })
+})
+
+describe("DateField text", () => {
+  it("writes and reads dates in the locale order", () => {
+    expect(formatDateInput("2026-12-22", "en-GB")).toBe("22/12/2026")
+    expect(formatDateInput("2026-12-22", "en-US")).toBe("12/22/2026")
+    expect(parseDateInput("22/12/2026", "en-GB")).toBe("2026-12-22")
+    expect(parseDateInput("12/22/2026", "en-US")).toBe("2026-12-22")
+  })
+
+  it("refuses text that is not a real date", () => {
+    expect(parseDateInput("31/02/2026", "en-GB")).toBeNull()
+    expect(parseDateInput("22/12", "en-GB")).toBeNull()
+  })
+
+  it("shows the committed date in the app language and reports ISO", async () => {
+    const onChange = vi.fn()
+    render(<DateField label="From" value="2026-12-22" onChange={onChange} />)
+    const input = screen.getByLabelText("From")
+    expect(input).toHaveValue("22/12/2026")
+    await userEvent.clear(input)
+    await userEvent.type(input, "03/01/2027")
+    expect(onChange).toHaveBeenLastCalledWith("2027-01-03")
   })
 })
