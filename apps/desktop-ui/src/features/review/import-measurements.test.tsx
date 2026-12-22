@@ -65,6 +65,17 @@ async function reviewMapping(user: ReturnType<typeof userEvent.setup>) {
 const rowOf = (dialog: HTMLElement, line: number) => within(dialog).getByRole("rowheader", { name: m.importdlg_row_n({ n: String(line) }) }).closest("tr")!
 const statusLine = () => screen.getByRole("group", { name: m.review_status_line() })
 
+// These cases spell clock times ("21:15", "08:00"), and the UI formats them in
+// the process zone, so they run in a chosen zone instead of the runner's.
+const runnerZone = process.env.TZ
+beforeAll(() => {
+  process.env.TZ = "UTC"
+})
+afterAll(() => {
+  if (runnerZone === undefined) delete process.env.TZ
+  else process.env.TZ = runnerZone
+})
+
 describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
   it("lists matched, ambiguous and no-match rows and the unavailable column, then confirms once and reads values as imported and unverified", async () => {
     const { host, user } = await open()

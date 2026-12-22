@@ -118,6 +118,17 @@ afterEach(() => {
   setLocale(DEFAULT_LOCALE)
 })
 
+// These cases spell clock times ("21:15", "08:00"), and the UI formats them in
+// the process zone, so they run in a chosen zone instead of the runner's.
+const runnerZone = process.env.TZ
+beforeAll(() => {
+  process.env.TZ = "UTC"
+})
+afterAll(() => {
+  if (runnerZone === undefined) delete process.env.TZ
+  else process.env.TZ = runnerZone
+})
+
 describe("Target page", () => {
   it(
     "shows the Target's Fit on each saved rig, whichever rig the list selected (PLAN-TGT-FR-11)",
