@@ -371,7 +371,7 @@ function RigStep({ session, equipment, suggested, rigId, onRig, locked, change }
         ) : equipment.isPending ? (
           field(true, m.common_loading())
         ) : saved.length === 0 ? (
-          <NoSavedRigs />
+          <NoSavedRigs onCreated={onRig} />
         ) : (
           field(locked)
         )}

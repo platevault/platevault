@@ -109,7 +109,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
           value={selectedRigIds}
           options={(rigs.data ?? []).map((rig) => ({ value: rig.id, label: rig.colorKind ? `${rig.name} · ${rig.colorKind === "mono" ? m.equipment_mono() : m.equipment_osc()}` : rig.name }))}
           onChange={setRigIds}
-          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs />}
+          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs onCreated={(id) => setRigIds((ids) => [...ids, id])} />}
         />
       )}
       <GoalValuesEditor

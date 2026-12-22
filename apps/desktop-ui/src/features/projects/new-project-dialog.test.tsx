@@ -32,13 +32,12 @@ const rig = (id: string, name: string): Equipment => ({
 })
 const RIGS = [rig("rig-esprit", "Esprit 100"), rig("rig-redcat", "RedCat 51")]
 
-/** The dialog at `/`, with `/settings/equipment` registered only when `withEquipmentSettings`. */
-function renderDialog({ withEquipmentSettings = false, onOpenChange = () => undefined, onCreated }: { withEquipmentSettings?: boolean; onOpenChange?: (open: boolean) => void; onCreated?: (id: string, revision: number, name: string) => void } = {}) {
+/** The dialog at `/`. */
+function renderDialog({ onOpenChange = () => undefined, onCreated }: { onOpenChange?: (open: boolean) => void; onCreated?: (id: string, revision: number, name: string) => void } = {}) {
   const root = createRootRoute()
   const routes = [
     createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={onOpenChange} onCreated={onCreated} /> }),
     createRoute({ getParentRoute: () => root, path: "/projects/$projectId", component: () => <h1>project page</h1> }),
-    ...(withEquipmentSettings ? [createRoute({ getParentRoute: () => root, path: "/settings/equipment", component: () => <h1>equipment</h1> })] : []),
   ]
   const router = createRouter({ routeTree: root.addChildren(routes), history: createMemoryHistory({ initialEntries: ["/"] }) })
   render(
@@ -220,24 +219,16 @@ describe("New Project", () => {
     expect(created).toEqual([])
   })
 
-  it("says where rigs are added when none is saved, as text while Settings › Equipment is not registered, and creates nothing", async () => {
+  it("says no rig is saved, and creates nothing", async () => {
     const created = host(() => [])
     const { user } = renderDialog()
     expect(await screen.findByText(m.rigs_none_saved())).toBeInTheDocument()
-    expect(screen.getByText(m.rigs_add_in_settings())).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: m.rigs_add_in_settings() })).toBeNull()
     expect(screen.queryByRole("checkbox")).toBeNull()
     await nameIt(user)
     await pickSubject(user)
     expect(createButton()).toHaveAttribute("aria-disabled", "true")
     await user.click(createButton())
     expect(created).toEqual([])
-  })
-
-  it("links to Settings › Equipment once that route is registered", async () => {
-    host(() => [])
-    renderDialog({ withEquipmentSettings: true })
-    expect(await screen.findByRole("link", { name: m.rigs_add_in_settings() })).toHaveAttribute("href", "/settings/equipment")
   })
 
   it("words a failed rig read with Retry, and offers the rigs once a retry reads them", async () => {

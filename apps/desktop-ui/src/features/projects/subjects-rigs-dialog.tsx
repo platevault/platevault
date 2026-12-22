@@ -74,7 +74,7 @@ export function SubjectsRigsDialog({ project, onClose }: { project: Project; onC
           value={rigIds}
           options={(rigs.data ?? []).map((rig) => ({ value: rig.id, label: rig.name }))}
           onChange={setRigIds}
-          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs />}
+          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs onCreated={(id) => setRigIds((ids) => [...ids, id])} />}
         />
       )}
     </FormDialog>
