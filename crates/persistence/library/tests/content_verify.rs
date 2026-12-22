@@ -1042,6 +1042,8 @@ const REPRESENTATIVE_CASES: [(Prior, Event, DiskChange); 10] = [
 /// The matrix's invariant and counts, over [`REPRESENTATIVE_CASES`] in each of
 /// the three mounts. The cases have their own catalogs and folders, so they run
 /// concurrently.
+// PR-justified: 30 real catalogs, each migrated, scanned and verified several
+// times (about 3 s); a smaller set missed the `Unreadable` hold in a forced fault.
 #[tokio::test(flavor = "multi_thread")]
 async fn representative_cases_keep_the_restore_invariant_in_every_mount() {
     let mut running = tokio::task::JoinSet::new();
