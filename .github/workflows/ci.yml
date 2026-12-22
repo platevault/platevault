@@ -143,7 +143,7 @@ jobs:
       # Required contexts still report: skipped jobs count as passing, and the
       # two aggregates (check-gates.sh) expect these jobs only when this is true.
       # The name predates the heavy tier, which is `heavy_tier` below.
-      heavy: ${{ github.event_name != 'pull_request' }}
+      heavy: 'true'
       # The heavy tier (heavy.yml) on a pull request: true only when the PR has
       # the `ci:heavy` label. The merge queue and main never run it here;
       # nightly.yml and release-candidate.yml do.
