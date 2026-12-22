@@ -283,6 +283,13 @@ jobs:
           cargo nextest run -p platevault_core --test it
           --profile ci --no-tests=fail --run-ignored only
           -E 'test(/^grouping_membership_r5::/)'
+      # Scale cases and seeded campaigns the queue replaced with small witnesses
+      # (crates/persistence/library: `#[ignore = "PR-justified: ... nightly (heavy.yml)"]`).
+      - name: Parked persistence scale cases and campaigns (ignored in the queue)
+        run: >-
+          cargo nextest run -p persistence_library
+          --profile ci --no-tests=fail --run-ignored only
+          -E 'test(a_browse_row_of_one_hundred_thousand_members_stays_small) | test(a_page_of_one_hundred_thousand_trashed_frames_stays_bounded) | test(a_trashed_walk_reads_each_frame_trashed_throughout_exactly_once) | test(a_browse_walk_reads_each_session_listed_throughout_exactly_once) | test(no_scan_restores_a_digest_bound_frame_without_reading_its_current_bytes) | test(no_scan_restores_a_held_frame_of_a_location_marked_offline_without_a_read) | test(no_scan_restores_a_held_frame_of_a_location_that_lost_its_root_without_a_read)'
 
   # ESLint over the whole desktop tree with no result cache. The pull-request lane
   # restores a cache from this job and lints only changed files, which cannot see

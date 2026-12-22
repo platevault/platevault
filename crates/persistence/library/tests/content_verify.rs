@@ -1023,15 +1023,17 @@ async fn no_scan_restores_a_held_frame_of_a_location_that_lost_its_root_without_
     matrix(Mount::LostRoot).await;
 }
 
-/// Eight cases of the matrix per mount. Every prior state, event and on-disk
+/// Ten cases of the matrix per mount. Every prior state, event and on-disk
 /// change appears at least once, with an unchanged file, same-length edits
 /// (stats kept, bytes changed), a retry, a deleted file and a denied one.
-const REPRESENTATIVE_CASES: [(Prior, Event, DiskChange); 8] = [
+const REPRESENTATIVE_CASES: [(Prior, Event, DiskChange); 10] = [
     (Prior::Available, Event::Verify, DiskChange::SameLength),
     (Prior::Unverified, Event::Resume, DiskChange::Grew),
     (Prior::ReadByRun, Event::Retry, DiskChange::Shrank),
     (Prior::Missing, Event::FullRescan, DiskChange::Deleted),
     (Prior::Unreadable, Event::Cancel, DiskChange::Unreadable),
+    (Prior::Unreadable, Event::FullRescan, DiskChange::SameLength),
+    (Prior::Unreadable, Event::Verify, DiskChange::None),
     (Prior::UnreadableAfterRead, Event::Resume, DiskChange::None),
     (Prior::IdentityConflict, Event::FullRescan, DiskChange::SameLength),
     (Prior::Available, Event::Retry, DiskChange::None),
