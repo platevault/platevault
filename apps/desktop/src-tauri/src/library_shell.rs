@@ -1570,7 +1570,7 @@ mod registry {
             .into_iter()
             .map(|path| path.rsplit("::").next().unwrap_or(path).trim())
             .collect();
-        // The committed export: `just check-generated` regenerates it from
+        // The committed export: `task check-generated` regenerates it from
         // `library_specta_builder` and fails when it differs, so this test
         // only compares it with the registry.
         let source = std::fs::read_to_string(concat!(

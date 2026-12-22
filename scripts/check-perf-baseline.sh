@@ -28,13 +28,13 @@
 #               scenarios flagged stmts_timing_dependent; WARN-only if
 #               wall_ms > 1.5× the baseline budget.
 #   --generate  run perf-bench and write a fresh scripts/perf-baseline.json;
-#               requires the binary to be compiled first (just perf-bench or
+#               requires the binary to be compiled first (task perf-bench or
 #               cargo run --release -p perf-bench).
 #
 # Usage:
 #   scripts/check-perf-baseline.sh                         # enforce (CI mode)
 #   scripts/check-perf-baseline.sh --generate              # re-baseline
-#   PERF_N=500 just perf-bench | scripts/check-perf-baseline.sh --stdin  # pipe mode (internal)
+#   PERF_N=500 task perf-bench | scripts/check-perf-baseline.sh --stdin  # pipe mode (internal)
 #
 # Requires: jq, cargo (--generate only).
 #

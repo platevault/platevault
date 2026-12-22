@@ -22,7 +22,7 @@ functions, and do not apply.
 
 ## What the gate covers
 
-`scripts/check-dead-callers.sh`, wired as `just dead-callers` and a CI step in
+`scripts/check-dead-callers.sh`, wired as `task dead-callers` and a CI step in
 the Rust lane. It fails when a module-level `pub fn` in `crates/` has no
 production caller.
 

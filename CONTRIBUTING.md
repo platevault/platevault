@@ -22,7 +22,9 @@ publicly available under the project's open-source license (AGPL-3.0) regardless
 1. Fork the repository
 2. Create a feature branch from `main`
 3. Make your changes
-4. Ensure tests pass (if applicable)
+4. Ensure tests pass (if applicable). The repository's commands live in
+   `Taskfile.yml`: `task --list` shows them, `task check` is the full gate, and
+   `mise install` installs [Task](https://taskfile.dev).
 5. Open a pull request with a clear description of the change
 
 ## Database schema (pre-release)
@@ -48,14 +50,14 @@ and neither is a clean commit.
   paths. The global `exclude:` in `.pre-commit-config.yaml` drops whole trees
   (including `specs/`, `.claude/` and `.specify/`) from every hook's file list,
   and the run then reports success having checked nothing. Use
-  `just precommit <paths>` instead: it fails when no hook ran and prints how
+  `task precommit -- <paths>` instead: it fails when no hook ran and prints how
   many did.
 - Some machines set `core.hooksPath` outside the repository, in which case git
   never runs this repo's pre-commit hooks at all and a successful commit proves
   nothing. Check with `git config --get core.hooksPath`.
 
 - `pre-commit install` (or `prek install`) installs the pre-commit hooks and a
-  pre-push hook that runs `just check-generated`. That gate regenerates every
+  pre-push hook that runs `task check-generated`. That gate regenerates every
   committed generated artifact (the library-shell bindings from
   `apps/desktop/src-tauri/examples/library_bindings.rs` among them) and rejects
   the push when one differs from the tree. It builds the desktop crate, so

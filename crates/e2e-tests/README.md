@@ -104,12 +104,12 @@ tempdir on the container overlay can never register, so point
 
 ## Running two lanes at once
 
-`just e2e-dev-url` prints a `PV_DEV_URL` whose port is derived from the
+`task e2e-dev-url` prints a `PV_DEV_URL` whose port is derived from the
 checkout path: stable per worktree, distinct between worktrees. Export it in
 both halves of the run:
 
 ```bash
-export PV_DEV_URL="$(just e2e-dev-url)"
+export PV_DEV_URL="$(task e2e-dev-url)"
 VITE_E2E=1 VITE_USE_MOCKS=false pnpm --filter @astro-plan/desktop preview \
   --port "${PV_DEV_URL##*:}" --strictPort &
 cargo nextest run -p e2e_tests --profile e2e --run-ignored all

@@ -145,7 +145,7 @@ retries = 1
 # ---------------------------------------------------------------------------
 # CI profile for the Layer-1 workspace test run (spec: build/adopt-nextest).
 #
-# Used by CI via `cargo nextest run --workspace --profile ci`. Local `just test`
+# Used by CI via `cargo nextest run --workspace --profile ci`. Local `task test`
 # uses the built-in "default" profile (fail-fast on, no retries, no JUnit).
 # ---------------------------------------------------------------------------
 [profile.ci]

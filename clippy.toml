@@ -11,7 +11,7 @@ large-error-threshold = 160
 # boundary guard: clippy cannot path-scope a lint to "everywhere EXCEPT
 # crates/persistence/db", so this also fires inside the sanctioned persistence/db
 # crate and inside test modules. The authoritative, path-scoped, ratcheting
-# enforcement lives in scripts/check-db-boundary.sh (`just db-boundary`).
+# enforcement lives in scripts/check-db-boundary.sh (`task db-boundary`).
 #
 # Kept as plain entries (clippy::disallowed_methods defaults to warn, and the
 # workspace does not deny it) so today's ~200 production + ~1000 test sites do
