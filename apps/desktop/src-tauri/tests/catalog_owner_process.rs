@@ -126,6 +126,42 @@ fn release(owner: Child, dirs: &Dirs) -> ExitStatus {
     finish(owner, dirs, "owner")
 }
 
+/// A second process on the owner's catalog, with the display: the refusal box
+/// carries the path as written, and the process never opens the catalog.
+fn assert_refused_with_the_box(dirs: &Dirs) {
+    let second =
+        shell(dirs, "second").env(STARTUP_PROBE_ENV, &dirs.probe).spawn().expect("spawn second");
+    let pid = second.id();
+    let status = finish(second, dirs, "second");
+    let stderr = log(dirs, "second");
+    assert_eq!(status.code(), Some(1), "second instance must exit 1: {stderr}");
+    let shown = std::fs::read_to_string(mark(&dirs.probe, "refused", pid))
+        .unwrap_or_else(|error| panic!("no refusal recorded ({error}): {stderr}"));
+    assert!(shown.contains("PlateVault is already open"), "{shown}");
+    assert!(shown.contains(&dirs.data.display().to_string()), "path kept verbatim: {shown}");
+    assert!(!opened_a_catalog(dirs, pid), "the refused process opened the catalog");
+}
+
+/// With no display the refused process cannot show the box: it logs the
+/// refusal and exits non-zero instead of waiting on a dialog that never opens.
+#[cfg(target_os = "linux")]
+fn assert_refused_with_a_log_line_without_a_display(dirs: &Dirs) {
+    let second = shell(dirs, "second-no-display")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .spawn()
+        .expect("spawn second");
+    let pid = second.id();
+    let status = finish(second, dirs, "second-no-display");
+    let stderr = log(dirs, "second-no-display");
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("no display for the refusal message"), "{stderr}");
+    assert!(stderr.contains("PlateVault is already open"), "{stderr}");
+    assert!(!opened_a_catalog(dirs, pid), "the refused process opened the catalog");
+}
+
+/// Both refusals against one live owner: it stays up and holds the catalog
+/// through each, and exits cleanly when released.
 #[test]
 fn a_second_process_is_refused_with_the_path_and_never_opens_the_catalog() {
     if !has_display() {
@@ -135,46 +171,13 @@ fn a_second_process_is_refused_with_the_path_and_never_opens_the_catalog() {
     let mut owner = start_owner(&dirs);
     assert!(opened_a_catalog(&dirs, owner.id()), "owner opened the catalog");
 
-    let second =
-        shell(&dirs, "second").env(STARTUP_PROBE_ENV, &dirs.probe).spawn().expect("spawn second");
-    let pid = second.id();
-    let status = finish(second, &dirs, "second");
-    let stderr = log(&dirs, "second");
-    assert_eq!(status.code(), Some(1), "second instance must exit 1: {stderr}");
-    let shown = std::fs::read_to_string(mark(&dirs.probe, "refused", pid))
-        .unwrap_or_else(|error| panic!("no refusal recorded ({error}): {stderr}"));
-    assert!(shown.contains("PlateVault is already open"), "{shown}");
-    assert!(shown.contains(&dirs.data.display().to_string()), "path kept verbatim: {shown}");
-    assert!(!opened_a_catalog(&dirs, pid), "the refused process opened the catalog");
-
+    assert_refused_with_the_box(&dirs);
     assert!(owner.try_wait().expect("poll owner").is_none(), "owner stopped");
-    assert!(release(owner, &dirs).success(), "owner exits cleanly");
-}
-
-/// With no display the refused process cannot show the box: it logs the
-/// refusal and exits non-zero instead of waiting on a dialog that never opens.
-#[cfg(target_os = "linux")]
-#[test]
-fn without_a_display_the_refused_process_logs_and_exits() {
-    if !has_display() {
-        return;
+    #[cfg(target_os = "linux")]
+    {
+        assert_refused_with_a_log_line_without_a_display(&dirs);
+        assert!(owner.try_wait().expect("poll owner").is_none(), "owner stopped");
     }
-    let dirs = dirs();
-    let owner = start_owner(&dirs);
-
-    let second = shell(&dirs, "second")
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .spawn()
-        .expect("spawn second");
-    let pid = second.id();
-    let status = finish(second, &dirs, "second");
-    let stderr = log(&dirs, "second");
-    assert_eq!(status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("no display for the refusal message"), "{stderr}");
-    assert!(stderr.contains("PlateVault is already open"), "{stderr}");
-    assert!(!opened_a_catalog(&dirs, pid), "the refused process opened the catalog");
-
     assert!(release(owner, &dirs).success(), "owner exits cleanly");
 }
 

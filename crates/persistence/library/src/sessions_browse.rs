@@ -1411,7 +1411,7 @@ mod tests {
     /// skips a row, under both the default order and a descending column.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_browse_walk_reads_each_session_listed_throughout_once_across_a_removal_and_put_back() {
+    async fn a_browse_walk_reads_each_session_once_across_a_removal_and_put_back() {
         let sorts = [
             SessionSort::default(),
             SessionSort { column: SessionSortColumn::Filter, descending: true },
