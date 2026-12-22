@@ -171,11 +171,11 @@ describe("Activity audit records", () => {
       const many = Array.from({ length: 60 }, (_, i) => row({ id: `e${i}`, kind: "settings_edit", action: `save_${String(i).padStart(2, "0")}`, subject: { kind: "setting", id: "s", label: "S" }, change: { before: "1", after: "2" }, startedAt: `2026-12-11T10:${String(59 - i).padStart(2, "0")}:00Z` }))
       serve(many)
       const user = renderAt("/activity")
-      await screen.findByText("save_00 · S")
-      expect(screen.queryByText("save_59 · S")).toBeNull()
+      await screen.findByText("save 00 · S")
+      expect(screen.queryByText("save 59 · S")).toBeNull()
       await user.click(screen.getByRole("button", { name: "Next" }))
-      expect(await screen.findByText("save_59 · S")).toBeInTheDocument()
-      expect(screen.queryByText("save_00 · S")).toBeNull()
+      expect(await screen.findByText("save 59 · S")).toBeInTheDocument()
+      expect(screen.queryByText("save 00 · S")).toBeNull()
     },
     TEST_MS,
   )

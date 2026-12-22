@@ -32,6 +32,7 @@ import { ListPage } from "@/components/templates/list-page"
 import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { jobId, workTitle } from "@/components/domain/running-work"
+import { describeChange } from "./activity-change"
 import { readError } from "./parts"
 import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, dashboardQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
 
@@ -82,6 +83,8 @@ function archiveEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
 
 const projectOf = (op: ActivityOperation) => (op.subject?.kind === "project" ? (op.subject.id ?? undefined) : undefined)
 
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-/i
+
 /** Confirmed regroups: the frames a correction moved and the sessions it replaced (LIB-FR-12). */
 function regroupEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
   return feed
@@ -90,7 +93,9 @@ function regroupEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
       const lineage = op.lineage as NonNullable<ActivityOperation["lineage"]>
       const moves = lineage.moves ?? []
       const summary = m.activity_regroup_detail({ count: lineage.movedAssets.length, moved: formatCount(lineage.movedAssets.length), from: formatCount(lineage.predecessors.length), to: formatCount(lineage.successors.length) })
-      const detail = moves.length === 0 ? summary : moves.map((move) => m.activity_regroup_move({ from: move.from, to: move.to, count: formatCount(move.assets.length), frames: move.assets.join(", ") })).join("; ")
+      // A move names its sessions by id; list them only when they read as names, otherwise the counts say it.
+      const readable = moves.every((move) => ![move.from, move.to, ...move.assets].some((id) => UUID.test(id)))
+      const detail = moves.length === 0 || !readable ? summary : moves.map((move) => m.activity_regroup_move({ from: move.from, to: move.to, count: formatCount(move.assets.length), frames: move.assets.join(", ") })).join("; ")
       return { id: `regroup:${op.id}`, what: m.activity_regroup(), outcome: op.status, startedAt: op.startedAt, finishedAt: op.settledAt, detail }
     })
 }
@@ -137,6 +142,15 @@ const RECORD_ACTION: Record<string, (m: Messages) => string> = {
   naming_save: (m) => m.activity_action_naming_save(),
   naming_restore_defaults: (m) => m.activity_action_naming_restore_defaults(),
   lookup_provider_save: (m) => m.activity_action_lookup_provider_save(),
+  library_location_save: (m) => m.activity_action_library_location_save(),
+  archive_default_set: (m) => m.activity_action_archive_default_set(),
+  library_equipment_save: (m) => m.activity_action_library_equipment_save(),
+  planning_site_save: (m) => m.activity_action_planning_site_save(),
+  planning_criteria_save: (m) => m.activity_action_planning_criteria_save(),
+  prepare_profile_save: (m) => m.activity_action_prepare_profile_save(),
+  goal_template_save: (m) => m.activity_action_goal_template_save(),
+  workflow_settings_save: (m) => m.activity_action_workflow_settings_save(),
+  planning_save_reminder_lead_time: (m) => m.activity_action_planning_save_reminder_lead_time(),
   project_close: (m) => m.stepflow_close_project(),
 }
 const SUBJECT_KIND: Record<string, (m: Messages) => string> = {
@@ -147,7 +161,10 @@ const ACTOR: Record<NonNullable<ActivityOperation["actor"]>, (m: Messages) => st
   user: (m) => m.activity_actor_user(),
   system: (m) => m.activity_actor_system(),
 }
-const named = (labels: Record<string, (m: Messages) => string>, m: Messages, key: string) => (Object.hasOwn(labels, key) ? labels[key]!(m) : key)
+/** An action this build has no words for reads as its name with spaces, never the stored identifier. */
+const named = (labels: Record<string, (m: Messages) => string>, m: Messages, key: string) => (Object.hasOwn(labels, key) ? labels[key]!(m) : key.replaceAll("_", " "))
+/** Actions whose label already names what changed, so the subject label (stored in English) is not repeated. */
+const SELF_NAMED = new Set(["library_location_save", "archive_default_set", "library_equipment_save", "planning_site_save", "planning_criteria_save", "prepare_profile_save", "goal_template_save", "workflow_settings_save", "planning_save_reminder_lead_time"])
 
 /** The refusals, failed saves and settings edits of the common feed, each with what it did to its subject, which subject and who did it. */
 function recordEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
@@ -155,11 +172,11 @@ function recordEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
     .filter((op) => op.kind === "refusal" || op.kind === "failed_save" || op.kind === "settings_edit")
     .map((op) => ({
       id: `record:${op.id}`,
-      what: m.settings_joined({ first: op.action ? named(RECORD_ACTION, m, op.action) : "–", second: op.subject?.label || "–" }),
+      what: op.action && SELF_NAMED.has(op.action) ? named(RECORD_ACTION, m, op.action) : m.settings_joined({ first: op.action ? named(RECORD_ACTION, m, op.action) : "–", second: op.subject?.label || "–" }),
       outcome: null,
       outcomeText: op.kind === "settings_edit" ? m.activity_applied() : op.kind === "refusal" ? m.activity_refused() : m.status_failed(),
       // A refusal stores its error's code; it reads as the message the failed action showed.
-      detail: op.change ? m.activity_change({ before: op.change.before, after: op.change.after }) : op.reasons.map((reason) => libraryCodeMessage(m, reason) ?? reason).join("; ") || undefined,
+      detail: op.change ? describeChange(m, op.change.before, op.change.after) : op.reasons.map((reason) => libraryCodeMessage(m, reason) ?? reason).join("; ") || undefined,
       entity: op.subject ? m.settings_joined({ first: named(SUBJECT_KIND, m, op.subject.kind), second: op.subject.id ?? "–" }) : undefined,
       actor: op.actor ? ACTOR[op.actor](m) : undefined,
       project: projectOf(op),
