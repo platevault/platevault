@@ -34,10 +34,12 @@
 #   ALL_FILES       needs.changes.outputs.all_files (CSV of changed paths)
 #   EVENT           github.event_name. Decides which jobs are queue lanes, from
 #                   the event itself and not from a `changes` output that could
-#                   come back empty: on pull_request the queue lanes (Rust and
-#                   vitest tests, doctests, catalog Xvfb) are idle by design; on
-#                   merge_group and push they run, and the gate fails unless each
-#                   one the change needs succeeded. Any other value, or none, fails.
+#                   come back empty: on merge_group and push every test lane (Rust
+#                   and vitest tests, doctests, catalog Xvfb) is needed whatever
+#                   the lanes, a docs-only change included, and the gate fails
+#                   unless each one succeeded. On pull_request the Rust and vitest
+#                   tests follow their lane and the doctests and catalog Xvfb are
+#                   idle by design. Any other value, or none, fails.
 #   QUEUE_COVERED   needs.changes.outputs.queue_covered. 'true' only on a push whose
 #                   exact SHA already passed in the merge queue: the job that seeds
 #                   no cache (frontend-workspace-tests) may then be skipped, never
@@ -103,8 +105,12 @@ expected() {
     # `${HEAVY:-}` because the drift test sources this function alone.
     clippy)
       [ "$RUST" = true ] && [ "${HEAVY:-}" != true ] ;;
-    rust-tests | rust-doctests | catalog-xvfb)
-      [ "$RUST" = true ] && [ "$HEAVY" = true ] ;;
+    # The test lanes: every merge_group and push needs them whatever the lanes,
+    # a pull request needs the Rust and vitest tests on their lane.
+    rust-tests)
+      [ "$HEAVY" = true ] || [ "$RUST" = true ] ;;
+    rust-doctests | catalog-xvfb)
+      [ "$HEAVY" = true ] ;;
     contracts-drift)
       { [ "$RUST" != true ] || [ "${DRIFT_CARGO:-true}" = false ]; } \
         && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
@@ -113,11 +119,15 @@ expected() {
     frontend-typecheck)
       [ "$FRONTEND" = true ] ;;
     frontend-tests)
-      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] ;;
+      [ "$HEAVY" = true ] || [ "$FRONTEND" = true ] ;;
     frontend-workspace-tests)
       # A push covered by a queue run on the same SHA skips it: it seeds no cache.
       # `${QUEUE_COVERED:-}` because the drift test sources this function alone.
-      [ "$FRONTEND" = true ] && [ "$HEAVY" = true ] && [ "${QUEUE_COVERED:-}" != true ] ;;
+      if [ "$HEAVY" = true ]; then
+        [ "${QUEUE_COVERED:-}" != true ]
+      else
+        [ "$FRONTEND" = true ]
+      fi ;;
     heavy)
       # The heavy tier (heavy.yml) runs in full on a `ci:heavy` PR, whatever the lanes.
       [ "${HEAVY_TIER:-}" = true ] ;;

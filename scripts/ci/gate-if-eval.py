@@ -8,21 +8,22 @@ The aggregates in ci.yml decide which jobs a change needs from the lane outputs 
 evaluates the second against the same outputs so test-check-gates.sh can prove
 the two agree.
 
-Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [heavy=true] [heavy_tier=true] [queue_covered=true] [drift_cargo=false] [draft=true] [changes_result=success] [result.<job>=<result> ...]
+Usage: gate-if-eval.py ci.yml rust=true frontend=false scripts=false spec_contracts=false all_files=... [event=pull_request] [heavy=true] [heavy_tier=true] [queue_covered=true] [drift_cargo=false] [draft=true] [changes_result=success] [result.<job>=<result> ...]
 A `needs.<job>.result` read (any job but `changes`) takes the value of `result.<job>`,
 and `success` when that argument is absent. This lets a test model a failed shard.
+`github.event_name` reads `event` (default merge_group).
 Prints `job<TAB>true|false` for every job whose `if:` reads only `needs.changes.outputs`,
-`needs.changes.result` and the draft flag. A job with no `if:`, or one using anything
-else, is left out.
+`needs.changes.result`, `github.event_name` and the draft flag. A job with no `if:`, or
+one using anything else, is left out.
 
 A leading `!cancelled() &&` is stripped (a run is never cancelled here): the routed
 jobs carry it so a failed or skipped runner selector does not stop them. A
 `cancelled()` anywhere else leaves the job out.
 
 Only the expression subset ci.yml uses is understood: `needs.changes.outputs.X`,
-`needs.changes.result`, `!github.event.pull_request.draft`, string literals, ==, !=,
-&&, ||, parentheses and contains(). Anything else makes the job fail to translate
-and the script exits 1, rather than guessing.
+`needs.changes.result`, `github.event_name`, `!github.event.pull_request.draft`, string
+literals, ==, !=, &&, ||, parentheses and contains(). Anything else makes the job fail to
+translate and the script exits 1, rather than guessing.
 """
 import json
 import re
@@ -107,6 +108,7 @@ def evaluate(expr, outputs, declared=None):
     py = strip_routing_guard(expr)
     # Inputs besides the lane outputs: the draft flag and the `changes` result.
     py = re.sub(r"!github\.event\.pull_request\.draft", "(o['draft'] != 'true')", py)
+    py = re.sub(r"github\.event_name\b", "o['event']", py)
     py = re.sub(r"needs\.changes\.result",
                 "o['changes_result']" if declared is None or "changes" in declared else "''", py)
     py = re.sub(r"needs\.([\w-]+)\.result",
@@ -128,7 +130,7 @@ def main():
     path = sys.argv[1]
     outputs = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "", "heavy": "true",
                "heavy_tier": "false", "draft": "false", "changes_result": "success", "queue_covered": "false",
-               "drift_cargo": "true"}
+               "drift_cargo": "true", "event": "merge_group"}
     for arg in sys.argv[2:]:
         key, _, value = arg.partition("=")
         outputs[key] = value

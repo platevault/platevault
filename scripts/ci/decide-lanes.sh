@@ -5,9 +5,10 @@
 # fails the run rather than reading as false. The workflow's own
 # matcher does all path matching; this script only combines its answers.
 # Prints rust=, frontend=, frontend_full=, full_suite=, docs_only=, drift_cargo= lines.
-# full_suite=true means a changed path is unknown: both consumers must run their
-# whole suite (cargo test --workspace, vitest run) and not scope to the other
-# changed files. frontend_full is true whenever full_suite is.
+# full_suite=true means a full-suite trigger (FORCE_FULL_SHARED: the lockfiles,
+# root manifests, justfile, scripts, ci.yml) or an unknown path changed: both
+# consumers must run their whole suite (cargo test --workspace, vitest run) and
+# not scope to the other changed files. frontend_full is true whenever full_suite is.
 set -euo pipefail
 
 is() { [ "${!1:-}" = true ]; }
@@ -30,6 +31,9 @@ validate_inputs() {
 decide() {
   local rust=false frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false
   if is FORCE_FULL_SHARED || is FORCE_FULL_RUST || is RUST; then rust=true; fi
+  # A shared driver moves both lanes at once (a lockfile bump can change any
+  # crate or package), so neither can be scoped to the other changed files.
+  if is FORCE_FULL_SHARED; then full_suite=true; fi
   # `frontend_full` activates the frontend lane as well as widening it: an i18n
   # catalogue change matches only frontend_full, and must still run a lane.
   if is FORCE_FULL_SHARED || is FORCE_FULL_FRONTEND || is FRONTEND || is FRONTEND_FULL; then

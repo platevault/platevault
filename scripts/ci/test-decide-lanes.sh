@@ -61,8 +61,14 @@ check unknown-plus-i18n 'ALL FRONTEND_FULL UNCLASSIFIED' "$both"
 check rust-tests-only 'ALL RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
 check rust-plus-doc 'ALL RUST DOCS' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
 check rust-generator-input 'ALL RUST DRIFT_INPUTS' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
-check cargo-lock 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
-check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' 'rust=true frontend=true frontend_full=true full_suite=false docs_only=false drift_cargo=true'
+# A crate or package manifest forces its own lane only, still scoped to the
+# changed crates.
+check crate-manifest 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
+# A shared driver (Cargo.lock, pnpm-lock.yaml, the root manifests, justfile,
+# scripts, ci.yml) runs both whole suites, also beside a crate edit.
+check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' "$both"
+check lockfile 'ALL FORCE_FULL_SHARED' "$both"
+check lockfile-plus-crate 'ALL FORCE_FULL_SHARED RUST' "$both"
 check i18n-only 'ALL FRONTEND_FULL' 'rust=false frontend=true frontend_full=true full_suite=false docs_only=false drift_cargo=false'
 check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false'
 # main's own catch-all, kept: changes but no filter answered at all.
@@ -167,5 +173,41 @@ if [ "$mode" != --against-main ]; then
   awk '$0 == "              - '\''justfile'\''" { sub(/justfile/, "justfile\t") } { print }' "$ci" >"$scratch/tab.yml"
   grep -q "'justfile"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
   check_drift drift-trailing-tab-fails "$scratch/tab.yml" fail
+
+  # The planner's answer against the test lanes' job guards in ci.yml. In the
+  # merge queue and on main the Rust and vitest suites run whatever the planner
+  # said, a docs-only change included, and also when it failed. On a pull
+  # request they follow the planner, and a failed planner runs nothing.
+  guards() { # event changes_result planner-output -> "job=true|false ..." for the test lanes
+    local event=$1 result=$2 lanes=$3 kv args=() heavy=true
+    [ "$event" = pull_request ] && heavy=false
+    for kv in $lanes; do args+=("$kv"); done
+    python3 "$here/gate-if-eval.py" "$ci" "event=$event" "heavy=$heavy" "changes_result=$result" "${args[@]}" \
+      | awk -F'\t' '$1 ~ /^(rust-tests|frontend-tests)$/ { printf "%s=%s ", $1, $2 }'
+  }
+  guard_check() { # name want event changes_result planner-output
+    local got
+    got=$(guards "$3" "$4" "$5"); got=${got% }
+    if [ "$got" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: got [$got] want [$2]"; fail=1; fi
+  }
+  for v in "${inputs[@]}"; do unset "$v"; done
+  export ALL=true DOCS=true
+  docs_lanes=$(decide 2>/dev/null | tr '\n' ' ')
+  # A planner that fails prints no lane, so every output reads as empty.
+  failed_rc=0
+  failed_lanes=$(env -u DOCS bash "$here/decide-lanes.sh" 2>/dev/null) || failed_rc=$?
+  unset ALL DOCS
+  if [ "$failed_rc" -ne 0 ] && [ -z "$failed_lanes" ]; then
+    echo "ok   planner-fails-on-a-missing-filter-output"
+  else
+    echo "FAIL planner-fails-on-a-missing-filter-output: exit $failed_rc, printed [$failed_lanes]"; fail=1
+  fi
+  for event in merge_group push; do
+    guard_check "guards-$event-docs-only-run-both-suites" 'rust-tests=true frontend-tests=true' "$event" success "$docs_lanes"
+    guard_check "guards-$event-failed-planner-runs-both-suites" 'rust-tests=true frontend-tests=true' "$event" failure ""
+  done
+  guard_check guards-pull_request-docs-only-runs-neither 'rust-tests=false frontend-tests=false' pull_request success "$docs_lanes"
+  guard_check guards-pull_request-failed-planner-runs-neither 'rust-tests=false frontend-tests=false' pull_request failure ""
+  guard_check guards-pull_request-rust-change-runs-rust 'rust-tests=true frontend-tests=false' pull_request success 'rust=true frontend=false'
 fi
 exit $fail
