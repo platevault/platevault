@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment node
 
 /**
  * gen-token-types.test.ts — behaviour of `scripts/gen-token-types.mjs`.
@@ -23,7 +24,9 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  extractScaleTables,
   extractTokenNames,
+  findUndefinedTokenRefs,
   renderTokenTypesDts,
 } from '../../scripts/gen-token-types.mjs';
 
@@ -42,5 +45,29 @@ describe('gen-token-types', () => {
     await expect(renderTokenTypesDts(names)).toMatchFileSnapshot(
       './__snapshots__/gen-token-types.synthetic.txt',
     );
+  });
+
+  it('reads the runtime scale tables from the CSS, text rem rounded at the 14px root', () => {
+    const tokensCss = `
+      :root { --pv-row-height: 32px; }
+      .density-compact { --pv-row-height: 24px; }
+      .density-spacious { --pv-row-height: 40px; }
+    `;
+    const foundationCss = `
+      :root { --pv-sp-0: 2px; --pv-sp-1: 4px; --pv-text-xs: 0.7857rem; --pv-text-base: 1rem; }
+      [data-theme="x"] { --pv-sp-9: 99px; }
+    `;
+
+    expect(extractScaleTables(tokensCss, foundationCss)).toEqual({
+      spacing: { '--pv-sp-0': 2, '--pv-sp-1': 4 },
+      text: { '--pv-text-xs': 11, '--pv-text-base': 14 },
+      rowHeight: { comfortable: 32, compact: 24, spacious: 40 },
+    });
+  });
+
+  it('lists the tokens an HTML document uses that no source defines', () => {
+    const html = '<p style="color: var(--pv-ink); fill: var(--pv-probe-missing)">';
+
+    expect(findUndefinedTokenRefs(html, ['pv-ink', 'pv-accent'])).toEqual(['--pv-probe-missing']);
   });
 });

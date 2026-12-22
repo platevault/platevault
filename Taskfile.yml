@@ -237,9 +237,10 @@ tasks:
       - task: tokens-types
       - bash scripts/check-generated-drift.sh
 
-  # (`apps/desktop/src/styles/tokens.d.ts`) from `tokens.css`.
+  # (`apps/desktop/src/styles/tokens.d.ts`) and the runtime scale tables
+  # (`tokens.scale.ts`) from the token CSS; fails on a splash.html token no CSS defines.
   tokens-types:
-    desc: Regenerate the committed design-token type union.
+    desc: Regenerate the committed design-token type union and scale tables.
     cmds:
       - pnpm --filter @astro-plan/desktop tokens:types
 
@@ -257,7 +258,7 @@ tasks:
     cmds:
       - pnpm --filter @astro-plan/contracts build
       - task: tokens-types
-      - bash scripts/check-generated-drift.sh packages/contracts/src/generated/ apps/desktop/src/styles/tokens.d.ts
+      - bash scripts/check-generated-drift.sh packages/contracts/src/generated/ apps/desktop/src/styles/tokens.d.ts apps/desktop/src/styles/tokens.scale.ts
 
   # lint, tests, typecheck, generated-artifact drift and the DB / dead-caller /
   # hot-read / lifecycle-strings / test-targets boundary ratchets, in that order.
