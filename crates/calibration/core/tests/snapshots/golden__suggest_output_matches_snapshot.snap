@@ -1,3 +1,7 @@
+---
+source: crates/calibration/core/tests/golden.rs
+expression: out
+---
 ## suggest s-1
 status match
 multi_status match
@@ -517,102 +521,3 @@ multi_status ambiguous
     "selectionReason": "compatible_fallback"
   }
 ]
-assign s-1 d-exact false Ok(AssignDecision { confidence: 0.9926027397260274, was_override: false, mismatched_dimensions: [] })
-assign s-1 d-exact true Ok(AssignDecision { confidence: 0.9926027397260274, was_override: false, mismatched_dimensions: [] })
-assign s-1 d-warm false Ok(AssignDecision { confidence: 0.5695890410958904, was_override: false, mismatched_dimensions: [] })
-assign s-1 d-warm true Ok(AssignDecision { confidence: 0.5695890410958904, was_override: false, mismatched_dimensions: [] })
-assign s-1 d-short false Ok(AssignDecision { confidence: 0.29917808219178077, was_override: false, mismatched_dimensions: [] })
-assign s-1 d-short true Ok(AssignDecision { confidence: 0.29917808219178077, was_override: false, mismatched_dimensions: [] })
-assign s-1 d-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-1 d-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
-assign s-1 f-ha false Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
-assign s-1 f-ha true Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
-assign s-1 f-ha-seam false Ok(AssignDecision { confidence: 0.38571428571428573, was_override: false, mismatched_dimensions: [] })
-assign s-1 f-ha-seam true Ok(AssignDecision { confidence: 0.38571428571428573, was_override: false, mismatched_dimensions: [] })
-assign s-1 f-oiii false Err(IncompatibleDimensions { dimensions: [Filter] })
-assign s-1 f-oiii true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
-assign s-1 b-1 false Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
-assign s-1 b-1 true Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
-assign s-1 b-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-1 b-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
-assign s-1 df-1 false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-1 df-1 true Ok(AssignDecision { confidence: 0.0, was_override: true, mismatched_dimensions: [Gain] })
-assign s-2 d-exact false Ok(AssignDecision { confidence: 0.29260273972602735, was_override: false, mismatched_dimensions: [] })
-assign s-2 d-exact true Ok(AssignDecision { confidence: 0.29260273972602735, was_override: false, mismatched_dimensions: [] })
-assign s-2 d-warm false Ok(AssignDecision { confidence: 0.46958904109589034, was_override: false, mismatched_dimensions: [] })
-assign s-2 d-warm true Ok(AssignDecision { confidence: 0.46958904109589034, was_override: false, mismatched_dimensions: [] })
-assign s-2 d-short false Ok(AssignDecision { confidence: 0.9991780821917808, was_override: false, mismatched_dimensions: [] })
-assign s-2 d-short true Ok(AssignDecision { confidence: 0.9991780821917808, was_override: false, mismatched_dimensions: [] })
-assign s-2 d-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-2 d-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
-assign s-2 f-ha false Ok(AssignDecision { confidence: 0.5, was_override: false, mismatched_dimensions: [] })
-assign s-2 f-ha true Ok(AssignDecision { confidence: 0.5, was_override: false, mismatched_dimensions: [] })
-assign s-2 f-ha-seam false Ok(AssignDecision { confidence: 0.6857142857142982, was_override: false, mismatched_dimensions: [] })
-assign s-2 f-ha-seam true Ok(AssignDecision { confidence: 0.6857142857142982, was_override: false, mismatched_dimensions: [] })
-assign s-2 f-oiii false Err(IncompatibleDimensions { dimensions: [Filter] })
-assign s-2 f-oiii true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
-assign s-2 b-1 false Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
-assign s-2 b-1 true Ok(AssignDecision { confidence: 0.9556164383561644, was_override: false, mismatched_dimensions: [] })
-assign s-2 b-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-2 b-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
-assign s-2 df-1 false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-2 df-1 true Ok(AssignDecision { confidence: 0.0, was_override: true, mismatched_dimensions: [Gain] })
-assign s-mixed d-exact false Err(SessionMixedState)
-assign s-mixed d-exact true Err(SessionMixedState)
-assign s-mixed d-warm false Err(SessionMixedState)
-assign s-mixed d-warm true Err(SessionMixedState)
-assign s-mixed d-short false Err(SessionMixedState)
-assign s-mixed d-short true Err(SessionMixedState)
-assign s-mixed d-gain false Err(SessionMixedState)
-assign s-mixed d-gain true Err(SessionMixedState)
-assign s-mixed f-ha false Err(SessionMixedState)
-assign s-mixed f-ha true Err(SessionMixedState)
-assign s-mixed f-ha-seam false Err(SessionMixedState)
-assign s-mixed f-ha-seam true Err(SessionMixedState)
-assign s-mixed f-oiii false Err(SessionMixedState)
-assign s-mixed f-oiii true Err(SessionMixedState)
-assign s-mixed b-1 false Err(SessionMixedState)
-assign s-mixed b-1 true Err(SessionMixedState)
-assign s-mixed b-gain false Err(SessionMixedState)
-assign s-mixed b-gain true Err(SessionMixedState)
-assign s-mixed df-1 false Err(SessionMixedState)
-assign s-mixed df-1 true Err(SessionMixedState)
-assign s-sparse d-exact false Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
-assign s-sparse d-exact true Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
-assign s-sparse d-warm false Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
-assign s-sparse d-warm true Ok(AssignDecision { confidence: 0.6, was_override: false, mismatched_dimensions: [] })
-assign s-sparse d-short false Ok(AssignDecision { confidence: 0.29999999999999993, was_override: false, mismatched_dimensions: [] })
-assign s-sparse d-short true Ok(AssignDecision { confidence: 0.29999999999999993, was_override: false, mismatched_dimensions: [] })
-assign s-sparse d-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-sparse d-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
-assign s-sparse f-ha false Err(IncompatibleDimensions { dimensions: [Filter] })
-assign s-sparse f-ha true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
-assign s-sparse f-ha-seam false Err(IncompatibleDimensions { dimensions: [Filter] })
-assign s-sparse f-ha-seam true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
-assign s-sparse f-oiii false Err(IncompatibleDimensions { dimensions: [Filter] })
-assign s-sparse f-oiii true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Filter] })
-assign s-sparse b-1 false Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
-assign s-sparse b-1 true Ok(AssignDecision { confidence: 1.0, was_override: false, mismatched_dimensions: [] })
-assign s-sparse b-gain false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-sparse b-gain true Ok(AssignDecision { confidence: 0.7, was_override: true, mismatched_dimensions: [Gain] })
-assign s-sparse df-1 false Err(IncompatibleDimensions { dimensions: [Gain] })
-assign s-sparse df-1 true Ok(AssignDecision { confidence: 0.0, was_override: true, mismatched_dimensions: [Gain] })
-rotation Some(90.0) Some(90.0) false RotationMatch { matched: true, warning: None }
-rotation Some(90.0) Some(91.5) false RotationMatch { matched: true, warning: Some(Deviation { deg: 1.5 }) }
-rotation None Some(90.0) false RotationMatch { matched: true, warning: Some(RotationUnavailable) }
-rotation None Some(90.0) true RotationMatch { matched: false, warning: None }
-dark_tolerance 0 1000
-dark_tolerance 1000000 1000
-dark_tolerance 300000000 100000
-dark_tolerance 600000000 100000
-dark_bias_age 0 Fresh
-dark_bias_age 30 Fresh
-dark_bias_age 90 Yellow
-dark_bias_age 200 Red
-flat_age 0 Fresh
-flat_age 1 Fresh
-flat_age 3 Yellow
-flat_age 8 Red
-night_distance 2026-03-10 2026-03-01 Some(9.0)
-night_distance 2026-03-10 bad None
-night_distance 2025-12-31 2026-01-01 Some(1.0)
