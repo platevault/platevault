@@ -69,7 +69,7 @@ on:
     # tier (the `heavy` job). Any label restarts the run.
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
-    branches: [main]
+    branches: [main, scratch/ci-wall-harness-3]
   # Required for the merge queue. A queued PR waits on the same contexts branch
   # protection requires; a workflow that does not trigger on `merge_group`
   # publishes none of them, so the entry never resolves and the queue stalls
