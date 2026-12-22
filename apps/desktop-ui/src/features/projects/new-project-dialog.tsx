@@ -19,15 +19,17 @@ import { useRef, useState } from "react"
 import { equipmentQuery } from "@/api/equipment"
 import { failureOf, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useRoutable } from "@/app/navigation"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fields"
 import { ConfirmDialog } from "@/components/app/confirm-dialog"
+import { PlaceLink } from "@/components/app/previews"
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { readFailureMessage } from "@/components/app/run-result"
 import { type GoalDraft, goalKindsError, GoalValuesEditor, NO_GOALS } from "@/components/domain/goal-fields"
-import { NoSavedRigs } from "@/components/domain/saved-rigs"
+import { EQUIPMENT_SETTINGS, NoSavedRigs } from "@/components/domain/saved-rigs"
 import { draftOf, goalInputsOf } from "./goal-draft"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
@@ -68,6 +70,9 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
   }
   const goalError = goals.values.map((goal) => goalKindsError(m, goal)).find(Boolean)
   const label = m.newproject_create()
+  const routable = useRoutable()
+  // The fix sits next to the reason only when there is no rig to pick at all, and only when the Equipment route exists.
+  const noRigsToPick = savedRigs?.length === 0
   // The library refuses a Project without a subject or a rig (project_create), so Create says so first.
   const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : selectedRigIds.length === 0 ? m.project_rig_required() : (goalError ?? null)
   // Escape, an outside click or Cancel on a typed draft asks before it is thrown away.
@@ -126,11 +131,15 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
       ) : null}
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
       {/* Why Create does nothing, in words next to the form: the blockers preview alone is invisible until hovered. */}
-      {dirty && missing ? (
-        <p role="note" data-testid="create-blocked-reason">
-          {m.actions_blocked({ action: label })} · {missing}
-        </p>
-      ) : null}
+      {/* A live region that is always mounted: one mounted with its text is not announced. Its text changes only when the reason does, so typing does not re-announce. */}
+      <p role="status" data-testid="create-blocked-reason">
+        {dirty && missing ? (
+          <>
+            {m.actions_blocked({ action: label })} · {missing}
+            {noRigsToPick && routable(EQUIPMENT_SETTINGS) ? <PlaceLink link={{ to: EQUIPMENT_SETTINGS }}>{m.rigs_add_in_settings()}</PlaceLink> : null}
+          </>
+        ) : null}
+      </p>
     </FormDialog>
     {asking ? (
       <ConfirmDialog

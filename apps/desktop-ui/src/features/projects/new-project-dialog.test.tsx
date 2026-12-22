@@ -230,7 +230,8 @@ describe("New Project", () => {
     await nameIt(user)
     await pickSubject(user)
     expect(createButton()).toHaveAttribute("aria-disabled", "true")
-    expect(screen.getByRole("note")).toHaveTextContent(m.project_rig_required())
+    expect(screen.getByRole("status")).toHaveTextContent(m.project_rig_required())
+    expect(within(screen.getByRole("status")).queryByRole("link")).toBeNull()
     await user.click(createButton())
     expect(created).toEqual([])
   })
@@ -239,6 +240,30 @@ describe("New Project", () => {
     host(() => [])
     renderDialog({ withEquipmentSettings: true })
     expect(await screen.findByRole("link", { name: m.rigs_add_in_settings() })).toHaveAttribute("href", "/settings/equipment")
+  })
+
+  it("puts a link to Settings › Equipment in the reason when no rig exists and the route is registered", async () => {
+    host(() => [])
+    const { user } = renderDialog({ withEquipmentSettings: true })
+    await nameIt(user)
+    await pickSubject(user)
+    const note = screen.getByRole("status")
+    expect(note).toHaveTextContent(m.project_rig_required())
+    expect(within(note).getByRole("link", { name: m.rigs_add_in_settings() })).toHaveAttribute("href", "/settings/equipment")
+  })
+
+  it("announces the reason politely from a region that exists before the reason does, and clears it once a rig is ticked", async () => {
+    host()
+    const { user } = renderDialog()
+    const note = await screen.findByTestId("create-blocked-reason")
+    expect(note).toHaveAttribute("role", "status")
+    expect(note).toBeEmptyDOMElement()
+    await nameIt(user)
+    await pickSubject(user)
+    expect(screen.getByTestId("create-blocked-reason")).toBe(note)
+    expect(note).toHaveTextContent(m.project_rig_required())
+    await user.click(await screen.findByRole("checkbox", { name: "RedCat 51" }))
+    expect(note).toBeEmptyDOMElement()
   })
 
   it("words a failed rig read with Retry, and offers the rigs once a retry reads them", async () => {

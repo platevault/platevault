@@ -8,7 +8,7 @@ import { useMessages } from "@/app/preferences"
 import { useRoutable } from "@/app/navigation"
 import { PlaceLink } from "@/components/app/previews"
 
-const EQUIPMENT_SETTINGS = "/settings/equipment"
+export const EQUIPMENT_SETTINGS = "/settings/equipment"
 
 /** Inline, so it can stand as a field's empty line (`ChoiceListField` `empty`) or alone in a section. */
 export function NoSavedRigs() {
