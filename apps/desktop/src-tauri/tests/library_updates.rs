@@ -3,8 +3,9 @@
 
 //! The library host's updater (astro-plan-ut6sr, spec 051 FR-029, J17 S1):
 //! started by the library host's own startup step, a manual check through the
-//! library update commands reads a feed this test serves on the loopback
-//! address and shows the release it announces, and nothing is downloaded.
+//! library update commands reads the release list and the chosen release's
+//! manifest this test serves on the loopback address and shows the release
+//! it announces, and nothing is downloaded.
 //! Without an updater the commands answer `provider_unavailable`.
 
 use std::io::{BufRead, BufReader, Write};
@@ -21,11 +22,21 @@ use serde_json::json;
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::Manager;
 
-/// Serve `manifest` at `/latest.json` and 404 elsewhere; returns the feed URL
-/// and every path requested.
+/// Serve a release list at `/releases` naming one published `v9.9.9` whose
+/// `latest.json` asset is `manifest`, and 404 elsewhere; returns the release
+/// list URL and every path requested.
 fn serve(manifest: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let url = format!("http://{}/latest.json", listener.local_addr().expect("address"));
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let list = serde_json::to_vec(&json!([{
+        "tag_name": "v9.9.9",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-12-01T00:00:00Z",
+        "assets": [{ "name": "latest.json", "browser_download_url": format!("{base}/latest.json") }],
+    }]))
+    .expect("release list");
+    let url = format!("{base}/releases");
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&requests);
     std::thread::spawn(move || {
@@ -39,10 +50,10 @@ fn serve(manifest: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
                 header.clear();
             }
             let path = request_line.split_whitespace().nth(1).unwrap_or_default().to_owned();
-            let (status, body) = if path == "/latest.json" {
-                ("200 OK", manifest.clone())
-            } else {
-                ("404 Not Found", Vec::new())
+            let (status, body) = match path.as_str() {
+                "/releases" => ("200 OK", list.clone()),
+                "/latest.json" => ("200 OK", manifest.clone()),
+                _ => ("404 Not Found", Vec::new()),
             };
             seen.lock().expect("requests").push(path);
             let head = format!(
@@ -55,9 +66,10 @@ fn serve(manifest: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
     (url, requests)
 }
 
-/// A `latest.json` announcing 9.9.9 for every desktop platform's bare key.
+/// A `latest.json` announcing 9.9.9 for every desktop platform's bare key,
+/// its payload on the loopback release host.
 fn manifest() -> Vec<u8> {
-    let entry = json!({ "url": "https://example.invalid/never-downloaded", "signature": "unused" });
+    let entry = json!({ "url": "https://127.0.0.1:9/never-downloaded", "signature": "unused" });
     let platforms: serde_json::Map<_, _> =
         ["linux-x86_64", "linux-aarch64", "darwin-x86_64", "darwin-aarch64", "windows-x86_64"]
             .into_iter()
@@ -76,15 +88,15 @@ fn public_key() -> String {
 
 #[test]
 fn library_startup_registers_updates_and_a_manual_check_makes_the_offer() {
-    let (endpoint, requests) = serve(manifest());
-    // The library host reads its feed from the app config; point it at the
-    // loopback feed, keeping the shipped key.
+    let (releases, requests) = serve(manifest());
+    // The library host reads its release list from the app config; point it
+    // at the loopback list, keeping the shipped key.
     let mut context = mock_context(noop_assets());
     context
         .config_mut()
         .plugins
         .0
-        .insert("updater".to_owned(), json!({ "pubkey": public_key(), "endpoints": [endpoint] }));
+        .insert("updater".to_owned(), json!({ "pubkey": public_key(), "releases": releases }));
     // The settings store goes beside an isolated catalog, as a test run's does.
     let store = tempfile::tempdir().expect("store dir");
     std::env::set_var(DATA_DIR_ENV, store.path());
@@ -121,8 +133,8 @@ fn library_startup_registers_updates_and_a_manual_check_makes_the_offer() {
     assert_eq!(offered.as_deref(), Some("9.9.9"), "the startup's offer names the release");
     assert_eq!(
         *requests.lock().expect("requests"),
-        ["/latest.json"],
-        "one manifest read and no download"
+        ["/releases", "/latest.json"],
+        "one release list read, one manifest read and no download"
     );
 }
 

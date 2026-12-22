@@ -1,8 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Where the updater reads the manifest, the release-candidate list and the
-//! payload from.
+//! Where the updater reads the release list, the chosen release's manifest
+//! and its payload from.
 
 use std::future::Future;
 use std::io;
@@ -19,37 +19,22 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Receives each downloaded chunk in order; an error stops the download.
 pub type ChunkSink<'a> = dyn FnMut(&[u8]) -> io::Result<()> + Send + 'a;
 
-/// Which hosts a request, and every redirect it follows, may reach.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hosts {
-    /// Any HTTPS host: the configured stable endpoint and the payloads its
-    /// manifest names.
-    Configured,
-    /// GitHub's release download hosts only ([`RELEASE_HOSTS`]): a release
-    /// candidate's manifest and payload, which the GitHub API pointed at.
-    GitHubReleases,
-}
-
 /// Where a GitHub release asset is served from: the `releases/download` URL
 /// and the asset stores it redirects to.
 pub const RELEASE_HOSTS: &[&str] =
     &["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 
-/// Whether `url` is an HTTPS URL on one of GitHub's release download hosts.
-pub fn is_release_asset_url(url: &Url) -> bool {
-    url.scheme() == "https" && url.host_str().is_some_and(|host| RELEASE_HOSTS.contains(&host))
-}
-
 /// The network side of the updater: the HTTPS client in the app, a fake that
-/// counts requests in tests.
+/// counts requests in tests. A manifest and a payload are release assets, so
+/// their requests, and every redirect those follow, stay on the release
+/// asset hosts.
 pub trait Source: Send + Sync {
-    /// The manifest at `url`, or `None` when the endpoint answers
-    /// `204 No Content` (no update).
-    fn manifest<'a>(
-        &'a self,
-        url: &'a Url,
-        hosts: Hosts,
-    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, UpdateError>>;
+    /// Whether `url` is a release asset URL this source requests: HTTPS on
+    /// one of [`RELEASE_HOSTS`] in the app.
+    fn is_release_asset(&self, url: &Url) -> bool;
+
+    /// The manifest at `url`.
+    fn manifest<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Vec<u8>, UpdateError>>;
 
     /// The JSON the GitHub REST API answers for the release list at `url`.
     fn releases<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Vec<u8>, ReleasesFailure>>;
@@ -58,7 +43,6 @@ pub trait Source: Send + Sync {
     fn download<'a>(
         &'a self,
         url: &'a Url,
-        hosts: Hosts,
         sink: &'a mut ChunkSink<'_>,
     ) -> BoxFuture<'a, Result<(), UpdateError>>;
 }
@@ -84,8 +68,9 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, Debug)]
 struct Limits {
     manifest_bytes: u64,
-    /// The GitHub release list (`releases?per_page=20`): release notes and
-    /// asset lists, tens of kilobytes per release.
+    /// The GitHub release list: one page of up to 100 releases with their
+    /// notes and asset lists. 16 MiB holds today's page many times over,
+    /// not 100 near-limit notes; a larger page fails the check.
     releases_bytes: u64,
     payload_bytes: u64,
     /// How long a whole download may take, so a server that drips bytes
@@ -98,17 +83,16 @@ impl Limits {
     /// is well under 1 GiB. An hour downloads that over a slow connection.
     const APP: Self = Self {
         manifest_bytes: 1 << 20,
-        releases_bytes: 4 << 20,
+        releases_bytes: 16 << 20,
         payload_bytes: 1 << 30,
         download_deadline: Duration::from_hours(1),
     };
 }
 
-/// The HTTPS client. Follows redirects, as GitHub's `releases/latest/download`
-/// URLs need, but only to HTTPS, and uses the system proxy and certificate
-/// store. [`Hosts::GitHubReleases`] requests go through a second client whose
-/// redirect policy checks every hop against the release hosts before it
-/// connects.
+/// The HTTPS client. Uses the system proxy and certificate store. The release
+/// list request follows redirects, but only to HTTPS; manifest and payload
+/// requests go through a second client whose redirect policy checks every
+/// hop against the release hosts before it connects.
 pub struct Http {
     client: reqwest::Client,
     release_client: reqwest::Client,
@@ -122,16 +106,17 @@ impl Http {
         Self::build(user_agent, true, Limits::APP, RELEASE_HOSTS)
     }
 
-    /// A client that also reads plain HTTP, for a test feed on the loopback
-    /// address (`Updater::for_local_feed`).
+    /// A client that also reads plain HTTP and takes `127.0.0.1` as its one
+    /// release host, for a test feed on the loopback address
+    /// (`Updater::for_local_feed`).
     #[cfg(feature = "local-feed")]
     pub fn local(user_agent: &str) -> Result<Self, UpdateError> {
-        Self::build(user_agent, false, Limits::APP, RELEASE_HOSTS)
+        Self::build(user_agent, false, Limits::APP, &["127.0.0.1"])
     }
 
     /// `https_only` refuses a plain-HTTP URL, including one a redirect leads
     /// to; only tests against a local plain-HTTP server turn it off.
-    /// `release_hosts` are the hosts a [`Hosts::GitHubReleases`] request may
+    /// `release_hosts` are the hosts a manifest or payload request may
     /// reach.
     fn build(
         user_agent: &str,
@@ -168,16 +153,14 @@ impl Http {
         Ok(Self { client, release_client, release_hosts, https_only, limits })
     }
 
-    /// The client for `hosts`, once `url` itself is allowed.
-    fn client_for(&self, url: &Url, hosts: Hosts) -> Result<&reqwest::Client, UpdateError> {
-        match hosts {
-            Hosts::Configured => Ok(&self.client),
-            Hosts::GitHubReleases if allowed(url, self.release_hosts, self.https_only) => {
-                Ok(&self.release_client)
-            }
-            Hosts::GitHubReleases => Err(UpdateError::Network(format!(
+    /// The release-host client, once `url` itself is a release asset URL.
+    fn release_client_for(&self, url: &Url) -> Result<&reqwest::Client, UpdateError> {
+        if self.is_release_asset(url) {
+            Ok(&self.release_client)
+        } else {
+            Err(UpdateError::Network(format!(
                 "{url} is not on the GitHub release hosts, so it was not requested"
-            ))),
+            )))
         }
     }
 }
@@ -192,31 +175,29 @@ fn allowed(url: &Url, hosts: &[&str], https_only: bool) -> bool {
 }
 
 impl Source for Http {
-    fn manifest<'a>(
-        &'a self,
-        url: &'a Url,
-        hosts: Hosts,
-    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, UpdateError>> {
+    fn is_release_asset(&self, url: &Url) -> bool {
+        allowed(url, self.release_hosts, self.https_only)
+    }
+
+    fn manifest<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Vec<u8>, UpdateError>> {
         Box::pin(async move {
             let response = self
-                .client_for(url, hosts)?
+                .release_client_for(url)?
                 .get(url.clone())
                 .header(ACCEPT, "application/json")
                 .timeout(MANIFEST_TIMEOUT)
                 .send()
                 .await
+                .map_err(network)?
+                .error_for_status()
                 .map_err(network)?;
-            if response.status() == StatusCode::NO_CONTENT {
-                return Ok(None);
-            }
-            let response = response.error_for_status().map_err(network)?;
             let mut body = Vec::new();
             read_body(response, "update manifest", self.limits.manifest_bytes, &mut |chunk| {
                 body.extend_from_slice(chunk);
                 Ok(())
             })
             .await?;
-            Ok(Some(body))
+            Ok(body)
         })
     }
 
@@ -256,12 +237,11 @@ impl Source for Http {
     fn download<'a>(
         &'a self,
         url: &'a Url,
-        hosts: Hosts,
         sink: &'a mut ChunkSink<'_>,
     ) -> BoxFuture<'a, Result<(), UpdateError>> {
         Box::pin(async move {
             let response = self
-                .client_for(url, hosts)?
+                .release_client_for(url)?
                 .get(url.clone())
                 .header(ACCEPT, "application/octet-stream")
                 // Covers the body too, not only the request.
@@ -318,7 +298,7 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
 
-    use super::{Hosts, Http, Limits, ReleasesFailure, Source};
+    use super::{Http, Limits, ReleasesFailure, Source};
     use crate::update::UpdateError;
 
     /// How a test route answers.
@@ -403,30 +383,16 @@ mod tests {
             Body::Sized(b"{\"version\":\"0.7.0\"}".to_vec()),
         )])
         .await;
-        let manifest = http()
-            .manifest(&base.join("latest.json").expect("url"), Hosts::Configured)
-            .await
-            .expect("fetch");
-        assert_eq!(manifest.as_deref(), Some(&b"{\"version\":\"0.7.0\"}"[..]));
-    }
-
-    #[tokio::test]
-    async fn no_content_means_no_update() {
-        let base = serve(vec![("/latest.json", "204 No Content", Body::Sized(Vec::new()))]).await;
-        let manifest = http()
-            .manifest(&base.join("latest.json").expect("url"), Hosts::Configured)
-            .await
-            .expect("fetch");
-        assert_eq!(manifest, None);
+        let manifest =
+            http().manifest(&base.join("latest.json").expect("url")).await.expect("fetch");
+        assert_eq!(manifest, b"{\"version\":\"0.7.0\"}");
     }
 
     #[tokio::test]
     async fn an_error_status_fails_the_request() {
         let base = serve(Vec::new()).await;
-        let error = http()
-            .manifest(&base.join("latest.json").expect("url"), Hosts::Configured)
-            .await
-            .expect_err("404");
+        let error =
+            http().manifest(&base.join("latest.json").expect("url")).await.expect_err("404");
         assert!(
             matches!(&error, UpdateError::Network(message) if message.contains("404")),
             "{error}"
@@ -435,11 +401,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_release_list_is_requested_as_the_github_api_asks() {
-        let (base, requests) =
-            serve_recording(vec![("/releases?per_page=20", "200 OK", Body::Sized(b"[]".to_vec()))])
-                .await;
+        let (base, requests) = serve_recording(vec![(
+            "/releases?per_page=100",
+            "200 OK",
+            Body::Sized(b"[]".to_vec()),
+        )])
+        .await;
         let body =
-            http().releases(&base.join("releases?per_page=20").expect("url")).await.expect("list");
+            http().releases(&base.join("releases?per_page=100").expect("url")).await.expect("list");
         assert_eq!(body, b"[]");
         let request = requests.lock().expect("requests")[0].to_ascii_lowercase();
         assert!(request.contains("accept: application/vnd.github+json\r\n"), "{request}");
@@ -454,11 +423,9 @@ mod tests {
             ("/cdn/latest.json", "200 OK", Body::Sized(b"{}".to_vec())),
         ])
         .await;
-        let manifest = http()
-            .manifest(&base.join("latest.json").expect("url"), Hosts::GitHubReleases)
-            .await
-            .expect("fetch");
-        assert_eq!(manifest.as_deref(), Some(&b"{}"[..]));
+        let manifest =
+            http().manifest(&base.join("latest.json").expect("url")).await.expect("fetch");
+        assert_eq!(manifest, b"{}");
         assert_eq!(requests.lock().expect("requests").len(), 2);
     }
 
@@ -476,11 +443,11 @@ mod tests {
         let hop: &'static str = Box::leak(hop.into_boxed_str());
         let base = serve(vec![("/latest.json", hop, Body::Sized(Vec::new()))]).await;
         let url = base.join("latest.json").expect("url");
-        let error = http().manifest(&url, Hosts::GitHubReleases).await.expect_err("foreign hop");
+        let error = http().manifest(&url).await.expect_err("foreign hop");
         assert!(matches!(error, UpdateError::Network(_)), "{error}");
         let mut payload = 0;
         let error = http()
-            .download(&url, Hosts::GitHubReleases, &mut |chunk| {
+            .download(&url, &mut |chunk| {
                 payload += chunk.len();
                 Ok(())
             })
@@ -493,10 +460,6 @@ mod tests {
             0,
             "the foreign host was contacted"
         );
-
-        // The configured stable client keeps following any redirect.
-        let manifest = http().manifest(&url, Hosts::Configured).await.expect("stable follows");
-        assert_eq!(manifest.as_deref(), Some(&b"{}"[..]));
     }
 
     #[tokio::test]
@@ -505,12 +468,32 @@ mod tests {
             serve_recording(vec![("/latest.json", "200 OK", Body::Sized(b"{}".to_vec()))]).await;
         let mut url = foreign.join("latest.json").expect("url");
         url.set_host(Some("localhost")).expect("host");
-        let error = http().manifest(&url, Hosts::GitHubReleases).await.expect_err("foreign");
+        let error = http().manifest(&url).await.expect_err("foreign");
         assert!(
             matches!(&error, UpdateError::Network(message) if message.contains("not on the GitHub release hosts")),
             "{error}"
         );
         assert_eq!(requests.lock().expect("requests").len(), 0);
+    }
+
+    #[test]
+    fn the_app_takes_only_https_on_the_github_release_hosts_as_release_assets() {
+        let client = Http::new("PlateVault/test").expect("client");
+        for asset in [
+            "https://github.com/platevault/platevault/releases/download/v0.7.0/latest.json",
+            "https://objects.githubusercontent.com/github-production-release-asset/1/latest.json",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/latest.json",
+        ] {
+            assert!(client.is_release_asset(&Url::parse(asset).expect("url")), "{asset}");
+        }
+        for foreign in [
+            "http://github.com/platevault/platevault/releases/download/v0.7.0/latest.json",
+            "https://github.com.example.org/latest.json",
+            "https://api.github.com/repos/platevault/platevault/releases",
+            "https://example.org/latest.json",
+        ] {
+            assert!(!client.is_release_asset(&Url::parse(foreign).expect("url")), "{foreign}");
+        }
     }
 
     #[tokio::test]
@@ -547,14 +530,10 @@ mod tests {
         let base = serve(vec![("/update.AppImage", "200 OK", Body::Sized(payload.clone()))]).await;
         let mut received = Vec::new();
         http()
-            .download(
-                &base.join("update.AppImage").expect("url"),
-                Hosts::Configured,
-                &mut |chunk| {
-                    received.extend_from_slice(chunk);
-                    Ok(())
-                },
-            )
+            .download(&base.join("update.AppImage").expect("url"), &mut |chunk| {
+                received.extend_from_slice(chunk);
+                Ok(())
+            })
             .await
             .expect("download");
         assert_eq!(received, payload);
@@ -565,23 +544,21 @@ mod tests {
     /// policy checks `https_only` for every hop).
     #[tokio::test]
     async fn the_app_client_refuses_plain_http() {
-        let base = serve(vec![("/latest.json", "200 OK", Body::Sized(b"{}".to_vec()))]).await;
+        let (base, requests) =
+            serve_recording(vec![("/releases", "200 OK", Body::Sized(b"[]".to_vec()))]).await;
         let client = Http::new("PlateVault/test").expect("client");
-        let error = client
-            .manifest(&base.join("latest.json").expect("url"), Hosts::Configured)
-            .await
-            .expect_err("http");
-        assert!(matches!(error, UpdateError::Network(_)), "{error}");
+        let failure =
+            client.releases(&base.join("releases").expect("url")).await.expect_err("http");
+        assert!(matches!(failure, ReleasesFailure::Other(UpdateError::Network(_))), "{failure:?}");
+        assert_eq!(requests.lock().expect("requests").len(), 0);
     }
 
     #[tokio::test]
     async fn a_manifest_over_its_limit_is_refused() {
         let base = serve(vec![("/latest.json", "200 OK", Body::Sized(vec![b' '; 64]))]).await;
         let client = plain_http(Limits { manifest_bytes: 32, ..Limits::APP });
-        let error = client
-            .manifest(&base.join("latest.json").expect("url"), Hosts::Configured)
-            .await
-            .expect_err("too large");
+        let error =
+            client.manifest(&base.join("latest.json").expect("url")).await.expect_err("too large");
         assert!(
             matches!(&error, UpdateError::Network(message) if message.contains("larger than 32 bytes")),
             "{error}"
@@ -594,14 +571,10 @@ mod tests {
         let client = plain_http(Limits { payload_bytes: 32, ..Limits::APP });
         let mut received = 0;
         let error = client
-            .download(
-                &base.join("update.AppImage").expect("url"),
-                Hosts::Configured,
-                &mut |chunk| {
-                    received += chunk.len();
-                    Ok(())
-                },
-            )
+            .download(&base.join("update.AppImage").expect("url"), &mut |chunk| {
+                received += chunk.len();
+                Ok(())
+            })
             .await
             .expect_err("too large");
         assert!(
@@ -618,14 +591,10 @@ mod tests {
         let client = plain_http(Limits { payload_bytes: 1000, ..Limits::APP });
         let mut received = 0;
         let error = client
-            .download(
-                &base.join("update.AppImage").expect("url"),
-                Hosts::Configured,
-                &mut |chunk| {
-                    received += chunk.len();
-                    Ok(())
-                },
-            )
+            .download(&base.join("update.AppImage").expect("url"), &mut |chunk| {
+                received += chunk.len();
+                Ok(())
+            })
             .await
             .expect_err("too large");
         assert!(
@@ -642,9 +611,7 @@ mod tests {
             plain_http(Limits { download_deadline: Duration::from_millis(300), ..Limits::APP });
         let started = Instant::now();
         let error = client
-            .download(&base.join("update.AppImage").expect("url"), Hosts::Configured, &mut |_| {
-                Ok(())
-            })
+            .download(&base.join("update.AppImage").expect("url"), &mut |_| Ok(()))
             .await
             .expect_err("deadline");
         assert!(matches!(error, UpdateError::Network(_)), "{error}");

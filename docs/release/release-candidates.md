@@ -30,22 +30,39 @@ The macOS journeys run but don't block yet: `tauri-plugin-webdriver` has no work
 
 A maintainer can publish a draft from the GitHub UI while a job is writing to it, and Actions concurrency does not serialize that. The scripts re-read the release immediately before each write, so such a publish stops the job without a write. The read and the write are still two API calls. A publish in the sub-second window between them is not caught, and the write lands on the published release. This gap is accepted. Once immutable releases are on, GitHub itself refuses writes to a published release, which closes the window. Don't publish a draft by hand while its workflow runs.
 
-### How the app finds a candidate
+### How the app finds an update
 
-Publishing a candidate changes no stable release's assets. The stable `latest.json` announces that release only. Each published `rc/vX.Y.Z-rc.N` prerelease carries its own `latest.json`.
+Stable releases and candidates reach the app the same way. Every published `vX.Y.Z` release and every published `rc/vX.Y.Z-rc.N` prerelease carries its own `latest.json`, written and verified while the release was a draft. Publishing a release or a candidate changes no other release's assets.
 
-Testers enable **Include release candidates** in the app's update settings. It is off by default. Every check reads the stable endpoint, `releases/latest/download/latest.json`, as before. With the setting on, the app (`crates/desktop/services/src/update/candidates.rs`) also:
+Every check (`crates/desktop/services/src/update/releases.rs`, called from `update/mod.rs`):
 
-1. asks the GitHub REST API for `GET /repos/platevault/platevault/releases?per_page=20`. The request is unauthenticated, with `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`.
-2. takes the highest-versioned release that meets all of these: published and not a draft, a prerelease, tagged `rc/vX.Y.Z-rc.N`, with a `latest.json` asset.
-3. downloads that asset from its `browser_download_url`, and reads it exactly as it reads the stable manifest. Its version must be the tag's. The URL must be HTTPS on a GitHub release host: `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`. The same rule holds for every redirect, checked before the client connects, and for the payload URL in the candidate's manifest and its redirects.
-4. offers whichever of the candidate and the stable release is newer than the installed version. If the stable check fails, the check fails, even with a candidate. Without the stable version, the app could offer a candidate older than the published release.
+1. asks the GitHub REST API for one page of the release list, `GET /repos/platevault/platevault/releases?per_page=100` (`plugins.updater.releases` in `tauri.conf.json`). The request is unauthenticated, with `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`. The app reads that one page and never follows a `Link` header.
+2. takes the highest-versioned release that is published and not a draft, and has a `latest.json` asset:
+   - by default, a release that is not a prerelease, tagged `vX.Y.Z` with no pre-release or build part;
+   - with **Include release candidates** on (testers only, off by default), also a prerelease tagged `rc/vX.Y.Z-rc.N`. A stable release newer than every candidate wins. Once X.Y.Z ships, a candidate tester moves to it.
 
-The app does not trust the API answer for integrity: it only says where a manifest is. As for a stable release, the app installs the payload only when two checks pass. Its minisign signature must verify against the key the app embeds. Its trusted comment must name the version the manifest announces.
+   The app ignores other tags. It logs and skips a newer eligible release without `latest.json`.
+3. stops with no offer when that release's version is not newer than the installed one. Otherwise it downloads the asset from its `browser_download_url`. That URL must be HTTPS on a GitHub release host: `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`. The same rule holds for every redirect, checked before the client connects, and for the payload URL in the manifest and its redirects.
+4. offers the release only when the manifest announces the tag's version.
 
-The unauthenticated API allows 60 requests an hour per IP address. A failed lookup never touches the stable result: the app logs a warning and offers the stable release alone. Failures include a network error, a malformed answer, a refused asset URL, and a `403` or `429` rate limit. After a rate limit the app does not ask the API again until the time in the answer's `x-ratelimit-reset` header. A reset time the clock cannot represent counts as absent, so the app doesn't pause.
+The app does not trust the API answer for integrity: it only says where a manifest is. The app installs a payload only when two checks pass. Its minisign signature must verify against the key the app embeds. Its trusted comment must name the version the manifest announces.
 
-Clients released before this change read candidates from a `candidates` key in the stable `latest.json`. That key is no longer written, so those clients see stable releases only. Testers on such a version install the next candidate from its prerelease page.
+The app uses one path and no fallback. After a failed lookup the check fails with a logged reason and offers nothing. The app never reads another release or the static `releases/latest/download/latest.json` URL instead. A lookup fails on any of these:
+
+- a network error;
+- a malformed answer, such as a release record that lacks one of `draft`, `prerelease`, `published_at` and `assets`;
+- a page of more than 100 releases;
+- a refused asset URL;
+- a manifest for another version;
+- a `403` or `429` rate limit.
+
+The unauthenticated API allows 60 requests an hour per IP address. After a rate limit the app does not ask the API again until the time in the answer's `x-ratelimit-reset` header. A reset time the clock cannot represent counts as absent, so the app doesn't pause.
+
+One page is enough. The API lists releases newest first, and far fewer than 100 releases come between two stable releases. On 2026-12-22 the repository has 11 releases in total. The newest stable release drops off the page only after 100 newer candidates. A stable-channel check then finds no release and shows no update. The release-candidate channel still finds the newest candidate.
+
+The app reads at most 16 MiB of the page. On 2026-12-22 the page is 303 KB, about 27 KB per release. 100 releases with notes near GitHub's 125,000-character limit do not fit. A page over 16 MiB fails the check with no update offered, even when its JSON is valid.
+
+Stable releases keep publishing `latest.json`, so `releases/latest/download/latest.json` still serves the newest stable manifest. Clients released before this change poll that URL. They are unsupported but keep working. Clients from before the per-candidate manifests read candidates from a `candidates` key in the stable `latest.json`. That key is no longer written, so those clients see stable releases only. Testers on such a version install the next candidate from its prerelease page.
 
 A failed candidate stays failed. Fix main, then cut the next candidate; N goes up by one.
 
