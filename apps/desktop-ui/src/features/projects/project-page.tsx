@@ -190,7 +190,9 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     run: dialogs.edit,
   }
   const duplicate: Action = { id: "duplicate", label: m.project_duplicate(), icon: Copy, opensDialog: true, run: dialogs.duplicate }
-  const missingApply = missingInputs(m, header)
+  // shortcut: no sessions blocks Apply even when an earlier Apply left links to clear; upgrade when the inputs read reports applied state.
+  const noSessions = inputs.data?.desired.sessions.length === 0
+  const missingApply = missingInputs(m, header) ?? (noSessions ? m.project_apply_needs_sessions() : null)
   const apply: Action = {
     id: "apply",
     label: m.project_apply(),

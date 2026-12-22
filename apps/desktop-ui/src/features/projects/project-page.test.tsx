@@ -1290,6 +1290,14 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
   })
 
+  it("disables Apply with no sessions and names why", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [], captures: [] } }) })
+    renderAt(`/projects/${P}`)
+    const apply = await screen.findByRole("button", { name: `${m.project_apply()}…` })
+    await waitFor(() => expect(apply).toHaveAttribute("aria-disabled", "true"))
+    expect(apply).toHaveAccessibleDescription(expect.stringContaining(m.project_apply_needs_sessions()))
+  })
+
   it("sends one add call for a double click and disables Add while it is pending", async () => {
     const { sent } = host({ ...withInputs(), project_add_sessions: () => new Promise(() => {}) })
     renderAt(`/projects/${P}`)
