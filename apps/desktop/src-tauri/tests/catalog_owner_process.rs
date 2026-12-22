@@ -162,6 +162,9 @@ fn assert_refused_with_a_log_line_without_a_display(dirs: &Dirs) {
 
 /// Both refusals against one live owner: it stays up and holds the catalog
 /// through each, and exits cleanly when released.
+// PR-justified: about 2.9 s on macOS. It launches real shell processes (the owner
+// and the refused second), and the cost is their startup and exit; two tests
+// would start the owner twice for the same two refusals.
 #[test]
 fn a_second_process_is_refused_with_the_path_and_never_opens_the_catalog() {
     if !has_display() {

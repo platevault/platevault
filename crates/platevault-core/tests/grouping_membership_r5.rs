@@ -518,8 +518,10 @@ fn a_small_mosaic_regroups_to_one_session_per_panel() {
         })
         .collect();
     let sessions = on_rig(&lights, field, 90.0);
-    assert_eq!(sessions.len(), 80);
-    assert!(sessions.iter().all(|session| session.len() == 3), "{sessions:?}");
+    // Sorted by first member, so session `p` is panel `p`: its three dithers.
+    let expected: Vec<Vec<u128>> =
+        (0..80u128).map(|panel| vec![panel, panel + 80, panel + 160]).collect();
+    assert_eq!(sessions, expected);
 }
 
 /// The night of `a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound`

@@ -169,6 +169,13 @@ impl Catalog {
     }
 }
 
+/// The rows one page may hold: `requested`, or [`MAX_PAGE`] for 0 or past it.
+/// It also sizes the SQL batch of the scan, so it bounds the rows read per query.
+fn page_limit(requested: u32) -> usize {
+    let rows = if requested == 0 { MAX_PAGE } else { requested.min(MAX_PAGE) };
+    usize::try_from(rows).unwrap_or(usize::MAX)
+}
+
 // One page of Trashed frames in one read transaction, so a rescan that closes an
 // episode (and returns the asset) between the episode rows and the asset reads
 // cannot pair an open episode with an Available asset. `between` runs after the
@@ -182,9 +189,7 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let limit =
-        usize::try_from(if query.limit == 0 { MAX_PAGE } else { query.limit.min(MAX_PAGE) })
-            .unwrap_or(usize::MAX);
+    let limit = page_limit(query.limit);
     let mut after = query.after.as_deref().map(parse_trashed_cursor).transpose()?;
     let mut snapshot = conn.begin().await?;
     let listed: BTreeSet<Uuid> =
@@ -523,7 +528,9 @@ mod tests {
     /// r4 finding 1: one page is at most the page cap whatever the limit asks,
     /// and at most the reply budget; a cursor reads on. (The r4 `every` read
     /// returned all 100,000 frames, 236,668,046 bytes.) `frames` is the session
-    /// size; one past the cap of 1,000 is enough to cross it.
+    /// size. A row is about 2.3 KB of JSON, so the 512 KiB reply budget ends a
+    /// page near 224 rows, long before the 1,000-row cap: `a_page_holds_at_most_the_page_cap`
+    /// pins the cap itself.
     async fn assert_a_page_of_trashed_frames_stays_bounded(frames: u32) {
         let fx = Fixture::new();
         let catalog = Catalog::open(&fx.db).await.unwrap();
@@ -817,6 +824,43 @@ mod tests {
         assert!(!offset.is_empty(), "the offset control keeps the contract on every seed");
     }
 
+    /// The page cap is a clamp on the rows asked for, and it sizes the scan's SQL
+    /// batch. No catalog can show it ending a page: a row is at least 2 KB of JSON,
+    /// so the 512 KiB reply budget always ends a page first; this pins the clamp
+    /// directly.
+    #[test]
+    fn a_page_holds_at_most_the_page_cap() {
+        assert_eq!(super::page_limit(0), 1000, "0 reads the cap");
+        assert_eq!(super::page_limit(7), 7, "a smaller limit stands");
+        assert_eq!(super::page_limit(1000), 1000);
+        assert_eq!(super::page_limit(1001), 1000, "one past the cap reads the cap");
+        assert_eq!(super::page_limit(100_000), 1000);
+    }
+
+    /// Two frames trashed in the same instant, across a one-row page boundary:
+    /// newest first, ties broken by episode id, none lost and none read twice.
+    /// A cursor on `trashed_at` alone skips the second of the tied frames.
+    #[tokio::test]
+    async fn a_trashed_walk_crosses_frames_trashed_in_the_same_instant() {
+        let fx = Fixture::new();
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let (session, template) = trashed_session(&fx, &catalog, 0).await;
+        // No `%d` in the format: both clones take this one timestamp.
+        let tied = clone_trashed(&catalog, template, 1, 2, "2026-01-01T00:00:00.000000Z").await;
+        let mut cursor = (None, 0);
+        let mut read = Vec::new();
+        // Bounded, so a cursor that never advances fails the test, not hangs it.
+        for _ in 0..5 {
+            let (ids, more) = page_of(&catalog, Pager::Keyset, session, &mut cursor, 1).await;
+            read.extend(ids);
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(read, [template, tied[1], tied[0]], "the tied frames, higher episode id first");
+        catalog.close().await.unwrap();
+    }
+
     /// A change to the rows before the cursor between two one-row pages of four
     /// Trashed frames, newest first: `[template, c3, c2, c1]`.
     #[derive(Clone, Copy, Debug)]
@@ -874,6 +918,9 @@ mod tests {
     /// The keyset cursor reads each frame Trashed throughout exactly once, when
     /// a row before it is put back or a newer one is trashed; the offset control
     /// skips `c3` in the first case and reads `template` twice in the second.
+    // PR-justified: about 1 s. It opens four catalogs (two changes, keyset and the
+    // offset control) and the control must fail on the same walk; a shared catalog
+    // would hide the change it applies.
     #[tokio::test]
     async fn a_trashed_walk_reads_each_frame_throughout_once_across_a_change_before_the_cursor() {
         for change in [Change::ReadRowPutBack, Change::NewerFrameTrashed] {
