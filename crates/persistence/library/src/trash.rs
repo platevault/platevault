@@ -520,15 +520,14 @@ mod tests {
         ids
     }
 
-    /// r4 finding 1: one session of 100,000 Trashed frames. One page is at most
-    /// the page cap whatever the limit asks, and at most the reply budget; a
-    /// cursor reads on. (The r4 `every` read returned all 100,000 frames,
-    /// 236,668,046 bytes.)
-    #[tokio::test]
-    async fn a_page_of_one_hundred_thousand_trashed_frames_stays_bounded() {
+    /// r4 finding 1: one page is at most the page cap whatever the limit asks,
+    /// and at most the reply budget; a cursor reads on. (The r4 `every` read
+    /// returned all 100,000 frames, 236,668,046 bytes.) `frames` is the session
+    /// size; one past the cap of 1,000 is enough to cross it.
+    async fn assert_a_page_of_trashed_frames_stays_bounded(frames: u32) {
         let fx = Fixture::new();
         let catalog = Catalog::open(&fx.db).await.unwrap();
-        let (session, _) = trashed_session(&fx, &catalog, 99_999).await;
+        let (session, _) = trashed_session(&fx, &catalog, frames - 1).await;
         for limit in [500, 0, 100_000] {
             let query = TrashedQuery { session_id: Some(session), after: None, limit };
             let page = catalog.trashed_assets(&query).await.unwrap();
@@ -540,14 +539,37 @@ mod tests {
         catalog.close().await.unwrap();
     }
 
-    /// r5 finding 1: the Sessions row of a 100,000-frame session, Trashed and
-    /// then Live, carries the count and an 8-id preview, not every member id.
-    /// (r5: one Trashed row of 3,901,034 bytes.)
+    /// The page cap, crossed by one frame: a session of 1,001 Trashed frames.
     #[tokio::test]
-    async fn a_browse_row_of_one_hundred_thousand_members_stays_small() {
+    async fn a_page_of_one_thousand_and_one_trashed_frames_stays_bounded() {
+        assert_a_page_of_trashed_frames_stays_bounded(1_001).await;
+    }
+
+    /// The r4 size itself, 100,000 frames.
+    #[tokio::test]
+    #[ignore = "PR-justified: the scale case of r4, 100,000 clones; nightly (heavy.yml), the queue crosses the same caps with 1,001 frames"]
+    async fn a_page_of_one_hundred_thousand_trashed_frames_stays_bounded() {
+        assert_a_page_of_trashed_frames_stays_bounded(100_000).await;
+    }
+
+    /// r5 finding 1: the Sessions row of a session of `members` frames, Trashed
+    /// and then Live, carries the count and an 8-id preview of its own members,
+    /// not every member id. (r5: one Trashed row of 3,901,034 bytes.)
+    async fn assert_a_browse_row_stays_small(members: u32) {
         let fx = Fixture::new();
         let catalog = Catalog::open(&fx.db).await.unwrap();
-        let (session, _) = trashed_session(&fx, &catalog, 99_999).await;
+        let (session, _) = trashed_session(&fx, &catalog, members - 1).await;
+        let own: BTreeSet<uuid::Uuid> = sqlx::query_scalar::<_, String>(
+            "SELECT asset_id FROM session_members WHERE session_id = ?1",
+        )
+        .bind(session.to_string())
+        .fetch_all(&mut *catalog.reader().await.unwrap())
+        .await
+        .unwrap()
+        .iter()
+        .map(|id| uuid::Uuid::parse_str(id).unwrap())
+        .collect();
+        assert_eq!(own.len(), usize::try_from(members).unwrap());
         let trashed = SessionBrowseQuery {
             status: Some(SessionFilter::Trashed),
             limit: 500,
@@ -567,11 +589,27 @@ mod tests {
             let bytes = serde_json::to_vec(&browse).unwrap().len();
             assert_eq!(browse.rows.len(), 1, "{state}");
             let row = &browse.rows[0];
-            assert_eq!((row.session.id, row.asset_count), (session, 100_000), "{state}");
-            assert!(row.session.asset_ids.len() <= 8, "{state}: {}", row.session.asset_ids.len());
+            assert_eq!((row.session.id, row.asset_count), (session, u64::from(members)), "{state}");
+            let preview: BTreeSet<uuid::Uuid> = row.session.asset_ids.iter().copied().collect();
+            assert_eq!(row.session.asset_ids.len(), 8, "{state}: the preview is 8 ids");
+            assert_eq!(preview.len(), 8, "{state}: the preview repeats an id");
+            assert!(preview.is_subset(&own), "{state}: a preview id is not a member");
             assert!(bytes < 16 << 10, "{state}: {bytes} bytes in one reply");
         }
         catalog.close().await.unwrap();
+    }
+
+    /// One member past the preview width: nine members, eight ids.
+    #[tokio::test]
+    async fn a_browse_row_of_nine_members_previews_eight() {
+        assert_a_browse_row_stays_small(9).await;
+    }
+
+    /// The r5 size itself, 100,000 members.
+    #[tokio::test]
+    #[ignore = "PR-justified: the scale case of r5, 100,000 clones; nightly (heavy.yml), the queue previews 9 members"]
+    async fn a_browse_row_of_one_hundred_thousand_members_stays_small() {
+        assert_a_browse_row_stays_small(100_000).await;
     }
 
     /// Give each of `ids` a path of about 4 KiB, distinct per frame.
@@ -767,6 +805,7 @@ mod tests {
     /// The keyset contract under random interleavings, and the offset control
     /// that breaks it on the same seeds.
     #[tokio::test]
+    #[ignore = "PR-justified: the seeded campaign, 80 catalogs; nightly (heavy.yml), the queue runs the two witnesses of a change before the cursor"]
     async fn a_trashed_walk_reads_each_frame_trashed_throughout_exactly_once() {
         let mut keyset = Vec::new();
         let mut offset = Vec::new();
@@ -776,5 +815,72 @@ mod tests {
         }
         assert!(keyset.is_empty(), "{keyset:?}");
         assert!(!offset.is_empty(), "the offset control keeps the contract on every seed");
+    }
+
+    /// A change to the rows before the cursor between two one-row pages of four
+    /// Trashed frames, newest first: `[template, c3, c2, c1]`.
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        /// The row just read is put back: an offset moves up one and skips `c3`.
+        ReadRowPutBack,
+        /// A frame is trashed newer than all: an offset reads `template` again.
+        NewerFrameTrashed,
+    }
+
+    /// Page one row, apply `change`, then page to the end. Returns the ids read
+    /// and `[template, c3, c2, c1]`.
+    async fn witness_walk(pager: Pager, change: Change) -> (Vec<uuid::Uuid>, [uuid::Uuid; 4]) {
+        let fx = Fixture::new();
+        let catalog = Catalog::open(&fx.db).await.unwrap();
+        let (session, template) = trashed_session(&fx, &catalog, 3).await;
+        let clone = |i: u32| uuid::Uuid::from_u128((1 << 64) | u128::from(i));
+        let order = [template, clone(3), clone(2), clone(1)];
+        let mut cursor = (None, 0);
+        let (mut read, _) = page_of(&catalog, pager, session, &mut cursor, 1).await;
+        assert_eq!(read, [template]);
+        match change {
+            Change::ReadRowPutBack => {
+                let mut writer = catalog.writer().await.unwrap();
+                sqlx::query(
+                    "UPDATE asset_trash_episodes SET put_back_at = '2026-12-18T00:00:00Z' \
+                     WHERE asset_id = ?1 AND put_back_at IS NULL",
+                )
+                .bind(template.to_string())
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+                sqlx::query("UPDATE assets SET availability = 'available' WHERE id = ?1")
+                    .bind(template.to_string())
+                    .execute(&mut *writer)
+                    .await
+                    .unwrap();
+            }
+            Change::NewerFrameTrashed => {
+                clone_trashed(&catalog, template, 2, 1, "2099-01-01T00:00:00.%06dZ").await;
+            }
+        }
+        // Bounded, so a cursor that never advances fails the test, not hangs it.
+        for _ in 0..order.len() + 2 {
+            let (ids, more) = page_of(&catalog, pager, session, &mut cursor, 1).await;
+            read.extend(ids);
+            if !more {
+                break;
+            }
+        }
+        catalog.close().await.unwrap();
+        (read, order)
+    }
+
+    /// The keyset cursor reads each frame Trashed throughout exactly once, when
+    /// a row before it is put back or a newer one is trashed; the offset control
+    /// skips `c3` in the first case and reads `template` twice in the second.
+    #[tokio::test]
+    async fn a_trashed_walk_reads_each_frame_throughout_once_across_a_change_before_the_cursor() {
+        for change in [Change::ReadRowPutBack, Change::NewerFrameTrashed] {
+            let (keyset, order) = witness_walk(Pager::Keyset, change).await;
+            assert_eq!(keyset, order, "{change:?}: the keyset walk");
+            let (offset, order) = witness_walk(Pager::Offset, change).await;
+            assert_ne!(offset, order, "{change:?}: the offset control keeps the contract");
+        }
     }
 }
