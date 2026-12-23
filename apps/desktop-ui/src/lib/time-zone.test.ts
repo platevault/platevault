@@ -25,6 +25,14 @@ describe("time zones", () => {
     expect(suggestZone(5.1, null, WINTER)).toBeNull()
   })
 
+  it("compares the standard offset, so the answer does not depend on daylight saving", () => {
+    const summer = new Date("2026-07-01T12:00:00Z")
+    expect(suggestZone(4.9, "Europe/Amsterdam", summer)).toBe("Europe/Amsterdam")
+    expect(suggestZone(4.9, "Europe/Amsterdam", WINTER)).toBe("Europe/Amsterdam")
+    expect(suggestZone(151.2, "Australia/Sydney", summer)).toBe("Australia/Sydney")
+    expect(suggestZone(151.2, "Australia/Sydney", WINTER)).toBe("Australia/Sydney")
+  })
+
   it("lists the webview's zones including UTC", () => {
     const ids = zoneIds()
     expect(ids).toContain("UTC")

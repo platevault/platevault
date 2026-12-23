@@ -65,6 +65,7 @@ afterAll(() => {
   Element.prototype.scrollIntoView = original.scrollIntoView
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   localStorage.clear()
   cleanup()
@@ -233,6 +234,50 @@ describe("Settings › Observing sites", () => {
       await user.click(within(dialog).getByRole("button", { name: m.tonight_add_site() }))
       await waitFor(() => expect(host.sent("planning_save_site")).toHaveLength(1))
       expect((host.sent("planning_save_site")[0] as { site: { timeZone: string } }).site.timeZone).toBe("Europe/Amsterdam")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "clears a zone the app pre-filled when the longitude moves out of range, in any season",
+    async () => {
+      vi.useFakeTimers({ toFake: ["Date"] })
+      vi.setSystemTime(new Date("2026-07-01T12:00:00Z"))
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Europe/Amsterdam" } as Intl.ResolvedDateTimeFormatOptions)
+      serve([], null)
+      const user = renderAt("/settings/sites")
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.tonight_add_site()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const zone = within(dialog).getByRole("combobox", { name: new RegExp(m.site_time_zone()) })
+      const longitude = within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_longitude_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })
+      await user.type(longitude, "4.9")
+      await waitFor(() => expect(zone).toHaveValue("Europe/Amsterdam"))
+      await user.clear(longitude)
+      await user.type(longitude, "-155")
+      await waitFor(() => expect(zone).toHaveValue(""))
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps a zone the user chose when the longitude moves out of range",
+    async () => {
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Europe/Amsterdam" } as Intl.ResolvedDateTimeFormatOptions)
+      serve([], null)
+      const user = renderAt("/settings/sites")
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.tonight_add_site()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const zone = within(dialog).getByRole("combobox", { name: new RegExp(m.site_time_zone()) })
+      const longitude = within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_longitude_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })
+      await user.type(longitude, "5.1")
+      await waitFor(() => expect(zone).toHaveValue("Europe/Amsterdam"))
+      await user.click(zone)
+      await user.clear(zone)
+      await user.type(zone, "Europe/Amsterdam")
+      await user.click(await screen.findByRole("option", { name: "Europe/Amsterdam" }))
+      await user.clear(longitude)
+      await user.type(longitude, "-155")
+      expect(zone).toHaveValue("Europe/Amsterdam")
     },
     TEST_MS,
   )

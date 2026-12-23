@@ -37,12 +37,24 @@ export function offsetMinutes(zone: string, at: Date): number | null {
 }
 
 /**
+ * The zone's offset without daylight saving: the lower of its January and July
+ * offsets in `at`'s year, so the answer does not change with the season.
+ * shortcut: assumes DST adds time; a zone with negative DST would read high.
+ */
+function standardOffsetMinutes(zone: string, at: Date): number | null {
+  const year = at.getUTCFullYear()
+  const jan = offsetMinutes(zone, new Date(Date.UTC(year, 0, 1, 12)))
+  const jul = offsetMinutes(zone, new Date(Date.UTC(year, 6, 1, 12)))
+  return jan === null || jul === null ? null : Math.min(jan, jul)
+}
+
+/**
  * The computer's zone when it lies within an hour of the longitude's solar
  * zone, else null. `machine` and `at` are parameters so a test can fix them.
  */
 export function suggestZone(longitudeDeg: number | null, machine: string | null = machineZone(), at: Date = new Date()): string | null {
   if (longitudeDeg === null || !Number.isFinite(longitudeDeg) || machine === null) return null
-  const offset = offsetMinutes(machine, at)
+  const offset = standardOffsetMinutes(machine, at)
   if (offset === null) return null
   return Math.abs(offset / 60 - longitudeDeg / 15) <= NEAR_HOURS ? machine : null
 }

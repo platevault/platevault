@@ -241,9 +241,11 @@ function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite |
         value={{ latitude: values.latitudeDeg, longitude: values.longitudeDeg, elevation: values.elevationM }}
         onChange={(next) => {
           // A new site's empty zone is filled from the computer's zone when the site is near it; the user's own choice is never replaced.
-          const fill = !site && (values.timeZone === "" || values.timeZone === suggested.current) ? suggestZone(next.longitude) : null
-          if (fill) suggested.current = fill
-          set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation, ...(fill ? { timeZone: fill } : {}) })
+          // A zone the app pre-filled is cleared again when the longitude leaves the band.
+          const owned = !site && values.timeZone !== "" && values.timeZone === suggested.current
+          const fill = !site && (values.timeZone === "" || owned) ? suggestZone(next.longitude) : null
+          suggested.current = fill
+          set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation, ...(fill ? { timeZone: fill } : owned ? { timeZone: "" } : {}) })
         }}
         errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
       />
@@ -254,7 +256,10 @@ function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite |
         description={site && !site.timeZone ? m.site_time_zone_unset() : undefined}
         placeholder={m.site_time_zone_placeholder()}
         value={values.timeZone || null}
-        onChange={(timeZone) => set({ timeZone: timeZone ?? "" })}
+        onChange={(timeZone) => {
+          suggested.current = null // the user's own choice is never cleared or replaced
+          set({ timeZone: timeZone ?? "" })
+        }}
         groups={zoneGroups}
         error={shown(errors, "timeZone")}
         required
