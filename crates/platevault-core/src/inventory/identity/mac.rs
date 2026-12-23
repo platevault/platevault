@@ -57,7 +57,7 @@ pub(super) fn mac_text(field: &[std::ffi::c_char]) -> Vec<u8> {
 /// # Errors
 /// Why the volume is unqualified, or is not the recorded share.
 #[cfg(target_os = "macos")]
-pub(super) fn held_mac_volume(
+pub(crate) fn held_mac_volume(
     stat: &rustix::fs::StatFs,
     recorded: Option<&VolumeIdentity>,
 ) -> Result<VolumeIdentity, String> {

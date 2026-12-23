@@ -685,15 +685,44 @@ pub(super) fn share_unmounted(registered: VolumeKind, observed: VolumeKind) -> b
     registered == VolumeKind::Network && observed != VolumeKind::Network
 }
 
+/// The server and share a network volume was mounted from, without the user it
+/// was mounted as, so it stays the same across remounts. SMB and AFP names are
+/// case-insensitive; NFS export paths keep their case.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(super) fn share_address(scheme: &str, source: &str) -> Option<String> {
+    let source = source.trim().replace('\\', "/");
+    let authority_path = |rest: &str| match rest.split_once('/') {
+        Some((authority, path)) => (authority.to_owned(), format!("/{path}")),
+        None => (rest.to_owned(), String::new()),
+    };
+    let (authority, path) = if let Some((_, rest)) = source.split_once("://") {
+        authority_path(rest)
+    } else if let Some(rest) = source.strip_prefix("//") {
+        authority_path(rest)
+    } else {
+        let (host, path) = source.split_once(":/")?;
+        (host.to_owned(), format!("/{path}"))
+    };
+    let host = authority.rsplit_once('@').map_or(authority.as_str(), |(_, host)| host);
+    if host.is_empty() {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    let path = if matches!(scheme, "smb" | "afp") { path.to_lowercase() } else { path.to_owned() };
+    Some(format!("{scheme}://{}{path}", host.to_ascii_lowercase()))
+}
+
 #[cfg(any(target_os = "macos", test))]
 mod mac;
+#[cfg(target_os = "macos")]
+pub(super) use self::mac::held_mac_volume;
 #[cfg(any(target_os = "macos", test))]
 #[allow(clippy::wildcard_imports)]
 use self::mac::*;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 #[allow(clippy::wildcard_imports)]
 use self::linux::*;
 
