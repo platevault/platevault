@@ -103,6 +103,25 @@ describe("guessBands", () => {
     expect(guessBands("Baader O-III")).toEqual(["OIII"])
     expect(guessBands("Red")).toEqual(["R"])
   })
+
+  it("treats digits and underscores as separators, not word characters", () => {
+    expect(guessBands("Ha7nm")).toEqual(["Ha"])
+    expect(guessBands("Ha_7nm")).toEqual(["Ha"])
+    expect(guessBands("Ha3nm")).toEqual(["Ha"])
+    expect(guessBands("OIII_3nm")).toEqual(["OIII"])
+    expect(guessBands("SII_3nm")).toEqual(["SII"])
+  })
+
+  it("keeps near-misses out", () => {
+    expect(guessBands("Halpha")).toEqual(["Ha"])
+    expect(guessBands("Luminance")).toEqual(["L"])
+    expect(guessBands("OIII")).toEqual(["OIII"])
+    expect(guessBands("Hb")).toEqual([])
+    expect(guessBands("Alpha")).toEqual([])
+    expect(guessBands("Lumen")).toEqual([])
+    expect(guessBands("Redshift")).toEqual([])
+    expect(guessBands("Shared")).toEqual([])
+  })
 })
 
 describe("Settings › Equipment unknown filters", () => {
