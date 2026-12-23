@@ -15,18 +15,131 @@
 // ── Shared primitives ──────────────────────────────────────────────────────────
 
 /** Mirrors Rust `ContractRange<T>` (`shared.rs`): both bounds carry an inclusive flag. */
-interface ContractRange<T> {
+export interface ContractRange<T> {
   min: T;
   max: T;
   minInclusive: boolean;
   maxInclusive: boolean;
 }
 
+export type ValueState<T> =
+  | { state: 'known'; value: T }
+  | { state: 'absent' }
+  | { state: 'unknown' }
+  | { state: 'contradictory'; evidenceRefs: string[] };
+
+export interface ObservingNightDerivationAcquisitionTimezone {
+  kind: 'acquisition_timezone';
+  timezone: string;
+  localBoundaryTime: '12:00:00';
+}
+
+export interface ObservingNightDerivationLocalFallback {
+  kind: 'reviewed_local_fallback';
+  localBoundaryTime: '12:00:00';
+  reviewEvidenceId: string;
+  reviewedAt: string;
+  reviewedBy: string;
+  reason: string;
+}
+
+export type ObservingNightDerivation =
+  | ObservingNightDerivationAcquisitionTimezone
+  | ObservingNightDerivationLocalFallback;
+
 // ── Session DTOs ───────────────────────────────────────────────────────────────
+
+export interface SessionSummary {
+  sessionId: string;
+  materializationOperationId: string;
+  materializationKind: 'inbox_ingestion' | 'metadata_reclassification';
+  frameKind: 'light' | 'dark' | 'bias' | 'flat';
+  observingNight: string; // date ISO
+  acquisitionTimezone?: string;
+  nightDerivation: ObservingNightDerivation;
+  canonicalTargetId?: string;
+  cameraId?: string;
+  opticalProfileId?: string;
+  frameCount: number;
+  createdAt: string;
+  supersededBySessionCount: number;
+  activePanelMembership?: {
+    panelGroupId: string;
+    panelRevisionId: string;
+  };
+  warningCodes: string[];
+}
+
+export interface SessionDetail {
+  summary: SessionSummary;
+  identity: {
+    filter: ValueState<string>;
+    exposureMs: ValueState<number>;
+    gain: ValueState<number>;
+    offset: ValueState<number>;
+    binningX: ValueState<number>;
+    binningY: ValueState<number>;
+    readoutMode: ValueState<string>;
+    rasterWidth: number;
+    rasterHeight: number;
+    cropEvidence: ValueState<string>;
+    geometryEvidenceId?: string;
+  };
+  provenance: {
+    sourceGroupId: string;
+    acquisitionSiteId?: string;
+    approvedAt: string;
+    approvedBy: string;
+  };
+  predecessorSessionCount: number;
+  metadataResolutionRevision: number;
+}
 
 // ── Panel group DTOs ────────────────────────────────────────────────────────────
 
+export interface PanelGroupRevision {
+  panelGroupId: string;
+  revisionId: string;
+  revisionNumber: number;
+  parentRevisionId?: string;
+  acceptedHead: boolean;
+  retired: boolean;
+  canonicalTargetId?: string;
+  crossTargetAssociationId?: string;
+  sessionCount: number;
+  representativeSessionId: string;
+  representativeEvidenceId?: string;
+  /** Absent until a revision stores its matching-settings link. */
+  matchingSettingsRevision?: number;
+  acceptedAt: string;
+  acceptedBy: string;
+  decisionReason?: string;
+  predecessorGroupCount: number;
+  successorGroupCount: number;
+}
+
 // ── Mosaic DTOs ────────────────────────────────────────────────────────────────
+
+export interface MosaicRevision {
+  mosaicId: string;
+  revisionId: string;
+  revisionNumber: number;
+  parentRevisionId?: string;
+  acceptedHead: boolean;
+  retired: boolean;
+  intendedTargetId?: string;
+  crossTargetAssociationId?: string;
+  panelCount: number;
+  edgeCount: number;
+  capturedUnionEvidenceId?: string;
+  /** Absent until a revision stores its matching-settings link. */
+  matchingSettingsRevision?: number;
+  acceptedAt: string;
+  acceptedBy: string;
+  decisionReason?: string;
+  predecessorMosaicCount: number;
+  successorMosaicCount: number;
+}
 
 export interface MosaicEdge {
   edgeId: string;
@@ -42,6 +155,19 @@ export interface MosaicEdge {
   stale: boolean;
   invalidationReasonCode?: string;
   appliedReclassificationPlanRevisionId?: string;
+}
+
+/** Contract `EntityRef` (contracts/README.md). */
+export interface EntityRef {
+  entityType: string;
+  entityId: string;
+}
+
+export interface MosaicObjectEvidenceItem {
+  canonicalObjectId: string;
+  panelContainmentRefs: EntityRef[];
+  sessionContainmentRefs: EntityRef[];
+  coverageState: 'full' | 'partial';
 }
 
 // ── Relation proposal DTOs ─────────────────────────────────────────────────────
@@ -64,7 +190,7 @@ export type ProposalState =
   | 'superseded'
   | 'stale';
 
-interface ThresholdMeasurement {
+export interface ThresholdMeasurement {
   key: string;
   measuredValue: number;
   unit: string;
@@ -87,7 +213,7 @@ export interface RelationEvidence {
   thresholdSnapshot: ThresholdMeasurement[];
 }
 
-interface ProposalDecision {
+export interface ProposalDecision {
   decision: 'accepted' | 'rejected' | 'corrected';
   decidedAt: string;
   reason: string;
@@ -130,6 +256,12 @@ export interface RelationProposal {
 
 // ── Pagination ─────────────────────────────────────────────────────────────────
 
+/** Contract `PageRequest`; `limit` defaults to 100 on the Rust side. */
+export interface PageRequest {
+  cursor?: string;
+  limit?: number;
+}
+
 /**
  * Contract `Page<T>`. A page carries exactly one of `snapshotId` or
  * `watermark`; the watermark is opaque text, never a number.
@@ -143,7 +275,7 @@ export interface Page<T> {
 
 // ── Matching settings DTOs ─────────────────────────────────────────────────────
 
-interface GeometryThresholds {
+export interface GeometryThresholds {
   coverageMinPercent: number;
   centerSeparationMaxPercent: number;
   rotationMaxDeg: number;
@@ -179,7 +311,7 @@ export interface MatchingSettings {
   updatedBy: string;
 }
 
-type SettingsIssueSeverity = 'yellow' | 'red';
+export type SettingsIssueSeverity = 'yellow' | 'red';
 
 export interface SettingsIssue {
   code: string;
@@ -233,4 +365,9 @@ export const MATCHING_SETTINGS_BOUNDS = {
   flatAge: {
     redAfterNights: { min: 7, max: 365, default: 7, yellowAbove: 90 },
   },
+} as const;
+
+export const CALIBRATION_AGE_DEFAULTS = {
+  freshThroughDays: { min: 0, max: 1795, default: 270 },
+  redAfterDays: { min: 30, max: 1825, default: 365, yellowAbove: 730 },
 } as const;
