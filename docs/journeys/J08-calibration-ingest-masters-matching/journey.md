@@ -38,8 +38,8 @@ assigned through an explicit, confirmable action — never silently.
 - **Expect:** Master naming is recognised by delimiter-bounded tokens, not by
   substring: `masterDark.xisf` and a `Masters/` folder are masters, while a
   light frame filed under `Grandmaster Nebula/` or `masterclass_notes/` is
-  not. A frame type spelled `dark_flat` is read as `dark_flat`, never as
-  `dark`, and reordering the words does not flip the verdict.
+  not. A frame type with two frame words, such as `Dark Flat`, reads Unknown,
+  never `dark` or `flat`, and reordering the words does not flip the verdict.
 - **Expect (negative):** A folder of masters never classifies as one
   folder-level aggregate item; a raw (non-stacked) dark/flat/bias with an
   ordinary filename, no master naming, and no decisive stack count never
@@ -124,7 +124,7 @@ assigned through an explicit, confirmable action — never silently.
   Composed identifying strings (meta lines, cells) omit absent
   tokens rather than showing a placeholder inside the joined string. Master
   *light* frames never appear here. Only dark/flat/bias kinds surface in
-  this v1 — `dark_flat` and `bad_pixel_map` are out of scope by design.
+  this v1 — `bad_pixel_map` is out of scope by design, and there are no dark flats (CAL-FR-29).
 - **Expect (negative):** A metadata-less master never shows a fabricated
   value such as "Gain 0 · Exposure 0s · Size 0 KB"; no missing numeric ever
   renders as 0; a missing value never carries a source pill, while a real 0
@@ -253,10 +253,7 @@ assigned through an explicit, confirmable action — never silently.
 - G2: A corrupt session blocks raw sub-frame cleanup library-wide with no
   in-app repair path (J06/G10, astro-plan-dq9r3). It does not block this
   journey's lists (S3), but a library in that state cannot complete J06.
-- G3: Out of scope: no step covers the `dark_flat` or `bad_pixel_map` kinds.
-  `crates/calibration/core/src/lib.rs:39-40` records that `DarkFlat` is
-  reserved for forward compatibility and MUST NOT be matched, suggested, or
-  assigned in v1, and `:299` returns no evaluation for it.
+- G3: Out of scope: no step covers the `bad_pixel_map` kind. There is no dark flat kind (CAL-FR-29, owner 2026-12-23).
 - G5: (dissolved 2026-12-21): the session Calibration box opens Why this match from each kind's row (S6).
 - G4: The camera-body dimension (S6) is validatable only with fixtures whose
   headers carry a `CAMERAID` with a real serial segment — a vendor-dependent
@@ -326,7 +323,7 @@ assigned through an explicit, confirmable action — never silently.
   Master inference now claims only what its evidence supports: the path check
   matches a delimiter-bounded `master` token instead of the substring, so
   frames under `Grandmaster Nebula/` or `masterclass_notes/` are no longer
-  masters; frame types are parsed from whole tokens, so `dark_flat` is no
+  masters; frame types are parsed from whole tokens, so a two-word `Dark Flat` is no
   longer read as `dark`; the PixInsight detector reports and honours a
   stack-count header like the Siril one; and a multi-kind suggestion status is
   reduced per kind instead of comparing a dark's confidence against a bias's.
