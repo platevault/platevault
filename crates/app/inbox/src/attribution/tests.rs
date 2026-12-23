@@ -178,6 +178,23 @@ async fn compute_item_geometry_derives_optic_train_pointing_rotation_and_target(
     assert_eq!(geo.resolved_target_id.as_deref(), Some("target-1"));
 }
 
+/// A meridian flip turns the frame 180 deg: 10 and 190 deg are the same
+/// framing and must average to 10, and RA 359/1 must average to 0, not 180.
+#[tokio::test]
+async fn compute_item_geometry_averages_rotation_axially_and_ra_circularly() {
+    let db = test_db().await;
+    seed_inbox_item(db.pool(), "item-flip").await;
+    seed_geometry_row(db.pool(), "item-flip", "a.fits", 359.0, 10.0, 10.0, None).await;
+    seed_geometry_row(db.pool(), "item-flip", "b.fits", 1.0, 12.0, 190.0, None).await;
+
+    let geo = compute_item_geometry(db.pool(), "item-flip").await.unwrap();
+    let rot = f64::from(geo.rotation_deg.unwrap());
+    assert!((rot - 10.0).abs() < 1e-4, "axial mean of 10 and 190 is 10, got {rot}");
+    let p = geo.pointing.unwrap();
+    assert!(p.ra_deg < 1e-9 || (360.0 - p.ra_deg) < 1e-9, "RA {}", p.ra_deg);
+    assert!((p.dec_deg - 11.0).abs() < 1e-9);
+}
+
 #[tokio::test]
 async fn compute_item_geometry_is_empty_for_an_item_with_no_staged_metadata() {
     let db = test_db().await;

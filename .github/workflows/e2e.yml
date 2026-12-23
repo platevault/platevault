@@ -35,7 +35,10 @@
 #     (release-candidate.yml calls this workflow) and on a manual dispatch that
 #     picks `release`. A push to main runs no journey, only the builders, to
 #     keep their caches warm for PRs. A release ships only from a candidate
-#     whose release suite passed (docs/release/release-candidates.md). Windows L3 is off PRs because it is
+#     whose release suite passed (docs/release/release-candidates.md). The
+#     release shards select nextest profile `e2e-rc`, which leaves out five
+#     lower-risk journey variants; the smoke-ubuntu job runs those nightly
+#     (`suite: smoke` from heavy.yml). Windows L3 is off PRs because it is
 #     the slow and historically flaky leg (runs 30013328940, 30008614669) that
 #     blocked merge trains without adding PR signal proportional to its cost.
 #
@@ -902,6 +905,50 @@ jobs:
           --no-tests=fail
           --filter-expr 'test(all_top_level_screens_load) | test(inbox_ui_mixed_folder_splits_into_single_type_items) | test(targets_ui_add_target_no_duplicate_on_reconfirm)'
 
+      # The five journey variants the release suite no longer runs (profile
+      # `e2e-rc` in .config/nextest.toml excludes them). Only a call with
+      # `suite: smoke` runs them: nightly and a `smoke` dispatch, never a
+      # `ci:heavy` pull request run, whose `inputs.suite` is empty, and never
+      # the release candidate, which passes real-ui-smoke false to heavy.yml.
+      # Exact names, so `--no-tests=fail` turns a renamed journey into a red
+      # step. Keep this list identical to the profile's default-filter.
+      - name: Run L3 journey variants (5 journeys, nightly)
+        if: ${{ !cancelled() && inputs.suite == 'smoke' }}
+        shell: bash
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
+        run: |
+          set -euo pipefail
+          # `--no-tests=fail` only fails when the whole union selects nothing, so
+          # a typo in one name would leave four journeys green and the fifth
+          # unrun. Check each exact name against the archive first.
+          names=(
+            calibration_ui_confirmed_master_shows_kind_conditional_detail
+            inbox_ui_unsplit_unclassified_folder_badge_is_not_classified
+            targets_ui_astronomy_columns_disclose_placeholder_without_site
+            settings_ui_ingestion_toggle_autosaves_no_global_save_button
+            targets_ui_identity_columns_stay_pinned_while_table_scrolls
+          )
+          filter=""
+          for name in "${names[@]}"; do
+            selected=$(cargo nextest list \
+              --archive-file e2e-archive.tar.zst --workspace-remap . \
+              --profile e2e --run-ignored all --message-format oneline \
+              -E "test(=${name})" | grep -c . || true)
+            if [ "$selected" -ne 1 ]; then
+              echo "::error::nightly journey '${name}' selects ${selected} tests in the archive, expected exactly 1"
+              exit 1
+            fi
+            filter="${filter:+${filter} | }test(=${name})"
+          done
+          xvfb-run -s "-screen 0 1600x1200x24" -a \
+            cargo nextest run \
+            --archive-file e2e-archive.tar.zst --workspace-remap . \
+            --profile e2e --run-ignored all --no-tests=fail \
+            --filter-expr "$filter"
+
   # Focused manual check of restored window bounds and native window events.
   # The journey shards exclude `binary(window_runtime)`: these tests need the
   # window manager this job starts, so plain Xvfb fails them.
@@ -1217,7 +1264,7 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
-        run: xvfb-run -s "-screen 0 1600x1200x24" -a cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/4 -E 'not binary(window_runtime)'
+        run: xvfb-run -s "-screen 0 1600x1200x24" -a cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e-rc --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/4 -E 'not binary(window_runtime)'
 
   # Copy of real-ui-e2e-ubuntu for Windows (no Linux deps/xvfb/chmod).
   #
@@ -1300,15 +1347,15 @@ jobs:
           # Shard 1 (~104s): slow_dock_pin (81.1s) + 4 short tests.
           - shard: 1
             filter: >-
-              test(=slow_targets_ui_dock_pin_and_width_survive_a_real_restart) | test(=inbox_ui_missing_path_attribute_banner_blocks_confirm) | test(=inbox_ui_mixed_folder_splits_into_single_type_items) | test(=inbox_ui_unsplit_unclassified_folder_badge_is_not_classified) | test(=settings_ui_theme_applies_live_and_persists_to_settings_db)
+              test(=slow_targets_ui_dock_pin_and_width_survive_a_real_restart) | test(=inbox_ui_missing_path_attribute_banner_blocks_confirm) | test(=inbox_ui_mixed_folder_splits_into_single_type_items) | test(=settings_ui_theme_applies_live_and_persists_to_settings_db)
           # Shard 2 (~61s): 8 mid-range tests.
           - shard: 2
             filter: >-
-              test(=targets_planner_real_astronomy_after_site_creation) | test(=targets_ui_identity_columns_stay_pinned_while_table_scrolls) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply)
+              test(=targets_planner_real_astronomy_after_site_creation) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply)
           # Shard 3 (~90s): no slow_ test, 11 mid-range tests.
           - shard: 3
             filter: >-
-              test(=inbox_ui_confirm_does_not_move_then_apply_moves_to_shown_destination) | binary(smoke) | test(=targets_ui_add_target_no_duplicate_on_reconfirm) | binary(inventory_journeys) | test(=inbox_ui_catalogue_in_place_zero_moves_byte_identical) | test(=plan_review_destructive_confirm_gate_and_apply) | test(=targets_ui_astronomy_columns_disclose_placeholder_without_site) | binary(onboarding_journey) | binary(cleanup_protection_gate_journey) | test(=inbox_ui_unclassified_gate_bulk_reclassify_unblocks_confirm) | test(=settings_ui_ingestion_toggle_autosaves_no_global_save_button)
+              test(=inbox_ui_confirm_does_not_move_then_apply_moves_to_shown_destination) | binary(smoke) | test(=targets_ui_add_target_no_duplicate_on_reconfirm) | binary(inventory_journeys) | test(=inbox_ui_catalogue_in_place_zero_moves_byte_identical) | test(=plan_review_destructive_confirm_gate_and_apply) | binary(onboarding_journey) | binary(cleanup_protection_gate_journey) | test(=inbox_ui_unclassified_gate_bulk_reclassify_unblocks_confirm)
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -1384,17 +1431,17 @@ jobs:
         if: matrix.shard == 1
         shell: bash
         run: |
-          SHARD1='test(=slow_targets_ui_dock_pin_and_width_survive_a_real_restart) | test(=inbox_ui_missing_path_attribute_banner_blocks_confirm) | test(=inbox_ui_mixed_folder_splits_into_single_type_items) | test(=inbox_ui_unsplit_unclassified_folder_badge_is_not_classified) | test(=settings_ui_theme_applies_live_and_persists_to_settings_db)'
-          SHARD2='test(=targets_planner_real_astronomy_after_site_creation) | test(=targets_ui_identity_columns_stay_pinned_while_table_scrolls) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply)'
-          SHARD3='test(=inbox_ui_confirm_does_not_move_then_apply_moves_to_shown_destination) | binary(smoke) | test(=targets_ui_add_target_no_duplicate_on_reconfirm) | binary(inventory_journeys) | test(=inbox_ui_catalogue_in_place_zero_moves_byte_identical) | test(=plan_review_destructive_confirm_gate_and_apply) | test(=targets_ui_astronomy_columns_disclose_placeholder_without_site) | binary(onboarding_journey) | binary(cleanup_protection_gate_journey) | test(=inbox_ui_unclassified_gate_bulk_reclassify_unblocks_confirm) | test(=settings_ui_ingestion_toggle_autosaves_no_global_save_button)'
+          SHARD1='test(=slow_targets_ui_dock_pin_and_width_survive_a_real_restart) | test(=inbox_ui_missing_path_attribute_banner_blocks_confirm) | test(=inbox_ui_mixed_folder_splits_into_single_type_items) | test(=settings_ui_theme_applies_live_and_persists_to_settings_db)'
+          SHARD2='test(=targets_planner_real_astronomy_after_site_creation) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply)'
+          SHARD3='test(=inbox_ui_confirm_does_not_move_then_apply_moves_to_shown_destination) | binary(smoke) | test(=targets_ui_add_target_no_duplicate_on_reconfirm) | binary(inventory_journeys) | test(=inbox_ui_catalogue_in_place_zero_moves_byte_identical) | test(=plan_review_destructive_confirm_gate_and_apply) | binary(onboarding_journey) | binary(cleanup_protection_gate_journey) | test(=inbox_ui_unclassified_gate_bulk_reclassify_unblocks_confirm)'
           L3_SCOPE='not binary(window_runtime) & not test(/^common::/)'
           TOTAL=$(cargo nextest list \
             --archive-file e2e-archive.tar.zst --workspace-remap . \
-            --run-ignored all --message-format oneline \
+            --profile e2e-rc --run-ignored all --message-format oneline \
             -E "${L3_SCOPE}" | wc -l)
           UNION=$(cargo nextest list \
             --archive-file e2e-archive.tar.zst --workspace-remap . \
-            --run-ignored all --message-format oneline \
+            --profile e2e-rc --run-ignored all --message-format oneline \
             -E "(${SHARD1} | ${SHARD2} | ${SHARD3}) & ${L3_SCOPE}" | wc -l)
           echo "Total tests: ${TOTAL}, covered by shard union: ${UNION}"
           # An empty or truncated archive makes both counts 0, which satisfies
@@ -1443,7 +1490,7 @@ jobs:
           cargo nextest run
           --archive-file e2e-archive.tar.zst
           --workspace-remap .
-          --profile e2e
+          --profile e2e-rc
           --run-ignored all
           --no-tests=fail
           -E $env:E2E_SHARD_FILTER
@@ -1465,7 +1512,7 @@ jobs:
             cargo nextest run `
             --archive-file e2e-archive.tar.zst `
             --workspace-remap . `
-            --profile e2e `
+            --profile e2e-rc `
             --run-ignored all `
             --no-tests=fail `
             -E $env:E2E_SHARD_FILTER
@@ -1575,7 +1622,7 @@ jobs:
         shell: bash
         env:
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
-        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/2 -E 'not binary(window_runtime)'
+        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile ${{ inputs.suite == 'macos' && 'e2e' || 'e2e-rc' }} --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/2 -E 'not binary(window_runtime)'
 
   # ---------------------------------------------------------------------------
   # Per-OS gates preserving the pre-DAG check names ("Real-UI E2E — <os>").

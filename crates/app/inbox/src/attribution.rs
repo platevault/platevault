@@ -132,8 +132,13 @@ pub async fn compute_item_geometry(
     let mut optic_train_key = None;
     let mut fov_diagonal_deg = None;
     let mut object_raw: Option<String> = None;
-    let (mut sin_ra, mut cos_ra, mut dec_sum, mut pointing_n) = (0.0_f64, 0.0_f64, 0.0_f64, 0_u32);
-    let (mut sin_rot, mut cos_rot, mut rot_n) = (0.0_f64, 0.0_f64, 0_u32);
+    let (mut dec_sum, mut pointing_n) = (0.0_f64, 0_u32);
+    let mut ra_mean = skymath::CircularMean::new();
+    // Axial, not circular: the consumer compares rotation with
+    // `rotation_axial_distance_deg` (a frame turned 180 deg by a meridian flip
+    // is the same framing), and the circular mean of 10 and 190 deg is
+    // undefined. Same accumulator as `sessions::clustering`.
+    let mut rotation_mean = skymath::AxialMean::new();
 
     for row in &rows {
         if optic_train_key.is_none() {
@@ -151,17 +156,12 @@ pub async fn compute_item_geometry(
             }
         }
         if let (Some(ra), Some(dec)) = (row.ra_deg, row.dec_deg) {
-            let ra_rad = ra.to_radians();
-            sin_ra += ra_rad.sin();
-            cos_ra += ra_rad.cos();
+            ra_mean.push(skymath::Angle::from_degrees(ra));
             dec_sum += dec;
             pointing_n += 1;
         }
         if let Some(rot) = row.rotator_angle_deg {
-            let rot_rad = rot.to_radians();
-            sin_rot += rot_rad.sin();
-            cos_rot += rot_rad.cos();
-            rot_n += 1;
+            rotation_mean.push(skymath::Angle::from_degrees(rot));
         }
         if object_raw.is_none() {
             if let Some(o) = row.object.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
@@ -170,13 +170,12 @@ pub async fn compute_item_geometry(
         }
     }
 
-    let pointing = (pointing_n > 0).then(|| Pointing {
-        ra_deg: sin_ra.atan2(cos_ra).to_degrees().rem_euclid(360.0),
-        dec_deg: dec_sum / f64::from(pointing_n),
-    });
-    // Angles live in [-180, 180]; an f64 -> f32 narrows precision, not range.
+    let pointing = ra_mean
+        .mean()
+        .map(|ra| Pointing { ra_deg: ra.degrees(), dec_deg: dec_sum / f64::from(pointing_n) });
+    // Axial mean lives in [0, 180); an f64 -> f32 narrows precision, not range.
     #[allow(clippy::cast_possible_truncation)]
-    let rotation_deg = (rot_n > 0).then(|| sin_rot.atan2(cos_rot).to_degrees() as f32);
+    let rotation_deg = rotation_mean.mean().map(|a| a.degrees() as f32);
 
     let resolved_target_id = match object_raw {
         Some(raw) => {

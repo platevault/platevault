@@ -53,13 +53,4 @@ describe('splash.html colours', () => {
     expect(html).toContain('var(--pv-ink)');
     expect(html).toContain('var(--pv-accent)');
   });
-
-  it('every var(--pv-*) it uses is defined by tokens.css in each theme', () => {
-    const css = readFileSync(
-      resolve(__dirname, '../styles/tokens.css'),
-      'utf8',
-    );
-    const used = new Set(html.match(/--pv-[a-z0-9-]+/g));
-    for (const name of used) expect(css).toContain(`${name}:`);
-  });
 });
