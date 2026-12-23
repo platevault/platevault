@@ -197,33 +197,30 @@ pub(super) fn certain_separation(field: FieldOfView, threshold_percent: f64) -> 
 }
 
 /// The least coverage, in percent, two framings on `field` reach when their
-/// centres lie within `max_centre_arcmin` and their sky angles differ by at
-/// most `max_rotation_deg`, at any absolute angle and in any direction of
-/// the offset: what two unsolved lights that both record ROTATANG within
-/// those limits are known to cover (a rotator turns the field by the angle
-/// it reads). `None` for a field with no measurement.
+/// centres lie `separation` radians apart and their sky angles differ by at
+/// most `rotation_deg`, at any absolute angle and in any direction of the
+/// offset: what two unsolved lights that both record ROTATANG are known to
+/// cover (a rotator turns the field by the angle it reads). `None` for a
+/// field with no measurement.
 ///
-/// shortcut: the least is taken over a grid (3° of offset direction, 5
-/// rotations, 2 offsets), less 1 percentage point for what lies between the
-/// grid points, so it is a sampled bound, not a proof; refine the grid when
-/// a field this close to the threshold matters.
-pub(super) fn limited_percent(
+/// shortcut: the least is taken over a grid (6° of offset direction, 5
+/// rotations), less 1 percentage point for what lies between the grid
+/// points, so it is a sampled bound, not a proof; refine the grid when a
+/// pair this close to the threshold matters.
+pub(super) fn rotator_percent(
     field: FieldOfView,
-    max_centre_arcmin: f64,
-    max_rotation_deg: f64,
+    separation: f64,
+    rotation_deg: f64,
 ) -> Option<f64> {
     let half = half_sides(field)?;
     let centre = unit_at(0.0, 0.0);
     let mut least = f64::INFINITY;
-    for fraction in [0.5, 1.0] {
-        let offset = (max_centre_arcmin * fraction / 60.0).to_radians();
-        for step in 0..120 {
-            let bearing = f64::from(step) * 3.0_f64.to_radians();
-            let other = unit_at(offset * bearing.cos(), offset * bearing.sin());
-            for turn in [-1.0, -0.5, 0.0, 0.5, 1.0] {
-                let angle = (max_rotation_deg * turn).to_radians();
-                least = least.min(measured_percent((centre, half, 0.0), (other, half, angle))?);
-            }
+    for step in 0..60 {
+        let bearing = f64::from(step) * 6.0_f64.to_radians();
+        let other = unit_at(separation * bearing.cos(), separation * bearing.sin());
+        for turn in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+            let angle = (rotation_deg * turn).to_radians();
+            least = least.min(measured_percent((centre, half, 0.0), (other, half, angle))?);
         }
     }
     Some(least - 1.0)

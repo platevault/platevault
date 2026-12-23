@@ -171,17 +171,12 @@ pub fn framing_offset(
 }
 
 /// Whether `frame` covers `anchor` by `threshold_percent` on the rig's
-/// `field` ([`coverage_certified`]); Unknown without a centre. Unsolved
-/// lights that both record ROTATANG, and lie within `within` (the intake
-/// limits, given only when the field holds the coverage at every offset and
-/// rotation inside them), are Certified where the coverage rule alone has no
-/// sky angle to measure with (astro_plan-vn68z).
+/// `field` ([`coverage_certified`]); Unknown without a centre.
 fn verdict(
     anchor: Option<&FramingEvidence>,
     frame: Option<&FramingEvidence>,
     field: FieldOfView,
     threshold_percent: f64,
-    within: Option<&SplitLimits>,
 ) -> Coverage {
     let (Some(anchor), Some(frame)) = (anchor, frame) else {
         return Coverage::Unknown;
@@ -191,35 +186,35 @@ fn verdict(
         CoverageSide { framing: frame, rig_field: Some(field) },
         threshold_percent,
     );
-    if coverage == Coverage::Unknown
-        && within.is_some_and(|limits| unsolved_within(anchor, frame, limits))
-    {
-        return Coverage::Certified { percent: threshold_percent };
+    if coverage == Coverage::Unknown {
+        if let Some(percent) = rotator_proven(anchor, frame, field, threshold_percent) {
+            return Coverage::Certified { percent };
+        }
     }
     coverage
 }
 
-/// Whether two lights without a full sky angle record ROTATANG within the
-/// rotation limit and lie within the centre limit of each other.
-fn unsolved_within(
+/// The coverage two lights without a full sky angle are proven to reach from
+/// their ROTATANG and centres alone, when it reaches `threshold_percent`
+/// (astro_plan-vn68z: the angle-free bound of [`coverage_certified`] never
+/// reaches the default 90 % on a real field, so unsolved lights a few
+/// arcseconds apart each became a session).
+fn rotator_proven(
     anchor: &FramingEvidence,
     frame: &FramingEvidence,
-    limits: &SplitLimits,
-) -> bool {
-    let (Some(left), Some(right)) = (anchor.rotator_deg, frame.rotator_deg) else {
-        return false;
-    };
+    field: FieldOfView,
+    threshold_percent: f64,
+) -> Option<f64> {
     if anchor.sky_angle_deg.is_some() && frame.sky_angle_deg.is_some() {
-        return false;
+        return None;
     }
-    let (Some(a), Some(b)) = (
-        centre(Some(anchor.ra_deg), Some(anchor.dec_deg)),
-        centre(Some(frame.ra_deg), Some(frame.dec_deg)),
-    ) else {
-        return false;
-    };
-    circular_difference(left, right, 360.0) <= limits.max_rotation_deg
-        && sky::separation(a, b).degrees() * 60.0 <= limits.max_centre_offset_arcmin
+    let (left, right) = (angle(anchor.rotator_deg)?, angle(frame.rotator_deg)?);
+    let a = centre(Some(anchor.ra_deg), Some(anchor.dec_deg))?;
+    let b = centre(Some(frame.ra_deg), Some(frame.dec_deg))?;
+    let separation = sky::separation(a, b).degrees().to_radians();
+    let rotation = circular_difference(left, right, 360.0);
+    super::coverage::rotator_percent(field, separation, rotation)
+        .filter(|percent| *percent >= threshold_percent)
 }
 
 /// The recorded framing of a frame's evidence, built once per frame.
@@ -287,10 +282,9 @@ fn certified_sessions(
     evidence: &[Evidence<'_>],
     field: FieldOfView,
     threshold_percent: f64,
-    limits: &SplitLimits,
     memo: Option<&PairMemo>,
 ) -> Vec<Vec<usize>> {
-    certified_sessions_by(pool, frames, evidence, field, threshold_percent, limits, memo, true)
+    certified_sessions_by(pool, frames, evidence, field, threshold_percent, memo, true)
 }
 
 /// Verdicts of frame pairs measured earlier in one scan. Each frame gets a
@@ -404,12 +398,7 @@ fn remembered_verdict(slot: &mut u8, measure: impl FnOnce() -> Coverage) -> Cove
 }
 
 /// A hash of what a pair's verdict reads from one frame.
-fn stamp(
-    framing: &FramingEvidence,
-    field: FieldOfView,
-    threshold_percent: f64,
-    limits: &SplitLimits,
-) -> u64 {
+fn stamp(framing: &FramingEvidence, field: FieldOfView, threshold_percent: f64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for value in [
@@ -420,8 +409,6 @@ fn stamp(
         field.height_deg,
         threshold_percent,
         framing.rotator_deg.unwrap_or(f64::NAN),
-        limits.max_centre_offset_arcmin,
-        limits.max_rotation_deg,
     ] {
         value.to_bits().hash(&mut hasher);
     }
@@ -447,35 +434,16 @@ fn leader_clusters(count: usize, centres: &Centres, certain: f64) -> Vec<Vec<usi
     members
 }
 
-/// The intake limits, when they vouch for unsolved lights: the field covers
-/// the threshold at every offset and rotation inside them.
-fn vouching_limits(
-    field: FieldOfView,
-    threshold_percent: f64,
-    limits: &SplitLimits,
-) -> Option<&SplitLimits> {
-    super::coverage::limited_percent(
-        field,
-        limits.max_centre_offset_arcmin,
-        limits.max_rotation_deg,
-    )
-    .filter(|least| *least >= threshold_percent)
-    .map(|_| limits)
-}
-
-#[allow(clippy::too_many_lines)] // shortcut: one linear union-find pass, split when a third verdict source lands
 fn certified_sessions_by(
     pool: &[usize],
     frames: &[Frame<'_>],
     evidence: &[Evidence<'_>],
     field: FieldOfView,
     threshold_percent: f64,
-    limits: &SplitLimits,
     memo: Option<&PairMemo>,
     prune: bool,
 ) -> Vec<Vec<usize>> {
     let count = pool.len();
-    let within = vouching_limits(field, threshold_percent, limits);
     let mut parent: Vec<usize> = (0..count).collect();
     let mut uncertified = Vec::new();
     // Certified pairs, counted at their left frame; a component is a clique
@@ -513,8 +481,7 @@ fn certified_sessions_by(
             .iter()
             .zip(pool)
             .map(|(framing, &frame)| {
-                let stamped =
-                    framing.as_ref().map_or(0, |f| stamp(f, field, threshold_percent, limits));
+                let stamped = framing.as_ref().map_or(0, |f| stamp(f, field, threshold_percent));
                 known.index_of(frames[frame].id, stamped)
             })
             .collect(),
@@ -526,15 +493,8 @@ fn certified_sessions_by(
             parent[a] = b;
             return;
         }
-        let measure = || {
-            verdict(
-                framings[left].as_ref(),
-                framings[right].as_ref(),
-                field,
-                threshold_percent,
-                within,
-            )
-        };
+        let measure =
+            || verdict(framings[left].as_ref(), framings[right].as_ref(), field, threshold_percent);
         let slots = remembered
             .as_mut()
             .zip(dense.get(left).copied().flatten())
@@ -807,7 +767,6 @@ pub(super) fn split<'a>(
             &evidence,
             field,
             margins.min_overlap_percent,
-            &margins.split,
             memo,
         );
         for session in sessions {

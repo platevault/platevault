@@ -68,16 +68,7 @@ fn pruned_sessions_equal_unpruned_sessions() {
             let memo = PairMemo::default();
             for threshold in [10.0, 50.0, 90.0] {
                 let by = |memo, prune| {
-                    certified_sessions_by(
-                        &pool,
-                        &frames,
-                        &evidence,
-                        field,
-                        threshold,
-                        &SplitLimits::default(),
-                        memo,
-                        prune,
-                    )
+                    certified_sessions_by(&pool, &frames, &evidence, field, threshold, memo, prune)
                 };
                 let full = by(None, false);
                 merged += usize::from(seed == 5 && full.iter().any(|s| s.len() > 1));
@@ -134,16 +125,7 @@ fn batched_sessions_with_one_memo_equal_unpruned_sessions() {
                 }
                 let pool: Vec<usize> = (0..end).collect();
                 let by = |memo, prune| {
-                    certified_sessions_by(
-                        &pool,
-                        &frames,
-                        &evidence,
-                        field,
-                        threshold,
-                        &SplitLimits::default(),
-                        memo,
-                        prune,
-                    )
+                    certified_sessions_by(&pool, &frames, &evidence, field, threshold, memo, prune)
                 };
                 let full = by(None, false);
                 merged += usize::from(full.iter().any(|s| s.len() > 1));

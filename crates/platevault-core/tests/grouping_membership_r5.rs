@@ -524,29 +524,40 @@ fn a_small_mosaic_regroups_to_one_session_per_panel() {
     assert_eq!(sessions, expected);
 }
 
-/// astro_plan-vn68z (F-15, real data): Crab GREEN, 4 lights at 83.64-83.65 /
-/// 22.02 and one at 83.69 / 22.04 (about 3′ away, under the 5′ limit), every
-/// one at ROTATANG 90° and none plate-solved, on a rig whose field is
-/// 3.4 x 2.3°. Within the centre and rotation limits the overlap is far above
-/// the 90 % Settings coverage at every orientation, so they are one session.
-/// A field of 12′ x 8′ does not hold 90 % at that offset and still splits.
+/// astro_plan-vn68z (F-15, real data): Crab GREEN on C925 + ASI2600MM
+/// (0.573 x 0.383 degrees): 4 lights at 83.64-83.65 / 22.02 and one at
+/// 83.69 / 22.04 (about 3′ away), every one at ROTATANG 90° and none
+/// plate-solved. The four within 0.3′ of each other cover over 97 % of one
+/// another at any orientation, so at the 90 % Settings coverage they are one
+/// session; before, the angle-free bound (at most about 55 %) left each alone.
+/// The fifth may cover under 90 % (about 87 % at worst), which is unknown
+/// without a sky angle: nothing joins it, and the night stays as it was.
 #[test]
-fn f15_unsolved_lights_inside_both_limits_share_a_session_when_the_field_holds_the_coverage() {
-    let night = || -> Vec<Asset> {
+fn f15_unsolved_lights_with_one_rotator_angle_share_a_session_by_their_proven_coverage() {
+    let night = |count: usize, rotator: [f64; 5]| -> Vec<Asset> {
         [(83.64, 22.02), (83.645, 22.02), (83.65, 22.02), (83.64, 22.021), (83.69, 22.04)]
             .into_iter()
+            .take(count)
             .enumerate()
             .map(|(index, (ra, dec))| {
                 let mut asset = light(index as u128, ra, dec, None);
-                asset.effective.mechanical_rotation_deg = Some(90.0);
+                asset.effective.mechanical_rotation_deg = Some(rotator[index]);
                 asset
             })
             .collect()
     };
-    let wide = FieldOfView { width_deg: 3.4, height_deg: 2.3 };
-    assert_eq!(on_rig(&night(), wide, 90.0), vec![vec![0, 1, 2, 3, 4]]);
-    let small = FieldOfView { width_deg: 0.2, height_deg: 0.133 };
-    assert_ne!(on_rig(&night(), small, 90.0), vec![vec![0, 1, 2, 3, 4]], "too small to cover 90 %");
+    let rig = FieldOfView { width_deg: 0.573, height_deg: 0.383 };
+    assert_eq!(on_rig(&night(4, [90.0; 5]), rig, 90.0), vec![vec![0, 1, 2, 3]]);
+    assert_eq!(
+        on_rig(&night(5, [90.0; 5]), rig, 90.0),
+        vec![vec![0], vec![1], vec![2], vec![3], vec![4]]
+    );
+    assert_eq!(on_rig(&night(5, [90.0; 5]), rig, 80.0), vec![vec![0, 1, 2, 3, 4]]);
+    // A light turned 30 degrees is not proven to cover 90 % of the rest.
+    assert_eq!(
+        on_rig(&night(4, [90.0, 90.0, 90.0, 120.0, 90.0]), rig, 90.0),
+        vec![vec![0], vec![1], vec![2], vec![3]]
+    );
 }
 
 /// The night of `a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound`
