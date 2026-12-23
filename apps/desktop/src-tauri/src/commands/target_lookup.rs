@@ -579,6 +579,7 @@ mod moon_opposition_tests {
                 dec_deg: 10.0,
             }],
             at: "2026-12-22T00:00:00Z".to_owned(),
+            site: None,
         };
         let resp = target_moon_opposition_batch(req).await.unwrap();
         assert_eq!(resp.results[0].opposition.as_ref().unwrap().days_until, 5);
