@@ -92,6 +92,12 @@ export const allCandidatesQuery = (client: QueryClient) => ({
   queryFn: () => readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "candidate", null, false, offset, SESSION_PAGE), staleTime: 0 })),
 })
 
+/** Every raw calibration set, all pages: what names a raw-set process's camera, filter and night. */
+export const allRawSetInputsQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "all-raw-set-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "raw_set", null, false, offset, SESSION_PAGE), staleTime: 0 })),
+})
+
 /** Every adopted master, all pages; under `calibrationListInputs`, so a library write refreshes it. */
 export const allMastersQuery = (client: QueryClient) => ({
   queryKey: ["library", "calibrationListInputs", "all-master-pages"] as const,
