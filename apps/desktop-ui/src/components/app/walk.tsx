@@ -13,17 +13,18 @@
  * - Anchors are CSS selectors, tried in order; the first on screen wins. A
  *   step whose anchor does not appear within a few frames (a collapsed
  *   source list, a narrow window) is skipped in the direction of travel.
- * - The card sits in the half of the window away from the anchor, so it
- *   never covers it.
+ * - The card sits beside the anchor (right, left, below or above, the first with room) with an arrow
+ *   pointing at it, inside the window and never over the anchor (see walk-place.ts).
  * - At the end (Done, Skip, Close, or no anchor left) focus returns to the element
  *   that had it when the walk started, else to `main`.
  */
 import { X } from "lucide-react"
 import { createPortal } from "react-dom"
-import { type KeyboardEvent, type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { placeCard, type Side } from "./walk-place"
 
 export interface CoachStep {
   id: string
@@ -147,6 +148,19 @@ function useModalHost(raised: boolean): HTMLElement | null {
   return host
 }
 
+// The arrow is a rotated square on the edge facing the anchor; the card's own background hides its inner half.
+const ARROW_EDGE: Record<Side, string> = {
+  right: "-left-1.5 border-b border-l",
+  left: "-right-1.5 border-t border-r",
+  bottom: "-top-1.5 border-t border-l",
+  top: "-bottom-1.5 border-b border-r",
+}
+
+function arrowStyle(side: Side, along: number): CSSProperties {
+  const half = 6
+  return side === "right" || side === "left" ? { top: along - half } : { left: along - half }
+}
+
 export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const m = useMessages()
   const uid = useId()
@@ -159,6 +173,8 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const step = steps[index]
   const box = useAnchorBox(steps, index, waitFrames)
   const last = index === steps.length - 1
+  // The card's own size, read after it renders; the first guess is the card's design width.
+  const [cardSize, setCardSize] = useState({ width: 320, height: 200 })
   const host = useModalHost(Boolean(step?.raised))
 
   useLayoutEffect(() => {
@@ -200,10 +216,14 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
     if (box && box !== "missing") nextButton.current?.focus()
   }, [box, host])
 
+  useLayoutEffect(() => {
+    const rect = card.current?.getBoundingClientRect()
+    if (rect && rect.width > 0 && rect.height > 0) setCardSize((old) => (old.width === rect.width && old.height === rect.height ? old : { width: rect.width, height: rect.height }))
+  })
+
   if (!step || box === "missing") return null
   const shown = box !== null
-  // The card takes the half of the window the anchor is not in.
-  const below = shown && box.y + box.height / 2 < window.innerHeight / 2
+  const place = shown ? placeCard(box, cardSize, { width: window.innerWidth, height: window.innerHeight }) : null
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -251,9 +271,12 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
           aria-modal="true"
           aria-labelledby={titleId}
           aria-describedby={step.body ? bodyId : undefined}
-          className={cn("pointer-events-auto absolute left-1/2 flex w-80 max-w-dialog-sm -translate-x-1/2 flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10", below ? "bottom-12" : "top-14")}
+          className="pointer-events-auto absolute flex w-80 max-w-dialog-sm flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10"
+          style={place ? { left: place.left, top: place.top } : undefined}
           data-coach-mark={step.id}
+          data-coach-side={place?.side}
         >
+          {place ? <span aria-hidden="true" className={cn("absolute size-3 rotate-45 border-foreground/10 bg-popover", ARROW_EDGE[place.side])} style={arrowStyle(place.side, place.arrow)} data-coach-arrow="" /> : null}
           <div className="flex items-baseline justify-between gap-2">
             <h2 id={titleId} className="font-semibold">
               {step.title}
