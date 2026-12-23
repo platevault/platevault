@@ -379,14 +379,57 @@ pub async fn activity_export(
     Ok(true)
 }
 
+/// At most one folder picker is open at a time. A native picker is modal to the
+/// window: a second request made while one is open (a double click, or a click
+/// behind a sheet) used to wait on the first with no error and no log line
+/// (rc.4 F-9, astro_plan-0ghsd).
+#[derive(Default)]
+struct PickerGate(std::sync::atomic::AtomicBool);
+
+/// Held while a picker is open; dropping it, also when the request is
+/// dropped mid-flight, opens the gate again.
+struct PickerOpen<'a>(&'a PickerGate);
+
+impl PickerGate {
+    fn enter(&self) -> Option<PickerOpen<'_>> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        self.0.compare_exchange(false, true, Acquire, Relaxed).is_ok().then_some(PickerOpen(self))
+    }
+}
+
+impl Drop for PickerOpen<'_> {
+    fn drop(&mut self) {
+        self.0 .0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+static FOLDER_PICKER: PickerGate = PickerGate(std::sync::atomic::AtomicBool::new(false));
+
 /// Pick a folder.
 ///
 /// # Errors
-/// `SourceUnavailable` when the picker could not run; `InvalidInput` when it
-/// answered something other than a local path.
+/// `SourceUnavailable` when the picker could not run or another picker is
+/// still open; `InvalidInput` when it answered something other than a local
+/// path.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
+    let Some(_open) = FOLDER_PICKER.enter() else {
+        return Err(fail(None)(LibraryError::SourceUnavailable(
+            "a folder picker is already open; close it first".into(),
+        )));
+    };
+    tracing::info!("folder picker opened");
+    let answer = pick_folder_native(app).await;
+    tracing::info!(
+        picked = matches!(answer, Ok(Some(_))),
+        ok = answer.is_ok(),
+        "folder picker closed"
+    );
+    answer
+}
+
+async fn pick_folder_native(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
     #[cfg(target_os = "linux")]
     return picked(
         gtk_picker::pick(
@@ -846,6 +889,18 @@ fn native(chosen: tauri::Result<Option<FilePath>>) -> Result<Option<NativePath>,
 
 #[cfg(test)]
 mod tests {
+    /// F-9 (astro_plan-0ghsd): a second folder picker while one is open is
+    /// refused with a reason, never queued behind it in silence; closing the
+    /// first (or dropping its request) opens the gate again.
+    #[test]
+    fn a_second_folder_picker_is_refused_while_one_is_open() {
+        let gate = super::PickerGate::default();
+        let first = gate.enter().expect("an idle gate admits a picker");
+        assert!(gate.enter().is_none(), "a picker is already open");
+        drop(first);
+        assert!(gate.enter().is_some(), "the gate reopens once the first closed");
+    }
+
     #[test]
     fn output_picker_offers_images_first_then_all_files() {
         assert_eq!(super::OUTPUT_PICKER_FILTERS[0].0, "Images");
