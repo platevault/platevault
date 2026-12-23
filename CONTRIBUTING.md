@@ -63,6 +63,27 @@ and neither is a clean commit.
   the push when one differs from the tree. It builds the desktop crate, so
   expect a slow first push.
 
+### Regenerating bindings without the GUI stack
+
+Never hand-edit a generated file (`apps/desktop/src/bindings/*`). The
+generators live in `desktop_shell`, which needs glib/gio-2.0 and does not build
+on hosts without them. On such a host, run them in a container that has the
+system libraries. From the repo root (the image needs Rust 1.99.0, glib and
+gio-2.0; `pv-desktop-shell:1` is the fleet's image; use any equivalent):
+
+```sh
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo \
+  -e CARGO_TARGET_DIR=/target -v "$PWD":/w -w /w \
+  -v "$TMPDIR/pv-target":/target -v "$TMPDIR/pv-cargo":/cargo \
+  pv-desktop-shell:1 sh -c 'cargo test -q -p desktop_shell --features dev-tools --test bindings \
+  && cargo run -q -p desktop_shell --features dev-tools --example library_bindings'
+git diff apps/desktop/src/bindings   # review and commit
+```
+
+The first run compiles the workspace (about 5 minutes); keep the two mounted
+directories to make later runs fast. These are the same two steps that
+`just check-generated` runs for the bindings.
+
 So when you report a check as passing, say which hooks ran, not which command
 exited 0. When you review, ask for that.
 
