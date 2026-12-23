@@ -30,7 +30,7 @@ async fn site_save_refuses_unknown_zones_and_round_trips_a_chosen_one() {
         assert_eq!(refused.code(), LibraryErrorCode::InvalidInput, "{zone:?}: {refused:?}");
         assert!(matches!(refused, LibraryError::InvalidField { .. }), "{zone:?}");
     }
-    assert!(library.catalog().list_sites().await.unwrap().sites.is_empty());
+    assert_eq!(library.catalog().list_sites().await.unwrap().sites, []);
 
     let created = library.save_site(None, None, &input("Australia/Sydney")).await.unwrap().site;
     assert_eq!(created.time_zone, "Australia/Sydney");
