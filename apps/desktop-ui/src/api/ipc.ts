@@ -109,16 +109,41 @@ type LibraryClient = {
   readonly [C in LibraryCommand]: (...args: LibraryArgs<C>) => Promise<ActionResult<LibraryData<C>>>
 }
 
+/** Listeners told of each successful library call that may have changed the catalog. */
+const writeListeners = new Set<(command: LibraryCommand) => void>()
+
+/**
+ * Call `listener` after every successful `library.*` call. Reads through
+ * `libraryReads` (what `libraryQuery` uses) do not count, so a refresh that
+ * re-reads cannot announce itself again.
+ */
+export function onLibraryWrite(listener: (command: LibraryCommand) => void): () => void {
+  writeListeners.add(listener)
+  return () => void writeListeners.delete(listener)
+}
+
+function libraryClient(announce: boolean): LibraryClient {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(generated.commands).map(([command, call]) => [
+        command,
+        async (...args: unknown[]) => {
+          const result = await settle(command as LibraryCommand, () =>
+            (call as (...callArgs: unknown[]) => Promise<unknown>)(...args),
+          )
+          if (announce && result.ok) for (const listener of [...writeListeners]) listener(command as LibraryCommand)
+          return result
+        },
+      ]),
+    ),
+  ) as LibraryClient
+}
+
 /** Every registered command, resolving an `ActionResult` instead of rejecting. */
-export const library: LibraryClient = Object.freeze(
-  Object.fromEntries(
-    Object.entries(generated.commands).map(([command, call]) => [
-      command,
-      (...args: unknown[]) =>
-        settle(command as LibraryCommand, () => (call as (...callArgs: unknown[]) => Promise<unknown>)(...args)),
-    ]),
-  ),
-) as LibraryClient
+export const library: LibraryClient = libraryClient(true)
+
+/** The same commands for reads that must not count as a change (`libraryQuery`'s `queryFn`). */
+export const libraryReads: LibraryClient = libraryClient(false)
 
 /** The data of a successful call; a failed one throws its `LibraryError`. */
 export async function data<T>(pending: Promise<ActionResult<T>>): Promise<T> {
