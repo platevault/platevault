@@ -134,8 +134,7 @@ fn os_mounts() -> Vec<Mount> {
         std::process::Command::new("/sbin/mount"),
         std::time::Duration::from_secs(5),
     )
-    .map(|listing| mac_mounts(&String::from_utf8_lossy(&listing)))
-    .unwrap_or_default();
+    .map_or_default(|listing| mac_mounts(&String::from_utf8_lossy(&listing)));
     with_slash_first(listed)
 }
 

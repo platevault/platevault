@@ -57,7 +57,7 @@ pub(super) fn mac_text(field: &[std::ffi::c_char]) -> Vec<u8> {
 /// # Errors
 /// Why the volume is unqualified, or is not the recorded share.
 #[cfg(target_os = "macos")]
-pub(crate) fn held_mac_volume(
+pub fn held_mac_volume(
     stat: &rustix::fs::StatFs,
     recorded: Option<&VolumeIdentity>,
 ) -> Result<VolumeIdentity, String> {
@@ -154,7 +154,7 @@ pub(super) fn mac_volume(
         return Err("disk info does not describe the root's volume".into());
     }
 
-    let filesystem = field("FilesystemType").map(str::to_ascii_lowercase).unwrap_or_default();
+    let filesystem = field("FilesystemType").map_or_default(str::to_ascii_lowercase);
     let personality = format!(
         "{} {}",
         field("FilesystemName").unwrap_or_default(),
