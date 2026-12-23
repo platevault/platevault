@@ -145,7 +145,7 @@ pub fn fov_diagonal_deg(
 /// `focal_mm`: `2 * atan(extent / (2 * focal))`. The one rectilinear
 /// field-of-view formula for rig fields and clustering tolerances.
 ///
-/// shortcut: PlateVault's own copy of the formula; switch to skymath's
+/// shortcut: `PlateVault`'s own copy of the formula; switch to skymath's
 /// rectilinear FOV helper once it ships.
 #[must_use]
 pub fn fov_angle_deg(extent_mm: f64, focal_mm: f64) -> f64 {
