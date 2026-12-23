@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { installTauriStub } from "./support/tauri-stub"
 
 // jsdom has no layout. A full-width notice with a margin runs past its box, so this measures the rendered Calibrate check.
 const P = "11111111-1111-1111-1111-111111111111"
@@ -8,9 +9,10 @@ const G1 = "33333333-3333-3333-3333-333333333333"
 
 test("Calibrate: the mixed dark versions notice stays inside the Calibration check box", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.addInitScript(
-    ({ P, S1, S2, G1 }) => {
-      const w = window as unknown as Record<string, unknown>
+  await installTauriStub(page, {
+    theme: "platevault-light",
+    data: { P, S1, S2, G1 },
+    handlers: ({ P, S1, S2, G1 }) => {
       const path = (d: string) => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(d)], display: d })
       const summary = { id: P, name: "Cygnus HOO", lifecycle: "open", revision: 4, subjects: ["NGC 7000"], rigCount: 1, goalCount: 0 }
       const inputs = {
@@ -42,29 +44,17 @@ test("Calibrate: the mixed dark versions notice stays inside the Calibration che
       const pin = (revision: number) => ({ state: "pinned", origin: "automatic", target: { captured: "2026-09-16T21:00:00Z", files: [], evaluation: { verdict: "compatible", criteria: [], evidence: [] }, input: { form: "master", masterId: "mst", revision } } })
       // Two dark versions across the two light sets: the notice shows.
       const admission = (sessionId: string, revision: number) => ({ intake: {}, calibration: { sessionId, generation: 1, matchingPending: false, dark: pin(revision), flat: { state: "unresolved" }, bias: { state: "declined", origin: "camera_default" } }, health: { dark: "intact", flat: "intact", bias: "intact" }, offline: [], blockers: [] })
-      w.isTauri = true
-      w.__PLATEVAULT_PREFERENCES__ = { preferences: { theme: { mode: "fixed", theme: "platevault-light" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true }, fallbacks: [] }
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
-      let callback = 1
-      w.__TAURI_INTERNALS__ = {
-        transformCallback: () => callback++,
-        unregisterCallback() {},
-        convertFileSrc: (x: string) => x,
-        invoke: async (command: string, args?: { sessionId?: string }) => {
-          if (command === "plugin:event|listen") return 1
-          if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      return (command, args) => {
           if (["library_list_locations", "library_list_operations", "project_previous_items", "prepare_profiles"].includes(command)) return []
           if (command === "project_list") return [summary]
           if (command === "project_inputs") return inputs
           if (command === "project_progress") return { projectId: P, revision: 4, goals: [], warnings: [] }
           if (command === "project_apply_preview") return preview
           if (command === "pix_session_intake") return admission(args!.sessionId!, args!.sessionId === S1 ? 3 : 4)
-          return null
-        },
+        return undefined
       }
     },
-    { P, S1, S2, G1 },
-  )
+  })
   await page.goto(`/#/projects/${P}?stage=calibrate`)
   const darks = page.locator("[data-mixed-darks]")
   await expect(darks).toBeVisible()
