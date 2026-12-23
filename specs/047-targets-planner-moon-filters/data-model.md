@@ -186,8 +186,8 @@ unknown-filter dialog.
 Spec: FR-022 to FR-032. One typed block in the registry module, exported to TypeScript through the
 bindings. The values below are defaults; every row marked "setting" has a Settings field (FR-026).
 This table is the only place the defaults are stated. Other specs and the UI legend cite it and read
-the values from the registry (ADR 0012); if one differs, this table wins. The unset-site rule is
-`site_unset_bortle` below.
+the values from the registry (ADR 0012); if one differs, this table wins. The unset-site class is
+the `assumedBortleClass` setting of PR #2758 (default 5), not a row here.
 
 | Name | Default | Range | Setting |
 | --- | --- | --- | --- |
@@ -201,7 +201,6 @@ the values from the registry (ADR 0012); if one differs, this table wins. The un
 | `sample_interval_min` | 10 | 1 to 60 | yes |
 | `moon_model` | physics | physics or curve | yes |
 | `opposition_surge` | off | on or off | yes |
-| `site_unset_bortle` | 5 | fixed | no |
 | `integration_step_nm` | 5 | fixed | no |
 | `night_grade_share` | 75 % | fixed | no |
 | `colour_blind_delta_e` | 10 | fixed | no |
@@ -226,20 +225,21 @@ The model constants live in `skymath` and the registry, with the source named ne
 
 **Golden rows** (sky-limited `M`, opposition surge off, Moon and Target both at 45° altitude,
 tolerance ±15 % on the first release). The rows are the corrected values of the band-scaling
-validation (`band-scaling-validation.md`, sections 2 and 7), without read noise, so they match
-FR-022, which defines `M` as sky-limited. They are regenerated from the skymath release before a
+validation (`band-scaling-validation.md`, section 6 model; the section 7 table gives the
+30° and 60° rows), without read noise, so they match FR-022, which defines `M` as
+sky-limited. The Crab rows (12°) are recomputed from the same section 6 formulas, surge off. They are regenerated from the skymath release before a
 test pins them at a tighter tolerance. The OIII row is `unverified` (the OIII dark sky at 0.57 of V
 is unconfirmed) and no test pins it.
 
 | Case | `M` at SQM 21.0 | `M` at SQM 19.9 | Ramp at 21.0 / 19.9 |
 | --- | --- | --- | --- |
-| Crab, 12° from a full Moon, Ha 7 nm | 23.4 | 9.1 | Not possible / red |
-| Crab, 12°, Ha 7 nm, Moon 3.7 d from full | 8.48 | 3.72 | red / red |
-| Crab, 12°, Ha 7 nm, Moon 7.4 d from full | 3.02 | 1.73 | red / amber |
+| Crab, 12° from a full Moon, Ha 7 nm | 25.87 | 10.03 | Not possible / Not possible (10.03 is at the 10x limit) |
+| Crab, 12°, Ha 7 nm, Moon 3.7 d from full | 9.32 | 4.02 | red / red |
+| Crab, 12°, Ha 7 nm, Moon 7.4 d from full | 3.25 | 1.82 | red / amber |
 | Ha 7 nm, 30° from the Moon, 3.7 d from full | 5.26 | not generated | red / not generated |
 | Ha 3 nm, 30° from the Moon, 3.7 d from full | not generated | 2.23 | not generated / amber |
 | Ha 12 nm, 60° from the Moon, 7.4 d from full | 1.57 | not generated | amber / not generated |
-| Crab, 12°, OIII 7 nm, full Moon | 44.6 `unverified` | 16.8 `unverified` | Not possible / Not possible, `unverified` |
+| Crab, 12°, OIII 7 nm, full Moon | 64.69 `unverified` | 24.12 `unverified` | Not possible / Not possible, `unverified` |
 
 The ramp states follow the default stops (1.5x amber, 3x red, 10x hard stop). "Not generated"
 means the validation report has no value for that cell; a test does not pin it until the skymath

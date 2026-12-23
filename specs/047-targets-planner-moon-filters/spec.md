@@ -486,16 +486,20 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   A sample with the Moon below the site's obstruction floor has `M = 1`.
   The golden rows are sky-limited with the opposition surge off (FR-032).
   AC: given the golden rows of the data model, `moon_penalty` for the Crab 12°
-  from a full Moon in Ha 7 nm at SQM 21.0 is 23.4 within the stated tolerance
+  from a full Moon in Ha 7 nm at SQM 21.0 is 25.9 within the stated tolerance
   (surge off); given the same filter renamed, the same value.
 - **FR-022a** (unset site darkness): A site with no Bortle class and no SQM
-  override has a darkness that is assumed: Bortle 5 (`site_unset_bortle`), used as
-  that class's SQM, and shown as "assumed" wherever the penalty is shown (FR-028).
+  override has a darkness that is assumed. The class is the library setting
+  `assumedBortleClass` (default Bortle 5), owned by PR #2758 (FR-044a, D-W182):
+  `ObservingSite::effective_sqm(assumed_class)` returns the SQM and `sqmSource`
+  (`override`, `bortle` or `assumed`). The penalty takes both from there and
+  shows "assumed" wherever it is shown (FR-028) when `sqmSource` is `assumed`.
   AC: given a site with no Bortle class and no SQM, when `moon_penalty` runs,
-  then it uses the SQM of Bortle 5 and the result carries `sqm_assumed = true`;
-  given a site with an SQM override, then `sqm_assumed` is false and the override
-  is used. The Bortle dropdown, the SQM override and their storage are the site
-  sky darkness spec (PR #2758), not this one.
+  then it uses the `effective_sqm` value and `sqmSource` is `assumed` (the
+  default class reads 20.0, and `assumedBortleClass` 6 reads 18.9, as in #2758
+  FR-044a-AC-01); given a site with an SQM override, then `sqmSource` is
+  `override` and the override is used. The setting, the Bortle dropdown, the SQM
+  override and their storage are the site sky darkness spec (PR #2758), not this one.
 - **FR-023** (the number and the ramp): Wherever the penalty is shown, the UI
   shows the multiplier as a number ("1.8x", one decimal below 10x, whole above)
   with a continuous colour ramp: green at 1x, amber at the first stop, red at the
@@ -596,7 +600,7 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   FWHM pairs and know no filter concept. PlateVault keeps the policy:
   `Passband`, the standard constants, the validation, the thresholds, the site
   darkness, `moon_penalty(passbands, site, sample) -> MoonPenalty { multiplier,
-  hard_stop, low_confidence, sqm_assumed }`, the per-sample series and the usable rule. The
+  hard_stop, low_confidence, sqm_source }`, the per-sample series and the usable rule. The
   UI does no physics; it reads the generated bindings. A new skymath release
   follows 0.8.0.
 - **FR-032** (accuracy and unverified inputs): The penalty is an estimate and
