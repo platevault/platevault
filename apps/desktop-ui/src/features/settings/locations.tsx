@@ -63,7 +63,7 @@ import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, t
 import { nameText, pathText } from "@/lib/path-text"
 import { pathKey } from "@/lib/native-path"
 
-export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
+export const ROLES: readonly LocationRole[] = ["captures", "calibration"]
 
 /** One registered location and its newest scan, if it was ever scanned. */
 export interface LocationRow {
@@ -281,8 +281,6 @@ export function roleTitle(m: Messages, role: LocationRole): { title: string; add
       return { title: m.status_role_captures(), add: m.location_role_captures_add(), list: m.location_role_captures_list() }
     case "calibration":
       return { title: m.status_role_calibration(), add: m.location_role_calibration_add(), list: m.location_role_calibration_list() }
-    case "results":
-      return { title: m.status_role_results(), add: m.location_role_results_add(), list: m.location_role_results_list() }
   }
 }
 

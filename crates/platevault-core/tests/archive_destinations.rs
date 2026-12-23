@@ -178,7 +178,7 @@ async fn results(world: &World, name: &str) -> Location {
     let root = fs::canonicalize(root).unwrap();
     world
         .library
-        .register_location(NativePath::from_path(&root), name.into(), LocationRole::Results)
+        .register_location(NativePath::from_path(&root), name.into(), LocationRole::Captures)
         .await
         .unwrap()
 }

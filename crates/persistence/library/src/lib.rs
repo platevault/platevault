@@ -453,7 +453,7 @@ mod verification;
 use operation_rows::{load_operation, load_operation_issues, load_operation_row};
 use row_decoders::{
     asset_from_row, association_from_row, location_failure_from_row, location_from_row,
-    read_availability, scan_asset_from_row,
+    read_availability, scan_asset_from_row, LEGACY_RESULTS_ROLE,
 };
 #[cfg(test)]
 use stale_roots::CanonicalRoot;
