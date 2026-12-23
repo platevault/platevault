@@ -363,12 +363,38 @@ fn derive(meta: &CaptureMetadata) -> Capture {
     key.integer("height", meta.height, Some("NAXIS2"));
     key.text("readout", meta.readout_mode.as_deref(), Some("READOUTM"));
     key.decimal("set_temp_c", meta.set_temperature_c, None);
+    stacked_light(meta, &mut key);
 
     Capture {
         key: CaptureKey(key.key),
         date_basis: night.value.map(|(_, basis)| basis),
         light: meta.is_light() == Some(true),
         provisional: key.provisional,
+    }
+}
+
+/// A light frame that is itself an integration of several (astro_plan-4k8ql).
+///
+/// The rule reads header evidence only, never a file name: an integration
+/// count (`STACKCNT`, else `NCOMBINE`) above 1, the rule calibration masters
+/// use ([`crate::calibration`]). Such a frame gets a `stacked=<count>` part
+/// in its key, so it never joins the sessions of the single exposures it
+/// shares every other value with, and a note that says what it looks like.
+///
+/// shortcut: other markers (total `EXPTIME` against per-sub `EXPOSURE`, a
+/// three-axis image from a raw camera, the stacker named in `SWCREATE`, a
+/// cropped size) are not in the stored metadata, so a stack without a count
+/// (a Dwarf `stacked-*.fits`) is not caught; add them when the extractors
+/// keep those keywords.
+fn stacked_light(meta: &CaptureMetadata, key: &mut KeyWriter<'_>) {
+    if meta.is_light() != Some(true) {
+        return;
+    }
+    if let Some(count) = meta.stack_count.filter(|count| *count > 1) {
+        key.known("stacked", &count.to_string());
+        key.note(format!(
+            "stack: looks like a stacked image of {count} frames, not a single light"
+        ));
     }
 }
 
