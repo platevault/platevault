@@ -8,7 +8,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type FilterRecord, library, type Rig } from "@/api/ipc"
+import { type FilterRecord, library, libraryReads, type Rig } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import type { SessionUnknownFiltersProps } from "@/app/shell-contract"
 import { useMessages } from "@/app/preferences"
@@ -24,8 +24,8 @@ function useMatchingRecord(value: string, records: readonly FilterRecord[] | und
   const keyed = useQuery({
     queryKey: ["library", "session-filter-match", value, lists],
     queryFn: async () => {
-      const kept = await library.libraryNormalizeFilterValues(lists)
-      const withValue = await library.libraryNormalizeFilterValues(lists.map((list) => [value, ...list]))
+      const kept = await libraryReads.libraryNormalizeFilterValues(lists)
+      const withValue = await libraryReads.libraryNormalizeFilterValues(lists.map((list) => [value, ...list]))
       // An unreadable answer offers nothing; the Add prompt stays.
       if (!kept.ok || !withValue.ok) return lists.map(() => false)
       // Adding the value to a record's list drops it as a repeat only when the record already matches it.

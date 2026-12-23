@@ -16,14 +16,14 @@
  * keeps the reads and the draft as they are.
  */
 import { type QueryClient, type QueryKey, queryOptions, skipToken, useQuery } from "@tanstack/react-query"
-import { type ActionResult, data, library, type LibraryArgs, type LibraryCommand, type PlanCriteriaValues, type PlanMoonAvoidance, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
+import { type ActionResult, data, libraryReads, type LibraryArgs, type LibraryCommand, type PlanCriteriaValues, type PlanMoonAvoidance, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 
 /** `libraryQuery` while its arguments are known; until then the query waits and reads nothing. */
 export function libraryQueryWhen<C extends LibraryCommand>(command: C, args: LibraryArgs<C> | null) {
   return queryOptions({
     queryKey: ["library", command, ...(args ?? [])] as readonly unknown[],
-    queryFn: args ? () => data(library[command](...args)) : skipToken,
+    queryFn: args ? () => data(libraryReads[command](...args)) : skipToken,
   })
 }
 

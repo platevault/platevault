@@ -12,7 +12,7 @@
  * durable status.
  */
 import { infiniteQueryOptions, queryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
-import { type ActionResult, data, type ImportListState, library, type LibraryCommand, type SessionBrowse, type SessionBrowseQuery } from "@/api/ipc"
+import { type ActionResult, data, type ImportListState, type LibraryCommand, libraryReads, type SessionBrowse, type SessionBrowseQuery } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
@@ -37,7 +37,7 @@ export const allSessionsQuery = (filter: SessionFilter | null) =>
   queryOptions({
     // A limit of MAX_SAFE_INTEGER keys "every page" apart from the first-page read.
     queryKey: libraryKey("libraryListSessions", null, false, filter, 0, Number.MAX_SAFE_INTEGER),
-    queryFn: () => readAllPages((offset) => data(library.libraryListSessions(null, false, filter, offset, SESSION_PAGE))),
+    queryFn: () => readAllPages((offset) => data(libraryReads.libraryListSessions(null, false, filter, offset, SESSION_PAGE))),
   })
 /** What one Sessions browse read narrows, sorts and groups by: everything but the page (EQB-FR-03). */
 export type SessionsBrowse = Omit<SessionBrowseQuery, "after" | "limit">
@@ -54,7 +54,7 @@ export async function walkSessionsBrowse(browse: SessionsBrowse): Promise<Sessio
   const rows: SessionBrowse["rows"] = []
   let after: string | null = null
   for (;;) {
-    const page: SessionBrowse = await data(library.librarySessionsBrowse({ ...browse, after, limit: SESSION_PAGE }))
+    const page: SessionBrowse = await data(libraryReads.librarySessionsBrowse({ ...browse, after, limit: SESSION_PAGE }))
     rows.push(...page.rows)
     if (!page.next) return { ...page, rows, total: rows.length, next: null }
     after = page.next
@@ -67,7 +67,7 @@ export const allSessionsBrowseQuery = (browse: SessionsBrowse) =>
 export const trashedFramesQuery = (sessionId: string) =>
   infiniteQueryOptions({
     queryKey: libraryKey("libraryTrashedAssets", sessionId),
-    queryFn: ({ pageParam }) => data(library.libraryTrashedAssets(sessionId, pageParam, TRASHED_PAGE)),
+    queryFn: ({ pageParam }) => data(libraryReads.libraryTrashedAssets(sessionId, pageParam, TRASHED_PAGE)),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next,
   })

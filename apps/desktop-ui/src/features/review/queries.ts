@@ -17,7 +17,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, libraryReads, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { afterUndo } from "@/components/app/reversible"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
@@ -351,7 +351,7 @@ export function useFrameStars(frame: ReviewFrame_Serialize | null, enabled: bool
   const assetId = frame?.asset.id ?? ""
   return useQuery({
     queryKey: [...libraryKey("pixFrameStars", assetId), frame?.state.state ?? null, frame?.state.measurementId ?? null, frame?.state.measuredAt ?? null],
-    queryFn: () => data(library.pixFrameStars(assetId)),
+    queryFn: () => data(libraryReads.pixFrameStars(assetId)),
     enabled: enabled && frame !== null,
   })
 }
@@ -395,7 +395,7 @@ export function useOpenFrame(asset: Asset_Serialize | null) {
   const assetId = asset?.id ?? ""
   return useQuery({
     queryKey: [...libraryKey("pixOpenFrame", assetId), asset?.observationRevision ?? 0, asset?.fingerprint.contentSha256 ?? null],
-    queryFn: () => data(library.pixOpenFrame(assetId)),
+    queryFn: () => data(libraryReads.pixOpenFrame(assetId)),
     enabled: asset !== null,
     staleTime: Number.POSITIVE_INFINITY,
   })

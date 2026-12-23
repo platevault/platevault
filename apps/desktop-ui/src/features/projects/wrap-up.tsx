@@ -47,7 +47,7 @@ import {
   data,
   failureOf,
   type KeptViewLink,
-  library,
+  library, libraryReads,
   type TrashGroup,
   type TrashGroupOffer,
   type TrashReport,
@@ -381,7 +381,7 @@ function useCleanUpAction(header: ProjectHeader, enabled: boolean): WrapUpAction
   const read = useQuery<Checked>({
     queryKey: [...key, opening],
     queryFn: async () => {
-      const review = await data(library.projectCleanUpReview(header.id))
+      const review = await data(libraryReads.projectCleanUpReview(header.id))
       return { opening: opening ?? 0, check: nextSessionId(), review }
     },
     enabled: enabled && opening !== null,
