@@ -11,9 +11,7 @@ path = "src/lib.rs"
 domain_core = { path = "../../domain/core" }
 persistence_core = { path = "../core" }
 serde.workspace = true
-serde_json.workspace = true
 sqlx.workspace = true
-thiserror.workspace = true
 time.workspace = true
 uuid.workspace = true
 
