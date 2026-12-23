@@ -22,6 +22,7 @@ pub mod grouping;
 pub mod handoff;
 pub mod home;
 pub mod import;
+pub mod ingest_drain;
 pub mod inventory;
 pub mod issues;
 pub mod layout;

@@ -17,12 +17,12 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use app_core::ingest_resolution::DrainSummary;
 use audit::bus::EventBus;
 use audit::event_bus::{
     PlanApplyingCompleted, WorkflowRunCompleted, TOPIC_PLAN_APPLYING_COMPLETED,
     TOPIC_WORKFLOW_RUN_COMPLETED,
 };
+use platevault_core::ingest_drain::DrainSummary;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::locale::{self, ActiveLocale};

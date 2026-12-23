@@ -11,7 +11,7 @@
  * as they are, and the caller keeps the user's draft.
  */
 import type { QueryClient } from "@tanstack/react-query"
-import { data, library, type ActionResult, type NativePathWire, type ScanOperation } from "@/api/ipc"
+import { data, libraryReads, type ActionResult, type NativePathWire, type ScanOperation } from "@/api/ipc"
 import { componentsKey } from "@/lib/native-path"
 import { libraryKey, libraryQuery } from "@/api/query"
 
@@ -51,7 +51,7 @@ export interface ScanHistory {
 export const scanHistoryQuery = (locationId: string) => ({
   queryKey: [...libraryKey("libraryListOperations", locationId), "unread"] as const,
   queryFn: async (): Promise<ScanHistory> => {
-    const [page, unread] = await Promise.all([data(library.libraryListOperations(locationId, 0, 1)), data(library.libraryUnreadScopes(locationId))])
+    const [page, unread] = await Promise.all([data(libraryReads.libraryListOperations(locationId, 0, 1)), data(libraryReads.libraryUnreadScopes(locationId))])
     return { latest: page[0] ?? null, unread }
   },
 })

@@ -42,7 +42,6 @@ winapi-util = "0.1.11"
 fs_file_handle_linux = { path = "../../fs/file-handle-linux" }
 
 [dev-dependencies]
-parking_lot = "0.12"
 proptest.workspace = true
 proc-macro2 = "1"
 quote = "1"
