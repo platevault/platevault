@@ -529,15 +529,39 @@ pub fn moon_separation_deg(
     Ok(Some(lunar_separation(position, at, &location(site)?).degrees()))
 }
 
+/// The J2000 `position`'s separation from the Moon at `at` seen from the
+/// given observer, in degrees: the one definition behind
+/// [`moon_separation_deg`] and the `target.moon_opposition.batch` command.
+/// `None` for an invalid observer position.
+#[must_use]
+pub fn moon_separation_at(
+    position: Equatorial,
+    latitude_deg: f64,
+    longitude_deg: f64,
+    elevation_m: Option<f64>,
+    at: OffsetDateTime,
+) -> Option<f64> {
+    let location = location_at(latitude_deg, longitude_deg, elevation_m).ok()?;
+    Some(lunar_separation(position, at, &location).degrees())
+}
+
 fn location(site: &ObservingSite) -> Result<Location, LibraryError> {
+    location_at(site.latitude_deg, site.longitude_deg, site.elevation_m)
+        .map_err(|error| LibraryError::InvalidInput(format!("site {} position: {error}", site.id)))
+}
+
+fn location_at(
+    latitude_deg: f64,
+    longitude_deg: f64,
+    elevation_m: Option<f64>,
+) -> Result<Location, skymath::Error> {
     // Elevation only moves the topocentric Moon by meters of parallax; an
     // unknown elevation computes at sea level.
     Location::new(
-        Angle::from_degrees(site.latitude_deg),
-        Angle::from_degrees(site.longitude_deg),
-        site.elevation_m.unwrap_or(0.0),
+        Angle::from_degrees(latitude_deg),
+        Angle::from_degrees(longitude_deg),
+        elevation_m.unwrap_or(0.0),
     )
-    .map_err(|error| LibraryError::InvalidInput(format!("site {} position: {error}", site.id)))
 }
 
 fn out_of_range(near: impl std::fmt::Display) -> LibraryError {
