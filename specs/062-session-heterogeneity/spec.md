@@ -456,8 +456,8 @@ its old pin until the user accepts a replacement plan.
 
 - **FR-060**: Supported calibration types for this feature MUST be dark, bias,
   and flat. There is no dark-flat type (spec 068 CAL-FR-29). A frame whose
-  IMAGETYP holds two frame words, such as "Dark Flat", reads Unknown and MUST
-  NOT be mapped to dark or flat. Manual reclassification offers only the
+  IMAGETYP matches the dark/flat pair rule of spec 068 CAL-FR-29, such as
+  "Dark Flat", reads Unknown and MUST NOT be mapped to dark or flat. Manual reclassification offers only the
   supported types.
 - **FR-061**: Every supported calibration ingestion MUST create immutable
   sessions separated by observing night.

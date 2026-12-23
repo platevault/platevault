@@ -38,7 +38,7 @@ assigned through an explicit, confirmable action — never silently.
 - **Expect:** Master naming is recognised by delimiter-bounded tokens, not by
   substring: `masterDark.xisf` and a `Masters/` folder are masters, while a
   light frame filed under `Grandmaster Nebula/` or `masterclass_notes/` is
-  not. A frame type with two frame words, such as `Dark Flat`, reads Unknown,
+  not. A frame type matching the dark/flat pair rule (spec 068 CAL-FR-29), such as `Dark Flat`, reads Unknown,
   never `dark` or `flat`, and reordering the words does not flip the verdict.
 - **Expect (negative):** A folder of masters never classifies as one
   folder-level aggregate item; a raw (non-stacked) dark/flat/bias with an
