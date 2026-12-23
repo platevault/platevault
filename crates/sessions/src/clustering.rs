@@ -138,7 +138,18 @@ pub fn fov_diagonal_deg(
     let sensor_width_mm = (naxis1 as f64) * pixel_size_um / 1000.0;
     let sensor_height_mm = (naxis2 as f64) * pixel_size_um / 1000.0;
     let sensor_diagonal_mm = sensor_width_mm.hypot(sensor_height_mm);
-    Some(2.0 * (sensor_diagonal_mm / (2.0 * focal_length_mm)).atan().to_degrees())
+    Some(fov_angle_deg(sensor_diagonal_mm, focal_length_mm))
+}
+
+/// Full angle in degrees that a sensor extent of `extent_mm` subtends at
+/// `focal_mm`: `2 * atan(extent / (2 * focal))`. The one rectilinear
+/// field-of-view formula for rig fields and clustering tolerances.
+///
+/// shortcut: PlateVault's own copy of the formula; switch to skymath's
+/// rectilinear FOV helper once it ships.
+#[must_use]
+pub fn fov_angle_deg(extent_mm: f64, focal_mm: f64) -> f64 {
+    2.0 * (extent_mm / (2.0 * focal_mm)).atan().to_degrees()
 }
 
 /// Why a session was excluded from clustering.
