@@ -389,7 +389,7 @@ function evidenceText(m: Messages, evidence: EvidenceItem[]): string {
       case "footprint":
         return e.qualified ? m.session_evidence_pointing() : m.session_evidence_pointing_unqualified()
       case "coverage":
-        return e.part ? m.session_evidence_coverage_part({ cover: `${Math.round(e.cover * 100)}%` }) : m.session_evidence_coverage_whole({ fill: `${Math.round(e.fill * 100)}%` })
+        return e.part ? m.session_evidence_coverage_part({ cover: `${Math.round((e.cover ?? 0) * 100)}%` }) : m.session_evidence_coverage_whole({ fill: `${Math.round((e.fill ?? 0) * 100)}%` })
       case "header":
         return `${e.field}: ${e.value}`
       case "unknown":

@@ -6,7 +6,7 @@
 //! the share of the field(s) the object occupies. A whole object has a high
 //! cover; a part of a large object has a low cover and, when it dominates the
 //! field, a high fill. The thresholds below are one balance, tuned against the
-//! fixture table in `tests/targets_coverage.rs`.
+//! fixture table in `tests/targets.rs`.
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -14,9 +14,12 @@ use super::*;
 /// Cover from which a candidate is a whole object in the field.
 /// A frame never shows an object's faint outskirts, so 0.8 counts as whole.
 pub const WHOLE_COVER: f64 = 0.8;
-/// Smallest fill of a whole object that is offered: a small satellite that
-/// takes under a tenth of the field is not what the session is about (a named
-/// `OBJECT` or a saved Target is offered whatever its fill).
+/// Smallest fill of a whole object that is offered when no frame points at it:
+/// a small satellite that takes under a tenth of the field is not what the
+/// session is about. A whole object at a pointing is offered whatever its fill
+/// (M 57 in a wide field); fill then only ranks it. A small
+/// object beside a larger host (M 32 in an M 31 frame) is offered but ranks
+/// below it until it fills `CONTAINED_MIN_FILL`.
 pub const WHOLE_MIN_FILL: f64 = 0.10;
 /// Smallest fill of a partial object covering the pointing that is offered as
 /// "part of X": the object dominates the field.
@@ -70,7 +73,7 @@ impl Coverage {
         if self.part() {
             (on_pointing && self.fill >= PART_MIN_FILL) || self.cover >= EDGE_MIN_COVER
         } else {
-            self.fill >= WHOLE_MIN_FILL
+            on_pointing || self.fill >= WHOLE_MIN_FILL
         }
     }
 }
@@ -176,9 +179,11 @@ mod tests {
     #[test]
     fn outcomes_flip_at_the_thresholds() {
         let eps = 0.001;
-        // Whole object: offered from WHOLE_MIN_FILL.
-        assert!(!cov(1.0, WHOLE_MIN_FILL - eps).offered(true));
-        assert!(cov(1.0, WHOLE_MIN_FILL + eps).offered(true));
+        // Whole object off the pointing: offered from WHOLE_MIN_FILL.
+        assert!(!cov(1.0, WHOLE_MIN_FILL - eps).offered(false));
+        assert!(cov(1.0, WHOLE_MIN_FILL + eps).offered(false));
+        // At the pointing it is offered however small it fills.
+        assert!(cov(1.0, 0.0).offered(true));
         // Whole from WHOLE_COVER; below it a part, scored differently.
         assert!(!cov(WHOLE_COVER + eps, 0.5).part());
         assert!(cov(WHOLE_COVER - eps, 0.5).part());

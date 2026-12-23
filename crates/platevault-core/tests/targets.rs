@@ -801,9 +801,9 @@ struct Fixture {
     absent: &'static [&'static str],
 }
 
-#[test]
-fn fixture_table_of_real_fields() {
-    let table = [
+/// Rows around M 31: parts of a large object, its satellites and the edge.
+fn fixtures_m31() -> Vec<Fixture> {
+    vec![
         // M 31 fills a 400 mm field to 60 % and is 77 % inside it: a part of M 31.
         Fixture {
             name: "M31 centred, 400 mm",
@@ -834,15 +834,15 @@ fn fixture_table_of_real_fields() {
             present: &["M 31"],
             absent: &["M 32"],
         },
-        // M 32 grazes a 1000 mm frame of M 31: stays M 31.
+        // M 32 sits at the pointing of a 1000 mm frame of M 31: offered, but M 31 leads.
         Fixture {
             name: "M32 grazing in M31 frame, 1000 mm",
             label: None,
             at: (10.6743, 40.8652),
             focal_mm: 1000.0,
             first: Some("M 31"),
-            present: &["M 31"],
-            absent: &["M 32"],
+            present: &["M 31", "M 32"],
+            absent: &[],
         },
         // The field is filled by M 32, M 31 only underlies it: M 32 wins.
         Fixture {
@@ -874,6 +874,12 @@ fn fixture_table_of_real_fields() {
             present: &[],
             absent: &["M 31"],
         },
+    ]
+}
+
+/// Rows of whole objects, compact objects at the pointing and empty sky.
+fn fixtures_whole() -> Vec<Fixture> {
+    vec![
         // M 33 whole in the field; IC 131 inside it has no measured extent and ranks last.
         Fixture {
             name: "M33 vs IC131, 400 mm",
@@ -913,16 +919,58 @@ fn fixture_table_of_real_fields() {
             present: &["M 42"],
             absent: &[],
         },
-        // The Crab (7′×5′) fills 0.2 % of a 400 mm field: no candidate until it is named
-        // or the field is tight (4000 mm: radius 6.7′ against the 2.5′ circle of its minor axis, fill 14 %).
+        // The Crab (7′×5′) fills 0.2 % of a 400 mm field but sits on the pointing:
+        // a whole object at the pointing is offered however small it fills.
         Fixture {
             name: "Crab, 400 mm",
             label: None,
             at: (83.6331, 22.0145),
             focal_mm: 400.0,
             first: None,
-            present: &[],
-            absent: &["M 1"],
+            present: &["M 1"],
+            absent: &[],
+        },
+    ]
+}
+
+/// Compact whole objects at the pointing, offered on main at 400 mm.
+fn fixtures_compact() -> Vec<Fixture> {
+    vec![
+        Fixture {
+            name: "M57 at the pointing, 400 mm",
+            label: None,
+            at: (283.3963, 33.0287),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 57"],
+            absent: &[],
+        },
+        Fixture {
+            name: "M27 at the pointing, 400 mm",
+            label: None,
+            at: (299.9016, 22.7211),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 27"],
+            absent: &[],
+        },
+        Fixture {
+            name: "M13 at the pointing, 400 mm",
+            label: None,
+            at: (250.4217, 36.4613),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 13"],
+            absent: &[],
+        },
+        Fixture {
+            name: "M51 at the pointing, 400 mm",
+            label: None,
+            at: (202.4696, 47.1952),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 51"],
+            absent: &[],
         },
         Fixture {
             name: "Crab named, 400 mm",
@@ -962,8 +1010,12 @@ fn fixture_table_of_real_fields() {
             present: &[],
             absent: &[],
         },
-    ];
-    for row in table {
+    ]
+}
+
+#[test]
+fn fixture_table_of_real_fields() {
+    for row in fixtures_m31().into_iter().chain(fixtures_whole()).chain(fixtures_compact()) {
         let offered = offered_at(row.label, row.at.0, row.at.1, row.focal_mm);
         let names = designations(&offered);
         let scores: Vec<String> = offered
@@ -980,9 +1032,12 @@ fn fixture_table_of_real_fields() {
         eprintln!("{}: {scores:?}", row.name);
         match row.first {
             Some(first) => {
-                assert_eq!(names.first().copied(), Some(first), "{}: {names:?}", row.name)
+                assert_eq!(names.first().copied(), Some(first), "{}: {names:?}", row.name);
             }
-            None => assert!(offered.is_empty(), "{}: {names:?}", row.name),
+            None if row.present.is_empty() => {
+                assert!(offered.is_empty(), "{}: {names:?}", row.name);
+            }
+            None => {}
         }
         for name in row.present {
             assert!(names.contains(name), "{}: {name} missing in {names:?}", row.name);
@@ -1031,6 +1086,20 @@ fn a_mosaic_is_graded_on_the_union_of_its_panels() {
         let (cover, _, part) =
             coverage_of(&alone, "M 31").expect("a panel alone still offers M 31");
         assert!(part && union_cover > cover, "{panel:?}: {cover} vs {union_cover}");
+    }
+}
+
+/// The named constants are fractions of an area.
+#[test]
+fn the_threshold_block_holds_fractions() {
+    for share in [
+        targets::WHOLE_COVER,
+        targets::WHOLE_MIN_FILL,
+        targets::PART_MIN_FILL,
+        targets::EDGE_MIN_COVER,
+        targets::CONTAINED_MIN_FILL,
+    ] {
+        assert!(share > 0.0 && share < 1.0, "{share}");
     }
 }
 
