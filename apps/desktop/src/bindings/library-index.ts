@@ -2197,6 +2197,42 @@ export const commands = {
 	 */
 	rigUnknownFilters: (equipmentId: string | null) => typedError<RigFilterValues[], ErrorResponse>(__TAURI_INVOKE("rig_unknown_filters", { equipmentId })),
 	/**
+	 *  The built-in filters with their seeded aliases and the user's own.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListBuiltInFilters: () => typedError<BuiltInFilter[], ErrorResponse>(__TAURI_INVOKE("library_list_built_in_filters")),
+	/**
+	 *  Add the user's own alias to a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter, or a blank, too long or taken alias.
+	 */
+	libraryAddBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_add_built_in_alias", { filter, alias })),
+	/**
+	 *  Remove one of the user's own aliases of a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryRemoveBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_remove_built_in_alias", { filter, alias })),
+	/**
+	 *  Clear the user's own aliases of a built-in filter; the seeded ones stay.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryResetBuiltInAliases: (filter: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_reset_built_in_aliases", { filter })),
+	/**
+	 *  FILTER values on confirmed sessions that no built-in, alias or filter
+	 *  record claims.
+	 * 
+	 *  # Errors
+	 *  Persistence failures.
+	 */
+	libraryUnmappedFilterValues: () => typedError<RigFilterValue[], ErrorResponse>(__TAURI_INVOKE("library_unmapped_filter_values")),
+	/**
 	 *  FILTER values a rig's Not now hid from Settings → Equipment, every rig
 	 *  (PLAN-EQ-FR-04, PLAN-EQ-AC-04).
 	 * 
@@ -4563,6 +4599,17 @@ export type BlockReason = "permission_denied" | "permission_not_determined" | "u
 export type BuildIdentity = {
 	gitSha: string,
 	devBuild: boolean,
+};
+
+/**
+ *  A built-in filter as Settings shows it: the aliases it ships with (kept,
+ *  never edited) and the user's own (added, edited and removed by the user,
+ *  and cleared by a reset).
+ */
+export type BuiltInFilter = {
+	name: string,
+	seededAliases: string[],
+	userAliases: string[],
 };
 
 /**

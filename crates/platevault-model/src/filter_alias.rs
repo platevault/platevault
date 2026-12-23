@@ -8,7 +8,11 @@
 //! A value that no built-in claims is compared exactly, as before: a user's
 //! own filter keeps its own name and FILTER values.
 
-use crate::comparison_key;
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{comparison_key, LibraryError, MAX_FILTER_NAME_CHARS};
 
 /// Each built-in filter's name and its aliases, as comparison keys
 /// (trimmed, NFC, lowercase). No alias appears twice.
@@ -45,9 +49,106 @@ pub fn same_filter(a: &str, b: &str) -> bool {
         || built_in_filter(a).is_some_and(|name| built_in_filter(b) == Some(name))
 }
 
+/// The built-in filter names, in display order.
+pub fn built_in_filter_names() -> impl Iterator<Item = &'static str> {
+    BUILT_IN_FILTERS.iter().map(|(name, _)| *name)
+}
+
+/// The aliases a built-in ships with, as comparison keys; empty for a name
+/// that is not built in.
+#[must_use]
+pub fn seeded_aliases(name: &str) -> &'static [&'static str] {
+    BUILT_IN_FILTERS.iter().find(|(built_in, _)| *built_in == name).map_or(&[], |(_, a)| a)
+}
+
+/// A built-in filter as Settings shows it: the aliases it ships with (kept,
+/// never edited) and the user's own (added, edited and removed by the user,
+/// and cleared by a reset).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct BuiltInFilter {
+    pub name: String,
+    pub seeded_aliases: Vec<String>,
+    pub user_aliases: Vec<String>,
+}
+
+/// The user's own aliases of built-in filters, read from the catalog. A
+/// FILTER value that a built-in's own alias or one of these names is that
+/// built-in.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FilterAliases {
+    by_key: HashMap<String, &'static str>,
+}
+
+impl FilterAliases {
+    /// From `(alias, built-in name)` rows; a row naming no built-in is dropped.
+    pub fn new<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let by_key = rows
+            .into_iter()
+            .filter_map(|(alias, name)| {
+                let built_in = built_in_filter_names().find(|n| *n == name)?;
+                Some((comparison_key(alias), built_in))
+            })
+            .collect();
+        Self { by_key }
+    }
+
+    /// The built-in filter a value names, by seeded or user alias.
+    #[must_use]
+    pub fn built_in(&self, value: &str) -> Option<&'static str> {
+        built_in_filter(value).or_else(|| self.by_key.get(&comparison_key(value)).copied())
+    }
+
+    /// As [`same_filter`], also counting the user's aliases.
+    #[must_use]
+    pub fn same(&self, a: &str, b: &str) -> bool {
+        let key = comparison_key(a);
+        if key.is_empty() {
+            return false;
+        }
+        key == comparison_key(b)
+            || self.built_in(a).is_some_and(|name| self.built_in(b) == Some(name))
+    }
+}
+
+/// A user alias as saved: trimmed, not blank and at most
+/// [`MAX_FILTER_NAME_CHARS`] characters.
+///
+/// # Errors
+/// `InvalidInput` naming `alias` when blank or too long.
+pub fn checked_alias(alias: &str) -> Result<String, LibraryError> {
+    let alias = alias.trim();
+    if alias.is_empty() {
+        return Err(LibraryError::invalid_field("alias", "an alias is blank"));
+    }
+    if alias.chars().count() > MAX_FILTER_NAME_CHARS {
+        return Err(LibraryError::invalid_field(
+            "alias",
+            format!("an alias is at most {MAX_FILTER_NAME_CHARS} characters"),
+        ));
+    }
+    Ok(alias.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{built_in_filter, same_filter, BUILT_IN_FILTERS};
+    use super::{built_in_filter, checked_alias, same_filter, FilterAliases, BUILT_IN_FILTERS};
+
+    #[test]
+    fn a_users_alias_joins_its_built_in_and_no_other_filter() {
+        let own = FilterAliases::new([("Lumi 2", "L"), ("Nothing", "nope")]);
+        assert!(own.same("lumi 2", "L") && own.same("LUM", "Lumi 2"));
+        assert!(!own.same("Lumi 2", "R") && !own.same("Nothing", "L"));
+        assert!(!same_filter("Lumi 2", "L"), "the shared table knows no user alias");
+    }
+
+    #[test]
+    fn an_alias_is_trimmed_and_capped() {
+        assert_eq!(checked_alias("  Lumi 2 ").unwrap(), "Lumi 2");
+        assert!(checked_alias("  ").is_err() && checked_alias(&"x".repeat(25)).is_err());
+        assert!(checked_alias(&"x".repeat(24)).is_ok());
+    }
 
     #[test]
     fn every_alias_names_one_built_in_and_each_built_in_names_itself() {

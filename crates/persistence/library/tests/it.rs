@@ -48,6 +48,8 @@ mod equipment_inventory;
 
 #[path = "equipment_records.rs"]
 mod equipment_records;
+#[path = "filter_aliases.rs"]
+mod filter_aliases;
 
 #[path = "equipment_submissions.rs"]
 mod equipment_submissions;

@@ -803,8 +803,8 @@ describe("Settings › Equipment sections", () => {
       serve({ extraRigs: [second] })
       const { user } = renderAt("/settings/equipment")
       const current = () => screen.getAllByRole("row").filter((r) => r.getAttribute("aria-current") === "true").map((r) => within(r).queryByRole("rowheader")?.textContent)
-      const ha = (await screen.findByRole("rowheader", { name: "Ha" }, { timeout: 5000 })).closest("tr") as HTMLElement
-      await user.hover(await within(ha).findByRole("link", { name: m.equipment_used_by_rigs({ count: 2 }) }))
+      // The built-in filters have an Ha row too; the Filters list's Ha row is the one with Used by.
+      await user.hover(await screen.findByRole("link", { name: m.equipment_used_by_rigs({ count: 2 }) }, { timeout: 5000 }))
       await user.click(await screen.findByRole("link", { name: "Esprit rig" }))
       await waitFor(() => expect(current()).toEqual(["Esprit rig"]))
       // Focus lands on the row's own actions, not on a control inside a cell.

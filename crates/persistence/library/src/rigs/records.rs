@@ -204,6 +204,7 @@ impl Catalog {
                         .await?;
                 if current.is_none() && edit.revision == 0 {
                     refuse_deleted(conn, edit.id).await?;
+                    super::aliases::refuse_taken_name(conn, &edit.name).await?;
                 }
                 let next = next(edit.id, current, edit.revision, "filter")?;
                 let saved = FilterRecord { revision: next, ..edit };

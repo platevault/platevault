@@ -137,7 +137,8 @@ pub async fn progress_basis(
             frames[index].session_kinds.push(kind);
         }
     }
-    let goals = project.goals.iter().map(|goal| goal_progress(goal, &frames)).collect();
+    let aliases = crate::rigs::aliases::read_aliases(conn).await?;
+    let goals = project.goals.iter().map(|goal| goal_progress(goal, &frames, &aliases)).collect();
     let suggestions = suggested.iter().map(project_inputs::suggestion_of).collect();
     Ok(ProgressBasis {
         project_id: project.id,
@@ -342,7 +343,11 @@ pub(super) fn pixel_scale_arcsec(frame: &CaptureMetadata) -> Option<f64> {
 /// Project holds it there, its next View places it and every one of the goal's
 /// own bars admits it (PRJ-FR-03, D-W90). Panel goals take held frames only:
 /// a suggestion is in no group.
-pub(super) fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgress {
+pub(super) fn goal_progress(
+    goal: &ProjectGoal,
+    frames: &[Frame],
+    aliases: &platevault_model::FilterAliases,
+) -> GoalProgress {
     let scoped = |scope: Option<Uuid>, of: Option<Uuid>| scope.is_none() || scope == of;
     let quality_bars = goal.goal.quality_bars().to_vec();
     let mut progress = GoalProgress {
@@ -357,7 +362,7 @@ pub(super) fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgres
     let channel = goal.goal.channel();
     for frame in frames {
         if frame.light == Some(false)
-            || !same_channel(frame.channel.as_deref(), channel)
+            || !same_channel(aliases, frame.channel.as_deref(), channel)
             || (channel.is_none() && frame.is_mono())
         {
             continue;
@@ -391,11 +396,15 @@ pub(super) fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgres
 }
 
 /// Whether a frame's FILTER is a goal's channel: both absent, or one filter
-/// under any built-in alias, so LUM counts toward L (F-33).
-fn same_channel(frame: Option<&str>, goal: Option<&str>) -> bool {
+/// under any built-in alias, seeded or the user's own, so LUM counts toward L (F-33).
+fn same_channel(
+    aliases: &platevault_model::FilterAliases,
+    frame: Option<&str>,
+    goal: Option<&str>,
+) -> bool {
     match (frame, goal) {
         (None, None) => true,
-        (Some(frame), Some(goal)) => platevault_model::same_filter(frame, goal),
+        (Some(frame), Some(goal)) => aliases.same(frame, goal),
         _ => false,
     }
 }
