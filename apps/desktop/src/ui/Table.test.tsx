@@ -224,3 +224,62 @@ describe('Table virtualized keyboard navigation', () => {
     await waitFor(() => expect(screen.getByTestId('row-1')).toHaveFocus());
   });
 });
+
+describe('Table one Tab stop (F-48, dviwq)', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const cols: TableColumn[] = [
+    {
+      key: 'name',
+      label: (
+        <>
+          <input type="checkbox" aria-label="Select all" />
+          <button type="button">Sort name</button>
+        </>
+      ),
+    },
+  ];
+
+  const tabbable = (c: HTMLElement) =>
+    Array.from(
+      c.querySelectorAll<HTMLElement>('button, input, [tabindex]'),
+    ).filter((el) => el.tabIndex >= 0);
+
+  it('puts exactly one element in the Tab order: the first row', () => {
+    const { container } = render(<Table columns={cols} rows={rows(vi.fn())} />);
+    const stops = tabbable(container);
+    expect(stops).toEqual([screen.getByTestId('row-a')]);
+  });
+
+  it('the Tab stop follows focus and the selected row', () => {
+    const { container } = render(
+      <Table columns={cols} rows={rows(vi.fn(), 'b')} />,
+    );
+    expect(tabbable(container)).toEqual([screen.getByTestId('row-b')]);
+    fireEvent.focus(screen.getByTestId('row-c'));
+    expect(tabbable(container)).toEqual([screen.getByTestId('row-c')]);
+  });
+
+  it('Arrow Up from the first row reaches the header; arrows move across it; Arrow Down returns', () => {
+    render(<Table columns={cols} rows={rows(vi.fn())} />);
+    const rowA = screen.getByTestId('row-a');
+    rowA.focus();
+    fireEvent.keyDown(rowA, { key: 'ArrowUp' });
+    const selectAll = screen.getByLabelText('Select all');
+    expect(selectAll).toHaveFocus();
+    fireEvent.keyDown(selectAll, { key: 'ArrowRight' });
+    const sort = screen.getByText('Sort name');
+    expect(sort).toHaveFocus();
+    fireEvent.keyDown(sort, { key: 'ArrowDown' });
+    expect(rowA).toHaveFocus();
+  });
+
+  it('keeps header controls tabbable when no row is focusable', () => {
+    const { container } = render(
+      <Table columns={cols} rows={[{ name: 'x' }]} />,
+    );
+    expect(tabbable(container)).toHaveLength(2);
+  });
+});
