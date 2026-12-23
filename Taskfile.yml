@@ -153,13 +153,13 @@ tasks:
   # Run them when you want a health read, not on every push.
   #
   # Tools install on demand:
-  #   cargo install cargo-machete cargo-public-api
+  #   cargo install cargo-public-api
+  #   mise x ubi:Boshen/cargo-shear -- cargo-shear   (the dependency gate)
   #
   # Deliberately NOT included, so nobody re-adds them:
-  #   cargo-udeps  - same job as machete, and needs a nightly toolchain
-  #   cargo-shear  - same job as machete; one dependency checker is enough,
-  #                  three reporting overlapping findings guarantees all three
-  #                  get ignored
+  #   cargo-machete, cargo-udeps
+  #                - same job as cargo-shear; one dependency checker is enough,
+  #                  and cargo-udeps needs a nightly toolchain
   #   warnalyzer   - NOT dead (an earlier note here said so, wrongly: crates.io
   #                  shows a 2021 release, but the repo was pushed 2024-09 and
   #                  has a SCIP backend that works on stable). Not wired up only
@@ -180,8 +180,8 @@ tasks:
   hygiene-deps:
     desc: Unused dependencies declared in Cargo.toml but never used.
     cmds:
-      - command -v cargo-machete >/dev/null 2>&1 || { echo "cargo-machete not installed - cargo install cargo-machete"; exit 1; }
-      - cargo machete
+      - command -v cargo-shear >/dev/null 2>&1 || { echo "cargo-shear not installed - mise x ubi:Boshen/cargo-shear -- cargo-shear, or cargo install cargo-shear"; exit 1; }
+      - cargo shear
 
   # `pub` items that are not actually reachable from outside their crate, i.e.
   # should be pub(crate). Narrowing them lets rustc's own dead_code lint fire on

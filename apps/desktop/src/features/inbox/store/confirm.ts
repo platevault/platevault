@@ -11,14 +11,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/data/queryKeys';
 import { commands } from '@/bindings/index';
 import { unwrap } from '@/api/ipc';
-import { ipcArgs } from '@/lib/ipc-args';
 import type {
   InboxConfirmResponse,
   ChosenAttributionDto_Deserialize as ChosenAttributionRequest,
 } from '@/bindings/index';
-import type { InboxReclassifyResponse } from '@/bindings/aliases';
-
-export type { InboxConfirmResponse, InboxReclassifyResponse };
 
 // ── Mutation hooks ────────────────────────────────────────────────────────────
 
@@ -208,77 +204,4 @@ export function useInboxClassifySourceGroup() {
   );
 
   return { ...state, classifySourceGroup };
-}
-
-export interface ReclassifyState {
-  loading: boolean;
-  result: InboxReclassifyResponse | null;
-  error: string | null;
-}
-
-/** Returns a reclassify callback and its loading/result state. */
-export function useInboxReclassify(inboxItemId: string) {
-  const queryClient = useQueryClient();
-  const [state, setState] = useState<ReclassifyState>({
-    loading: false,
-    result: null,
-    error: null,
-  });
-
-  const reclassify = useCallback(
-    async (
-      overrides: Array<{
-        filePath: string;
-        frameType?: string | null;
-        filter?: string | null;
-        exposureS?: number | null;
-        binning?: string | null;
-      }>,
-    ) => {
-      setState({ loading: true, result: null, error: null });
-      try {
-        const result = unwrap(
-          await commands.inboxReclassify(
-            ipcArgs<typeof commands.inboxReclassify>({
-              inboxItemId,
-              overrides,
-            }),
-          ),
-        );
-        setState({ loading: false, result, error: null });
-        // Invalidate all classification cache entries so the UI refreshes.
-        void queryClient.invalidateQueries({
-          queryKey: [queryKeys.inbox.list('all')[0], 'classify'],
-        });
-        // The per-file metadata DTO is override-derived too
-        // (`frame_type_effective`, `missing_path_attributes`,
-        // `missing_mandatory` all read the evidence overrides reclassify just
-        // wrote) — without invalidating it, `InboxPage`'s
-        // `hasMissingRequiredMeta` confirm gate keeps judging the PRE-override
-        // state and Confirm never re-enables after a reclassify (spec 037
-        // Layer-2 Inbox journey regression, PR #457).
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.inbox.metadata(inboxItemId),
-        });
-        // The per-file metadata DTO is override-derived too
-        // (`frame_type_effective`, `missing_path_attributes`,
-        // `missing_mandatory` all read the evidence overrides reclassify just
-        // wrote) — without invalidating it, `InboxPage`'s
-        // `hasMissingRequiredMeta` confirm gate keeps judging the PRE-override
-        // state and Confirm never re-enables after a reclassify (spec 037
-        // Layer-2 Inbox journey regression, PR #457).
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.inbox.metadata(inboxItemId),
-        });
-        return result;
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        setState({ loading: false, result: null, error: msg });
-        throw e;
-      }
-    },
-    [inboxItemId, queryClient],
-  );
-
-  return { ...state, reclassify };
 }

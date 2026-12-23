@@ -41,7 +41,7 @@ import { useCollapsibleGroups } from '@/lib/use-grouping';
 // ── Sort model ────────────────────────────────────────────────────────────────
 
 export type ProjectSortCol = 'name' | 'tool' | 'state' | 'sources' | 'updated';
-export type SortDir = 'asc' | 'desc';
+type SortDir = 'asc' | 'desc';
 
 export interface ProjectSort {
   col: ProjectSortCol;
@@ -90,7 +90,7 @@ function compareProjects(
 
 // ── Multi-level grouping accessors ────────────────────────────────────────────
 
-export const PROJECT_ACCESSORS: Readonly<
+const PROJECT_ACCESSORS: Readonly<
   Record<string, DimensionAccessor<ProjectSummaryDto>>
 > = {
   state: (p) => p.lifecycle,

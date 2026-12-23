@@ -11,7 +11,7 @@
  */
 import type { ProjectInputs_Serialize } from "@/api/ipc"
 
-export type GatePhase =
+type GatePhase =
   | { phase: "opening" }
   | { phase: "loading"; token: number }
   | { phase: "ready"; token: number; rows: ProjectInputs_Serialize }

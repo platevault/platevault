@@ -25,7 +25,7 @@ import { siteTimeRange } from "@/components/domain/sky-lines"
 import { formatHours } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
-export interface PlannedLine {
+interface PlannedLine {
   targetId: string
   designation: string
   window: ObservingWindow_Serialize

@@ -94,7 +94,7 @@ const SEPARATOR: MenuItem = { separator: true }
  * trail or double; a heading with no items after it and a submenu without an
  * action are dropped.
  */
-export function orderMenu(items: MenuItem[]): MenuItem[] {
+function orderMenu(items: MenuItem[]): MenuItem[] {
   const destructive = items.filter((item): item is Action => isAction(item) && item.kind === "destructive")
   const rest = items
     .filter((item) => !(isAction(item) && item.kind === "destructive"))

@@ -31,7 +31,7 @@ import { admissionQuery, homeWrite, sessionQuery } from "./queries"
 import { confirmedTarget } from "./session-intake"
 
 /** Open Projects by name: what Add to Project offers. */
-export const openProjectsQuery = () => libraryQuery("projectList", null, false, 0, 1000)
+const openProjectsQuery = () => libraryQuery("projectList", null, false, 0, 1000)
 
 const sameSession = (a: ExpectedSession, b: ExpectedSession) =>
   a.sessionId === b.sessionId && a.groupingRevision === b.groupingRevision && a.decisionRevision === b.decisionRevision

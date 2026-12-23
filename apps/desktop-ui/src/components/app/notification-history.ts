@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react"
  * `toast()` of this window, newest first, with the count not yet seen. It
  * lives for the window's lifetime; Activity keeps the durable history.
  */
-export interface HistoryEntry {
+interface HistoryEntry {
   id: number
   message: string
   /** ISO time the notification arrived. */

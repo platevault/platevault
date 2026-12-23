@@ -13,7 +13,7 @@ import { buttonVariants } from "@/components/ui/button"
  */
 const manager = ToastPrimitive.createToastManager()
 
-export interface ToastOptions {
+interface ToastOptions {
   title: string
   /** One follow-up: Undo, or Show the result. */
   action?: { label: string; onClick: () => void }

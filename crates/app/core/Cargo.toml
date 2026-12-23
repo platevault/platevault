@@ -77,8 +77,6 @@ tempfile = { workspace = true }
 # spec 048 T010: forces two fixture frames to a single mtime so the
 # moved-vs-catalogued `file_record` comparison tests the writer, not the clock.
 filetime = "0.2"
-rstest = { workspace = true }
-proptest = { workspace = true }
 # artifact_reconcile_batching.rs counts sqlx statement-execution tracing events
 # to assert each reconcile phase batches its writes.
 tracing-subscriber = { workspace = true }
@@ -97,7 +95,6 @@ app_core_inbox = { path = "../inbox" }
 persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
 persistence_plans = { path = "../../persistence/plans", features = ["test-fixture"] }
 persistence_lifecycle = { path = "../../persistence/lifecycle", features = ["test-fixture"] }
-persistence_sessions = { path = "../../persistence/sessions", features = ["test-fixture"] }
 
 [features]
 # Developer-mode surface (spec 021). Release binaries must NOT enable this.

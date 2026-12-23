@@ -48,11 +48,6 @@ export function rowIssues(view: IssueView, owner: IssueOwner): OwnIssues {
   return { live: view.issues.filter(own), dismissed: view.dismissed.filter(own) }
 }
 
-/** A page's own issues: the Library counts whose link opens that page (`/sessions`, `/calibration`). */
-export function pageIssues(view: IssueView, to: string): OwnIssues {
-  const own = (issue: Issue) => issue.owner.kind === "library" && issue.to === to
-  return { live: view.issues.filter(own), dismissed: view.dismissed.filter(own) }
-}
 
 /** `items`, then Dismiss for each issue that can be dismissed and Restore for each dismissed one, after a separator. */
 export function withIssueItems(m: Messages, items: MenuItem[], own: OwnIssues, { onDismiss, onRestore }: IssueCallbacks): MenuItem[] {

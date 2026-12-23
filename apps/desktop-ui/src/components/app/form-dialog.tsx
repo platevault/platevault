@@ -242,7 +242,7 @@ interface FormDialogActionProps {
 }
 
 /** What FormDialog `steps` hands its fields: the step on screen, and whether it takes input (`stepEditable`). */
-export interface DialogStepView {
+interface DialogStepView {
   step: string
   editable: boolean
 }
@@ -426,7 +426,7 @@ export function blockedByErrors(m: Messages, label: string, errors: FieldErrors<
 }
 
 /** The errors of the fields the user has changed, so a fresh form opens without messages. */
-export function shownErrors<K extends string>(errors: FieldErrors<K>, touched: ReadonlySet<K>): FieldErrors<K> {
+function shownErrors<K extends string>(errors: FieldErrors<K>, touched: ReadonlySet<K>): FieldErrors<K> {
   return Object.fromEntries(Object.entries(errors).filter(([key]) => touched.has(key as K))) as FieldErrors<K>
 }
 
@@ -443,7 +443,7 @@ export type FieldPaths<K extends string> = Readonly<Partial<Record<K, string>>>
  * shows on the list). Undefined for any other failure, or a field the form
  * doesn't hold.
  */
-export function refusedField<K extends string>(failure: RunFailure, paths: FieldPaths<K>): K | undefined {
+function refusedField<K extends string>(failure: RunFailure, paths: FieldPaths<K>): K | undefined {
   if (failure.source !== "library" || failure.error.code !== "invalid_input") return undefined
   const field = failure.error.field
   if (field === null) return undefined

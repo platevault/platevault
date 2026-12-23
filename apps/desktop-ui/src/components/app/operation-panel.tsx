@@ -25,7 +25,7 @@ export type OperationStatus = StatusValue<"operation">
 export type OperationItemStatus = StatusValue<"item">
 
 /** What an operation counts, as a plural noun beside its totals: "12 of 40 frames". */
-export type OperationUnit = "files" | "frames" | "entries" | "prepared-entries" | "sessions" | "items"
+type OperationUnit = "files" | "frames" | "entries" | "prepared-entries" | "sessions" | "items"
 
 export interface OperationItemView {
   id: string

@@ -34,7 +34,7 @@ const THUMBNAIL_POLL_MS = 1500
  * shortcut: polls the durable status instead of following `pix_measurement_progress`;
  * follow the event when the status line needs finer progress than this.
  */
-export const MEASURE_POLL_MS = 500
+const MEASURE_POLL_MS = 500
 
 /**
  * The session's measurement from Review (PIX-FR-01): `start` queues the
@@ -194,7 +194,7 @@ function expected(asset: Asset_Serialize): ExpectedAsset_Deserialize {
 }
 
 /** The list with one frame's marked asset in place: its label, its quality and the counts follow it. */
-export function withMarked(list: SessionReviewList_Serialize, asset: Asset_Serialize): SessionReviewList_Serialize {
+function withMarked(list: SessionReviewList_Serialize, asset: Asset_Serialize): SessionReviewList_Serialize {
   const frames = list.frames.map((f) => (f.asset.id === asset.id ? { ...f, asset, label: labelAfterMark(asset.quality), quality: asset.quality } : f))
   return { ...list, frames, counts: countsOf(frames) }
 }
@@ -382,7 +382,7 @@ export interface FramePixels {
   retry: () => void
 }
 
-export interface DetailTiles {
+interface DetailTiles {
   total: number
   loaded: number
   failed: number

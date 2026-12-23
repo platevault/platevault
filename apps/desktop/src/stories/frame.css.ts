@@ -10,16 +10,6 @@
 import { style } from '@vanilla-extract/css';
 import { uvars, vars } from '@/styles/themes.css';
 
-export const stage = style({
-  display: 'flex',
-  flexDirection: 'column',
-  minHeight: '100vh',
-  background: vars.bg,
-  color: vars.text,
-  fontFamily: uvars.fontSans,
-  fontSize: uvars.textSm,
-});
-
 export const pad = style({
   padding: uvars.sp5,
   background: vars.bg,
@@ -40,22 +30,6 @@ export const row = style({
   flexWrap: 'wrap',
   gap: uvars.sp2,
   alignItems: 'center',
-});
-
-export const panel = style({
-  border: `1px solid ${vars.border}`,
-  borderRadius: uvars.radiusMd,
-  background: vars.surface,
-  padding: uvars.sp3,
-  minWidth: 0,
-});
-
-export const caption = style({
-  fontSize: uvars.textXs,
-  letterSpacing: uvars.trackingNormal,
-  textTransform: 'uppercase',
-  color: vars.textMuted,
-  fontWeight: uvars.weightSemibold,
 });
 
 export const note = style({
@@ -79,10 +53,4 @@ export const matrixLabel = style({
   fontFamily: uvars.fontSans,
   justifySelf: 'end',
   textAlign: 'right',
-});
-
-export const scrollBox = style({
-  overflow: 'auto',
-  minHeight: 0,
-  flex: 1,
 });

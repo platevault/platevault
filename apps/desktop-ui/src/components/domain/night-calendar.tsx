@@ -303,7 +303,7 @@ export function MoonPhase({ illuminationPct, waxing }: { illuminationPct: number
  * in the light and dark themes (scripts/contrast-pairs.test.mjs); the name
  * beside each colour tells two lines apart when they share one.
  */
-export const WEEK_COLOURS = ["bg-chart-1", "bg-chart-3", "bg-chart-5"] as const
+const WEEK_COLOURS = ["bg-chart-1", "bg-chart-3", "bg-chart-5"] as const
 
 export interface WeekLine {
   /** Unique in the week. */

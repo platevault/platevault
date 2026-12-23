@@ -12,7 +12,6 @@ src/components/DetailPanel.tsx	134	alm/require-root-testid
 src/components/DetailPanel.tsx	72	alm/require-root-testid
 src/components/FilterToolbar.tsx	283	alm/require-root-testid
 src/components/ListPageLayout.tsx	231	alm/require-root-testid
-src/components/ListSidebar.tsx	54	alm/require-root-testid
 src/components/MetricLine.tsx	23	alm/require-root-testid
 src/components/Modal.tsx	142	alm/require-root-testid
 src/components/PageShell.tsx	17	alm/require-root-testid
@@ -21,8 +20,6 @@ src/components/SortHeader.tsx	69	alm/require-root-testid
 src/components/StatusTag.tsx	27	alm/require-root-testid
 src/components/TwoColDetailLayout.tsx	111	alm/require-root-testid
 src/features/archive/ArchiveDetail.tsx	63	alm/require-root-testid
-src/features/calibration/CalibrationDetail.tsx	9	alm/require-root-testid
-src/features/calibration/CalibrationPage.tsx	188	alm/require-root-testid
 src/features/calibration/MatchCandidatesPanel.tsx	354	alm/require-root-testid
 src/features/calibration/SessionListPopover.tsx	49	alm/require-root-testid
 src/features/inbox/ConeSearchSuggestions.tsx	111	alm/require-root-testid
@@ -39,7 +36,7 @@ src/features/projects/BlockedBanner.tsx	157	alm/require-root-testid
 src/features/projects/CalibrationMatchPanel.tsx	127	alm/require-root-testid
 src/features/projects/ProjectBottomDetail.tsx	53	alm/require-root-testid
 src/features/projects/ProjectChannelsSection.tsx	36	alm/require-root-testid
-src/features/projects/ProjectDetail.tsx	143	alm/require-root-testid
+src/features/projects/ProjectDetail.tsx	140	alm/require-root-testid
 src/features/projects/ProjectSourcesSection.tsx	96	alm/require-root-testid
 src/features/projects/ProjectsPage.tsx	224	alm/require-root-testid
 src/features/projects/ProjectsTable.tsx	281	alm/require-root-testid
@@ -54,7 +51,6 @@ src/features/projects/wizard/StepLayout.tsx	76	alm/require-root-testid
 src/features/projects/wizard/StepName.tsx	122	alm/require-root-testid
 src/features/projects/wizard/StepSources.tsx	28	alm/require-root-testid
 src/features/projects/wizard/StepViews.tsx	74	alm/require-root-testid
-src/features/sessions/CalendarScroll.tsx	72	alm/require-root-testid
 src/features/sessions/SessionNotesSection.tsx	97	alm/require-root-testid
 src/features/settings/AuditLog.tsx	284	alm/require-root-testid
 src/features/settings/CalibrationMatching.tsx	176	alm/require-root-testid
@@ -65,7 +61,6 @@ src/features/settings/PerTypePatternChipsEditor.tsx	90	alm/require-root-testid
 src/features/settings/RootCard.tsx	93	alm/require-root-testid
 src/features/settings/SettingsPage.tsx	187	alm/require-root-testid
 src/features/settings/SourceProtectionOverride.tsx	139	alm/require-root-testid
-src/features/settings/SourceViewStrategy.tsx	60	alm/require-root-testid
 src/features/settings/SourceViews.tsx	97	alm/require-root-testid
 src/features/setup/SetupPage.tsx	48	alm/require-root-testid
 src/features/setup/SetupWizard.tsx	244	alm/require-root-testid
@@ -79,7 +74,6 @@ src/features/targets/GuidanceCell.tsx	70	alm/require-root-testid
 src/features/targets/LinkedItemsList.tsx	102	alm/require-root-testid
 src/features/targets/LinkedItemsList.tsx	37	alm/require-root-testid
 src/features/targets/NotesSection.tsx	41	alm/require-root-testid
-src/features/targets/TargetList.tsx	80	alm/require-root-testid
 src/features/targets/TargetsTableColumns.tsx	135	alm/require-root-testid
 src/features/targets/TonightPanel.tsx	167	alm/require-root-testid
 src/ui/NumberField.tsx	40	alm/require-root-testid

@@ -29,7 +29,7 @@ export interface ScanRenderTarget {
 }
 /** A source whose already-scanned status couldn't be resolved (roots.list
  * failed or returned no match) — surfaced as a static error, never scanned. */
-export interface ResolutionErrorRenderTarget {
+interface ResolutionErrorRenderTarget {
   source: SourceEntry;
   rootId: string;
   kind: 'resolution-error';

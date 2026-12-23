@@ -34,7 +34,7 @@ export type ApplyRun =
   | { phase: "settled"; result: ActionResult<ApplyReport_Serialize> }
 
 /** How often a running Apply's durable status is read. */
-export const APPLY_STATUS_POLL_MS = 1000
+const APPLY_STATUS_POLL_MS = 1000
 
 const runs = new Map<string, ApplyRun>()
 const polls = new Map<string, ReturnType<typeof setTimeout>>()

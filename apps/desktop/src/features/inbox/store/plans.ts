@@ -10,76 +10,25 @@ import { useCallback, useEffect, useState } from 'react';
 import { commands } from '@/bindings/index';
 import { unwrap } from '@/api/ipc';
 import type {
-  InboxPlanView,
   InboxOpenPlan,
   InboxOpenPlansResponse,
   InboxPlanAction,
-  PlanApplyResponse,
   InboxApplyAllResponse,
   InboxPlanCancelResponse,
   InboxStatsResponse,
   InboxStatsPerType,
-  InboxStatsTotals,
 } from '@/bindings/index';
 
 export type {
-  InboxPlanView,
   InboxOpenPlan,
-  InboxOpenPlansResponse,
   InboxPlanAction,
-  PlanApplyResponse,
   InboxApplyAllResponse,
   InboxPlanCancelResponse,
   InboxStatsResponse,
   InboxStatsPerType,
-  InboxStatsTotals,
 };
 
 // ── Inbox plan surface (spec 041) ─────────────────────────────────────────────
-
-interface PlanState {
-  plan: InboxPlanView | null;
-  loading: boolean;
-  error: string | null;
-}
-
-/**
- * Fetch + hold the open plan for the currently selected inbox item.
- * Pass an empty string to skip the fetch (no item selected / no plan).
- */
-export function useInboxPlan(inboxItemId: string) {
-  const [state, setState] = useState<PlanState>({
-    plan: null,
-    loading: false,
-    error: null,
-  });
-
-  const fetchPlan = useCallback(async () => {
-    if (!inboxItemId) {
-      setState({ plan: null, loading: false, error: null });
-      return;
-    }
-    setState((s) => ({ ...s, loading: true, error: null }));
-    try {
-      const plan = unwrap(await commands.inboxPlan(inboxItemId));
-      setState({ plan, loading: false, error: null });
-    } catch (e: unknown) {
-      const msg = String(e);
-      // 'no_plan' is expected when the item was just confirmed and listener
-      // hasn't fired yet, or when the item is not in plan_open state.
-      if (
-        msg.includes('inbox.item.no_plan') ||
-        msg.includes('inbox.item.not_found')
-      ) {
-        setState({ plan: null, loading: false, error: null });
-      } else {
-        setState({ plan: null, loading: false, error: msg });
-      }
-    }
-  }, [inboxItemId]);
-
-  return { ...state, fetchPlan };
-}
 
 interface PlanApplyState {
   loading: boolean;

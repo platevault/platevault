@@ -32,7 +32,7 @@ const CENTRE_MAX = 60
 const ROTATION_MAX = 90
 
 /** The import's accepted limits, with a null limit read as the default. */
-export function acceptedLimits(limits: SplitLimits): Limits {
+function acceptedLimits(limits: SplitLimits): Limits {
   return { maxCentreOffsetArcmin: limits.maxCentreOffsetArcmin ?? DEFAULT.maxCentreOffsetArcmin, maxRotationDeg: limits.maxRotationDeg ?? DEFAULT.maxRotationDeg }
 }
 

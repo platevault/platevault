@@ -13,7 +13,7 @@ import { type Locale, LOCALES } from "@/lib/i18n"
 /** The locale's name in its own language (FR-007): "English (UK)", "Português (Brasil)". */
 const NAMES: Record<Locale, string> = { "en-GB": "English (UK)", "pt-BR": "Português (Brasil)" }
 
-export function localeName(locale: Locale): string {
+function localeName(locale: Locale): string {
   return NAMES[locale]
 }
 
