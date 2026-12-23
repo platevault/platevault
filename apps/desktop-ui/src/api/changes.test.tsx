@@ -2,9 +2,11 @@ import { QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { useRefreshOnLibraryChange } from "./changes"
-import { ACTIVITY_CHANGED_EVENT, library } from "./ipc"
+import { ACTIVITY_CHANGED_EVENT, data, library, libraryReads, onLibraryWrite } from "./ipc"
 import { createQueryClient, libraryQuery } from "./query"
 
 interface TauriInternals {
@@ -95,5 +97,71 @@ describe("useRefreshOnLibraryChange", () => {
 
     await waitFor(() => expect(h.reads()).toBeGreaterThan(before))
     view.unmount()
+  })
+
+  it("does not loop when a mounted query reads through the plain library client", async () => {
+    const h = host()
+    const client = createQueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const view = renderHook(
+      () => {
+        useRefreshOnLibraryChange()
+        return useQuery({ queryKey: ["library", "probe"], queryFn: () => data(library.libraryListLocations()) })
+      },
+      { wrapper },
+    )
+    await waitFor(() => expect(view.result.current.isSuccess).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const settled = h.reads()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(h.reads()).toBe(settled)
+    expect(settled).toBeLessThan(5)
+    view.unmount()
+  }, 5000)
+
+  it("a preview or pick call is not a change, a write is", async () => {
+    host()
+    let told = 0
+    const off = onLibraryWrite(() => void told++)
+    await library.libraryPickFolder()
+    expect(told).toBe(0)
+    await libraryReads.libraryRegisterLocation({ path: "/x" } as never, "X", "source" as never)
+    expect(told).toBe(0)
+    await library.libraryRegisterLocation({ path: "/x" } as never, "X", "source" as never)
+    expect(told).toBe(1)
+    off()
+  })
+})
+
+/** A `queryFn`'s body: its line, then each line indented deeper than it. */
+function queryFnBodies(text: string): string[] {
+  const lines = text.split("\n")
+  const bodies: string[] = []
+  lines.forEach((line, i) => {
+    if (!/\bqueryFn\b/.test(line)) return
+    const indent = line.search(/\S/)
+    let end = i + 1
+    while (end < lines.length && ((lines[end] ?? "").trim() === "" || (lines[end] ?? "").search(/\S/) > indent)) end++
+    bodies.push(lines.slice(i, end).join("\n"))
+  })
+  return bodies
+}
+
+describe("library reads", () => {
+  // `pixOpenSessionReview` records the visit, so it is a write; its key is outside `library`, so its refresh cannot re-run it.
+  const writes = /\blibrary\.pixOpenSessionReview\b/g
+
+  it("read through `libraryReads`, so a refresh never announces a change of its own", () => {
+    const root = join(__dirname, "..")
+    const offenders = (readdirSync(root, { recursive: true }) as string[])
+      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
+      .flatMap((file) =>
+        queryFnBodies(readFileSync(join(root, file), "utf8"))
+          .filter((body) => /\blibrary[.[]/.test(body.replace(writes, "")))
+          .map((body) => `${file}: ${body.split("\n")[0]?.trim()}`),
+      )
+    expect(offenders).toEqual([])
   })
 })

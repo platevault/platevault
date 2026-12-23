@@ -122,6 +122,32 @@ export function onLibraryWrite(listener: (command: LibraryCommand) => void): () 
   return () => void writeListeners.delete(listener)
 }
 
+/**
+ * Commands that only read, preview, pick or talk to the shell, so they never change the catalog.
+ * A call to one is not announced: a read made by a refresh must not trigger the
+ * next refresh, and a picker or preview is no reason to refetch every page.
+ * Anything not listed counts as a write (the safe default).
+ */
+const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
+  "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
+  "librarySessionDuplicates", "libraryPreviewMetadata", "librarySearchTargets", "libraryResolveTarget",
+  "libraryListEquipment", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
+  "libraryListOperations", "libraryLocationFootprints", "libraryUnreadScopes", "libraryDataLocation",
+  "libraryBuildIdentity", "libraryDeveloperMode", "librarySessionFilterCounts", "librarySessionsBrowse",
+  "libraryCheckSymlinks", "libraryCleanupReview", "calibrationListInputs", "calibrationInput",
+  "calibrationReviewAdoption", "calibrationImportMastersPreview", "calibrationImportMastersPick",
+  "calibrationReviewOwnCopyTrash", "calibrationTrashMasterReview", "calibrationListAdoptions",
+  "calibrationCustodyFacts", "calibrationNeeds", "calibrationBetterMatches", "calibrationCandidates",
+  "calibrationMasterVersions", "calibrationMasterUse", "calibrationProcesses", "calibrationRawsRetirement",
+  "importSourcesList", "importStatus", "importList", "importSplitPreview", "importDevicesList",
+  "libraryListRigFilters", "libraryListCameras", "libraryListRigVersions", "libraryListTelescopes",
+  "libraryListReducers", "libraryListFilters", "libraryNormalizeFilterValues", "libraryIssues",
+  "libraryPreferences", "librarySetupState", "libraryBrowseRoots", "libraryBrowseFolder", "libraryPickFolder",
+  "libraryPickFile", "libraryPickFileIn", "libraryReveal", "libraryUpdateStatus", "libraryUpdateOffer",
+  "libraryUpdateCheck", "libraryUpdateCheckOnStartup", "libraryNativeMenuSetLabels", "libraryNativeQuitAnswer",
+  "libraryReminderOpenTake", "libraryOpenDeveloperSettings",
+])
+
 function libraryClient(announce: boolean): LibraryClient {
   return Object.freeze(
     Object.fromEntries(
@@ -131,7 +157,7 @@ function libraryClient(announce: boolean): LibraryClient {
           const result = await settle(command as LibraryCommand, () =>
             (call as (...callArgs: unknown[]) => Promise<unknown>)(...args),
           )
-          if (announce && result.ok) for (const listener of [...writeListeners]) listener(command as LibraryCommand)
+          if (announce && result.ok && !READS.has(command as LibraryCommand)) for (const listener of [...writeListeners]) listener(command as LibraryCommand)
           return result
         },
       ]),

@@ -17,14 +17,36 @@ import { useEffect, useMemo } from "react"
 import { createRefresher, useLibraryEvent } from "./events"
 import { ACTIVITY_CHANGED_EVENT, NEW_CAPTURES_EVENT, onLibraryWrite, SCAN_PROGRESS_EVENT } from "./ipc"
 
+/** A burst of changes (a scan's events, a run of writes) becomes one refresh this long after the first. */
+const REFRESH_WINDOW_MS = 250
+
+/** Trailing throttle: the first call arms a timer, calls inside the window join it. */
+function throttled(run: () => void, windowMs: number): (() => void) & { cancel: () => void } {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const call = () => {
+    if (timer !== null) return
+    timer = setTimeout(() => {
+      timer = null
+      run()
+    }, windowMs)
+  }
+  call.cancel = () => {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+  }
+  return call
+}
+
 /** Mount once, above every page. */
 export function useRefreshOnLibraryChange(): void {
   const client = useQueryClient()
   const refresh = useMemo(() => createRefresher(client, () => ["library"]), [client])
-  useEffect(() => onLibraryWrite(() => void refresh()), [refresh])
-  useLibraryEvent(ACTIVITY_CHANGED_EVENT, () => void refresh())
-  useLibraryEvent(NEW_CAPTURES_EVENT, () => void refresh())
+  const request = useMemo(() => throttled(() => void refresh(), REFRESH_WINDOW_MS), [refresh])
+  useEffect(() => () => request.cancel(), [request])
+  useEffect(() => onLibraryWrite(request), [request])
+  useLibraryEvent(ACTIVITY_CHANGED_EVENT, request)
+  useLibraryEvent(NEW_CAPTURES_EVENT, request)
   useLibraryEvent(SCAN_PROGRESS_EVENT, (event) => {
-    if (event.state !== "running") void refresh()
+    if (event.state !== "running") request()
   })
 }
