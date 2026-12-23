@@ -7,6 +7,14 @@
  */
 import { getLocale, type Locale } from "@/paraglide/runtime"
 
+/** The placeholder for a value that is absent. */
+export const EMPTY = "–"
+
+/** `fmt(value)`, or the placeholder when the value is null or undefined. */
+export function orEmpty<T>(value: T | null | undefined, fmt: (value: T) => string = String): string {
+  return value === null || value === undefined ? EMPTY : fmt(value)
+}
+
 const numberFormats = new Map<string, Intl.NumberFormat>()
 
 function numberFormat(minDigits: number, maxDigits = minDigits): Intl.NumberFormat {
