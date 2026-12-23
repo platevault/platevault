@@ -13,9 +13,7 @@ use simbad_resolver::{CacheBackend, ResolverConfig};
 use crate::{ResolveError, ResolvedIdentity, Resolver};
 
 use super::cache::ResolveCache;
-use super::convert::{
-    from_crate_error, from_crate_identity, from_facade_error, from_unresolved_reason,
-};
+use super::convert::{from_facade_error, from_unresolved_reason};
 use super::network_resolvers::{
     DualLookupResolver, EitherNetworkResolver, ExplicitNetworkResolver,
 };
@@ -70,8 +68,7 @@ impl SimbadResolver {
             // oid-recovery enricher, and cone-search position resolution — a
             // single `reqwest` connection pool for every TAP-bound path this
             // resolver builds.
-            let tap =
-                Arc::new(simbad_resolver::TapResolver::new(config).map_err(from_crate_error)?);
+            let tap = Arc::new(simbad_resolver::TapResolver::new(config)?);
             let sesame = simbad_resolver::SesameResolver::new()
                 .with_enricher(Arc::clone(&tap) as Arc<dyn simbad_resolver::Resolver>);
             (
@@ -165,15 +162,16 @@ impl SimbadResolver {
         limit: usize,
     ) -> Result<Vec<simbad_resolver::PositionMatch>, ResolveError> {
         match &self.position {
-            Some(tap) => simbad_resolver::PositionResolver::resolve_position(
-                tap.as_ref(),
-                ra_deg,
-                dec_deg,
-                radius_deg,
-                limit,
-            )
-            .await
-            .map_err(from_crate_error),
+            Some(tap) => {
+                simbad_resolver::PositionResolver::resolve_position(
+                    tap.as_ref(),
+                    ra_deg,
+                    dec_deg,
+                    radius_deg,
+                    limit,
+                )
+                .await
+            }
             None => Err(ResolveError::Disabled),
         }
     }
@@ -252,9 +250,7 @@ async fn resolve_via<R: simbad_resolver::Resolver>(
     }
 
     match facade.resolve(query).await {
-        Ok(simbad_resolver::Resolution::Resolved(cached)) => {
-            Ok(from_crate_identity(cached.to_identity()))
-        }
+        Ok(simbad_resolver::Resolution::Resolved(cached)) => Ok(cached.to_identity()),
         Ok(simbad_resolver::Resolution::Unresolved { query, reason }) => {
             Err(from_unresolved_reason(query, reason))
         }

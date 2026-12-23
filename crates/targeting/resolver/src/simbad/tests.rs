@@ -7,7 +7,6 @@ use simbad_resolver::{CacheBackend, ResolverConfig};
 
 use crate::{ResolveError, Resolver};
 
-use super::convert::{from_crate_error, from_crate_object_type};
 use super::network_resolvers::DualLookupResolver;
 use super::*;
 
@@ -139,42 +138,6 @@ async fn resolved_identity_keeps_galaxy_dimensions() {
     assert_eq!(got["galdim_minaxis_arcmin"], 70.79);
     assert_eq!(got["galdim_angle_deg"], 35);
     assert_eq!(got["otype_raw"], "G");
-}
-
-#[test]
-fn error_conversion_preserves_variant_and_payload() {
-    assert_eq!(
-        from_crate_error(simbad_resolver::ResolveError::Timeout(7)),
-        ResolveError::Timeout(7)
-    );
-    assert_eq!(
-        from_crate_error(simbad_resolver::ResolveError::Ambiguous {
-            query: "x".to_owned(),
-            count: 2
-        }),
-        ResolveError::Ambiguous { query: "x".to_owned(), count: 2 }
-    );
-}
-
-#[test]
-fn object_type_conversion_round_trips_every_variant() {
-    for wire in [
-        "galaxy",
-        "planetary_nebula",
-        "emission_nebula",
-        "reflection_nebula",
-        "dark_nebula",
-        "open_cluster",
-        "globular_cluster",
-        "supernova_remnant",
-        "galaxy_cluster",
-        "double_star",
-        "asterism",
-        "other",
-    ] {
-        let crate_ot = simbad_resolver::ObjectType::from_wire(wire);
-        assert_eq!(from_crate_object_type(crate_ot).as_wire(), wire);
-    }
 }
 
 // ── spec 052 P2: TAP-first / Sesame-fallback dual lookup ────────────────────
