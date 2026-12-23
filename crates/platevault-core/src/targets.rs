@@ -770,19 +770,32 @@ impl TargetIndex {
                 }
             }
         }
+        // Seed objects with a measured extent are offered by their coverage of
+        // the union of the frames' fields; the rest by their centre in a field.
+        let widest = self
+            .records
+            .iter()
+            .filter_map(|record| record.angular_size.as_ref())
+            .map(|size| size.major_arcmin / 2.0 / 60.0)
+            .fold(0.0, f64::max);
+        let mut graded: HashSet<usize> = HashSet::new();
         for &(pointing, radius) in &fields {
-            for found in self.positions.query(pointing, Constraint::circular(radius)) {
-                if found.in_frame {
-                    seed_indices.insert(found.object.index);
-                }
-            }
-            // A big object whose centre sits just outside the field still
-            // fills it (M 33 framed off-centre): offer it when it has an extent.
-            let reach =
-                match_sky::Angle::from_degrees(radius.degrees() * (1.0 + OUTSIDE_FIELD_SHARE));
+            let reach = match_sky::Angle::from_degrees(widest + radius.degrees());
             for found in self.positions.query(pointing, Constraint::circular(reach)) {
-                if self.records[found.object.index].angular_size.is_some() {
-                    seed_indices.insert(found.object.index);
+                let index = found.object.index;
+                let record = &self.records[index];
+                let measured =
+                    record.angular_size.as_ref().is_some_and(|size| size.minor_arcmin.is_some());
+                if !measured {
+                    if found.separation.degrees() <= radius.degrees() {
+                        seed_indices.insert(index);
+                    }
+                } else if graded.insert(index) {
+                    let candidate = self.materialize(record);
+                    let on_pointing = covers_any(&candidate, frames);
+                    if coverage(&candidate, frames).is_some_and(|c| c.offered(on_pointing)) {
+                        seed_indices.insert(index);
+                    }
                 }
             }
         }
@@ -800,14 +813,22 @@ impl TargetIndex {
         }
 
         assessments.sort_by(|a, b| {
-            // A footprint-qualified Target leads; below it the largest object
-            // leads whatever its state, so a big object just outside the field
-            // outranks a small one inside it.
+            // A footprint-qualified Target leads; then objects dominating the
+            // field, then the rest, each by coverage score (unmeasured last),
+            // then by size, so the largest of equals leads.
             let suggested = |x: &TargetAssessment| {
                 state_order(&x.state) > state_order(&AssociationState::Suggested)
             };
+            let not_dominant = |x: &TargetAssessment| !grade(x).is_some_and(Coverage::dominates);
+            // Hundredths: scores within a hundredth tie.
+            #[allow(clippy::cast_possible_truncation)]
+            let rounded = |x: &TargetAssessment| {
+                (grade(x).map_or(-1.0, Coverage::score) * 100.0).round() as i64
+            };
             suggested(a)
                 .cmp(&suggested(b))
+                .then_with(|| not_dominant(a).cmp(&not_dominant(b)))
+                .then_with(|| rounded(b).cmp(&rounded(a)))
                 .then_with(|| major_axis(&b.candidate).total_cmp(&major_axis(&a.candidate)))
                 .then_with(|| state_order(&a.state).cmp(&state_order(&b.state)))
                 .then_with(|| a.candidate.designation.cmp(&b.candidate.designation))
@@ -817,10 +838,13 @@ impl TargetIndex {
     }
 }
 
-/// Share of a frame's field radius beyond which a seed object's centre is no
-/// longer offered, however large the object.
-/// shortcut: a fixed quarter of the field; tune it against real walks.
-const OUTSIDE_FIELD_SHARE: f64 = 0.25;
+/// The coverage an assessment recorded.
+fn grade(assessment: &TargetAssessment) -> Option<Coverage> {
+    assessment.evidence.iter().find_map(|e| match *e {
+        EvidenceItem::Coverage { cover, fill, .. } => Some(Coverage { cover, fill }),
+        _ => None,
+    })
+}
 
 /// The candidate's major axis in arcminutes, `-1` when unmeasured so it sorts
 /// after every measured object: the largest object in the field leads.
@@ -919,11 +943,17 @@ fn saved_hit<'a>(
 // `#[path]` keeps these resolvable when `tests/targets.rs` includes this file whole.
 #[path = "targets/assessment.rs"]
 mod assessment;
+#[path = "targets/coverage.rs"]
+mod coverage;
+use coverage::{coverage, Coverage};
+pub use coverage::{
+    CONTAINED_MIN_FILL, EDGE_MIN_COVER, PART_MIN_FILL, WHOLE_COVER, WHOLE_MIN_FILL,
+};
 #[path = "targets/provider.rs"]
 mod provider;
 #[path = "targets/user.rs"]
 mod user;
 pub use assessment::*;
-use assessment::{frame_field, state_order};
+use assessment::{covers_any, frame_field, state_order};
 pub use provider::*;
 pub use user::*;

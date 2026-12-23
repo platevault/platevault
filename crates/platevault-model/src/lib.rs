@@ -304,12 +304,38 @@ pub enum Provenance {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum EvidenceItem {
-    Alias { normalized: String, agrees: bool },
-    Coordinates { ra_deg: f64, dec_deg: f64, qualified: bool },
-    Footprint { overlap: f64, qualified: bool },
-    Header { field: String, value: String },
-    Unknown { field: String },
-    Conflict { field: String, values: Vec<String> },
+    Alias {
+        normalized: String,
+        agrees: bool,
+    },
+    Coordinates {
+        ra_deg: f64,
+        dec_deg: f64,
+        qualified: bool,
+    },
+    Footprint {
+        overlap: f64,
+        qualified: bool,
+    },
+    /// The frames' field(s) against the object's extent: `cover` is the share of
+    /// the object inside the field(s), `fill` the share of the field(s) the object
+    /// occupies, `part` that the frames show only a part of the object.
+    Coverage {
+        cover: f64,
+        fill: f64,
+        part: bool,
+    },
+    Header {
+        field: String,
+        value: String,
+    },
+    Unknown {
+        field: String,
+    },
+    Conflict {
+        field: String,
+        values: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

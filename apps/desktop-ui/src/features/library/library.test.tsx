@@ -1070,6 +1070,29 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.session_evidence_pointing(), { exact: false })).toBeNull()
   })
 
+  it("words a part of a large object, and offers a custom Target when nothing is in the field", async () => {
+    const read = librarySession()
+    const [assessment] = read.targetAssessments
+    const part = { ...read, targetAssessments: [{ ...assessment, state: "needs_review", evidence: [{ kind: "coverage", cover: 0.05, fill: 0.99, part: true }] }] } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return part
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_evidence_coverage_part({ cover: "5%" }))).toBeInTheDocument()
+    cleanup()
+    const empty = { ...read, targetAssessments: [] } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return empty
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_custom_target_none())).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.session_custom_target() })).toBeInTheDocument()
+  })
+
   it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
     mockIPC((command) => {
       if (command === "library_session") {
