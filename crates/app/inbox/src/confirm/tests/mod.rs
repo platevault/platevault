@@ -233,8 +233,7 @@ async fn register_source_org_state(db: &Database, root_id: &str, kind: &str, org
 fn dest_dir(it: &persistence_plans::repositories::plans::PlanItemRow) -> String {
     std::path::Path::new(&it.to_relative_path)
         .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|p| p.to_string_lossy().into_owned())
 }
 
 mod attribution_and_publish;

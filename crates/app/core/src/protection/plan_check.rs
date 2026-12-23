@@ -90,8 +90,7 @@ pub async fn plan_protection_check(
                     .category
                     .as_deref()
                     .filter(|cat| global.categories.iter().any(|c| c == cat))
-                    .map(|cat| vec![cat.to_owned()])
-                    .unwrap_or_default();
+                    .map_or_default(|cat| vec![cat.to_owned()]);
 
                 protected_items.push(ProtectedPlanItem {
                     item_id: item.id.clone(),

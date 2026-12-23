@@ -154,9 +154,9 @@ jobs:
       # benchmarks. Everything else stays on simulation and Memory. Never on a pull request.
       macro: ${{ github.event_name == 'pull_request' && 'none' || 'gen1' }}
       macro-schedule: "47 3 * * *"
-      # The macro runner's rustup is older and needs the toolchain named: keep 1.99.0 equal to rust-toolchain.toml.
+      # The macro runner's rustup is older and needs the toolchain named: keep 1.100.1 equal to rust-toolchain.toml.
       macro-build: >-
-        rustup toolchain install --profile minimal 1.99.0 &&
+        rustup toolchain install --profile minimal 1.100.1 &&
         cargo codspeed build -m walltime -p persistence_core
       macro-test: ${{ inputs.macro_test || false }}
       release: ${{ inputs.release || false }}

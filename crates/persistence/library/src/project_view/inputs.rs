@@ -341,8 +341,7 @@ pub(super) async fn settings_keywords(conn: &mut SqliteConnection) -> Result<Gro
     let keywords = settings
         .map(|text| crate::workflow_settings::decode_document(&text))
         .transpose()?
-        .map(|settings| settings.keywords)
-        .unwrap_or_default();
+        .map_or_default(|settings| settings.keywords);
     keywords.check_recorded().map_err(|error| {
         LibraryError::PersistenceFailure(format!("recorded workflow settings: {error}"))
     })?;

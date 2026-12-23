@@ -714,7 +714,7 @@ pub(super) async fn copy_facts(
 ) -> Result<(BTreeMap<Uuid, Vec<String>>, BTreeMap<Uuid, i64>)> {
     let mut in_open_views: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
     for row in sqlx::query(IN_OPEN_VIEWS)
-        .bind(except.map(|id| id.to_string()).unwrap_or_default())
+        .bind(except.map_or_default(|id| id.to_string()))
         .bind(json_ids(copies)?)
         .fetch_all(&mut *conn)
         .await?

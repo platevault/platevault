@@ -1161,7 +1161,7 @@ fn a_linked_install_missing_a_name_needs_review() {
             let journal = journaled(&target, &staging, &staged);
             let placed =
                 lacking(1, || publish(&root, &staging, &target, &staged, &journal)).unwrap();
-            let installed = placed.import_installed.clone();
+            let installed = placed.import_installed;
             match lost {
                 Lost::StageMissing => fs::remove_file(&staging).unwrap(),
                 Lost::StageReplaced => {
@@ -1358,7 +1358,7 @@ fn a_stage_changed_during_linked_verification_needs_review() {
             let journal = journaled(&target, &staging, &staged);
             let placed =
                 lacking(1, || publish(&root, &staging, &target, &staged, &journal)).unwrap();
-            let installed = placed.import_installed.clone();
+            let installed = placed.import_installed;
             LATE_CHANGE.set(Some((staging.clone(), lost)));
             let resumed = resume_install(
                 &root,

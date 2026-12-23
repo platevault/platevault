@@ -766,7 +766,7 @@ fn refusal<'a>(
 ) -> Vec<TrashRefusal> {
     let processing = plan.processing.as_deref();
     let id = tag.as_ref().and_then(|tag| tag.id);
-    let (paths, copies) = tag.map(|tag| (tag.paths, tag.copies)).unwrap_or_default();
+    let (paths, copies) = tag.map_or_default(|tag| (tag.paths, tag.copies));
     let paths: Vec<PathBuf> = paths
         .iter()
         .filter_map(|path| match (group, processing) {
@@ -841,7 +841,7 @@ fn refusal<'a>(
                 refused(first, ReasonCode::SourceDrift, "changed since its review".to_string())
             }
             None => refused(
-                &processing.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
+                &processing.and_then(Path::parent).map_or_default(Path::to_path_buf),
                 ReasonCode::SourceDrift,
                 "changed or gone since its review".to_string(),
             ),
