@@ -202,8 +202,8 @@ partial success: if one session lacks observer_location, that session returns
 
 - **FR-001**: The matching engine MUST support calibration types `dark`, `flat`,
   and `bias`, and no other type. There is no dark flat type (owner, 2026-12-23;
-  CAL-FR-29 in spec 068). Files with a "Dark Flat" IMAGETYP are `unclassified`
-  (spec 005 ripple).
+  CAL-FR-29 in spec 068). Values CAL-FR-29 names, such as "Dark Flat", read
+  Unknown. Unknown is the state this spec and spec 005 call `unclassified`.
 - **FR-002**: Matching rules MUST be configurable independently per
   calibration type (dark, bias, flat).
 - **FR-003**: Dark matching MUST default to gain (exact), offset (exact),

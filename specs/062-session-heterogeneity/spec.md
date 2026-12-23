@@ -182,7 +182,7 @@ red or unknown cases.
    it is preserved with unknown temperature mode and cannot be automatically
    assigned, matched, built, or reused.
 5. **Given** a frame whose IMAGETYP reads "Dark Flat", **When** scan
-   classification completes, **Then** it reads Unknown (Unrecognised), is not
+   classification completes, **Then** it reads Unknown, is not
    classified as another calibration type, and no dark-flat surface exists.
 
 ---

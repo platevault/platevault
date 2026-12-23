@@ -80,6 +80,7 @@ Backend gaps and test gaps carry a gap id (G1 to G8, below). "UI" means a page i
 | CAL-FR-25 | `P/calibration/sessions.rs:355-464`; `CT/session_calibration.rs` `a_strictly_closer_dark_is_a_better_match_and_never_replaces_the_pin` (also asserts an equal-ranked set is not better, lines 712-724) | Better match hint UI; import and restore paths | astro-plan-1dhpb, astro-plan-fd7y7 |
 | CAL-FR-26 | `C/calibration_process/mod.rs` `begin_stack`, `cancel`, `retry`, `recover`, `detect`. `C/calibration_process/library.rs` `calibration_stack`, `calibration_detect_now`, `calibration_cancel_stack`, `calibration_retry`, `calibration_watch`. Tests in `CT/calibration_process.rs` and `CT/calibration_process_library.rs` | The Calibration page with the Process rows (J36 S1 failed on 2026-12-11: no `/calibration` route) | astro-plan-fd7y7 |
 | CAL-FR-27 | `C/calibration_process/mod.rs` `advance` (Kept or pending review, Raws after Register), and `UI/features/settings/matching-page.tsx` Raw frames group | Moving reviewed raws to the OS Trash (confirmed raw retirement) | astro-plan-1dhpb |
+| CAL-FR-29 | dark flats are already unreachable in matching (`C/calibration.rs:79` `classify`) | delete the DarkFlat variants and spellings, keep the two-token Unknown rule, one generated spelling per kind, SQL edited in place | astro_plan-jvol0, astro_plan-fnmhe, astro_plan-fp0wu, astro_plan-aa1os, astro_plan-1mgy7 |
 | CAL-AC-01 | automatic pins test (FR-02) | Why this match on a page | astro-plan-fd7y7 |
 | CAL-AC-02 | `the_flat_window_counts_nights_either_way_and_is_a_setting`; admission refusal `CT/project_inputs.rs` | confirm or choose action | astro-plan-fd7y7 |
 | CAL-AC-03 | confirm writes only the session's pin (`P/calibration/sessions.rs:204-211`) | test (G7) | astro_plan-9rh9k |
@@ -98,6 +99,7 @@ Backend gaps and test gaps carry a gap id (G1 to G8, below). "UI" means a page i
 | CAL-AC-29 | backend: `CT/project_apply.rs` `a_drifted_pin_blocks_apply_until_its_bytes_return_or_it_is_reassigned`; `CT/session_calibration.rs` `a_changed_pinned_flat_keeps_its_pin_and_waits_in_needs_calibration`; `CT/project_inputs.rs` `a_settled_drifted_pin_can_join_and_does_not_remove_a_held_session`; Apply blocker links to the session (`UI/features/projects/apply-words.ts:53-56`) | Reassign… on the session | astro-plan-fd7y7 (U2) |
 | CAL-AC-31 | rule covers it (`C/calibration.rs:715-721`) | split-night test (G7) | astro_plan-9rh9k |
 | CAL-AC-32 | route, defaults, Edit… | table shape; end-to-end "4° used by next ingestion" test (G7) | astro_plan-cyqxw, astro_plan-9rh9k |
+| CAL-AC-34 | `crates/calibration/master-detect/src/lib.rs:142-170` `parse_frame_type` (the DarkFlat guard it replaces) | the case table of AC-34 as a test; plural and fused-token rule; `DARKFLAT/` marker removal (`import/devices.rs:406`) | astro_plan-jvol0, astro_plan-1mgy7 |
 
 ### Missing
 
