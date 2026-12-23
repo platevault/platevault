@@ -16,15 +16,23 @@ Proposed. The owner decides the crate name and the licence. Spec: [067-frame-rev
 
 Reasons to split it:
 
-- Measurement is a niche scientific library. The owner's licence policy puts niche Rust libraries under MPL-2.0 and applications under AGPL-3.0-only.
-- The noise and SNR fixes (spec 067, PIX-FR-19 to PIX-FR-22) change numeric output. A crate with its own tests and fixtures versions that behaviour in one place.
+- Measurement is a niche scientific library, to be published on crates.io. The owner's licence policy puts niche Rust libraries under MPL-2.0 and applications under AGPL-3.0-only.
+- The noise fixes (spec 067, PIX-FR-19 to PIX-FR-22) change numeric output. A crate with its own tests and fixtures versions that behaviour in one place.
 - Another tool can reuse it without the app.
 
 `crates/platevault-pixels` has 6 commits, all by the owner, so the owner can relicense the moved files alone.
 
 ## Decision
 
-Create the crate `frame-metrics` at `crates/frame-metrics`, MPL-2.0. The name has no `platevault` prefix, like `fits-header` and `xisf-header`. Availability on crates.io is unchecked.
+Create the crate `<crate>` at `crates/<crate>`, MPL-2.0. `<crate>` is a placeholder: the name is open and a separate name study proposes and checks candidates. The name has no `platevault` prefix, like `fits-header` and `xisf-header`.
+
+The owner wants it published on crates.io as its own library. It is treated as a published library from PR 1:
+
+- It is a workspace member with no path dependency on any PlateVault crate, so it extracts to its own repository unchanged.
+- MPL-2.0, with an SPDX header on every file.
+- Semver: the public API is the items listed below. A breaking change needs a major version.
+- A README, rustdoc on every public item, and a declared `rust-version` (MSRV).
+- No `unwrap`, `expect`, indexing panic or unbounded allocation on hostile input. A malformed or oversized plane returns an error or `None`. A test feeds degenerate planes (empty, 1x1, all NaN, all masked, zero width).
 
 ### Public API
 
@@ -43,7 +51,7 @@ pub fn background<S: Samples>(s: &S) -> Option<Background>;
 
 - `Category`, `MaskCounts`, `Params` (defaults equal the constants at `d7163ea18`), `METHOD`, `PARAMETERS`.
 - Result types: `FrameMeasurement`, `Star`, `StarShape`, `StarMetrics`.
-- Later additions, each in its own PR: `noise_diff`, `noise_mrs`, `star_snr`, `tile_summary(&FrameMeasurement, grid)`.
+- Later additions, each in its own PR: `noise_diff`, `tile_summary(&FrameMeasurement, grid)`, and a whole-image SNR once its definition is settled (spec 067 PIX-FR-20).
 
 ### Allowed dependencies
 
@@ -75,19 +83,19 @@ Each PR is green alone. At most 3 unmerged PRs stack at a time (fleet-practices,
 | --- | --- | --- |
 | 0 | This ADR and the spec 067 amendment | S, about 150 lines |
 | 1 | In `platevault-pixels`: introduce `Samples`; make `stats`, `stars`, `psf`, `measure` generic over it; `impl Samples for Plane`. No file moves. `tests/measure.rs` unchanged and green | M, about 300 lines changed |
-| 2 | Create `crates/frame-metrics` (MPL-2.0 manifest, SPDX headers); move `stats.rs`, `hfr.rs`, `psf.rs`; `platevault-pixels` depends on it | S, about 390 lines moved |
-| 3 | Move `stars.rs` and the algorithm and types of `measure.rs`, plus `Category` and `MaskCounts`; keep the `measure(&DecodedImage)` wrapper and `PlaneUnits` in pixels; core imports from `frame_metrics` | M, about 800 lines moved |
+| 2 | Create `crates/<crate>` (MPL-2.0 manifest, SPDX headers, README, `rust-version`, `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]` outside tests, hostile-plane tests); move `stats.rs`, `hfr.rs`, `psf.rs`; `platevault-pixels` depends on it | S, about 390 lines moved |
+| 3 | Move `stars.rs` and the algorithm and types of `measure.rs`, plus `Category` and `MaskCounts`; keep the `measure(&DecodedImage)` wrapper and `PlaneUnits` in pixels; core imports from `<crate>` | M, about 800 lines moved |
 | 4 | Move `tests/measure.rs` and the generator half of `fixtures.rs` (`SyntheticFrame`, `SyntheticStar`, `SeededRng`); pixels re-exports them under its `fixtures` feature | M, about 900 lines |
 | 5 | Per-tile summary in the crate (count, median FWHM, eccentricity, HFR, background, noise, angle); replaces the TypeScript `zoneStats` | M |
-| 6 | Publish prep: README, docs.rs metadata, MSRV, `cargo deny`, `cargo semver-checks`, CLA workflow, decide whether the crate leaves the monorepo | S, only when ready to publish |
+| 6 | Publish: docs.rs metadata, `cargo deny`, `cargo semver-checks`, CLA workflow, name registered on crates.io, first release, decide whether the crate moves to its own repository | S |
 
-Noise, SNR and graph work (spec 067) follow PR 4 and are not part of the move. Overlap with open PRs at `d7163ea18`: none touches `crates/platevault-pixels` or `specs/067-frame-review`. PR 2 and #2733 both touch `Cargo.toml` and `Cargo.lock`; whichever lands second merges main.
+Noise, whole-image SNR and graph work (spec 067) follow PR 4 and are not part of the move. Overlap with open PRs at `d7163ea18`: none touches `crates/platevault-pixels` or `specs/067-frame-review`. PR 2 and #2733 both touch `Cargo.toml` and `Cargo.lock`; whichever lands second merges main.
 
 ### Licence fit
 
 | Part | Licence | Basis |
 | --- | --- | --- |
-| `frame-metrics` | MPL-2.0 | Niche Rust library row of the owner's licence policy |
+| `<crate>` | MPL-2.0 | Niche Rust library row of the owner's licence policy |
 | PlateVault app and `platevault-pixels` | AGPL-3.0-only | Application row |
 
 - The AGPL app links the MPL crate. MPL-2.0 is file-level copyleft and is compatible with that use.

@@ -18,7 +18,7 @@ old one `Superseded`.
 | [0008](0008-goal-conditions.md) | Goal conditions beyond time or frames | Accepted | 2026-10-13 |
 | [0009](0009-production-typeface-system-ui.md) | The production frontend uses the system UI font | Accepted | 2026-10-26 |
 | [0010](0010-threat-model.md) | Threat model, honest mistakes and not deliberate local races | Accepted | 2026-12-21 |
-| [0011](0011-frame-metrics-crate.md) | Frame measurement moves to a standalone MPL-2.0 crate behind a Samples trait | Proposed | 2026-12-23 |
+| [0011](0011-standalone-measurement-crate.md) | Frame measurement moves to a standalone MPL-2.0 crate behind a Samples trait | Proposed | 2026-12-23 |
 
 ## Status values
 
