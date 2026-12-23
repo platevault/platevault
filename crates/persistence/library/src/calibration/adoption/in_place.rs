@@ -146,7 +146,29 @@ impl Catalog {
             let camera = camera::prove(conn, &review.source).await?;
             insert_master(conn, &review, &master, Some(asset.id), camera).await?;
             super::super::master_adopted(conn, &review.source.sha256).await?;
+            insert_settled_operation(conn, &review, &master).await?;
         });
         Ok(Some(id))
     }
+}
+
+/// The adoption is listed like a confirmed one, settled at once: nothing was
+/// installed, so it names no installed copy.
+async fn insert_settled_operation(
+    conn: &mut SqliteConnection,
+    review: &AdoptionReview,
+    master: &AdoptedMaster,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO adoption_operations \
+         (id, review_id, state, phase, started_at, finished_at, master_id) \
+         VALUES (?1, ?2, 'completed', 'registered', ?3, ?3, ?4)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(review.id.to_string())
+    .bind(&master.provenance.adopted_at)
+    .bind(master.id.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
