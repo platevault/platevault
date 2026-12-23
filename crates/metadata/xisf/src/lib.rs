@@ -27,8 +27,8 @@ pub mod patch;
 use std::path::Path;
 
 use metadata_core::{
-    interpret_wcs_pointing, sexagesimal_dec_to_deg, sexagesimal_ra_to_deg, MetadataExtractError,
-    MetadataExtractor, NativeGeometry, RawFileMetadata,
+    interpret_wcs_pointing, sexagesimal_dec_to_deg, sexagesimal_ra_to_deg, with_path_keywords,
+    MetadataExtractError, MetadataExtractor, NativeGeometry, RawFileMetadata,
 };
 use xisf_header::{Error as XisfError, FromField, GeometryError, Header, ImageGeometry};
 
@@ -68,7 +68,7 @@ impl MetadataExtractor for XisfExtractor {
                 })?
                 .map_err(|e| map_err(&e, path))?;
 
-        Ok(Some(parse_header(&header)))
+        Ok(Some(with_path_keywords(parse_header(&header), path)))
     }
 
     fn supports_extension(&self, ext: &str) -> bool {
@@ -100,7 +100,7 @@ impl XisfExtractor {
                     msg: "the XISF header parser panicked on malformed header bytes".to_owned(),
                 })?
                 .map_err(|e| map_err(&e, path))?;
-        Ok(Some(parse_header(&header)))
+        Ok(Some(with_path_keywords(parse_header(&header), path)))
     }
 }
 
@@ -667,6 +667,21 @@ mod tests {
         approx(meta.observer_elev, 12.0);
         assert_eq!(meta.date_obs.as_deref(), Some("2025-10-17T19:23:39.413Z"));
         assert_eq!(meta.date_end.as_deref(), Some("2025-10-17T19:28:39.413Z"));
+    }
+
+    #[test]
+    fn wbpp_master_gain_offset_and_set_temp_come_from_the_file_name_and_are_marked() {
+        let name = "masterDark_BIN-2_EXPOSURE-300.00s_GAIN-100_SET-TEMP--10.0_OFFSET-50.xisf";
+        let meta = XisfExtractor
+            .extract_from_prefix(Path::new(name), &wbpp_master_dark())
+            .unwrap()
+            .unwrap();
+        assert_eq!(meta.gain.as_deref(), Some("100"));
+        assert_eq!(meta.offset, Some(50));
+        approx(meta.set_temp_c, -10.0); // the Property value is the same here
+        assert!(meta.path_sourced.contains(&metadata_core::MatchField::Gain));
+        assert!(meta.path_sourced.contains(&metadata_core::MatchField::Offset));
+        assert!(!meta.path_sourced.contains(&metadata_core::MatchField::Exposure));
     }
 
     #[test]
