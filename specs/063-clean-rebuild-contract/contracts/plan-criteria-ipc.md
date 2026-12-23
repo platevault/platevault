@@ -1,7 +1,7 @@
 # Plan criteria IPC contract: FROZEN v5
 
-Status: **FROZEN v5** (2026-12-23, D-W182), after **v4** (2026-12-10, D-W178), clarified as **v4.2**
-(D-W181). v5 adds site sky darkness ([Changes from v4](#changes-from-v4)). v4 makes a site
+Status: **FROZEN v5** (2026-12-23, D-W182). It follows **v4** (2026-12-10, D-W178), which was
+clarified as **v4.2** (D-W181). v5 adds site sky darkness ([Changes from v4](#changes-from-v4)). v4 makes a site
 save's obstruction floor optional. v4.1 (D-W179) fixes which catalogs the migration upgrades. v4.2
 seeds new Moon defaults. The rest is
 v3 as clarified by D-W177. w1 builds the UI against this file; w2 implements it.
