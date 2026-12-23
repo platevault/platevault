@@ -7688,8 +7688,8 @@ export type MoonOppositionResult = {
 
 /**  Observer position for the topocentric Moon separation. */
 export type MoonOppositionSiteInput = {
-	latitudeDeg: number,
-	longitudeDeg: number,
+	latitudeDeg: number | null,
+	longitudeDeg: number | null,
 	/**  Metres; unknown computes at sea level, as the Targets list does. */
 	elevationM: number | null,
 };
