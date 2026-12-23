@@ -40,6 +40,7 @@ use persistence_library::{
 };
 
 mod assessment;
+mod availability;
 mod correction;
 
 /// What [`AssetReferences::references_to`] returns.
