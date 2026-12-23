@@ -524,6 +524,31 @@ fn a_small_mosaic_regroups_to_one_session_per_panel() {
     assert_eq!(sessions, expected);
 }
 
+/// astro_plan-vn68z (F-15, real data): Crab GREEN, 4 lights at 83.64-83.65 /
+/// 22.02 and one at 83.69 / 22.04 (about 3′ away, under the 5′ limit), every
+/// one at ROTATANG 90° and none plate-solved, on a rig whose field is
+/// 3.4 x 2.3°. Within the centre and rotation limits the overlap is far above
+/// the 90 % Settings coverage at every orientation, so they are one session.
+/// A field of 12′ x 8′ does not hold 90 % at that offset and still splits.
+#[test]
+fn f15_unsolved_lights_inside_both_limits_share_a_session_when_the_field_holds_the_coverage() {
+    let night = || -> Vec<Asset> {
+        [(83.64, 22.02), (83.645, 22.02), (83.65, 22.02), (83.64, 22.021), (83.69, 22.04)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (ra, dec))| {
+                let mut asset = light(index as u128, ra, dec, None);
+                asset.effective.mechanical_rotation_deg = Some(90.0);
+                asset
+            })
+            .collect()
+    };
+    let wide = FieldOfView { width_deg: 3.4, height_deg: 2.3 };
+    assert_eq!(on_rig(&night(), wide, 90.0), vec![vec![0, 1, 2, 3, 4]]);
+    let small = FieldOfView { width_deg: 0.2, height_deg: 0.133 };
+    assert_ne!(on_rig(&night(), small, 90.0), vec![vec![0, 1, 2, 3, 4]], "too small to cover 90 %");
+}
+
 /// The night of `a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound`
 /// at 256 frames, regrouped after each of 4 batches of 64 through one memo: one
 /// session of the whole night.
