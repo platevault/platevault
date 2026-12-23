@@ -89,9 +89,10 @@ where
 
 // ── Extension pre-filter ──────────────────────────────────────────────────────
 
-/// Default watch extensions per R-ExtAllow.
+/// Last-resort watch extensions per R-ExtAllow. Mirrors
+/// `SettingsState::tool_watch_extensions` (the setting is the live default).
 pub const DEFAULT_WATCH_EXTENSIONS: &[&str] =
-    &[".xisf", ".fits", ".fit", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".ser", ".avi"];
+    &[".xisf", ".fits", ".fit", ".tif", ".tiff", ".png", ".jpg", ".ser", ".avi"];
 
 /// Default stable-size debounce window (spec 012 edge case: "bounded debounce
 /// window (default 2s)"). Consumers call [`check_stability`] on a timer no
