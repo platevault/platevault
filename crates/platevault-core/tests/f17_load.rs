@@ -89,11 +89,11 @@ fn env_secs(name: &str, default: u64) -> Duration {
 fn report(name: &str, mut samples: Vec<Duration>) {
     samples.sort();
     let n = samples.len();
-    let at = |q: f64| samples.get(((n as f64 * q) as usize).min(n.saturating_sub(1))).copied();
+    let at = |percent: usize| samples.get((n * percent / 100).min(n.saturating_sub(1))).copied();
     println!(
         "F17 cmd={name} n={n} p50={:?} p99={:?} worst={:?}",
-        at(0.5).unwrap_or_default(),
-        at(0.99).unwrap_or_default(),
+        at(50).unwrap_or_default(),
+        at(99).unwrap_or_default(),
         samples.last().copied().unwrap_or_default()
     );
 }
@@ -110,6 +110,7 @@ fn f17_load() {
         .block_on(run());
 }
 
+#[allow(clippy::too_many_lines, reason = "one linear harness script: setup, loops, report")]
 async fn run() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path().join("captures");
@@ -156,7 +157,11 @@ async fn run() {
                 let mut samples = Vec::new();
                 while !s.load(Ordering::Acquire) {
                     let t = Instant::now();
-                    let r: Result<(), String> = { let $l = &l; $body }.await;
+                    let r: Result<(), String> = {
+                        let $l = &l;
+                        $body
+                    }
+                    .await;
                     samples.push(t.elapsed());
                     if let Err(e) = r {
                         println!("F17 cmd={} error after {:?}: {e}", $name, t.elapsed());
