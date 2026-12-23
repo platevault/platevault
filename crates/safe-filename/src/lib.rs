@@ -402,16 +402,21 @@ mod tests {
     /// astro-plan-y4nbe.1: Windows reserves COM¹-³ and LPT¹-³ (superscript
     /// digits) like COM1-9 and LPT1-9, in any case, with an extension, and with
     /// trailing dots or spaces (which step 2 trims before the device check).
-    #[rstest]
-    fn full_pipeline_superscript_device_rejected(
-        #[values("COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³")] name: &str,
-        #[values("", ".fits", ".", "  ", ". .", ".fits.")] suffix: &str,
-        #[values(false, true)] lowercase: bool,
-    ) {
-        let base = if lowercase { name.to_lowercase() } else { name.to_owned() };
-        let raw = format!("{base}{suffix}");
-        let err = sanitize_token_value("target", &raw).unwrap_err();
-        assert!(matches!(err, SanitizeError::ReservedName { .. }), "{raw:?} must be reserved");
+    #[test]
+    fn full_pipeline_superscript_device_rejected() {
+        for name in ["COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"] {
+            for suffix in ["", ".fits", ".", "  ", ". .", ".fits."] {
+                for lowercase in [false, true] {
+                    let base = if lowercase { name.to_lowercase() } else { name.to_owned() };
+                    let raw = format!("{base}{suffix}");
+                    let err = sanitize_token_value("target", &raw).unwrap_err();
+                    assert!(
+                        matches!(err, SanitizeError::ReservedName { .. }),
+                        "{raw:?} must be reserved"
+                    );
+                }
+            }
+        }
     }
 
     /// Superscript digits outside ¹-³, and a superscript suffix on a longer
