@@ -164,9 +164,14 @@ impl Library {
             // Nothing was written: the same Undo can run again.
             self.undo_journal().put(token.id, entry);
         } else if result.is_ok() {
-            // An Undo of a workflow settings save changes the keyword rules.
-            if let Err(error) = self.sync_keyword_matching().await {
-                tracing::warn!(%error, "keyword matching rules not re-read after an Undo");
+            // An Undo of a workflow settings save writes the earlier keyword
+            // rules back: install the document it restored.
+            if let Entry::Catalog(Undo {
+                preimage: persistence_library::Preimage::Workflow { settings, .. },
+                ..
+            }) = &entry
+            {
+                crate::workflow_settings::install_keyword_matching(settings);
             }
         }
         result
