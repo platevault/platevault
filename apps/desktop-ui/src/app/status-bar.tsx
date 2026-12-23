@@ -27,7 +27,7 @@
  * invalidates `libraryKey("libraryIssues")` itself.
  */
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Bell, CircleAlert, CircleCheck, HardDrive } from "lucide-react"
+import { Bell, CircleCheck, HardDrive } from "lucide-react"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
 import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
@@ -35,7 +35,7 @@ import { libraryKey, libraryQuery } from "@/api/query"
 import type { StepLink } from "@/components/app/contracts"
 import { toast } from "@/components/app/feedback"
 import { markNotificationsRead, useNotificationHistory } from "@/components/app/notification-history"
-import { ISSUE_SEVERITY_ICON } from "@/components/app/issue-copy"
+import { ISSUE_SEVERITIES, SEVERITY } from "@/components/app/issue-copy"
 import { failureMessage } from "@/components/app/run-result"
 import {
   ListEmptyRow,
@@ -81,10 +81,6 @@ const SCANS_QUERY = libraryQuery("libraryListOperations", null, 0, RECENT_SCANS)
 const RUNNING_QUERY = { ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 }
 const isArchive = (op: ActivityOperation) => op.status === "running" && (op.kind === "project_archive" || op.kind === "transfer" || op.kind === "duplicate_scan")
 
-const SEVERITY_ORDER: readonly IssueSeverity[] = ["danger", "warning", "info"]
-
-const SEVERITY_TEXT: Record<IssueSeverity, string> = { danger: "text-destructive", warning: "text-warning", info: "text-info" }
-
 /** The Issues facet value each owning page filters its rows by (issue-actions.ts). */
 const WITH_ISSUES = { issues: "with-issues" }
 
@@ -129,7 +125,7 @@ function counterLabel(m: Messages, severity: IssueSeverity, count: number): stri
 
 /** All the counters in words, "1 error and 2 warnings", or "No issues". */
 function issuesWords(m: Messages, view: IssueView): string {
-  const counters = SEVERITY_ORDER.filter((severity) => view.counts[severity] > 0).map((severity) => counterLabel(m, severity, view.counts[severity]))
+  const counters = ISSUE_SEVERITIES.filter((severity) => view.counts[severity] > 0).map((severity) => counterLabel(m, severity, view.counts[severity]))
   return counters.length > 0 ? formatList(counters) : m.issues_none()
 }
 
@@ -200,7 +196,7 @@ function FailedRead({ text, onRetry, ...data }: { text: string; onRetry: () => v
   return (
     <StatusGroup label={text} {...data}>
       <StatusText>
-        <CircleAlert aria-hidden="true" className="mr-1 inline size-3 text-destructive" />
+        <SEVERITY.danger.icon aria-hidden="true" className={cn("mr-1 inline size-3", SEVERITY.danger.text)} />
         {text}
       </StatusText>
       <Button variant="ghost" size="xs" aria-label={`${m.verb_retry()}: ${text}`} onClick={onRetry}>
@@ -353,10 +349,10 @@ export function RunningWork({
 
 /** A counter whose pages are not registered yet: its count, with no menu. */
 function CountOnly({ label, severity, count }: { label: string; severity: IssueSeverity; count: number }) {
-  const Icon = ISSUE_SEVERITY_ICON[severity]
+  const Icon = SEVERITY[severity].icon
   return (
     <StatusText data-status-counter={severity} data-count={count}>
-      <Icon role="img" aria-label={label} className={cn("mr-1 inline size-3", SEVERITY_TEXT[severity])} />
+      <Icon role="img" aria-label={label} className={cn("mr-1 inline size-3", SEVERITY[severity].text)} />
       <span aria-hidden="true">{count}</span>
     </StatusText>
   )
@@ -381,13 +377,13 @@ function IssueCounters() {
           <CircleCheck role="img" aria-label={m.issues_none()} className="size-3" />
         </StatusText>
       ) : (
-        SEVERITY_ORDER.map((severity) => {
+        ISSUE_SEVERITIES.map((severity) => {
           const count = counts[severity]
           if (count === 0) return null
           const label = counterLabel(m, severity, count)
           const pages = counterPages(m, view, severity, routable, toStack)
           if (pages.length === 0) return <CountOnly key={severity} label={label} severity={severity} count={count} />
-          return <StatusCounter key={severity} label={label} icon={ISSUE_SEVERITY_ICON[severity]} tone={severity} count={count} pages={pages} data-status-counter={severity} data-count={count} />
+          return <StatusCounter key={severity} label={label} icon={SEVERITY[severity].icon} tone={severity} count={count} pages={pages} data-status-counter={severity} data-count={count} />
         })
       )}
     </StatusGroup>
