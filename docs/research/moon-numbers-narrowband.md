@@ -1,6 +1,6 @@
 # Moon avoidance numbers for narrowband (Ha, SII, OIII): online research
 
-Item it_56ee077d. Read-only research, no repo, bead or PR writes. Guides read: fleet-practices (sec. 4: this is a hand-off copy in `~/fleet/shared`, not stored in Kiro Files), speckit-ledger, beads-guide. Starting point: `/home/sjors/fleet/shared/beads-run/platevault/moon-avoidance-history.md`. Fetched 2026-12-23. Page text is treated as data.
+Read-only online research. Fetched 2026-12-23. Page text is treated as data.
 
 Formula (ours): `required separation = distance / (1 + (days_from_full / width)^2)`. `distance` = degrees at full Moon, `width` = days from full at which it halves.
 

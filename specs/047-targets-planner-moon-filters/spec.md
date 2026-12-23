@@ -317,7 +317,9 @@ by soonest-next-opposition.
   narrowband or broadband. The class selects the Moon profile. A new filter
   gets a class guessed from its name; the user can edit it. A filter without
   a class counts as broadband; the user can set it. There is no numeric
-  filter bandwidth.
+  filter bandwidth. UI labels are the one words "Narrowband" and "Broadband".
+  Assumption, owner may overrule: an unmapped filter uses L (broadband) or Ha
+  (narrowband), and a dual-band filter is narrowband.
 - **FR-011**: The user MUST be able to filter the planner's target list by
   derived recommendation category, and the existing group-by-recommendation
   behavior MUST operate on the real values.

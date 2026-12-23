@@ -80,7 +80,8 @@ states. No Rust astronomy code, no new IPC commands, no SQL migration.
   per library variation. No open research questions remain → **no
   research.md artifact** (one residual range in the research doc — OIII
   distance "~100–120°" — is resolved as a recorded default decision of 110°,
-  midpoint, tunable; a parameter choice, not a research question).
+  midpoint, tunable; a parameter choice, not a research question; superseded 2026-12-23: see
+  `data-model.md` "Default table").
 - **V. Portable Contracts and Durable Records** — PASS with recorded
   rationale. Astronomy values are UI-derived, non-persisted, non-audited
   decorations (ADR-0001); the only durable state is the settings key, carried
@@ -285,8 +286,8 @@ Checked against `docs/development/track-b-044-plan-handover-2026-07-04.md`
   commit and renegotiate Track B handover §6 (per-filter moon-free time
   integration depends on the per-band rule).
 - **Handover default vs recorded default**: handover §6 lists OIII as
-  "~100–120°/~10d" (a range); 047 fixes the shipped default at 110°/10d
-  (tunable). Within the handed-over range — not a conflict.
+  "~100–120°/~10d" (a range); 047 fixed the shipped default at 110°/10d
+  (tunable; superseded 2026-12-23: see `data-model.md` "Default table"). Within the handed-over range — not a conflict.
 - **Settings namespace** (handover §8 item 2): confirmed — the per-band
   Lorentzian params live in 047's settings key `plannerMoonAvoidance`;
   Track B must consume that key, not duplicate it.

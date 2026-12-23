@@ -1,6 +1,6 @@
 # Moon avoidance numbers for L, R, G, B and broadband: sources and physics (read-only research)
 
-Item it_2a5a536a, 2026-12-23. Guides: fleet-practices, speckit-ledger, beads-guide (preflight 7 pass). No repo, bead or PR writes. Quotes are limited to 30 words per source. Scratch scripts (`model.py`, `run1-4.py`) were in a temp dir and are deleted; the method is in section 3 so it can be rerun.
+Read-only research, 2026-12-23. Quotes are limited to 30 words per source. The method is in section 3 so it can be rerun.
 
 ## Answer in six lines
 
@@ -229,7 +229,7 @@ At w = 14 the fitted ratios are B/L 1.1 to 1.4, G/L about 1.0, R/L 0.7 to 0.9: m
 ### Where the Lorentzian fails
 
 1. **Near full Moon it is finite, the physics diverges.** For L with f 0.25 to 1.0 at Bortle 4, no separation works above about 55 to 75 % lit, and the Lorentzian says 78 to 100 deg. It is a gate, not a distance.
-2. **Near new Moon it is too high.** 100/14 asks 59 deg at 10 % lit, physics (f = 0.25, Bortle 4, L) says 15 deg. The floor at new Moon is 57 deg for 120/14, as `moon-avoidance-history.md` B6 notes.
+2. **Near new Moon it is too high.** 100/14 asks 59 deg at 10 % lit, physics (f = 0.25, Bortle 4, L) says 15 deg. The floor at new Moon is 57 deg for 120/14.
 3. **Wrong width.** Physics prefers w of 1.7 to 4 d. The shipped 14 d makes the curve far gentler than any constant-f contour.
 4. **The Moon-down exception is needed for B.** B has no usable separation at most phases, so only the "Moon below horizon" rule frees it. With D = 160 to 180 B behaves that way in practice.
 5. **Fit error:** 10 to 18 deg rmse for f <= 1 in B, V, L at Bortle 4, about 2 to 3 deg for f = 3, which is the only range where the Lorentzian is a decent description.

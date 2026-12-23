@@ -55,8 +55,10 @@ Backend changes (all within the existing spec-018 machinery):
 
 ### Default table
 
-Amended 2026-12-23 (owner ruling "ship what the physics and we support"). One table. Spec 063
-`plan-criteria-ipc.md` and spec 072 PLAN-FR-02 point here; no other copy states numbers.
+Amended 2026-12-23 (owner ruling "ship what the physics and we support"). This table is the spec copy. The code
+copy is the typed registry entry (bead lliwo), and the golden test (bead cxfqb) pins the two together.
+Other places that repeat numbers (047 spec FR-010, spec 063 `plan-criteria-ipc.md`, spec 072 PLAN-FR-02,
+D-W181) are pointers to this table; if one differs, this table wins.
 
 | Band | Class | Distance at full Moon (°) | Width (days) |
 | --- | --- | --- | --- |
