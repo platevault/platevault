@@ -733,8 +733,10 @@ type in v6).
 
   The UI never recomputes it. An override outside the chosen class's range is allowed (the class
   is a label, the number is a measurement); the editor shows no note about it.
-- **Registry:** `platevault_model::registry::sky_darkness`, exported through `registry::exports()`
-  into the generated TS (the mechanism of bead `astro_plan-lliwo`). It holds
+- **Registry:** `platevault_model::registry::sky_darkness`, listed in `registry::exports()` and
+  emitted by `Builder::constant` as `BORTLE_CLASSES`, `ASSUMED_BORTLE_CLASS` and
+  `SQM_OVERRIDE_RANGE` (ADR 0012, section 3; the UI reads them through `api/ipc.ts`). The class
+  list has a private exhaustive `match` so a tenth class cannot compile unhandled. It holds
   `BORTLE_CLASSES: [BortleClass; 9]`, each `{ class, labelKey, hintKey, sqmMin, sqmMax,
   representativeSqm }` (values in [Bortle classes](#bortle-classes); `sqmMin` is null for
   classes 8 and 9, which read "below 18.0"), `ASSUMED_BORTLE_CLASS = 5` (the default of the setting below)
