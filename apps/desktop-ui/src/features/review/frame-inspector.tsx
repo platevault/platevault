@@ -6,7 +6,7 @@
  * is on, the chosen star's details follow (`stars`, star-details.tsx).
  */
 import type { ReactNode } from "react"
-import type { ReviewFrame_Serialize } from "@/api/ipc"
+import type { MatchField, ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
 import { formatDateTime, formatDecimal, formatExposure } from "@/lib/format"
@@ -19,19 +19,22 @@ export function FrameInspector({ frame, stars }: { frame: ReviewFrame_Serialize;
   const m = useMessages()
   const meta = frame.asset.effective
   const num = (value: number | null | undefined, digits = 0) => (value === null || value === undefined ? DASH : formatDecimal(value, digits))
+  // A value the file name supplied, not the file's metadata, says so (F-12).
+  const mark = (field: MatchField, value: string): string =>
+    meta.pathSourced?.includes(field) ? `${value} (${m.review_from_file_name()})` : value
   const items: KeyValueItem[] = [
     { label: m.review_col_quality(), value: <QualityLabel frame={frame} /> },
     { label: m.location_path(), value: pathText(frame.display.path), mono: true },
     { label: m.session_column_sha(), value: frame.asset.fingerprint.contentSha256 ?? DASH, mono: true },
     { label: m.review_col_time(), value: meta.dateObs ? formatDateTime(meta.dateObs) : DASH },
-    { label: m.session_filter(), value: meta.filter ?? DASH },
-    { label: m.review_col_exposure(), value: meta.exposureSeconds !== null ? formatExposure(meta.exposureSeconds) : DASH },
+    { label: m.session_filter(), value: mark("filter", meta.filter ?? DASH) },
+    { label: m.review_col_exposure(), value: mark("exposure", meta.exposureSeconds !== null ? formatExposure(meta.exposureSeconds) : DASH) },
     { label: m.session_camera(), value: meta.camera ?? DASH },
     { label: m.session_telescope(), value: meta.telescope ?? DASH },
-    { label: m.session_field_gain(), value: num(meta.gain) },
-    { label: m.session_field_offset(), value: num(meta.offset) },
-    { label: m.domain_criterion_binning(), value: num(meta.binningX) },
-    { label: m.fields_label_unit({ label: m.session_sensor_temperature(), unit: "°C" }), value: num(meta.measuredTemperatureC, 1) },
+    { label: m.session_field_gain(), value: mark("gain", num(meta.gain)) },
+    { label: m.session_field_offset(), value: mark("offset", num(meta.offset)) },
+    { label: m.domain_criterion_binning(), value: mark("binning", num(meta.binningX)) },
+    { label: m.fields_label_unit({ label: m.session_sensor_temperature(), unit: "°C" }), value: mark("ccd_temp", num(meta.measuredTemperatureC, 1)) },
     { label: m.fields_label_unit({ label: m.run_field_focal_length(), unit: "mm" }), value: num(meta.focalLengthMm) },
     { label: m.fields_label_unit({ label: m.equipment_pixel_size_short(), unit: "µm" }), value: num(meta.pixelSizeUm, 2) },
   ]

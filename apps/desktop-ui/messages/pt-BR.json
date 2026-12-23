@@ -8383,5 +8383,17 @@
   "calibration_reason_register_failed": "Não foi possível registrar",
   "calibration_stack_title": "Empilhar {kind}",
   "calibration_stack_no_folder": "Escolha uma pasta de saída",
-  "calibration_stack_no_tool": "Escolha uma ferramenta"
+  "calibration_stack_no_tool": "Escolha uma ferramenta",
+  "settings_file_name_keywords": "Palavras-chave do nome do arquivo",
+  "settings_file_name_keys_hint": "Separe as palavras-chave por vírgulas ou espaços. O texto depois de uma, como em GAIN-100, é o valor.",
+  "settings_file_name_key_invalid": "{name}: uma palavra-chave não pode conter _ e tem no máximo {max} caracteres",
+  "settings_file_name_too_many": "No máximo {max} palavras-chave por campo",
+  "settings_file_name_override": "O nome do arquivo substitui os valores do cabeçalho",
+  "settings_file_name_override_tip": "Desligado: o nome do arquivo preenche só o que o cabeçalho deixa vazio. Ligado: substitui os valores do cabeçalho, como a substituição por nomenclatura inteligente do PixInsight WBPP.",
+  "settings_file_name_override_on": "Um valor no nome do arquivo substitui o dos metadados do arquivo.",
+  "settings_file_name_override_off": "Um valor no nome do arquivo preenche só o que os metadados do arquivo deixam vazio.",
+  "settings_file_name_celsius": "Ler uma temperatura solta como 44C",
+  "settings_restore_file_name_title": "Restaurar as palavras-chave do nome do arquivo para o padrão?",
+  "review_from_file_name": "Do nome do arquivo",
+  "settings_file_name_edit": "Alterar palavras-chave"
 }

@@ -34,6 +34,7 @@ import { curveText, MOON_BANDS, MoonLimitsDialog } from "@/components/domain/moo
 import { SettingsPage } from "@/components/templates/settings-page"
 import { formatBytes, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { FileNameKeywords } from "./file-name-keywords"
 import { Read } from "./parts"
 import { libraryCriteriaQuery, settingsWrite, workflowQuery } from "./queries"
 
@@ -133,6 +134,7 @@ function MatchingValues({ record, criteria }: { record: WorkflowSettingsRecord_S
       <Section title={m.tonight_moon_limits()} level={3}>
         <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: curveText(m, moon[band]) }))} />
       </Section>
+      <FileNameKeywords record={record} />
     </>
   )
 }

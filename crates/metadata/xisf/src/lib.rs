@@ -684,6 +684,67 @@ mod tests {
         assert!(!meta.path_sourced.contains(&metadata_core::MatchField::Exposure));
     }
 
+    /// `parse` then the file-name step under an explicit config, as
+    /// `extract_from_prefix` does under the active one, so the test does not
+    /// touch process-wide state.
+    fn parse_named(data: &[u8], name: &str, over: bool) -> RawFileMetadata {
+        let mut meta = parse(data);
+        let config = metadata_core::KeywordMatching {
+            path_overrides_header: over,
+            ..metadata_core::KeywordMatching::default()
+        };
+        metadata_core::keyword_matching::apply_path_keywords(&mut meta, Path::new(name), &config);
+        meta
+    }
+
+    /// One file whose exposure is in the FITS keyword (120), the Property
+    /// (300) and the name (60), or only in some of them.
+    fn exposure_in(keyword: bool, property: bool) -> Vec<u8> {
+        build_xisf_full(
+            &if property { vec![("Instrument:ExposureTime", "Float32", "300")] } else { vec![] },
+            &if keyword { vec![("EXPTIME", "120", "")] } else { vec![] },
+        )
+    }
+
+    #[test]
+    fn precedence_is_keyword_then_property_then_file_name() {
+        let name = "dark_EXPOSURE-60s.xisf";
+        let all = parse_named(&exposure_in(true, true), name, false);
+        assert_eq!(all.exposure.as_deref(), Some("120"), "the FITS keyword wins");
+        let no_keyword = parse_named(&exposure_in(false, true), name, false);
+        assert_eq!(no_keyword.exposure.as_deref(), Some("300"), "the Property beats the name");
+        let name_only = parse_named(&exposure_in(false, false), name, false);
+        assert_eq!(name_only.exposure.as_deref(), Some("60"), "the name fills what is empty");
+        assert!(all.path_sourced.is_empty() && no_keyword.path_sourced.is_empty());
+        assert_eq!(name_only.path_sourced, vec![metadata_core::MatchField::Exposure]);
+    }
+
+    #[test]
+    fn path_override_puts_the_file_name_above_keyword_and_property() {
+        let name = "dark_EXPOSURE-60s.xisf";
+        for (keyword, property) in [(true, true), (false, true), (false, false)] {
+            let meta = parse_named(&exposure_in(keyword, property), name, true);
+            assert_eq!(
+                meta.exposure.as_deref(),
+                Some("60"),
+                "keyword {keyword}, property {property}"
+            );
+            assert_eq!(meta.path_sourced, vec![metadata_core::MatchField::Exposure]);
+        }
+    }
+
+    #[test]
+    fn a_property_that_differs_from_the_file_name_wins_unless_override_is_on() {
+        let data = wbpp_master_dark(); // TargetTemperature Property -10
+        let name = "masterDark_SET-TEMP--5.0.xisf";
+        let kept = parse_named(&data, name, false);
+        approx(kept.set_temp_c, -10.0);
+        assert!(!kept.path_sourced.contains(&metadata_core::MatchField::SetTemp));
+        let replaced = parse_named(&data, name, true);
+        approx(replaced.set_temp_c, -5.0);
+        assert!(replaced.path_sourced.contains(&metadata_core::MatchField::SetTemp));
+    }
+
     #[test]
     fn camera_gain_property_is_electrons_per_adu_not_the_gain_setting() {
         let meta = parse(&wbpp_master_dark());

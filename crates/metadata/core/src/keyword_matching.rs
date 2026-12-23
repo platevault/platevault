@@ -16,9 +16,22 @@
 //! this way is lower confidence than a header value, so [`apply_path_keywords`]
 //! reports which fields it filled (`RawFileMetadata::path_sourced`).
 //!
-//! shortcut: only the file name is scanned (WBPP scans the full path), and the
-//! settings key and UI for editing [`KeywordMatching`] are not wired yet; the
-//! active config is process-wide and defaults to the seeded rules.
+//! Precedence, highest first, per field: a FITS header keyword; an XISF
+//! `FITSKeyword` (the same thing); an XISF native Property (see
+//! `metadata_xisf`, which fills only what the keywords left empty); a
+//! file-name token. With [`KeywordMatching::path_overrides_header`] on
+//! (WBPP's "smart naming override"), a file-name value replaces whichever of
+//! those the file carried, so the order flips to name, keyword, Property.
+//!
+//! The rules are the library's workflow setting `keywordMatching`
+//! (`platevault_model::WorkflowSettings`). The library installs them with
+//! [`set_active`] when it opens, reads or saves that document; the extractors
+//! read [`active`]. A change applies to files read afterwards: files already
+//! scanned keep what they stored until they are rescanned.
+//!
+//! shortcut: only the file name is scanned (WBPP scans the full path); the
+//! active config is process-wide, so tests that call [`set_active`] must live
+//! in their own test binary or pass a config to [`apply_path_keywords`].
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -30,6 +43,7 @@ use crate::RawFileMetadata;
 /// A capture value that may come from a file-name token.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub enum MatchField {
     /// Frame kind. Keys are words (`dark`), the value is the matched word.
     ImageType,
@@ -52,6 +66,7 @@ pub enum MatchField {
 /// Ordered keys that locate one field in a file name. Matching is
 /// case-insensitive; the last matching token wins, as in WBPP.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct KeywordRule {
     pub field: MatchField,
     pub keys: Vec<String>,
@@ -59,7 +74,8 @@ pub struct KeywordRule {
 
 /// The keyword-to-meaning mapping, with seeded defaults.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct KeywordMatching {
     /// Let a file-name value replace a header value (WBPP "smart naming
     /// override"). Off by default: the header is the better source.
@@ -69,6 +85,10 @@ pub struct KeywordMatching {
     pub bare_celsius_token: bool,
     pub rules: Vec<KeywordRule>,
 }
+
+/// Bounds on what a user may type, so a saved document stays small.
+const MAX_KEYS_PER_FIELD: usize = 32;
+const MAX_KEY_CHARS: usize = 32;
 
 fn rule(field: MatchField, keys: &[&str]) -> KeywordRule {
     KeywordRule { field, keys: keys.iter().map(|k| (*k).to_owned()).collect() }
@@ -115,9 +135,17 @@ impl KeywordMatching {
     /// # Errors
     /// A message naming the first bad key.
     pub fn validate(&self) -> Result<(), String> {
+        for rule in &self.rules {
+            if rule.keys.len() > MAX_KEYS_PER_FIELD {
+                return Err(format!("at most {MAX_KEYS_PER_FIELD} keywords per field"));
+            }
+        }
         for key in self.rules.iter().flat_map(|r| &r.keys) {
             if key.trim().is_empty() || key.contains('_') || key.contains(char::is_whitespace) {
                 return Err(format!("keyword `{key}` must be non-empty without `_` or spaces"));
+            }
+            if key.chars().count() > MAX_KEY_CHARS {
+                return Err(format!("keyword `{key}` is longer than {MAX_KEY_CHARS} characters"));
             }
         }
         Ok(())

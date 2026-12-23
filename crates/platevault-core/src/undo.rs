@@ -97,6 +97,7 @@ impl Library {
     ) -> Result<(Option<UndoToken>, Option<crate::ActivityOperation>), LibraryError> {
         let (_, row, undo) =
             self.catalog().save_workflow_settings_undoable(expected, settings, attempt).await?;
+        crate::workflow_settings::install_keyword_matching(settings);
         Ok((self.issue(undo), row))
     }
 
@@ -162,6 +163,11 @@ impl Library {
         if matches!(result, Err(LibraryError::PersistenceFailure(_))) {
             // Nothing was written: the same Undo can run again.
             self.undo_journal().put(token.id, entry);
+        } else if result.is_ok() {
+            // An Undo of a workflow settings save changes the keyword rules.
+            if let Err(error) = self.sync_keyword_matching().await {
+                tracing::warn!(%error, "keyword matching rules not re-read after an Undo");
+            }
         }
         result
     }

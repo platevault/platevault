@@ -5132,6 +5132,12 @@ export type CaptureMetadata = {
 	 *  merges or splits sessions.
 	 */
 	framingLabel?: string | null,
+	/**
+	 *  Fields read from the file name, not the header (lower confidence): the
+	 *  keyword matching setting filled them. Empty when every value is from
+	 *  the file's own metadata.
+	 */
+	pathSourced?: MatchField[],
 };
 
 /**  A catalogue the Targets page can browse. */
@@ -8426,9 +8432,33 @@ export type KeptViewLink = {
 	link: NativePathWire,
 };
 
+/**  The keyword-to-meaning mapping, with seeded defaults. */
+export type KeywordMatching = {
+	/**
+	 *  Let a file-name value replace a header value (WBPP "smart naming
+	 *  override"). Off by default: the header is the better source.
+	 */
+	pathOverridesHeader: boolean,
+	/**
+	 *  Read a bare `<number>C` token (`44C`) as the sensor temperature, the
+	 *  way Dwarf names its raw masters.
+	 */
+	bareCelsiusToken: boolean,
+	rules: KeywordRule[],
+};
+
 export type KeywordNames = {
 	group: GroupKeyword,
 	panel: GroupKeyword,
+};
+
+/**
+ *  Ordered keys that locate one field in a file name. Matching is
+ *  case-insensitive; the last matching token wins, as in WBPP.
+ */
+export type KeywordRule = {
+	field: MatchField,
+	keys: string[],
 };
 
 /**  A language the app's message catalogues cover. */
@@ -9007,6 +9037,25 @@ export type MatchCaution =
 { caution: "unavailable" } | 
 /**  Another input ranks the same: no single top input. */
 { caution: "ranking_tie" };
+
+/**  A capture value that may come from a file-name token. */
+export type MatchField = 
+/**  Frame kind. Keys are words (`dark`), the value is the matched word. */
+"image_type" | 
+/**  Exposure in seconds. */
+"exposure" | 
+/**  Camera gain setting. */
+"gain" | 
+/**  Camera offset. */
+"offset" | 
+/**  Target (set) sensor temperature, Celsius. */
+"set_temp" | 
+/**  Measured sensor temperature, Celsius. */
+"ccd_temp" | 
+/**  Square binning factor. */
+"binning" | 
+/**  Filter name. */
+"filter";
 
 /**  One input offered for a kind: the target a pin or suggestion records. */
 export type MatchOffer = MatchOffer_Serialize | MatchOffer_Deserialize;
@@ -15048,6 +15097,12 @@ export type WorkflowSettings_Deserialize = {
 	storage?: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve?: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching?: KeywordMatching,
 };
 
 /**  The library's F4 workflow settings: one document under one revision. */
@@ -15067,6 +15122,12 @@ export type WorkflowSettings_Serialize = {
 	storage: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching: KeywordMatching,
 };
 
 /**  Why Wrap up doesn't open, or one of its steps can't run now. */

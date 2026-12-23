@@ -24,7 +24,7 @@ specta-typescript = { workspace = true, optional = true }
 # IPC type derives (`specta::Type`, `JsonSchema`) on the types that cross the
 # library-shell boundary. Off by default; only contracts_core and desktop_shell
 # enable it.
-wire = ["dep:specta", "dep:schemars", "dep:specta-typescript"]
+wire = ["dep:specta", "dep:schemars", "dep:specta-typescript", "metadata_core/wire"]
 
 [lints]
 workspace = true

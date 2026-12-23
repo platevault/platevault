@@ -300,6 +300,8 @@ impl Library {
             #[cfg(test)]
             forced_conflicts: std::sync::atomic::AtomicUsize::new(0),
         });
+        // The saved file-name keyword rules apply to every scan from the start.
+        library.sync_keyword_matching().await?;
         // APPLY (069, F4): restore the old View or finish installing the new
         // one for every Apply an earlier run left unsettled.
         crate::apply::reconcile(&library).await;

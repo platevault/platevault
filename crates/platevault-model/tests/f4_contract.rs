@@ -430,6 +430,21 @@ fn workflow_defaults_are_the_owner_approved_starting_values() {
             // Owner ruling 2026-12-21 (astro_plan-z463y): the solver is ON by default,
             // an automatic plate solve after import, switchable in Settings.
             "plateSolve": {"auto": true},
+            // astro_plan-19e13 (F-12): the seeded file-name rules, WBPP-style.
+            "keywordMatching": {
+                "pathOverridesHeader": false,
+                "bareCelsiusToken": true,
+                "rules": [
+                    {"field": "image_type", "keys": []},
+                    {"field": "exposure", "keys": ["EXPOSURE", "EXPTIME", "EXP"]},
+                    {"field": "gain", "keys": ["GAIN"]},
+                    {"field": "offset", "keys": ["OFFSET"]},
+                    {"field": "set_temp", "keys": ["SET-TEMP", "SETTEMP", "TEMPERATURE", "TEMP"]},
+                    {"field": "ccd_temp", "keys": ["CCD-TEMP"]},
+                    {"field": "binning", "keys": ["BINNING", "XBINNING", "BIN"]},
+                    {"field": "filter", "keys": ["FILTER"]},
+                ],
+            },
         })
     );
     round_trip(&settings);

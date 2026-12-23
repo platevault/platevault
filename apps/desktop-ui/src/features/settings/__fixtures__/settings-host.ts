@@ -6,6 +6,7 @@
  * refusal instead.
  */
 import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { DEFAULT_KEYWORD_MATCHING } from "../file-name-keywords"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -83,6 +84,7 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
     storage: { lowSpacePercent: 10, defaultArchive: null },
     plateSolve: { auto: true },
+    keywordMatching: DEFAULT_KEYWORD_MATCHING,
   },
 }
 

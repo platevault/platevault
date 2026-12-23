@@ -468,6 +468,11 @@ pub struct WorkflowSettings {
     /// A catalog row saved before plate solving existed reads the defaults.
     #[serde(default)]
     pub plate_solve: PlateSolveSettings,
+    /// Which file-name tokens fill capture values a header omits, the way
+    /// WBPP reads names. A catalog row saved before it existed
+    /// reads the seeded rules.
+    #[serde(default)]
+    pub keyword_matching: metadata_core::KeywordMatching,
 }
 
 impl WorkflowSettings {
@@ -479,7 +484,10 @@ impl WorkflowSettings {
         self.dark_bias.validate().map_err(|error| error.within_field("darkBias"))?;
         self.keywords.check_recorded().map_err(|error| error.within_field("keywords"))?;
         self.calibration.validate().map_err(|error| error.within_field("calibration"))?;
-        self.storage.validate().map_err(|error| error.within_field("storage"))
+        self.storage.validate().map_err(|error| error.within_field("storage"))?;
+        self.keyword_matching
+            .validate()
+            .map_err(|message| LibraryError::invalid_field("keywordMatching", message))
     }
 }
 
