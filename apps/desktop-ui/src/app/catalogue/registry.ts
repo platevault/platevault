@@ -48,7 +48,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "controls", components: ["Button", "Spinner", "ToggleGroup", "ToggleGroupItem", "Toggle"], Entry: ControlsCatalogue },
   {
     id: "feedback",
-    components: ["Refusal", "ActionError", "Notice", "NoticeSlot", "Toaster", "EmptyState", "SaveState", "UnknownValue", "TableSkeleton", "DetailSkeleton"],
+    components: ["Refusal", "ActionError", "Notice", "NoticeSlot", "Toaster", "EmptyState", "SaveState", "UnknownValue", "Placeholder", "TableSkeleton", "DetailSkeleton"],
     Entry: FeedbackCatalogue,
   },
   { id: "status", components: ["StatusBadge", "StatusBadges", "Pill", "CountBadge"], Entry: StatusCatalogue },
@@ -111,7 +111,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     ],
     Entry: FieldsCatalogue,
   },
-  { id: "shell-parts", components: ["NavList", "ChecklistRing", "ThemePicker", "ThemeMenuItems", "ThemeSwatch"], Entry: ShellPartsCatalogue },
+  { id: "shell-parts", components: ["NavList", "ChecklistRing", "HelpMenu", "ThemePicker", "ThemeMenuItems", "ThemeSwatch"], Entry: ShellPartsCatalogue },
   {
     id: "templates",
     components: ["ListPage", "DetailPage", "StepPage", "SettingsPage", "ListSection", "DetailDock", "DetailPanel", "ViewTabs", "PageHeader", "Box", "BoxTable", "BoxEmpty"],

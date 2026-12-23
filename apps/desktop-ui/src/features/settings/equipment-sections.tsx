@@ -8,7 +8,7 @@
  * Project group still names, and nothing changes.
  */
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query"
-import { Plus } from "lucide-react"
+import { Inbox } from "lucide-react"
 import { useId } from "react"
 import { type ActionResult, type Band, type FilterRecord, library, type Reducer, type Rig, type Telescope } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -92,7 +92,7 @@ export function RecordSection<T>({
   return (
     <ListSection
       title={title}
-      table={{ label: title, rows: query.data, columns, getRowId, rowLabel, rowActions, activeRowId, empty: <EmptyState icon={Plus} title={empty} action={<ActionButton action={{ ...add, kind: "standard" }} />} /> }}
+      table={{ label: title, rows: query.data, columns, getRowId, rowLabel, rowActions, activeRowId, empty: <EmptyState icon={Inbox} title={empty} action={<ActionButton action={{ ...add, kind: "standard" }} />} /> }}
     />
   )
 }

@@ -26,6 +26,7 @@ function renderHome() {
   const tree = root.addChildren([
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/sessions", component: () => <SessionsPage newProject={() => null} />, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/projects/$projectId", component: () => <h1>project page</h1>, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/activity", component: () => <h1>activity page</h1>, validateSearch: loose }),
   ])
   const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/"] }) })
@@ -263,6 +264,15 @@ describe("Home Pending work, Open work and empty states (PRJ-AC-20, PRJ-FR-32, P
     const cells = within(row).getAllByRole("cell")
     expect(cells.some((c) => c.textContent === "4")).toBe(true)
     expect(within(open).getByRole("columnheader", { name: m.project_pending_changes() })).toBeInTheDocument()
+  })
+
+  it("opens the Project when an Open work row is clicked, whatever its Next action is", async () => {
+    const review = { ...goalProject("p1", "Veil", 0), next: { kind: "review_new_frames", sessions: 4 } }
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [review] }) : undefined))
+    const { router, user } = renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    await user.click(await within(open).findByText("Veil"))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1"))
   })
 
   it("offers Add a Goal over the open Projects when Tonight has no goals", async () => {

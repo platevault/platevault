@@ -1679,6 +1679,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "notify-rust",
+ "percent-encoding",
  "persistence_core",
  "persistence_lifecycle",
  "platevault_core",

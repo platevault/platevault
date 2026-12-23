@@ -7686,6 +7686,14 @@ export type MoonOppositionResult = {
 	opposition: OppositionResult | null,
 };
 
+/**  Observer position for the topocentric Moon separation. */
+export type MoonOppositionSiteInput = {
+	latitudeDeg: number | null,
+	longitudeDeg: number | null,
+	/**  Metres; unknown computes at sea level, as the Targets list does. */
+	elevationM: number | null,
+};
+
 /**
  *  One target's catalogued J2000 coordinates for a moon-separation/opposition
  *  batch request.
@@ -11487,12 +11495,17 @@ export type TargetMoonOppositionBatchRequest = {
 	targets: MoonOppositionTargetInput[],
 	/**
 	 *  RFC3339 instant shared by every target in the batch: the Moon's
-	 *  geocentric position, and the opposition search's start day, are the
+	 *  position, and the opposition search's start day, are the
 	 *  same for every row on one observing night (same memoization rationale
 	 *  as the TS `sunRaTable` this replaces) — pass the SAME instant for a
 	 *  whole table render, not a per-row `now()`.
 	 */
 	at: string,
+	/**
+	 *  Observer for the Moon separation. Without a site the separation is
+	 *  `None`: a geocentric figure would disagree with the Targets list.
+	 */
+	site?: MoonOppositionSiteInput | null,
 };
 
 /**  `target.moon_opposition.batch` response. */

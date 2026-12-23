@@ -132,6 +132,21 @@ export function formatTime(iso: string, timeZone?: string): string {
   )
 }
 
+/** The abbreviation of the viewer's own time zone at an instant: "CEST". */
+function localZoneAbbreviation(iso: string): string {
+  return zoneAbbreviation(iso, Intl.DateTimeFormat().resolvedOptions().timeZone)
+}
+
+/** Clock time in the viewer's zone, zone named: "22:59 CEST". */
+export function formatLocalTime(iso: string): string {
+  return `${formatTime(iso)} ${localZoneAbbreviation(iso)}`
+}
+
+/** Date and time in the viewer's zone, zone named: "18 Sep 2026, 22:59 CEST". */
+export function formatLocalDateTime(iso: string): string {
+  return `${formatDateTime(iso)} ${localZoneAbbreviation(iso)}`
+}
+
 /** Right ascension in degrees to "20h 59m 00s". */
 export function formatRa(raDeg: number): string {
   const totalSeconds = Math.round((raDeg / 15) * 3600)

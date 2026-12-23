@@ -312,7 +312,7 @@ impl Library {
                 .await?;
                 self.refresh_target_suggestions(location.id).await?;
                 // Calibration is matched after the commit (LIB-FR-23).
-                self.match_calibration_after_commit().await;
+                self.match_calibration_after_scan().await;
                 let _ = self.progress.send(completed);
                 Ok(())
             }

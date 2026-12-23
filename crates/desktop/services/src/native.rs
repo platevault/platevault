@@ -8,10 +8,8 @@
 //! filesystem operations: directory pick, file pick, and reveal.
 
 //!
-//! Extracted from `app_core` into its own crate (spec 042 / T253 O3b) as a pure
-//! leaf: it has zero `crate::` references and nothing else in `app_core`
-//! references it. `app_core` re-exports this crate at `app_core::native` so the
-//! public surface stays byte-identical.
+//! Moved here from `app_core::native` so the library shell no longer depends on
+//! the legacy `app_core` stack.
 #![allow(clippy::doc_markdown)] // spec/domain terminology not appropriate for backticks
 
 use std::path::Path;
