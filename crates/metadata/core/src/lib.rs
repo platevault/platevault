@@ -264,7 +264,7 @@ pub struct RawFileMetadata {
     pub telescop: Option<String>,
     /// `DATE-OBS` (ISO 8601 string or FITS-style `YYYY-MM-DDTHH:MM:SS`).
     pub date_obs: Option<String>,
-    /// Integration count from `STACKCNT` (preferred) or `NCOMBINE`.
+    /// Integration count from `STACKCNT` (preferred), then `NCOMBINE`, then `NIMAGES`.
     ///
     /// Present only in stacked/master files that carry this keyword.
     /// Used by the master-detect crate to identify stacked calibration frames.

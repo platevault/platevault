@@ -38,9 +38,11 @@ interface Fixture {
   own?: IssueSeverity[]
   member?: IssueSeverity[]
   dismissed?: boolean
+  /** A stacked image among the lights: its integration count, or "master" (F-16). */
+  stack?: number | "master"
 }
 
-const keyOf = (f: Fixture) => `capture-v1|type=light|night=${f.night}@date-loc-noon|filter=Ha|exposure_s=300|id=${f.id}`
+const keyOf = (f: Fixture) => `capture-v1|type=light|night=${f.night}@date-loc-noon|filter=Ha|exposure_s=300${f.stack === undefined ? "" : `|stacked=${f.stack}`}|id=${f.id}`
 
 function summary(f: Fixture): SessionSummary {
   return {
@@ -576,5 +578,16 @@ describe("Sessions › nothing is cut at 500 or lost from Trashed (r3)", () => {
     // The session row's own filter and one per frame.
     expect(screen.getAllByText("Ha")).toHaveLength(3)
     expect(screen.queryByText("Lights/fe.fits")).toBeNull()
+  })
+})
+
+describe("Sessions › stacked image warning (F-16)", () => {
+  it("tells the user a stacked session is not a single light, and says nothing on a plain one", async () => {
+    library([fx("plain", RED), fx("counted", RED, { stack: 90 }), fx("mastered", RED, { stack: "master" })])
+    renderAt("/sessions")
+    await waitFor(() => expect(dataRows()).toHaveLength(3))
+    expect(screen.getAllByText(m.session_stack_warning({ count: 90 }), { exact: false })).toHaveLength(1)
+    expect(screen.getAllByText(m.session_stack_warning_master(), { exact: false })).toHaveLength(1)
+    expect(screen.getAllByText(/stacked image/)).toHaveLength(2)
   })
 })
