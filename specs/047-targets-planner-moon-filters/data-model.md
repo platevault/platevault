@@ -161,10 +161,10 @@ nominal.
 | `L_EXTREME` | Ha 656.3 / 7, OIII 500.7 / 7 | true | First Light Optics spec: "FWHM O3 7nm + Ha 7nm" |
 | `L_ULTIMATE` | Ha 656.3 / 3, OIII 500.7 / 3 | false | retailer page (David Astro) |
 | `L_ENHANCE` | Ha 656.3 / 10, OIII 500.7 / 24, Hβ 486.1 / 24 | false | retailer page (OPT). The Hβ and OIII bands overlap and merge |
-| `ALP_T_5` | Ha 656.3 / 5, OIII 500.7 / 5 | false | retailer page (David Astro) |
-| `ALP_T_3` | Ha 656.3 / 3, OIII 500.7 / 3 | true | First Light Optics: "FWHM half-bandwidth designed at 3 nm" |
+| `ALP_T_5` (ALP-T) | Ha 656.3 / 5, OIII 500.7 / 5 | false | retailer page (David Astro) |
+| `ALP_T_3` (ALP-T) | Ha 656.3 / 3, OIII 500.7 / 3 | true | First Light Optics: "FWHM half-bandwidth designed at 3 nm" |
 | `DUO_BAND` | Ha 656.3 / 15, OIII 500.7 / 35 | true | ZWO page: "HA (15nm) OIII (35nm)" |
-| `TRIAD` | Hβ 486.1 / 5, OIII 500.7 / 4, Ha 656.3 / 4, SII 672.4 / 4 | false | one review (Astrobackyard) |
+| `TRIAD` (OPT Triad Ultra) | Hβ 486.1 / 5, OIII 500.7 / 4, Ha 656.3 / 4, SII 672.4 / 4 | false | one review (Astrobackyard) |
 
 No constant ships for Optolong L-Pro, a 7 nm ALP-T (no such product was found), Baader UHC-S, STC
 Multispectra and the Baader Neodymium notch: no widths or edges are published. Askar Ultra E1
@@ -173,26 +173,39 @@ the registry as data in later changes; this spec fixes the shape, not the catalo
 UHC and CLS have a red long-pass edge, which the passband top hat cannot hold; they are not
 constants until the model has an upper edge from the sensor (open point in the PR).
 
-**Aliases.** `aliases` holds the FITS FILTER spellings that pre-select a constant. It replaces the
-regex guess of the unknown-filter dialog.
+**Names.** "ALP-T" in the spec (FR-010b(d)) means both constants, `ALP_T_5` and `ALP_T_3`; the name "Triad" in
+earlier text is the OPT Triad Ultra.
+
+**Aliases.** The names and aliases of the seven named passbands come from the built-in filters of spec 072
+PLAN-EQ-FR-04a (PRs #2727 and #2730); this table attaches passbands to them. `aliases` on the other standard
+filters holds the FITS FILTER spellings that pre-select a constant. It replaces the regex guess of the
+unknown-filter dialog.
 
 ## Moon exposure penalty registry
 
 Spec: FR-022 to FR-032. One typed block in the registry module, exported to TypeScript through the
 bindings. The values below are defaults; every row marked "setting" has a Settings field (FR-026).
+This table is the only place the defaults are stated. Other specs and the UI legend cite it and read
+the values from the registry (ADR 0012); if one differs, this table wins. The unset-site rule is
+`site_unset_bortle` below.
 
 | Name | Default | Range | Setting |
 | --- | --- | --- | --- |
 | `ramp_amber_x` | 1.5 | above 1, below the red stop | yes |
 | `ramp_red_x` | 3 | above the amber stop, below the not-possible limit | yes |
 | `not_possible_x` | 10 | above the red stop, up to 100 | yes |
-| `not_possible_floor_deg` | 5 | 0 to 30 | yes |
+| `not_possible_separation_deg` | 5 | 0 to 30 | yes |
 | `usable_limit_x` | the red stop | up to the not-possible limit | yes |
 | `low_confidence_separation_deg` | 30 | 0 to 60 | yes |
 | `low_confidence_moon_altitude_deg` | 10 | 0 to 30 | yes |
 | `sample_interval_min` | 10 | 1 to 60 | yes |
 | `moon_model` | physics | physics or curve | yes |
 | `opposition_surge` | off | on or off | yes |
+| `site_unset_bortle` | 5 | fixed | no |
+| `integration_step_nm` | 5 | fixed | no |
+| `night_grade_share` | 75 % | fixed | no |
+| `colour_blind_delta_e` | 10 | fixed | no |
+| `curve_mode_scope` | global | global now, per-band override later (default pending the owner) | no |
 
 The model constants live in `skymath` and the registry, with the source named next to each:
 
@@ -211,19 +224,26 @@ The model constants live in `skymath` and the registry, with the source named ne
   in lines (37 % at 7 nm). The OIII dark sky is 0.57 of V and is unconfirmed.
 - Sources and the checks behind each number: [`docs/research/moon-penalty-sources.md`](../../docs/research/moon-penalty-sources.md).
 
-**Golden rows** (full Moon, Moon and Target both at 45° zenith distance, Ha 7 nm, tolerance ±15 %
-on the first release). The rows come from the design estimates and are regenerated from the
-skymath release before they are pinned by test; the OIII rows are `unverified` and carry no number
-until then.
+**Golden rows** (sky-limited `M`, opposition surge off, Moon and Target both at 45° altitude,
+tolerance ±15 % on the first release). The rows are the corrected values of the band-scaling
+validation (`band-scaling-validation.md`, sections 2 and 7), without read noise, so they match
+FR-022, which defines `M` as sky-limited. They are regenerated from the skymath release before a
+test pins them at a tighter tolerance. The OIII row is `unverified` (the OIII dark sky at 0.57 of V
+is unconfirmed) and no test pins it.
 
 | Case | `M` at SQM 21.0 | `M` at SQM 19.9 | Ramp at 21.0 / 19.9 |
 | --- | --- | --- | --- |
-| Crab, 12° from a full Moon, Ha | 18.2 | 7.8 | Not possible / red |
-| Crab, 12° from a full Moon, L | 32 | 12 | Not possible / Not possible |
-| Crab, 12°, Ha, Moon 7.4 d from full | 2.6 | 1.6 | amber to red / amber |
-| Typical Ha, 45° from the Moon, 3.7 d from full | 2.9 | 1.75 | amber to red / amber |
-| Typical Ha, 45° from the Moon, 7.4 d from full | 1.5 | 1.2 | amber / green to amber |
-| Crab, 12°, OIII, full Moon | unverified | unverified | unverified |
+| Crab, 12° from a full Moon, Ha 7 nm | 23.4 | 9.1 | Not possible / red |
+| Crab, 12°, Ha 7 nm, Moon 3.7 d from full | 8.48 | 3.72 | red / red |
+| Crab, 12°, Ha 7 nm, Moon 7.4 d from full | 3.02 | 1.73 | red / amber |
+| Ha 7 nm, 30° from the Moon, 3.7 d from full | 5.26 | not generated | red / not generated |
+| Ha 3 nm, 30° from the Moon, 3.7 d from full | not generated | 2.23 | not generated / amber |
+| Ha 12 nm, 60° from the Moon, 7.4 d from full | 1.57 | not generated | amber / not generated |
+| Crab, 12°, OIII 7 nm, full Moon | 44.6 `unverified` | 16.8 `unverified` | Not possible / Not possible, `unverified` |
+
+The ramp states follow the default stops (1.5x amber, 3x red, 10x hard stop). "Not generated"
+means the validation report has no value for that cell; a test does not pin it until the skymath
+release produces one.
 
 **Colour and contrast.** The tokens of FR-025 are defined in every theme file. The first proposal's
 Okabe-Ito class colours were measured in two themes (`platevault-dark`, `platevault-light`) and are
