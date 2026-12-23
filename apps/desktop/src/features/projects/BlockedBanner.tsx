@@ -26,27 +26,27 @@
 import { Banner, Btn } from '@/ui';
 import { m } from '@/lib/i18n';
 
-export interface BlockedReasonSourceMissing {
+interface BlockedReasonSourceMissing {
   kind: 'source_missing';
   inventoryId: string;
 }
 
-export interface BlockedReasonPreparedSourceStale {
+interface BlockedReasonPreparedSourceStale {
   kind: 'prepared_source_stale';
   preparedId: string;
 }
 
-export interface BlockedReasonToolUnconfigured {
+interface BlockedReasonToolUnconfigured {
   kind: 'tool_unconfigured';
   tool: string;
 }
 
-export interface BlockedReasonCalibrationUnmatched {
+interface BlockedReasonCalibrationUnmatched {
   kind: 'calibration_unmatched';
   calibrationSetId: string;
 }
 
-export interface BlockedReasonUser {
+interface BlockedReasonUser {
   kind: 'user';
   note: string;
 }

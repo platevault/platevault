@@ -76,7 +76,7 @@ export function SessionPage({ review, unknownFilters }: SessionIntakeProps) {
 }
 
 /** The successors of a session a regroup replaced: it reads as history, and each write names a current one. */
-export function supersededNotice(m: Messages, session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, follow: (link: { to: string; params?: Record<string, string> }) => void): PageNotice | null {
+function supersededNotice(m: Messages, session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, follow: (link: { to: string; params?: Record<string, string> }) => void): PageNotice | null {
   const successors = session.detail.summary.successors
   if (!admission.intake.superseded && successors.length === 0) return null
   return {

@@ -228,7 +228,7 @@ const components = {
 }
 
 /** Final rebuild feature ownership from the approved plan; each area imports only itself. */
-export const AREAS = ["library", "projects", "review", "targets", "calibration", "settings"]
+const AREAS = ["library", "projects", "review", "targets", "calibration", "settings"]
 
 /** Whether `target` is `dir` or lies below it. @param {string} target @param {string} dir */
 const within = (target, dir) => target === dir || target.startsWith(`${dir}/`)

@@ -8,7 +8,7 @@ import { useSyncExternalStore } from "react"
  * raised, so it keeps that language after a language change.
  * shortcut: a backend log with message keys would lift that limit.
  */
-export interface HistoryEntry {
+interface HistoryEntry {
   id: number
   message: string
   /** ISO time the notification arrived. */

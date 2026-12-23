@@ -12,7 +12,7 @@ export const STORAGE_KEYS = {
   sidebar: "platevault.sidebar",
 } as const
 
-export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS]
+type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS]
 
 interface Persisted<T> {
   key: StorageKey

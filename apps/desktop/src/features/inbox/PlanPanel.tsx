@@ -50,7 +50,7 @@ export type DestructiveDestination = 'archive' | 'trash';
  * `inbox.destination_root_required` (spec 041 US8/FR-029). Mirrors the
  * structured-error `details.candidates[]` shape emitted by the backend.
  */
-export interface DestinationRootCandidate {
+interface DestinationRootCandidate {
   rootId: string;
   path: string;
   kind: string;

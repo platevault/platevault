@@ -89,14 +89,6 @@ globalStyle(`${rowIndented} > td:first-child > :first-child`, {
   paddingLeft: 'var(--pv-row-indent, 0)',
 });
 
-// Cell helpers.
-export const cellInline = style({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: uvars.sp2,
-  flexWrap: 'wrap',
-});
-
 // Virtualized scroll container.
 export const scroll = style({
   minHeight: 0,

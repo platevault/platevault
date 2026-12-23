@@ -19,37 +19,33 @@
 
 // `mixed` removed 2026-07-03 (spec 006 iteration): Inbox single-type ingest
 // (spec 041) splits mixed folders at ingest, so an inventory item is never mixed.
-export type FrameType = 'light' | 'dark' | 'flat' | 'bias';
-export type SourceKind =
+type FrameType = 'light' | 'dark' | 'flat' | 'bias';
+type SourceKind =
   | 'local_disk'
   | 'external_disk'
   | 'removable'
   | 'network_share';
-export type SourceState =
-  | 'active'
-  | 'missing'
-  | 'disabled'
-  | 'reconnect_required';
+type SourceState = 'active' | 'missing' | 'disabled' | 'reconnect_required';
 
-export interface ProvenanceSummary {
+interface ProvenanceSummary {
   target?: string;
   filter?: string;
   inferred?: string;
   confirmedBy?: string;
 }
 
-export interface LinkedProjectRef {
+interface LinkedProjectRef {
   id: string;
   name: string;
 }
 
-export interface LinkedRefs {
+interface LinkedRefs {
   projects?: LinkedProjectRef[];
   session?: string;
   calibration?: string;
 }
 
-export interface InventorySession {
+interface InventorySession {
   id: string;
   name: string;
   sourceId: string;
@@ -74,15 +70,6 @@ export interface InventorySource {
   state: SourceState;
   sessions: InventorySession[];
   hasMore: boolean;
-}
-
-export interface InventoryListRequest {
-  contractVersion: string;
-  requestId: string;
-  filters?: {
-    sourceFilter?: string;
-    frameFilter?: FrameType;
-  };
 }
 
 export interface InventoryListResponse {

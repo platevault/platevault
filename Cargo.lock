@@ -121,17 +121,13 @@ dependencies = [
  "fs_pathsafe",
  "hex",
  "patterns",
- "percent-encoding",
  "persistence_calibration",
  "persistence_core",
  "persistence_inbox",
  "persistence_lifecycle",
  "persistence_plans",
- "persistence_sessions",
  "persistence_targets",
  "project_structure",
- "proptest",
- "rstest",
  "serde_json",
  "sessions",
  "sha2 0.10.9",
@@ -188,7 +184,6 @@ dependencies = [
  "fs_pathsafe",
  "persistence_core",
  "serde_json",
- "sqlx",
 ]
 
 [[package]]
@@ -2333,7 +2328,6 @@ dependencies = [
  "fs4",
  "fs_pathsafe",
  "hex",
- "path-clean",
  "project_structure",
  "serde",
  "sha2 0.10.9",
@@ -5060,13 +5054,9 @@ version = "0.1.0"
 dependencies = [
  "domain_core",
  "persistence_core",
- "serde",
  "serde_json",
  "sessions",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
- "time",
  "tokio",
  "uuid",
 ]
@@ -5176,14 +5166,8 @@ version = "0.1.0"
 dependencies = [
  "persistence_core",
  "persistence_sessions",
- "serde",
- "serde_json",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
- "time",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -5205,12 +5189,7 @@ version = "0.1.0"
 dependencies = [
  "persistence_core",
  "persistence_topology",
- "serde",
- "serde_json",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
- "time",
  "tokio",
  "uuid",
 ]

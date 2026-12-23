@@ -83,7 +83,7 @@ const ATTACHING: EventAttachment = { state: "attaching" }
 const ATTACHED: EventAttachment = { state: "attached" }
 
 /** Attach `handler` to `event`; resolves the function that detaches it. */
-export function listenLibraryEvent<E extends LibraryEventName>(
+function listenLibraryEvent<E extends LibraryEventName>(
   event: E,
   handler: (payload: LibraryEventPayloads[E]) => void,
 ): Promise<UnlistenFn> {

@@ -197,9 +197,7 @@ export function InboxControls({ dims, setSlot }: InboxControlsProps) {
     </div>
   );
 }
-
 /**
  * @deprecated Use `useGrouping` from `@/lib/use-grouping` instead.
  * Kept as a re-export shim so import sites compile without changes.
  */
-export { useGrouping as useInboxControls } from '@/lib/use-grouping';

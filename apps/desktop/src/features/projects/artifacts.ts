@@ -23,8 +23,6 @@ import type {
   ArtifactSummary,
   ArtifactListRequest,
   ArtifactListResponse,
-  ArtifactClassifyRequest,
-  ArtifactClassifyResponse,
   ArtifactMarkResolvedRequest,
   ArtifactWatcherRequest,
 } from '@/bindings/index';
@@ -37,12 +35,6 @@ async function artifactList(
   request: ArtifactListRequest,
 ): Promise<ArtifactListResponse> {
   return unwrap(await commands.artifactList(request));
-}
-
-async function artifactClassify(
-  request: ArtifactClassifyRequest,
-): Promise<ArtifactClassifyResponse> {
-  return unwrap(await commands.artifactClassify(request));
 }
 
 async function artifactMarkResolved(
@@ -201,37 +193,6 @@ export function useProjectArtifactWatcher(projectId: string): void {
 }
 
 // ── useArtifactClassify ────────────────────────────────────────────────────────
-
-export interface ClassifyState {
-  working: boolean;
-}
-
-export interface UseArtifactClassifyResult {
-  state: ClassifyState;
-  classify: (request: ArtifactClassifyRequest) => Promise<void>;
-}
-
-/** Mutation hook for classifying / overriding an artifact. */
-export function useArtifactClassify(
-  onSuccess?: () => void,
-): UseArtifactClassifyResult {
-  const queryClient = useQueryClient();
-  const mutation = useMutation({
-    mutationFn: (request: ArtifactClassifyRequest) => artifactClassify(request),
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.artifacts(variables.projectId),
-      });
-      onSuccess?.();
-    },
-  });
-
-  const classify = async (request: ArtifactClassifyRequest) => {
-    await mutation.mutateAsync(request);
-  };
-
-  return { state: { working: mutation.isPending }, classify };
-}
 
 // ── useArtifactMarkResolved ────────────────────────────────────────────────────
 

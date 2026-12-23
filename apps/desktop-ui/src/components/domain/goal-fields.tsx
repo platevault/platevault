@@ -25,7 +25,7 @@ import type { Messages } from "@/lib/i18n"
 export type GoalChannel = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII" | "OSC" | "Dual-band"
 
 /** The channels a goal can name, in the order "Add goal ▾" offers them. */
-export const GOAL_CHANNELS: readonly GoalChannel[] = ["L", "R", "G", "B", "Ha", "OIII", "SII", "OSC", "Dual-band"]
+const GOAL_CHANNELS: readonly GoalChannel[] = ["L", "R", "G", "B", "Ha", "OIII", "SII", "OSC", "Dual-band"]
 
 /** Which frames count toward a goal: Usable only, or Usable and no softer than a FWHM. */
 export type QualityBar = { kind: "usable-only" } | { kind: "max-fwhm"; maxArcsec: number } | { kind: "usable-max-fwhm"; maxArcsec: number }
@@ -39,7 +39,7 @@ export interface GoalTemplateValue {
 }
 
 /** A bar's FWHM limit in arcseconds; null when it counts every Usable frame. */
-export function fwhmBar(bar: QualityBar | null): number | null {
+function fwhmBar(bar: QualityBar | null): number | null {
   return bar && bar.kind !== "usable-only" ? bar.maxArcsec : null
 }
 
@@ -83,7 +83,7 @@ export function specOfValue(value: GoalTemplateValue): GoalSpec {
 }
 
 /** A goal as a row on `channel`, with the goal's own quality bar. */
-export function valueOfSpec(spec: GoalSpec, channel: GoalChannel | null): GoalTemplateValue {
+function valueOfSpec(spec: GoalSpec, channel: GoalChannel | null): GoalTemplateValue {
   return {
     channel,
     integrationS: spec.kind === "integration" ? spec.goalSeconds : null,

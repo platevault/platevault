@@ -23,7 +23,6 @@ import { ipcArgs } from '@/lib/ipc-args';
 import type { ProjectState, TransitionActor } from '@/bindings/index';
 
 export type ProjectLifecycleState = ProjectState;
-export type { TransitionActor };
 
 export interface ProjectLifecycleTransitionRequest {
   contractVersion: string;
@@ -36,7 +35,7 @@ export interface ProjectLifecycleTransitionRequest {
   actor: TransitionActor;
 }
 
-export type TransitionErrorCode =
+type TransitionErrorCode =
   | 'transition.refused'
   | 'entity.not_found'
   | 'actor.not_authorised'
@@ -44,13 +43,13 @@ export type TransitionErrorCode =
   | 'plan.not_approved'
   | 'provenance.unreviewed';
 
-export interface TransitionError {
+interface TransitionError {
   code: TransitionErrorCode;
   message: string;
   details?: unknown;
 }
 
-export type TransitionStatus = 'success' | 'noop' | 'error';
+type TransitionStatus = 'success' | 'noop' | 'error';
 
 export interface LifecycleTransitionResponse {
   status: TransitionStatus;

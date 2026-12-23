@@ -267,7 +267,7 @@ export function StatusCounter({ label, icon: Icon, tone, count, pages, ...data }
 // List popovers
 // ---------------------------------------------------------------------------
 
-export type ListTone = "danger" | "warning" | "info" | "success" | "muted"
+type ListTone = "danger" | "warning" | "info" | "success" | "muted"
 
 const TONE_TEXT: Record<ListTone, string> = {
   danger: "text-destructive",
@@ -279,7 +279,7 @@ const TONE_TEXT: Record<ListTone, string> = {
 
 const WIDTH = { sm: "w-80", md: "w-88", lg: "w-96" } as const
 
-export interface ListPopoverTrigger extends DataAttributes {
+interface ListPopoverTrigger extends DataAttributes {
   /** The trigger's accessible name: "2 errors", "Issues: 3 issues". */
   label: string
   /** The glyph before the content; none for a bare count ("+2"). */

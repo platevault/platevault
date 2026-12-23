@@ -34,13 +34,13 @@ const LEAD_MIN = 30
 const LEAD_MAX = 7 * 1440
 
 /** The lead time in minutes, or null when it is not a whole amount over 30 minutes and at most 7 days. */
-export function leadMinutesOf(amount: number | null, unit: Unit): number | null {
+function leadMinutesOf(amount: number | null, unit: Unit): number | null {
   if (amount === null || !Number.isInteger(amount)) return null
   const minutes = amount * UNIT_MINUTES[unit]
   return minutes > LEAD_MIN && minutes <= LEAD_MAX ? minutes : null
 }
 
-export function leadText(m: Messages, minutes: number): string {
+function leadText(m: Messages, minutes: number): string {
   if (minutes % 1440 === 0) return m.plan_lead_days({ count: minutes / 1440 })
   if (minutes % 60 === 0) return m.plan_lead_hours({ count: minutes / 60 })
   return m.plan_lead_minutes({ count: minutes })

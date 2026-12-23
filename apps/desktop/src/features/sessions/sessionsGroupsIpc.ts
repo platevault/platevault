@@ -19,13 +19,9 @@ import { commands } from '@/bindings/index';
 import type {
   MosaicEdgeItem_Serialize,
   MosaicObjectEvidenceItem as MosaicObjectEvidenceItemDto,
-  MosaicPanelItem,
-  MosaicQueryResponse_Serialize,
   PageRequest_Deserialize,
   Page_Serialize,
-  PanelGroupQueryResponse_Serialize,
   PanelGroupRevision_Serialize,
-  PanelMembershipItem,
 } from '@/bindings/index';
 import type {
   RelationProposal,
@@ -49,22 +45,6 @@ function pageOf(page: PageArgs | undefined): PageRequest_Deserialize {
 // ── Panel group queries ────────────────────────────────────────────────────────
 
 /**
- * `panel_group.query` — fetch the accepted head (and optional historical
- * revision) for one panel group.
- */
-export async function panelGroupQuery(args: {
-  panelGroupId: string;
-  revisionId?: string;
-}): Promise<PanelGroupQueryResponse_Serialize> {
-  return unwrap(
-    await commands.panelGroupQuery({
-      panelGroupId: args.panelGroupId,
-      revisionId: args.revisionId ?? null,
-    }),
-  );
-}
-
-/**
  * `panel_group.list` — list accepted panel group heads, optionally scoped to
  * a target or session.
  */
@@ -86,40 +66,7 @@ export async function panelGroupList(args: {
   );
 }
 
-/**
- * `panel_group.membership.list` — immutable ordered session membership for
- * one revision.
- */
-export async function panelGroupMembershipList(args: {
-  panelGroupId: string;
-  revisionId: string;
-  page?: PageArgs;
-}): Promise<Page_Serialize<PanelMembershipItem>> {
-  return unwrap(
-    await commands.panelGroupMembershipList({
-      panelGroupId: args.panelGroupId,
-      revisionId: args.revisionId,
-      page: pageOf(args.page),
-    }),
-  );
-}
-
 // ── Mosaic queries ─────────────────────────────────────────────────────────────
-
-/**
- * `mosaic.query` — fetch the accepted mosaic head.
- */
-export async function mosaicQuery(args: {
-  mosaicId: string;
-  revisionId?: string;
-}): Promise<MosaicQueryResponse_Serialize> {
-  return unwrap(
-    await commands.mosaicQuery({
-      mosaicId: args.mosaicId,
-      revisionId: args.revisionId ?? null,
-    }),
-  );
-}
 
 /**
  * `mosaic.edge.list` — edges for one mosaic revision.
@@ -131,23 +78,6 @@ export async function mosaicEdgeList(args: {
 }): Promise<Page_Serialize<MosaicEdgeItem_Serialize>> {
   return unwrap(
     await commands.mosaicEdgeList({
-      mosaicId: args.mosaicId,
-      revisionId: args.revisionId,
-      page: pageOf(args.page),
-    }),
-  );
-}
-
-/**
- * `mosaic.panel.list` — panel group membership for one mosaic revision.
- */
-export async function mosaicPanelList(args: {
-  mosaicId: string;
-  revisionId: string;
-  page?: PageArgs;
-}): Promise<Page_Serialize<MosaicPanelItem>> {
-  return unwrap(
-    await commands.mosaicPanelList({
       mosaicId: args.mosaicId,
       revisionId: args.revisionId,
       page: pageOf(args.page),
@@ -191,15 +121,6 @@ export async function relationProposalList(args: {
   });
 }
 
-/**
- * `relation_proposal.query` — fetch one proposal by ID.
- */
-export async function relationProposalQuery(args: {
-  proposalId: string;
-}): Promise<RelationProposal> {
-  return invoke('relation_proposal_query', { request: args });
-}
-
 // ── Relation proposal commands ─────────────────────────────────────────────────
 
 /**
@@ -228,51 +149,6 @@ export async function relationProposalManualCreate(args: {
   mutationContext: { commandId: string };
 }): Promise<{ proposal: RelationProposal; auditId: string }> {
   return invoke('relation_proposal_manual_create', { request: args });
-}
-
-/**
- * `relation_proposal.accept` — accept a pending proposal. Supply the
- * current proposal revision and source-revision-set digest to guard against
- * concurrent changes.
- */
-export async function relationProposalAccept(args: {
-  proposalId: string;
-  expectedProposalRevision: number;
-  expectedSourceRevisionSetDigest: string;
-  mutationContext: { commandId: string };
-}): Promise<{
-  proposal: RelationProposal;
-  decisionSnapshotId: string;
-  resultCounts: {
-    acceptedRevisionCount: number;
-    retiredGroupCount: number;
-    sessionSupersessionCount: number;
-    panelLineageCount: number;
-    mosaicLineageCount: number;
-  };
-  crossTargetAssociationId?: string;
-  auditId: string;
-}> {
-  return invoke('relation_proposal_accept', { request: args });
-}
-
-/**
- * `relation_proposal.reject` — reject a pending proposal. Rejection reason
- * must be non-whitespace. Equivalent automatic proposals stay suppressed
- * while their basis fingerprint, evidence revision, and settings revision
- * remain unchanged.
- */
-export async function relationProposalReject(args: {
-  proposalId: string;
-  expectedProposalRevision: number;
-  rejectionReason: string;
-  mutationContext: { commandId: string };
-}): Promise<{
-  proposal: RelationProposal;
-  suppressionFingerprint: string;
-  auditId: string;
-}> {
-  return invoke('relation_proposal_reject', { request: args });
 }
 
 // ── Matching settings ──────────────────────────────────────────────────────────
