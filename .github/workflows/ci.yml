@@ -1522,6 +1522,8 @@ jobs:
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
           SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
+          OS_MACOS: ${{ needs.changes.outputs.os_macos }}
+          OS_WINDOWS: ${{ needs.changes.outputs.os_windows }}
           ALL_FILES: ${{ needs.changes.outputs.all_files }}
         run: bash scripts/ci/check-gates.sh
 

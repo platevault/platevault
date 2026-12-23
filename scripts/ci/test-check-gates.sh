@@ -621,4 +621,23 @@ for job in $INTEGRATION_JOBS $UI_JOBS; do
   fi
 done
 
+# Every ci.yml step that runs check-gates.sh sets each lane it validates: an
+# unset lane reads as '' and fails the gate on every change.
+gate_lanes=$(sed -n 's/^for lane in \(.*\); do$/\1/p' scripts/ci/check-gates.sh)
+unset_lanes=$(LANES="$gate_lanes" python3 -c '
+import os, re
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+for step in re.findall(r"\n      - name: [^\n]*\n(?:        [^\n]*\n)*?        run: bash scripts/ci/check-gates\.sh\n", s):
+    gate = re.search(r"GATE: (\S+)", step)
+    for lane in os.environ["LANES"].split():
+        if not re.search(r"\n          " + lane + r": ", step):
+            print((gate.group(1) if gate else "?") + ":" + lane)
+')
+if [ -n "$gate_lanes" ] && [ -z "$unset_lanes" ] && [ "$(grep -c 'run: bash scripts/ci/check-gates.sh' .github/workflows/ci.yml)" -ge 2 ]; then
+  echo "ok   every check-gates.sh step sets each lane ($gate_lanes)"
+else
+  echo "FAIL: a check-gates.sh step leaves a lane unset: ${unset_lanes:-no lanes read}"
+  fail=1
+fi
+
 exit "$fail"
