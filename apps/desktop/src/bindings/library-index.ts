@@ -5071,7 +5071,7 @@ export type CaptureLayout =
 "asiair" | 
 /**
  *  N.I.N.A.: frame-type folders in capitals (`LIGHT/`, `FLAT/`, `DARK/`,
- *  `BIAS/`, `DARKFLAT/`), as its default `$$IMAGETYPE$$` path writes them.
+ *  `BIAS/`), as its default `$$IMAGETYPE$$` path writes them.
  */
 "nina" | 
 /**
@@ -8212,10 +8212,8 @@ export type InputGroup = {
 };
 
 /**
- *  The calibration kinds CAL matches (R2). Dark flats stay outside matching:
- *  the shared v1 IMAGETYP table reserves them and D13 names no criterion that
- *  pairs a dark flat with a flat set. 065's `missing_calibration` item keeps its
- *  own kind set and reads unknown for dark flats.
+ *  The calibration kinds CAL matches (R2): dark, flat and bias
+ *  only (CAL-FR-29). A flat is calibrated with a master bias only.
  */
 export type InputKind = "bias" | "dark" | "flat";
 
@@ -8464,8 +8462,6 @@ export type LayoutMarker =
 "dark_folder" | 
 /**  N.I.N.A.'s `BIAS/` folder. */
 "bias_folder" | 
-/**  N.I.N.A.'s `DARKFLAT/` folder. */
-"darkflat_folder" | 
 /**  The `SharpCap Captures/` folder. */
 "sharpcap_captures_folder" | 
 /**  `SharpCap`'s `*.CameraSettings.txt` sidecars. */
@@ -13560,7 +13556,7 @@ export type SubscriptionState =
 /**  Explicitly disabled. */
 "disabled";
 
-/**  A type the heuristic may suggest. No `dark_flat` (FR-013). */
+/**  A type the heuristic may suggest. */
 export type SuggestedFrameType = "light" | "dark" | "flat" | "bias";
 
 /**

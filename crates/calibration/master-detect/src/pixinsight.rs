@@ -201,6 +201,11 @@ mod tests {
         assert_eq!(kind("master.xisf", "Flat/Dark/"), Some(FrameType::Flat));
         assert_eq!(kind("master.xisf", "Darks/Flats/"), None);
         assert_eq!(kind("master.xisf", "Dark Flat/"), None, "a two-word dark flat reads Unknown");
+        assert_eq!(
+            kind("master.xisf", "Dark Flat/Dark/"),
+            None,
+            "Unknown decides before the later kind"
+        );
         assert_eq!(kind("masterDark.xisf", "Dark Flat/"), Some(FrameType::Dark), "file name first");
         assert_eq!(kind("masterDark_A.fits", ""), Some(FrameType::Dark));
         assert_eq!(kind("dark_001.fits", "Dark Flat/"), None, "a non-master has no kind");
