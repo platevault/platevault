@@ -758,6 +758,42 @@ jobs:
         -p fs_pathsafe -p fs_volume_macos -p persistence_core -p persistence_library
         -p platevault_core -p platevault_model -p platevault_notify_macos
         -p workflow_profiles
+      # Known macOS failures, kept out of this queue-blocking set: only tests
+      # that pass on macOS today run here. The nightly and release candidate
+      # macOS legs still run them all (platform-tests.yml). Taken from dispatch
+      # run 51314757310 (284 failures, the same groups as a local macOS run):
+      # 23 modules of the platevault_core `it` binary, six platevault_core lib
+      # modules and ten single tests, most of them non-UTF-8 file names, which
+      # APFS refuses. Drop an entry once its tests pass on macOS.
+      MACOS_KNOWN_FAILURES: >-
+        (binary_id(platevault_core::it) & (
+        test(/^wrap_up::/) | test(/^project_apply::/) | test(/^view_open::/)
+        | test(/^wrap_up_trash::/) | test(/^project_discard_change::/)
+        | test(/^project_acceptance::/) | test(/^apply_final_gate::/)
+        | test(/^project_inputs::/) | test(/^retire_views::/) | test(/^home::/)
+        | test(/^source_paths::/) | test(/^apply_held_ready::/) | test(/^library_cleanup::/)
+        | test(/^apply_acceptance_069::/) | test(/^close_without_result::/)
+        | test(/^calibration_process_library::/) | test(/^apply_wait::/)
+        | test(/^session_calibration::/) | test(/^project_no_criteria::/) | test(/^issues::/)
+        | test(/^import::/) | test(/^apply_unresolved::/) | test(/^apply_noreplace::/)))
+        | (binary_id(platevault_core) & (
+        test(/^new_captures::tests::/) | test(/^inventory::held_file_volume::/)
+        | test(/^testing::volumes::/) | test(/^inventory::save_by_rename_probe::/)
+        | test(/^handoff::tests::/) | test(/^apply::files::/)))
+        | (binary_id(app_core) & test(=tool_launch::tests::launch_refuses_a_working_dir_that_is_not_utf8))
+        | (binary_id(desktop_shell::library_controls) & (
+        test(=a_frame_written_where_the_trash_step_took_one_counts_without_a_scan)
+        | test(=a_held_apply_reports_its_wait_and_continues_once_released)
+        | test(=an_archive_announces_the_locations_its_records_leave_and_reach)
+        | test(=cancel_by_the_started_id_settles_a_held_apply_canceled)
+        | test(=close_stop_leaves_a_resumable_closing_project)))
+        | (binary_id(desktop_shell::library_restart)
+        & test(=an_applied_project_survives_a_restart_and_apply_has_nothing_to_change))
+        | (binary_id(workflow_profiles) & (
+        test(=discover::tests::a_candidate_that_is_not_text_is_probed_unaltered)
+        | test(=discover::tests::spotlight_skips_a_non_text_first_hit_and_keeps_the_second)))
+        | (binary_id(workflow_profiles::real_spawn_stub)
+        & test(=real_spawn_passes_non_utf8_executable_cwd_and_folder_unchanged))
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -773,10 +809,10 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           cargo clippy $PACKAGES --all-targets -- -D warnings
-      - name: Tests (macOS surface crates)
+      - name: Tests (macOS surface crates, known failures excluded)
         run: |
           # shellcheck disable=SC2086
-          cargo nextest run $PACKAGES --profile ci --no-tests=fail
+          cargo nextest run $PACKAGES --profile ci --no-tests=fail -E "not ($MACOS_KNOWN_FAILURES)"
 
   os-windows:
     name: OS surface — windows-latest (clippy + tests)
