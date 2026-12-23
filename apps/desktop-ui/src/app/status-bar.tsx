@@ -81,7 +81,6 @@ const SCANS_QUERY = libraryQuery("libraryListOperations", null, 0, RECENT_SCANS)
 const RUNNING_QUERY = { ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 }
 const isArchive = (op: ActivityOperation) => op.status === "running" && (op.kind === "project_archive" || op.kind === "transfer" || op.kind === "duplicate_scan")
 
-
 /** The Issues facet value each owning page filters its rows by (issue-actions.ts). */
 const WITH_ISSUES = { issues: "with-issues" }
 

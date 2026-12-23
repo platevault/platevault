@@ -109,6 +109,7 @@ type Search = { filter?: string; issues?: string; severity?: string; library?: s
 const NO_RIG = "none"
 /** A rig id the IPC takes: the command's `Vec<Uuid>` fails on anything else, so the rest never leaves the page. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** The columns the library sorts by; any other column has no order. */
 const SORT_COLUMNS: readonly SessionSortColumn[] = ["session", "night", "filter", "exposure", "frames", "duplicates", "availability", "provisional", "rig"]
 /** Newest night first: the library's own default order. */
 const DEFAULT_SORT: TableSort = { columnId: "night", direction: "desc" }
