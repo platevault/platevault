@@ -98,13 +98,10 @@ pub fn validate_time_zone(name: &str) -> Result<(), LibraryError> {
 /// # Errors
 /// `InvalidInput` if the site's zone is not bundled.
 pub fn night_of(instant: OffsetDateTime, site: &ObservingSite) -> Result<Date, LibraryError> {
-    let zone = zone(&site.time_zone)?;
-    let local = local(&zone, instant)?;
-    if local.hour() < 12 {
-        local.date().previous_day().ok_or_else(|| out_of_range(instant))
-    } else {
-        Ok(local.date())
-    }
+    // Canonical-name check stays here; the rule itself is the one definition
+    // in `sessions::observing_night_in_zone`.
+    zone(&site.time_zone)?;
+    sessions::observing_night_in_zone(instant, &site.time_zone).map_err(|_| out_of_range(instant))
 }
 
 /// The Moon criterion a band's Moon-avoidance curve sets on a night whose

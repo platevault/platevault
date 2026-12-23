@@ -24,7 +24,10 @@ pub use identity::{
     SessionKind,
 };
 pub use key::{observing_night, KeyError, ObserverContext, SessionKey, SessionKeyParts};
-pub use observing_night::{ObservingNight, ObservingNightDerivation, ObservingNightError};
+pub use observing_night::{
+    observing_night_at_offset, observing_night_in_zone, ObservingNight, ObservingNightDerivation,
+    ObservingNightError,
+};
 pub use optic_train::optic_train_key;
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

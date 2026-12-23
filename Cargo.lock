@@ -5365,6 +5365,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "sessions",
  "sha2 0.10.9",
  "simbad-resolver",
  "skymath 0.7.2",
@@ -6781,6 +6782,7 @@ version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
  "domain_core",
+ "jiff",
  "skymath 0.7.2",
  "thiserror 2.0.19",
  "time",

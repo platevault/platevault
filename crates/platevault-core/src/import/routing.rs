@@ -108,9 +108,11 @@ impl Library {
                         slot.insert(self.catalog().rig_versions(rig.equipment_id).await?)
                     }
                 };
-                rig.version_id =
-                    platevault_model::RigVersion::for_night(versions, observing_night(metadata))
-                        .map(|version| version.id);
+                rig.version_id = platevault_model::RigVersion::for_night(
+                    versions,
+                    observing_night(metadata, None),
+                )
+                .map(|version| version.id);
             }
             record.item.rig = rig;
             record.item.unknown_filter = unknown;

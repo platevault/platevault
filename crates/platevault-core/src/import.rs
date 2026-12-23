@@ -1002,7 +1002,7 @@ impl Library {
             let Some(camera_id) = state.camera_id() else { continue };
             let answered = matches!(state, CameraChoiceState::Valid { .. });
             let Some(metadata) = &record.metadata else { continue };
-            let key = grouping::capture_key(&recorded_metadata(item, metadata)).0;
+            let key = grouping::capture_key(&recorded_metadata(item, metadata), None).0;
             groups.entry(key).or_default().push((item, camera_id, answered));
         }
         let named = |item: &ImportItem| item.relative_path.display();
@@ -2595,7 +2595,7 @@ pub(crate) fn naming_metadata(
     NamingMetadata {
         target: trimmed(metadata.object.as_deref()),
         filter: trimmed(metadata.filter.as_deref()),
-        date: observing_night(metadata).map(|night| night.to_string()),
+        date: observing_night(metadata, None).map(|night| night.to_string()),
         frame_type: Some(frame_type.as_str().to_owned()),
         camera: trimmed(metadata.camera.as_deref()),
         exposure: number(metadata.exposure_seconds),

@@ -9,6 +9,7 @@ autotests = false
 [dependencies]
 platevault_model = { path = "../platevault-model" }
 platevault_pixels = { path = "../platevault-pixels" }
+sessions = { path = "../sessions" }
 persistence_library = { path = "../persistence/library" }
 calibration_master_detect = { path = "../calibration/master-detect" }
 metadata_core = { path = "../metadata/core" }
