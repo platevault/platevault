@@ -106,6 +106,41 @@ async fn offline_mode_cache_hit_resolves_without_network() {
     assert_eq!(got.v_mag, Some(3.44));
 }
 
+/// The resolved identity keeps SIMBAD's galaxy dimensions and raw `otype`.
+/// Checked through the serialized form so the assertion does not depend on
+/// which struct the resolver returns.
+#[tokio::test]
+async fn resolved_identity_keeps_galaxy_dimensions() {
+    let cache = ResolveCache::in_memory().unwrap();
+    let identity = simbad_resolver::ResolvedIdentity {
+        simbad_oid: Some(1_575_544),
+        primary_designation: "M 31".to_owned(),
+        common_name: None,
+        object_type: simbad_resolver::ObjectType::Galaxy,
+        otype_raw: "G".to_owned(),
+        galdim_majaxis_arcmin: Some(199.53),
+        galdim_minaxis_arcmin: Some(70.79),
+        galdim_angle_deg: Some(35),
+        ra_deg: 10.684_708,
+        dec_deg: 41.268_75,
+        v_mag: Some(3.44),
+        aliases: vec![simbad_resolver::ResolvedAlias::new(
+            "M 31",
+            simbad_resolver::AliasKind::Designation,
+        )],
+        source: simbad_resolver::TargetSource::Resolved,
+    };
+    let ns = simbad_resolver::identity::namespace(NAMESPACE_SEED);
+    simbad_resolver::Cache::upsert(&cache.cache(), &identity, &ns).await.unwrap();
+
+    let resolver = SimbadResolver::new(&SimbadConfig::default(), &cache, false).unwrap();
+    let got = serde_json::to_value(resolver.resolve("M 31").await.unwrap()).unwrap();
+    assert_eq!(got["galdim_majaxis_arcmin"], 199.53);
+    assert_eq!(got["galdim_minaxis_arcmin"], 70.79);
+    assert_eq!(got["galdim_angle_deg"], 35);
+    assert_eq!(got["otype_raw"], "G");
+}
+
 #[test]
 fn error_conversion_preserves_variant_and_payload() {
     assert_eq!(
