@@ -45,7 +45,10 @@ pub struct Gate {
     pub release: tokio::sync::Notify,
 }
 
+// Its callers are the Unix-only tests in adoption.rs. It stays on every OS
+// because it is the only constructor of `Gate`, which `pause` reads there.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn set_gate(point: Point) -> Arc<Gate> {
     let gate = Arc::new(Gate {
         point,
@@ -72,7 +75,8 @@ pub(super) async fn pause(point: Point) {
     }
 }
 
-#[cfg(test)]
+// Its callers are the Unix-only tests in adoption.rs.
+#[cfg(all(test, unix))]
 pub fn set_hook(hook: Hook) {
     HOOK.with(|slot| slot.set(Some(hook)));
 }

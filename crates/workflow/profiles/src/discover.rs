@@ -457,8 +457,9 @@ fn usable_text(path: &Path) -> bool {
     path.to_str().is_some_and(|text| crate::validate_executable(text).is_ok())
 }
 
-/// A discovery candidate worth choosing: [`usable_text`], and it exists.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+/// A discovery candidate worth choosing: [`usable_text`], and it exists. Its
+/// callers (`first_usable_bundle`, `resolve_executable`) are Unix-only.
+#[cfg(unix)]
 fn usable(path: &Path) -> bool {
     usable_text(path) && path.exists()
 }
