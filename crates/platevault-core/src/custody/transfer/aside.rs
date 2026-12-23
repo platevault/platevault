@@ -115,12 +115,7 @@ pub(super) fn copy_of(
 /// still names that handle's file. Anything else stays, whatever its name.
 /// Returns whether it was removed.
 #[cfg(unix)]
-pub fn remove_left_aside(
-    root: &Path,
-    from: &Path,
-    source: &EntryEvidence,
-    copy: &Path,
-) -> bool {
+pub fn remove_left_aside(root: &Path, from: &Path, source: &EntryEvidence, copy: &Path) -> bool {
     for (aside, Opened { file: mut held, .. }, claimed) in proven_asides(root, from, source) {
         let Ok(found) = held.metadata() else { continue };
         if copy_of(copy, &mut held, &found).is_none() {
