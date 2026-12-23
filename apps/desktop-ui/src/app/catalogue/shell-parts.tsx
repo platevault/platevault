@@ -9,6 +9,7 @@ import { Activity, Crosshair, FolderKanban, History, House, Layers, Palette, Set
 import { type ReactNode, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { type ChecklistSection, ChecklistRing } from "@/components/app/checklist"
+import { HelpMenu } from "@/components/app/help-menu"
 import { type NavListGroup, NavList } from "@/components/app/nav-list"
 import { ThemeMenuItems, ThemePicker } from "@/components/app/theme-picker"
 import { Button } from "@/components/ui/button"
@@ -181,6 +182,25 @@ export function ShellPartsCatalogue() {
                 <ChecklistRing title={m.onboarding_getting_started()} sections={checklist} collapsed />
               </div>
               <NavList label={m.shell_nav_utilities()} groups={utilityGroups} current={null} collapsed />
+            </Sidebar>
+          </Row>
+        </div>
+      </ComponentSection>
+
+      <ComponentSection components={["HelpMenu"]} description={d.catalogue_shell_help_desc()}>
+        <div className="space-y-3">
+          <Row caption={d.catalogue_shell_expanded()}>
+            <Sidebar>
+              <div className="flex flex-col gap-px p-2">
+                <HelpMenu collapsed={false} />
+              </div>
+            </Sidebar>
+          </Row>
+          <Row caption={d.catalogue_shell_rail()}>
+            <Sidebar collapsed>
+              <div className="flex flex-col gap-px p-2">
+                <HelpMenu collapsed />
+              </div>
             </Sidebar>
           </Row>
         </div>
