@@ -14,7 +14,8 @@
  *   step whose anchor does not appear within a few frames (a collapsed
  *   source list, a narrow window) is skipped in the direction of travel.
  * - The card sits beside the anchor (right, left, below or above, the first with room) with an arrow
- *   pointing at it, inside the window and never over the anchor (see walk-place.ts).
+ *   pointing at it, inside the window and never over the anchor (see walk-place.ts); with no room on any
+ *   side the card shrinks and scrolls, or is pinned to the far window half without an arrow.
  * - At the end (Done, Skip, Close, or no anchor left) focus returns to the element
  *   that had it when the walk started, else to `main`.
  */
@@ -218,7 +219,9 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
 
   useLayoutEffect(() => {
     const rect = card.current?.getBoundingClientRect()
-    if (rect && rect.width > 0 && rect.height > 0) setCardSize((old) => (old.width === rect.width && old.height === rect.height ? old : { width: rect.width, height: rect.height }))
+    // A card shrunk by placeCard reports its capped size; keep the last whole size so the side choice stays stable.
+    const capped = Boolean(card.current?.style.maxWidth || card.current?.style.maxHeight)
+    if (!capped && rect && rect.width > 0 && rect.height > 0) setCardSize((old) => (old.width === rect.width && old.height === rect.height ? old : { width: rect.width, height: rect.height }))
   })
 
   if (!step || box === "missing") return null
@@ -272,11 +275,11 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
           aria-labelledby={titleId}
           aria-describedby={step.body ? bodyId : undefined}
           className="pointer-events-auto absolute flex w-80 max-w-dialog-sm flex-col gap-2 rounded-lg bg-popover p-3 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10"
-          style={place ? { left: place.left, top: place.top } : undefined}
+          style={place ? { left: place.left, top: place.top, maxWidth: place.maxWidth, maxHeight: place.maxHeight, overflowY: place.maxHeight ? "auto" : undefined } : undefined}
           data-coach-mark={step.id}
           data-coach-side={place?.side}
         >
-          {place ? <span aria-hidden="true" className={cn("absolute size-3 rotate-45 border-foreground/10 bg-popover", ARROW_EDGE[place.side])} style={arrowStyle(place.side, place.arrow)} data-coach-arrow="" /> : null}
+          {place && place.arrow !== null ? <span aria-hidden="true" className={cn("absolute size-3 rotate-45 border-foreground/10 bg-popover", ARROW_EDGE[place.side])} style={arrowStyle(place.side, place.arrow)} data-coach-arrow="" /> : null}
           <div className="flex items-baseline justify-between gap-2">
             <h2 id={titleId} className="font-semibold">
               {step.title}
