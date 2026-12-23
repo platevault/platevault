@@ -365,8 +365,11 @@ while IFS=$'\t' read -r index job cond; do
   case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
   read -r rust frontend scripts spec heavy covered dcargo ui_vitest desktop_vitest all_files <<<"${grid_lanes[$index]}"
   want=false
+  # OS_MACOS and OS_WINDOWS are pinned empty, as gate-if-eval.py reads them here:
+  # ci.yml's `changes` step runs this file with the real paths-filter values in
+  # its environment, and expected() would read those instead.
   if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" UI_VITEST="$ui_vitest" DESKTOP_VITEST="$desktop_vitest" ALL_FILES="$all_files" \
-    expected "$job"; then
+    OS_MACOS='' OS_WINDOWS='' expected "$job"; then
     want=true
   fi
   if [ "$cond" != "$want" ]; then
