@@ -54,11 +54,11 @@ pub struct RigFilter {
 }
 
 impl RigFilter {
-    /// Whether a FITS FILTER value names this filter.
+    /// Whether a FITS FILTER value names this filter: one of its own values,
+    /// or an alias of the built-in filter one of them names (F-33).
     #[must_use]
     pub fn matches(&self, value: &str) -> bool {
-        let key = filter_key(value);
-        !key.is_empty() && self.match_values.iter().any(|candidate| filter_key(candidate) == key)
+        self.match_values.iter().any(|candidate| crate::same_filter(value, candidate))
     }
 }
 
@@ -132,13 +132,18 @@ pub fn writer_match_values(values: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The longest filter name a list saves, so a filter chip or column never
+/// overflows (F-33 owner note: users add their own filters).
+pub const MAX_FILTER_NAME_CHARS: usize = 24;
+
 /// Validate a filter list for saving and return it normalized: names and
 /// values trimmed, repeated values of one filter dropped, bands deduplicated in
 /// [`Band`] order.
 ///
 /// # Errors
-/// `InvalidInput` for an empty name or match value, a filter passing no band, a
-/// repeated filter id, or a FILTER value that two filters both match.
+/// `InvalidInput` for an empty name, a name longer than
+/// [`MAX_FILTER_NAME_CHARS`], an empty match value, a filter passing no band,
+/// a repeated filter id, or a FILTER value that two filters both list.
 pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, LibraryError> {
     let mut ids = HashSet::new();
     let mut owners: HashMap<String, &str> = HashMap::new();
@@ -150,6 +155,12 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
         let name = filter.name.trim();
         if name.is_empty() {
             return invalid("name", "a filter name is empty".into());
+        }
+        if name.chars().count() > MAX_FILTER_NAME_CHARS {
+            return invalid(
+                "name",
+                format!("a filter name is at most {MAX_FILTER_NAME_CHARS} characters"),
+            );
         }
         if !ids.insert(filter.id) {
             return invalid("id", format!("filter {} is listed twice", filter.id));
@@ -204,6 +215,39 @@ pub struct RigHiddenFilter {
 /// strings around case, composition and whitespace. The dialog's tests check
 /// its own trim and key against this file, so the two cannot drift apart.
 /// Run with `PLATEVAULT_WRITE_FIXTURES=1` to rewrite it after a rule change.
+#[cfg(test)]
+mod filter_aliases {
+    use super::{Band, RigFilter};
+
+    fn filter(name: &str, bands: Vec<Band>) -> RigFilter {
+        RigFilter {
+            id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            match_values: vec![name.into()],
+            bands,
+        }
+    }
+
+    /// F-33: a rig filter listed as L matches the LUM a header writes, and Ha
+    /// matches H-alpha; a value that is another filter's alias does not match.
+    #[test]
+    fn a_rig_filter_matches_its_built_in_aliases_only() {
+        let l = filter("L", vec![Band::L]);
+        for value in ["L", "lum", "LUM", "Luminance", "Clear"] {
+            assert!(l.matches(value), "{value} is L");
+        }
+        for value in ["R", "RED", "Ha", "", "LRGB"] {
+            assert!(!l.matches(value), "{value} is not L");
+        }
+        let ha = filter("Ha", vec![Band::Ha]);
+        assert!(ha.matches("H-alpha") && ha.matches("Halpha"), "H-alpha is Ha");
+        assert!(!ha.matches("OIII"));
+        // A user's own value stays exact: no alias joins it to anything else.
+        let own = filter("Ha 3nm", vec![Band::Ha]);
+        assert!(own.matches("ha 3nm") && !own.matches("Ha"));
+    }
+}
+
 #[cfg(test)]
 mod writer_text_rules {
     use super::{filter_key, writer_match_values};

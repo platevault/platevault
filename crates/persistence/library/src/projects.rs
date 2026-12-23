@@ -643,6 +643,50 @@ mod tests {
         }
     }
 
+    /// F-33: a goal counts the frames of its filter under any built-in alias
+    /// (LUM is L, H-alpha is Ha), and no other filter's.
+    #[test]
+    fn a_goal_counts_its_filter_under_an_alias_and_no_other_filter() {
+        use platevault_model::{
+            ApplicableQuality, GoalSpec, Microseconds, ProjectGoal, QualityCriterion,
+        };
+        use std::collections::BTreeSet;
+
+        let subject = Uuid::new_v4();
+        let frame = |channel: &str| super::Frame {
+            light: Some(true),
+            channel: Some(channel.into()),
+            session_kinds: vec![Some(platevault_model::ColorKind::Mono)],
+            exposure: Microseconds::from_seconds(300.0),
+            quality: ApplicableQuality::Usable,
+            fwhm_arcsec: None,
+            candidate_of: BTreeSet::new(),
+            holdings: vec![super::Holding {
+                subject_id: Some(subject),
+                group_id: Uuid::new_v4(),
+                counts: true,
+            }],
+        };
+        let frames = [frame("LUM"), frame("Luminance"), frame("H-alpha"), frame("RED")];
+        let counted = |channel: &str| {
+            let goal = ProjectGoal {
+                id: Uuid::new_v4(),
+                subject_id: subject,
+                group_id: None,
+                goal: GoalSpec::Integration {
+                    channel: Some(channel.into()),
+                    goal_seconds: 3600,
+                    quality_bars: vec![QualityCriterion::UsableOnly],
+                },
+            };
+            super::goal_progress(&goal, &frames).in_project.frames
+        };
+        assert_eq!(counted("L"), 2, "LUM and Luminance are L");
+        assert_eq!(counted("Ha"), 1, "H-alpha is Ha");
+        assert_eq!(counted("R"), 1, "RED is R");
+        assert_eq!(counted("G"), 0, "no frame is G");
+    }
+
     /// A disposable `max_page_count` catalog forces `SQLITE_FULL` on a Project
     /// write: it reports `PersistenceFailure`, and nothing of it persists.
     #[tokio::test]

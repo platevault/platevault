@@ -357,7 +357,7 @@ pub(super) fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgres
     let channel = goal.goal.channel();
     for frame in frames {
         if frame.light == Some(false)
-            || frame.channel.as_deref() != channel
+            || !same_channel(frame.channel.as_deref(), channel)
             || (channel.is_none() && frame.is_mono())
         {
             continue;
@@ -388,6 +388,16 @@ pub(super) fn goal_progress(goal: &ProjectGoal, frames: &[Frame]) -> GoalProgres
     }
     progress.met = goal.goal.met_by(&progress.in_project);
     progress
+}
+
+/// Whether a frame's FILTER is a goal's channel: both absent, or one filter
+/// under any built-in alias, so LUM counts toward L (F-33).
+fn same_channel(frame: Option<&str>, goal: Option<&str>) -> bool {
+    match (frame, goal) {
+        (None, None) => true,
+        (Some(frame), Some(goal)) => platevault_model::same_filter(frame, goal),
+        _ => false,
+    }
 }
 
 /// Whether a FWHM bar refuses `frame` on a measured value while every Usable
