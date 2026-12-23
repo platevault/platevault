@@ -173,7 +173,7 @@ The seed (`PlanCriteriaValues::SEED`, a `const`):
 | --- | --- |
 | `minAltitudeDeg` | `30` |
 | `darkness` | `"astronomical"` |
-| `moon` | `MoonAvoidance::default()`: L, R, G, B 120°/14 d; Ha, SII 60°/7 d; OIII 110°/10 d |
+| `moon` | `MoonAvoidance::default()`, amended by D-W181 (2026-12-23): R 60°/10 d; G, L 100°/14 d; B 160°/16 d; Ha 50°/4 d; SII 55°/4 d; OIII 80°/4 d. The table in spec 047 `data-model.md` ("Default table") is the one copy; a Rust test parses it |
 | `minDurationMinutes` | `60` |
 
 ### `PlanCriteriaOverride`: a project's overrides

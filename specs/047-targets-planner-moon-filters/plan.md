@@ -217,7 +217,8 @@ separation, and each band's required minimum separation.
 
 One structured spec-018 settings key `plannerMoonAvoidance`: JSON object
 mapping each of the seven bands to `{ distanceDeg, widthDays }`. Defaults:
-LRGB 120°/14d, Ha/SII 60°/7d, OIII 110°/10d. Validation: exactly the seven
+LRGB 120°/14d, Ha/SII 60°/7d, OIII 110°/10d (superseded 2026-12-23: see
+`data-model.md` "Default table"). Validation: exactly the seven
 band keys; `distanceDeg ∈ [0, 180]`; `widthDays ∈ [0.5, 30]`. One key (not
 14 numeric keys) keeps the descriptor table, audit events, and
 reset-to-defaults atomic, mirroring the `PatternsByType` structured-value

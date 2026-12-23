@@ -21,13 +21,13 @@ One structured JSON value (precedent: the `PatternsByType` structured key).
 
 ```jsonc
 {
-  "L":    { "distanceDeg": 120, "widthDays": 14 },
-  "R":    { "distanceDeg": 120, "widthDays": 14 },
-  "G":    { "distanceDeg": 120, "widthDays": 14 },
-  "B":    { "distanceDeg": 120, "widthDays": 14 },
-  "Ha":   { "distanceDeg": 60,  "widthDays": 7 },
-  "SII":  { "distanceDeg": 60,  "widthDays": 7 },
-  "OIII": { "distanceDeg": 110, "widthDays": 10 }
+  "L":    { "distanceDeg": 100, "widthDays": 14 },
+  "R":    { "distanceDeg": 60,  "widthDays": 10 },
+  "G":    { "distanceDeg": 100, "widthDays": 14 },
+  "B":    { "distanceDeg": 160, "widthDays": 16 },
+  "Ha":   { "distanceDeg": 50,  "widthDays": 4 },
+  "SII":  { "distanceDeg": 55,  "widthDays": 4 },
+  "OIII": { "distanceDeg": 80,  "widthDays": 4 }
 }
 ```
 
@@ -36,7 +36,7 @@ One structured JSON value (precedent: the `PatternsByType` structured key).
 | Key | `plannerMoonAvoidance` |
 | Value shape | object with **exactly** the seven band keys `L,R,G,B,Ha,SII,OIII`; each value `{ distanceDeg: number, widthDays: number }` |
 | Validation | `distanceDeg ∈ [0, 180]`; `widthDays ∈ [0.5, 30]`; unknown/missing band keys or extra properties → `value.invalid` |
-| Default | table above (LRGB 120/14 · Ha/SII 60/7 · OIII 110/10) |
+| Default | [Default table](#default-table) (R 60/10 · G 100/14 · L 100/14 · B 160/16 · Ha 50/4 · SII 55/4 · OIII 80/4) |
 | `noisy` | false (explicit user edits; audited normally) |
 | `overridable` (per-source) | false |
 | Reset | included in `settings.restore-defaults` (whole key restored atomically) |
@@ -52,6 +52,61 @@ Backend changes (all within the existing spec-018 machinery):
 - Default-value + hydration arms in `crates/app/settings/src/lib.rs`
   (`default_value_for_key`, `apply_value_to_state`), covered by the existing
   `descriptor_keys_match_state_defaults` test.
+
+### Default table
+
+Amended 2026-12-23 (owner ruling "ship what the physics and we support"). One table. Spec 063
+`plan-criteria-ipc.md` and spec 072 PLAN-FR-02 point here; no other copy states numbers.
+
+| Band | Class | Distance at full Moon (°) | Width (days) |
+| --- | --- | --- | --- |
+| R | broadband | 60 | 10 |
+| G | broadband | 100 | 14 |
+| L | broadband | 100 | 14 |
+| B | broadband | 160 | 16 |
+| Ha | narrowband | 50 | 4 |
+| SII | narrowband | 55 | 4 |
+| OIII | narrowband | 80 | 4 |
+
+Researched defaults, tunable, low to medium confidence. Narrowband: low to medium for Ha and OIII,
+low for SII. Broadband: ratio direction R < G = L < B high, absolute distance medium-low, width low.
+Sources: `docs/research/moon-numbers-broadband.md` and `docs/research/moon-numbers-narrowband.md`
+(section 4 tables; section 5 and 6 list what is unverified). Order R < G = L < B satisfies Q21
+(2026-07-14). The numbers are physics fits and community settings, not a measurement of any rig.
+
+Formula, unchanged: `required = distance / (1 + (days_from_full / width)^2)`, `days_from_full`
+clamped at 0, a sample viable when separation >= required (FR-009).
+[`docs/research/r10-moon-model.md`](../../docs/research/r10-moon-model.md) remains the derivation.
+
+**Golden table.** Required separation in degrees, each cell computed by the formula and rounded to
+2 decimals. Check by hand, for example Ha at 3.7 d: `(3.7/4)^2 = 0.855625`, `50 / 1.855625 = 26.95`;
+B at 14.77 d: `(14.77/16)^2 = 0.852132`, `160 / 1.852132 = 86.39`. A test pins every cell to
+±0.01; a test that compares the code with itself does not count.
+
+| Days from full | R | G | L | B | Ha | SII | OIII |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 60.00 | 100.00 | 100.00 | 160.00 | 50.00 | 55.00 | 80.00 |
+| 3.7 | 52.78 | 93.47 | 93.47 | 151.88 | 26.95 | 29.64 | 43.11 |
+| 7.4 | 38.77 | 78.16 | 78.16 | 131.81 | 11.31 | 12.44 | 18.09 |
+| 11.1 | 26.88 | 61.40 | 61.40 | 108.01 | 5.75 | 6.32 | 9.19 |
+| 14.77 | 18.86 | 47.33 | 47.33 | 86.39 | 3.42 | 3.76 | 5.47 |
+
+**Crab acceptance case.** The Crab Nebula 12° from a full Moon (age 0) fails every band (all
+required values at age 0 exceed 12°). With 12° it passes Ha from 7.12 d from full, SII from
+7.57 d, OIII from 9.52 d (`width * sqrt(distance/12 - 1)`). R, G, L and B would need 20.0, 37.9,
+37.9 and 56.2 d, so they never pass within one lunation (14.77 d).
+
+**Filter class.** A filter is narrowband or broadband. The class selects the profile:
+
+- A filter that maps to a band uses that band's curve (R, G, L, B, Ha, SII, OIII).
+- A filter that maps to no band uses the L curve when broadband and the Ha curve when narrowband.
+  A dual-band filter is narrowband.
+- A filter without a class counts as broadband. The user can set it.
+- A new filter gets its class guessed from its name (for example Ha, SII, OIII, "nm" or
+  "narrowband" give narrowband). The user can edit it.
+- There is no numeric bandwidth. Research (`moon-numbers-narrowband.md` section 7): 3 to 12 nm
+  changes the required separation by 5° at full Moon (sky 19.0) and 9 to 12° at 2 to 3.7 d (sky 20.4),
+  inside the uncertainty of the numbers; the class switch moves it 14 to 19° and about 1 day.
 
 ### Explicitly NOT persisted
 

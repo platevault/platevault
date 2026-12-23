@@ -55,6 +55,7 @@ needed (expected: reuse `value.invalid`).
 
 ```json
 {
+  // Retired key; values superseded 2026-12-23, see ../data-model.md "Default table".
   "L":    { "distanceDeg": 120, "widthDays": 14 },
   "R":    { "distanceDeg": 120, "widthDays": 14 },
   "G":    { "distanceDeg": 120, "widthDays": 14 },
