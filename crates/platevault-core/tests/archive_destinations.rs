@@ -170,26 +170,12 @@ async fn both_reviews_follow_the_chosen_destination_not_the_default() {
     assert!(world.light(OIII[0]).exists(), "a review moves nothing");
 }
 
-/// A Results location (a library's processed output) registered beside the
-/// Captures ones.
-async fn results(world: &World, name: &str) -> Location {
-    let root = world.temp.path().join(name);
-    fs::create_dir_all(&root).unwrap();
-    let root = fs::canonicalize(root).unwrap();
-    world
-        .library
-        .register_location(NativePath::from_path(&root), name.into(), LocationRole::Captures)
-        .await
-        .unwrap()
-}
-
 /// STO-FR-06: the reviews take only what the picker lists. An active
-/// Calibration or Results location is refused by UUID in both the Wrap up
+/// Calibration location is refused by UUID in both the Wrap up
 /// and the Sessions review, as the Default setter refuses it.
 #[tokio::test]
 async fn both_reviews_refuse_a_destination_the_picker_does_not_list() {
     let world = world(ViewMode::Symlinks).await;
-    let output = results(&world, "Astro-T7/Results").await;
     let oiii = world.session_of(&world.captures, OIII[0]).await.id;
     let listed: Vec<Uuid> = world
         .library
@@ -200,7 +186,7 @@ async fn both_reviews_refuse_a_destination_the_picker_does_not_list() {
         .map(|destination| destination.location.id)
         .collect();
 
-    for refused in [world.calibration.id, output.id] {
+    for refused in [world.calibration.id] {
         assert!(!listed.contains(&refused), "the picker lists {refused}");
         let wrap_up =
             world.library.wrap_up_archive_review(world.project, refused).await.unwrap_err();
@@ -223,7 +209,6 @@ async fn the_whole_settings_save_refuses_a_default_the_setter_refuses() {
     let world = world(ViewMode::Symlinks).await;
     let (a, _) = archive(&world, "Archive/NGC7000").await;
     let (retired, _) = archive(&world, "Archive/Cold").await;
-    let output = results(&world, "Astro-T7/Results").await;
     let review = world.library.review_retire_location(retired.id).await.unwrap();
     world.library.retire_location(review.id, retired.id, review.expected_revision).await.unwrap();
     world.library.set_default_archive(Some(a.id), settings_revision(&world).await).await.unwrap();
@@ -232,7 +217,6 @@ async fn the_whole_settings_save_refuses_a_default_the_setter_refuses() {
     for (refused, expected) in [
         (Uuid::new_v4(), "not_found"),
         (world.calibration.id, "invalid_input"),
-        (output.id, "invalid_input"),
         (retired.id, "invalid_input"),
     ] {
         let mut settings = held.settings.clone();

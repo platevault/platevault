@@ -124,7 +124,7 @@ export function phaseText(m: Messages, phase: ImportItemPhase): string {
 export function blockText(m: Messages, block: ImportBlock, locationName: (id: string) => string): string {
   switch (block.kind) {
     case "missing_role":
-      return block.role === "captures" ? m.import_no_captures_location() : block.role === "calibration" ? m.import_no_calibration_location() : m.import_no_results_location()
+      return block.role === "captures" ? m.import_no_captures_location() : m.import_no_calibration_location()
     case "location_not_chosen":
       return m.import_block_choose_location()
     case "destination_unwritable":
