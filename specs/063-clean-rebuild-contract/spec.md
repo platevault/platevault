@@ -28,7 +28,7 @@ The user registers capture folders and inspects their sessions while indexing pr
 
 **Acceptance Scenarios**:
 
-1. **Given** only a Captures location, **When** onboarding continues without Calibration or Results locations, **Then** indexing is available and the omitted roles show as unset.
+1. **Given** only a Captures location, **When** onboarding continues without a Calibration location, **Then** indexing is available and the omitted role shows as unset. There is no Results role (LIB-FR-32).
 2. **Given** Ha and OIII captures from one night, **When** indexing completes, **Then** separate metadata-homogeneous sessions appear; grouping the display by night preserves those boundaries.
 3. **Given** a registered folder, **When** indexing and catalog corrections complete, **Then** source paths and bytes remain unchanged.
 4. **Given** an unreadable descendant or an offline location, **When** indexing runs, **Then** its unobserved files retain last-observed information and show uncertainty rather than Missing.
