@@ -568,10 +568,8 @@ dependencies = [
  "domain_core",
  "persistence_core",
  "persistence_lifecycle",
- "schemars 1.2.1",
  "serde",
  "serde_json",
- "specta",
  "sqlx",
  "thiserror 2.0.19",
  "time",
@@ -1264,9 +1262,6 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
- "specta-typescript",
- "strum 0.27.2",
- "thiserror 2.0.19",
  "time",
  "uuid",
 ]
@@ -2179,15 +2174,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "file-id"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1fc6a637b6dc58414714eddd9170ff187ecb0933d4c7024d1abbd23a3cc26e9"
-dependencies = [
- "windows-sys 0.60.2",
-]
-
-[[package]]
 name = "filetime"
 version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2389,7 +2375,6 @@ dependencies = [
  "domain_core",
  "fs_pathsafe",
  "notify",
- "notify-debouncer-full",
  "serde",
  "serde_json",
  "tempfile",
@@ -4303,19 +4288,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "notify-debouncer-full"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c02b49179cfebc9932238d04d6079912d26de0379328872846118a0fa0dbb302"
-dependencies = [
- "file-id",
- "log",
- "notify",
- "notify-types",
- "walkdir",
-]
-
-[[package]]
 name = "notify-rust"
 version = "4.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5039,7 +5011,6 @@ dependencies = [
  "proptest",
  "safe-filename",
  "serde",
- "serde_json",
  "thiserror 2.0.19",
 ]
 
@@ -5109,12 +5080,10 @@ dependencies = [
  "domain_core",
  "persistence_core",
  "sea-query",
- "serde",
  "serde_json",
  "sqlx",
  "tempfile",
  "thiserror 2.0.19",
- "time",
  "tokio",
  "uuid",
 ]
@@ -5129,10 +5098,8 @@ dependencies = [
  "persistence_plans",
  "persistence_targets",
  "serde",
- "serde_json",
  "sqlx",
  "tempfile",
- "thiserror 2.0.19",
  "time",
  "tokio",
  "uuid",
@@ -5145,7 +5112,6 @@ dependencies = [
  "fs_file_handle_linux",
  "fs_pathsafe",
  "hex",
- "parking_lot",
  "platevault_model",
  "proc-macro2",
  "proptest",
@@ -5200,12 +5166,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
- "time",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -5231,12 +5193,7 @@ dependencies = [
  "domain_core",
  "persistence_core",
  "persistence_lifecycle",
- "serde",
- "serde_json",
- "sessions",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
  "time",
  "tokio",
  "uuid",
@@ -5369,6 +5326,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "sessions",
  "sha2 0.10.9",
  "simbad-resolver",
  "skymath 0.7.2",

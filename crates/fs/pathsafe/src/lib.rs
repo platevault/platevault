@@ -63,17 +63,16 @@ pub fn is_link_or_junction(path: &Path) -> bool {
 /// without a second stat syscall.
 #[must_use]
 pub fn is_link_or_junction_metadata(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
+    let is_symlink = meta.file_type().is_symlink();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if has_reparse_attribute(meta.file_attributes()) {
-            return true;
-        }
+        is_symlink || has_reparse_attribute(meta.file_attributes())
     }
-    false
+    #[cfg(not(windows))]
+    {
+        is_symlink
+    }
 }
 
 /// Whether Windows file attributes carry the reparse-point bit, whatever the

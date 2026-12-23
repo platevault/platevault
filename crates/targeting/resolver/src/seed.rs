@@ -62,7 +62,7 @@ use uuid::Uuid;
 
 use simbad_resolver::{Cache, CacheError};
 
-use crate::{AliasKind, ObjectType, TargetSource};
+use crate::{AliasKind, ObjectType};
 
 /// The bundled seed asset shipped at `assets/seed/seed.json` and embedded into
 /// the binary via [`bundled`].
@@ -137,15 +137,13 @@ impl SeedEntry {
         let aliases: Vec<simbad_resolver::ResolvedAlias> = self
             .aliases
             .iter()
-            .map(|a| {
-                simbad_resolver::ResolvedAlias::new(a.alias.clone(), to_crate_alias_kind(a.kind))
-            })
+            .map(|a| simbad_resolver::ResolvedAlias::new(a.alias.clone(), a.kind))
             .collect();
         simbad_resolver::ResolvedIdentity {
             simbad_oid: self.simbad_oid,
             primary_designation: self.primary_designation.clone(),
             common_name: self.common_name.clone(),
-            object_type: to_crate_object_type(self.object_type),
+            object_type: self.object_type,
             otype_raw: String::new(),
             galdim_majaxis_arcmin: None,
             galdim_minaxis_arcmin: None,
@@ -156,26 +154,6 @@ impl SeedEntry {
             aliases,
             source: simbad_resolver::TargetSource::Seed,
         }
-    }
-}
-
-fn to_crate_alias_kind(k: AliasKind) -> simbad_resolver::AliasKind {
-    match k {
-        AliasKind::Designation => simbad_resolver::AliasKind::Designation,
-        AliasKind::CommonName => simbad_resolver::AliasKind::CommonName,
-        AliasKind::User => simbad_resolver::AliasKind::User,
-    }
-}
-
-fn to_crate_object_type(o: ObjectType) -> simbad_resolver::ObjectType {
-    simbad_resolver::ObjectType::from_wire(o.as_wire())
-}
-
-fn to_crate_source(s: TargetSource) -> simbad_resolver::TargetSource {
-    match s {
-        TargetSource::Seed => simbad_resolver::TargetSource::Seed,
-        TargetSource::Resolved => simbad_resolver::TargetSource::Resolved,
-        TargetSource::UserOverride => simbad_resolver::TargetSource::UserOverride,
     }
 }
 
@@ -482,7 +460,7 @@ pub async fn warm_from_canonical_target(
                 .iter()
                 .find(|a| a.kind == AliasKind::CommonName)
                 .map(|a| a.alias.clone()),
-            object_type: to_crate_object_type(durable.object_type),
+            object_type: durable.object_type,
             otype_raw: String::new(),
             galdim_majaxis_arcmin,
             galdim_minaxis_arcmin,
@@ -493,9 +471,9 @@ pub async fn warm_from_canonical_target(
             aliases: durable
                 .aliases
                 .into_iter()
-                .map(|a| simbad_resolver::ResolvedAlias::new(a.alias, to_crate_alias_kind(a.kind)))
+                .map(|a| simbad_resolver::ResolvedAlias::new(a.alias, a.kind))
                 .collect(),
-            source: to_crate_source(durable.source),
+            source: durable.source,
         });
     }
     chunked_upsert_batch(cache, &identities, namespace).await

@@ -109,15 +109,13 @@ pub(super) fn effective_records(
     group: Option<&GroupOverrides>,
     item_manual: &[OverrideSnapshot],
 ) -> Vec<FileRecord> {
-    let overrides_index: HashMap<(&str, &str), &str> = group
-        .map(|g| {
-            g.rows
-                .iter()
-                .zip(&g.paths)
-                .map(|(o, path)| ((path.as_str(), o.property_key.as_str()), o.value.as_str()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let overrides_index: HashMap<(&str, &str), &str> = group.map_or_default(|g| {
+        g.rows
+            .iter()
+            .zip(&g.paths)
+            .map(|(o, path)| ((path.as_str(), o.property_key.as_str()), o.value.as_str()))
+            .collect()
+    });
     let item_manual: HashMap<&str, &str> = item_manual
         .iter()
         .filter_map(|e| e.manual_override.as_deref().map(|m| (e.relative_file_path.as_str(), m)))

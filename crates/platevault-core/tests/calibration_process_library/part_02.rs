@@ -349,7 +349,7 @@ async fn a_stored_relative_executable_makes_no_launch() {
         .expect_err("a relative executable is refused");
     assert!(error.to_string().contains("tool.path_not_absolute"), "{error}");
     assert!(fx.launcher.0.lock().unwrap().is_empty(), "the launcher was never called");
-    let left: Vec<_> = fs::read_dir(&fx.output).map(Iterator::collect).unwrap_or_default();
+    let left: Vec<_> = fs::read_dir(&fx.output).map_or_default(Iterator::collect);
     assert!(left.is_empty(), "no attempt folder is made: {left:?}");
 }
 

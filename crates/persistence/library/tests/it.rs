@@ -94,6 +94,9 @@ mod project_state;
 #[path = "projects.rs"]
 mod projects;
 
+#[path = "reader_load.rs"]
+mod reader_load;
+
 #[path = "rig_versions.rs"]
 mod rig_versions;
 

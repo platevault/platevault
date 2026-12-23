@@ -209,20 +209,17 @@ fn session_choices(
     formed: &Formed,
     subjects: &Subjects,
 ) -> Vec<ImportKindChoice> {
-    lead(items, &formed.session)
-        .map(|record| {
-            record
-                .item
-                .calibration_choice
-                .iter()
-                .filter(|answered| {
-                    subjects
-                        .holds(record, &ImportDecisionKind::Calibration { input: answered.kind })
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+    lead(items, &formed.session).map_or_default(|record| {
+        record
+            .item
+            .calibration_choice
+            .iter()
+            .filter(|answered| {
+                subjects.holds(record, &ImportDecisionKind::Calibration { input: answered.kind })
+            })
+            .cloned()
+            .collect()
+    })
 }
 
 /// A session's lead light.
@@ -456,22 +453,20 @@ impl Library {
                     suggested_for: receivers(&found.suggested_for),
                     also_use_for: receivers(&found.also_use_for),
                     better_for: receivers(&found.better_for),
-                    opted_in: lead
-                        .map(|record| {
-                            record
-                                .item
-                                .repin_opt_ins
-                                .iter()
-                                .filter(|opt| {
-                                    subjects.holds(
-                                        record,
-                                        &ImportDecisionKind::Repin { session_id: opt.session_id },
-                                    )
-                                })
-                                .map(|opt| opt.session_id)
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    opted_in: lead.map_or_default(|record| {
+                        record
+                            .item
+                            .repin_opt_ins
+                            .iter()
+                            .filter(|opt| {
+                                subjects.holds(
+                                    record,
+                                    &ImportDecisionKind::Repin { session_id: opt.session_id },
+                                )
+                            })
+                            .map(|opt| opt.session_id)
+                            .collect()
+                    }),
                 }
             })
             .collect();
