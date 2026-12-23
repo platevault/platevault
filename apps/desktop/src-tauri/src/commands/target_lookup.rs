@@ -544,7 +544,12 @@ mod moon_opposition_tests {
                 MoonOppositionTargetInput { id: "m42".to_owned(), ra_deg: 83.82, dec_deg: -5.39 },
             ],
             at: "2026-01-15T00:00:00Z".to_owned(),
-            site: None,
+            // Separation is only computed with an observing site.
+            site: Some(MoonOppositionSiteInput {
+                latitude_deg: 52.09,
+                longitude_deg: 5.12,
+                elevation_m: Some(5.0),
+            }),
         };
         let resp = target_moon_opposition_batch(req).await.unwrap();
         assert_eq!(resp.results.len(), 2);
