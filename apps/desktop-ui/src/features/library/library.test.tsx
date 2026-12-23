@@ -1015,6 +1015,46 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.session_no_target_chosen())).toBeNull()
   })
 
+  it.each([[false], [true]])("confirms the Target for the same object and night in one step (unticked: %s)", async (untick) => {
+    const withObject = (id: string, key: string, object: string): LibrarySession_Serialize => {
+      const base = librarySession()
+      const session = { ...base.detail.summary.session, id, key }
+      return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, session }, assets: [{ id: `a-${id}`, effective: { raw: {}, object } }] } } as unknown as LibrarySession_Serialize
+    }
+    const night = (filter: string) => `capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=${filter}|exposure_s=300`
+    const SECOND = "22222222-2222-2222-2222-222222222222"
+    const THIRD = "33333333-3333-3333-3333-333333333333"
+    const OTHER_NIGHT = "44444444-4444-4444-4444-444444444444"
+    const reads = new Map([
+      [SESSION_ID, withObject(SESSION_ID, night("Ha"), "NGC 7000")],
+      [SECOND, withObject(SECOND, night("OIII"), "ngc  7000")],
+      [THIRD, withObject(THIRD, night("L"), "M 31")],
+      [OTHER_NIGHT, withObject(OTHER_NIGHT, night("Ha").replace("09-12", "09-13"), "NGC 7000")],
+    ])
+    const associated: unknown[] = []
+    mockHost((command, args) => {
+      if (command === "library_session") return reads.get((args as { sessionId: string }).sessionId)
+      if (command === "library_list_sessions") return [...reads.values()].map((r) => r.detail.summary)
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_associate_target") {
+        associated.push(args)
+        return []
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}?step=target`)
+    // Only the same-object, same-night session is offered; the other object and the other night are not.
+    const second = await screen.findByRole("checkbox", { name: new RegExp("OIII") })
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1)
+    expect(second).toBeChecked()
+    if (untick) await user.click(second)
+    await user.click(await screen.findByRole("button", { name: m.session_confirm_target() }))
+    await waitFor(() => expect(associated).toHaveLength(1))
+    const own = { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }
+    const sibling = { sessionId: SECOND, groupingRevision: 4, decisionRevision: 7 }
+    expect(associated).toEqual([{ expected: untick ? [own] : [own, sibling], targetId: "t-ngc7000" }])
+  })
+
   it("words the Target's centre in the field apart from the pointing inside the Target (D-W124)", async () => {
     const read = librarySession()
     const [assessment] = read.targetAssessments

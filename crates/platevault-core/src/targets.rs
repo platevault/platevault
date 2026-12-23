@@ -776,6 +776,15 @@ impl TargetIndex {
                     seed_indices.insert(found.object.index);
                 }
             }
+            // A big object whose centre sits just outside the field still
+            // fills it (M 33 framed off-centre): offer it when it has an extent.
+            let reach =
+                match_sky::Angle::from_degrees(radius.degrees() * (1.0 + OUTSIDE_FIELD_SHARE));
+            for found in self.positions.query(pointing, Constraint::circular(reach)) {
+                if self.records[found.object.index].angular_size.is_some() {
+                    seed_indices.insert(found.object.index);
+                }
+            }
         }
         // The bundled seed only offers Targets to choose from: it never
         // associates, so a seed hit is at most NeedsReview (J28 S13).
@@ -791,13 +800,32 @@ impl TargetIndex {
         }
 
         assessments.sort_by(|a, b| {
-            state_order(&a.state)
-                .cmp(&state_order(&b.state))
+            // A footprint-qualified Target leads; below it the largest object
+            // leads whatever its state, so a big object just outside the field
+            // outranks a small one inside it.
+            let suggested = |x: &TargetAssessment| {
+                state_order(&x.state) > state_order(&AssociationState::Suggested)
+            };
+            suggested(a)
+                .cmp(&suggested(b))
+                .then_with(|| major_axis(&b.candidate).total_cmp(&major_axis(&a.candidate)))
+                .then_with(|| state_order(&a.state).cmp(&state_order(&b.state)))
                 .then_with(|| a.candidate.designation.cmp(&b.candidate.designation))
                 .then_with(|| a.candidate.id.cmp(&b.candidate.id))
         });
         assessments
     }
+}
+
+/// Share of a frame's field radius beyond which a seed object's centre is no
+/// longer offered, however large the object.
+/// shortcut: a fixed quarter of the field; tune it against real walks.
+const OUTSIDE_FIELD_SHARE: f64 = 0.25;
+
+/// The candidate's major axis in arcminutes, `-1` when unmeasured so it sorts
+/// after every measured object: the largest object in the field leads.
+fn major_axis(candidate: &TargetCandidate) -> f64 {
+    candidate.angular_size.as_ref().map_or(-1.0, |size| size.major_arcmin)
 }
 
 fn seed_record(ns: &Uuid, entry: SeedEntry) -> Result<SeedRecord, LibraryError> {

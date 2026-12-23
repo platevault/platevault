@@ -775,6 +775,7 @@
   "session_target_for": "Target for {name}",
   "session_choose_a_target": "Choose a Target",
   "session_confirm_target": "Confirm Target",
+  "session_confirm_also": "Also confirm for these sessions of the same object and night",
   "session_rig_confirmed": "Rig confirmed: {name}",
   "session_rig_for": "Rig for {name}",
   "session_choose_a_rig": "Choose a rig",

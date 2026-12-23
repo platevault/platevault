@@ -737,3 +737,23 @@ fn a_confirmed_off_field_target_is_assessed_beside_the_containment_rule() {
     );
     assert_eq!(state(without.as_slice(), holding.id), Some(AssociationState::Suggested));
 }
+
+/// M 33 (70′×42′) fills the field; the HII regions inside it (IC 131, IC 133)
+/// are small. The big object leads the offered candidates (rc.4 walk F-13).
+#[test]
+fn the_largest_object_in_the_field_leads_over_small_objects_inside_it() {
+    let frames = [header_pointed(Some("M 33"), 23.4621, 30.66)];
+    let offered = index().candidates_for_frames(&frames, &[]);
+    let names: Vec<&str> = offered.iter().map(|a| a.candidate.designation.as_str()).collect();
+    assert_eq!(names.first().copied(), Some("M 33"), "{names:?}");
+}
+
+/// M 33 centred just outside the field (1.3° off, field radius ≈ 1.12°) is
+/// still offered and still leads over the small objects inside it.
+#[test]
+fn a_large_object_just_outside_the_field_is_offered_and_leads() {
+    let frames = [header_pointed(Some("M 33"), 23.4621, 30.66 + 1.3)];
+    let offered = index().candidates_for_frames(&frames, &[]);
+    let names: Vec<&str> = offered.iter().map(|a| a.candidate.designation.as_str()).collect();
+    assert_eq!(names.first().copied(), Some("M 33"), "{names:?}");
+}

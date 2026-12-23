@@ -825,6 +825,7 @@
   "session_target_for": "Alvo de {name}",
   "session_choose_a_target": "Escolha um Alvo",
   "session_confirm_target": "Confirmar Alvo",
+  "session_confirm_also": "Confirmar também nestas sessões do mesmo objeto e noite",
   "session_rig_confirmed": "Equipamento confirmado: {name}",
   "session_rig_for": "Equipamento de {name}",
   "session_choose_a_rig": "Escolha um equipamento",
