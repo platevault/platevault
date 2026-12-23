@@ -45,7 +45,7 @@ struct Shot {
     rotatang: Option<f64>,
     sky_angle: Option<f64>,
     exposure: u32,
-    stack_count: Option<u32>,
+    stack_count: Option<(&'static str, u32)>,
 }
 
 impl Shot {
@@ -77,7 +77,12 @@ impl Shot {
     }
 
     const fn stacked(self, stack_count: u32) -> Self {
-        Self { stack_count: Some(stack_count), ..self }
+        self.stacked_by("STACKCNT", stack_count)
+    }
+
+    /// The count under another integration keyword (`NCOMBINE`, `NIMAGES`).
+    const fn stacked_by(self, keyword: &'static str, stack_count: u32) -> Self {
+        Self { stack_count: Some((keyword, stack_count)), ..self }
     }
 
     const fn exposure(self, exposure: u32) -> Self {
@@ -108,8 +113,8 @@ impl Shot {
         if let Some(rotatang) = self.rotatang {
             cards.push(("ROTATANG", format!("{rotatang:.3}")));
         }
-        if let Some(count) = self.stack_count {
-            cards.push(("STACKCNT", count.to_string()));
+        if let Some((keyword, count)) = self.stack_count {
+            cards.push((keyword, count.to_string()));
         }
         if let Some(sky_angle) = self.sky_angle {
             cards.push(("OBJCTROT", format!("{sky_angle:.3}")));
@@ -351,6 +356,29 @@ fn a_stack_among_the_lights_gets_its_own_session_with_a_warning() {
     // One count of 1 is a single integration, not a stack.
     let single = lights(&[Shot::at(0), Shot::at(5).stacked(1)]);
     assert_eq!(group(&single).sessions.len(), 1);
+}
+
+/// F-16 review: the other header-only stack evidence. `NIMAGES` is a count like
+/// `STACKCNT`; an IMAGETYP of `Master Light` is a stack even with no count.
+#[test]
+fn nimages_and_a_master_light_imagetyp_mark_a_stack_too() {
+    let mut assets = lights(&[Shot::at(0), Shot::at(5), Shot::at(10).stacked_by("NIMAGES", 40)]);
+    assets.push(asset("NGC7000_Ha_master.fits", Shot::at(15), "Master Light"));
+
+    let result = group(&assets);
+
+    let session_of =
+        |asset: &Asset| result.sessions.iter().find(|s| s.asset_ids.contains(&asset.id)).unwrap();
+    assert_eq!(session_of(&assets[0]).asset_ids, ids(&assets[..2]), "subs stay together");
+    for stack in [&assets[2], &assets[3]] {
+        let session = session_of(stack);
+        assert_eq!(session.asset_ids, ids(std::slice::from_ref(stack)));
+        assert!(
+            session.provisional.iter().any(|note| note.starts_with("stack:")),
+            "{:?}",
+            session.provisional
+        );
+    }
 }
 
 #[test]
