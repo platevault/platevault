@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   ReactNode,
@@ -82,13 +82,6 @@ function focusRowByIndex(
     );
     el?.focus();
   });
-}
-
-/** Interactive controls a header can hold (sort buttons, select-all). */
-const HEADER_CONTROLS = 'button, input, a[href], select, textarea, [tabindex]';
-
-function headerControls(head: HTMLElement): HTMLElement[] {
-  return Array.from(head.querySelectorAll<HTMLElement>(HEADER_CONTROLS));
 }
 
 export interface TableColumn {
@@ -195,39 +188,10 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
     enabled: virtualized,
   });
 
-  // One-Tab-stop model: only one row is in the Tab order (roving tabindex).
-  // It is the last-focused row, else the selected row, else the first one.
-  // Header controls leave the Tab order and are reached with Arrow Up from the
-  // first row (Left/Right move between them, Arrow Down returns to the rows).
-  const [activeIdx, setActiveIdx] = useState<number | null>(null);
-  const headRef = useRef<HTMLTableSectionElement>(null);
-  const isClickable = (i: number) =>
-    i >= 0 && i < rows.length && typeof rows[i]._onClick === 'function';
-  const firstClickable = rows.findIndex(
-    (r) => typeof r._onClick === 'function',
-  );
-  const selectedIdx = rows.findIndex(
-    (r) => r._selected === true && typeof r._onClick === 'function',
-  );
-  let stopIdx = firstClickable;
-  if (activeIdx !== null && isClickable(activeIdx)) stopIdx = activeIdx;
-  else if (selectedIdx >= 0) stopIdx = selectedIdx;
-
-  useEffect(() => {
-    const head = headRef.current;
-    if (!head) return;
-    // With no focusable row the header is the only way in: keep it tabbable.
-    if (firstClickable < 0) return;
-    for (const el of headerControls(head)) el.tabIndex = -1;
-  });
-
   const renderRow = (
     row: TableRow,
     ri: number,
-    onNav:
-      | ((currentIdx: number, dir: 1 | -1 | 'first' | 'last') => void)
-      | undefined,
-    tabStop: number,
+    onNav?: (currentIdx: number, dir: 1 | -1 | 'first' | 'last') => void,
   ) => {
     const onClick = row._onClick;
     const clickable = typeof onClick === 'function';
@@ -259,16 +223,6 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
           clickable
             ? // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: keyboard activation handler over Enter, Space, and arrow keys
               (e: KeyboardEvent<HTMLTableRowElement>) => {
-                if (e.key === 'ArrowUp' && ri === firstClickable) {
-                  const first = headRef.current
-                    ? headerControls(headRef.current)[0]
-                    : undefined;
-                  if (first) {
-                    e.preventDefault();
-                    first.focus();
-                    return;
-                  }
-                }
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   onClick(e as unknown as MouseEvent);
@@ -305,8 +259,7 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
             : undefined
         }
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- selectable row: focusable only when it carries an activation handler
-        tabIndex={clickable ? (ri === tabStop ? 0 : -1) : undefined}
-        onFocus={clickable ? () => setActiveIdx(ri) : undefined}
+        tabIndex={clickable ? 0 : undefined}
         aria-selected={row._selected}
         data-row-clickable={clickable ? 'true' : undefined}
         data-row-index={ri}
@@ -324,30 +277,8 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
     );
   };
 
-  const onHeadKeyDown = (e: KeyboardEvent<HTMLTableSectionElement>) => {
-    const controls = headerControls(e.currentTarget);
-    const at = controls.indexOf(e.target as HTMLElement);
-    if (at < 0) return;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      const next = controls[at + (e.key === 'ArrowRight' ? 1 : -1)];
-      if (next) {
-        e.preventDefault();
-        next.focus();
-      }
-    } else if (e.key === 'ArrowDown' && firstClickable >= 0) {
-      e.preventDefault();
-      const rowEl = e.currentTarget
-        .closest('table')
-        ?.querySelector<HTMLElement>(
-          'tr[data-row-clickable="true"][tabindex="0"]',
-        );
-      rowEl?.focus();
-    }
-  };
-
   const head = (
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- keydown bubbles from the header controls (roving arrows); thead itself is not interactive
-    <thead ref={headRef} onKeyDown={onHeadKeyDown}>
+    <thead>
       <tr>
         {columns.map((c, i) => (
           <th
@@ -368,9 +299,7 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
     return (
       <table ref={ref} className={cls} {...rest}>
         {head}
-        <tbody>
-          {rows.map((row, ri) => renderRow(row, ri, undefined, stopIdx))}
-        </tbody>
+        <tbody>{rows.map((row, ri) => renderRow(row, ri))}</tbody>
       </table>
     );
   }
@@ -384,12 +313,6 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
     ? totalSize - virtualItems[virtualItems.length - 1].end
     : 0;
   const colCount = columns.length;
-  // Keep a Tab stop inside the render window: when the stop row is windowed
-  // out, the first rendered clickable row takes it.
-  let virtStop = stopIdx;
-  if (windowed && !virtualItems.some((v) => v.index === stopIdx)) {
-    virtStop = virtualItems.find((v) => isClickable(v.index))?.index ?? stopIdx;
-  }
 
   // Model-aware navigation for virtualized mode: navigate by row-model index
   // so Arrow keys can reach rows outside the render window. When the target
@@ -457,7 +380,7 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
                 </tr>
               )}
               {virtualItems.map((vi) =>
-                renderRow(rows[vi.index], vi.index, handleVirtNav, virtStop),
+                renderRow(rows[vi.index], vi.index, handleVirtNav),
               )}
               {paddingAfter > 0 && (
                 <tr
@@ -475,7 +398,7 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table(
               )}
             </>
           ) : (
-            rows.map((row, ri) => renderRow(row, ri, handleVirtNav, virtStop))
+            rows.map((row, ri) => renderRow(row, ri, handleVirtNav))
           )}
         </tbody>
       </table>
