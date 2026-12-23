@@ -7,10 +7,10 @@
 //! and no trace outside the log file (astro_plan-dcj97).
 
 /// Title of the message box.
-pub(crate) const TITLE: &str = "PlateVault";
+pub const TITLE: &str = "PlateVault";
 
 /// The text of the message box: a one-line summary above the specific reason.
-pub(crate) fn dialog_text(reason: &str) -> String {
+pub fn dialog_text(reason: &str) -> String {
     format!("PlateVault could not start.\n\n{reason}")
 }
 
@@ -19,7 +19,7 @@ pub(crate) fn dialog_text(reason: &str) -> String {
 /// `show` receives the box text and a continuation that ends the process. It
 /// may run the continuation later, from a dialog callback, so the caller's
 /// thread (the main thread included) never blocks on the box.
-pub(crate) fn report(
+pub fn report(
     reason: &str,
     show: impl FnOnce(&str, Box<dyn FnOnce() + Send>),
     exit: impl FnOnce() + Send + 'static,
@@ -49,7 +49,7 @@ mod tests {
             },
             move || exit_flag.store(true, Ordering::SeqCst),
         );
-        let shown = shown.lock().unwrap();
+        let shown = shown.lock().unwrap().clone();
         assert_eq!(shown.len(), 1, "the failure is shown once");
         assert!(shown[0].contains("failed to connect to SQLite at sqlite://x.db: disk full"));
         assert!(exited.load(Ordering::SeqCst), "the process exits after the box is dismissed");
