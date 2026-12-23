@@ -5,8 +5,8 @@ import { forwardRef } from 'react';
 import type { ReactNode, ButtonHTMLAttributes } from 'react';
 import { sizeVariants, variantStyles } from './Btn.css';
 
-export type BtnVariant = 'primary' | 'danger' | 'destructive' | 'ghost';
-export type BtnSize = 'xs' | 'sm' | 'md';
+type BtnVariant = 'primary' | 'danger' | 'destructive' | 'ghost';
+type BtnSize = 'xs' | 'sm' | 'md';
 export interface BtnProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: BtnVariant;
   size?: BtnSize;

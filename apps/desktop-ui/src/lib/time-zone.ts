@@ -19,7 +19,7 @@ export function zoneIds(): string[] {
 }
 
 /** The computer's zone id, or null when the engine does not name one. */
-export function machineZone(): string | null {
+function machineZone(): string | null {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || null
 }
 

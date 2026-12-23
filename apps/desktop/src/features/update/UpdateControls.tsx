@@ -23,7 +23,7 @@ import {
  * Why the last step failed, in the user's language. The backend sends a code;
  * its English detail stays in the log.
  */
-export function updateFailureMessage(failure: UpdateFailure | null): string {
+function updateFailureMessage(failure: UpdateFailure | null): string {
   switch (failure?.code) {
     case undefined:
       return m.update_error_unknown();

@@ -251,7 +251,7 @@ export function UsedByPreview({ label, link, items }: UsedByPreviewProps) {
 }
 
 /** Where a master version came from (P-CAL3): indexed in the library, generated in a Project, stacked from raw calibration, or imported. */
-export type MasterOrigin = "library" | "generated" | "stacked" | "imported"
+type MasterOrigin = "library" | "generated" | "stacked" | "imported"
 
 /** The settings a master matches on, and its versions' ids, oldest capture first. */
 export interface MasterSummary {

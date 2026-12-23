@@ -101,7 +101,7 @@ export function EmptyState({ icon: Icon, title, description, action, className, 
 }
 
 /** A notice is standing state only: a refused action shows a `Refusal` beside its control, never a notice. */
-export type NoticeTone = "info" | "offline" | "warning"
+type NoticeTone = "info" | "offline" | "warning"
 
 // Harness v4: an inline info bar (as in Xcode or Mail), tinted by tone, hairline edge, 5 px radius.
 const NOTICE: Record<NoticeTone, { icon: LucideIcon; className: string }> = {

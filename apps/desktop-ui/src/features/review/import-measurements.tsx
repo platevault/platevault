@@ -49,7 +49,7 @@ export interface ImportMeasurementsProps {
  * read or differ from the digest PlateVault recorded (the basis fingerprint), or the library refused them as changed
  * since review. Mirrors the library's own hold at confirmation.
  */
-export function heldReason(m: Messages, row: ImportRow_Serialize, changed: ReadonlySet<string> = new Set()): string | null {
+function heldReason(m: Messages, row: ImportRow_Serialize, changed: ReadonlySet<string> = new Set()): string | null {
   if (row.assetId === null || row.basis === null) return null
   if (changed.has(row.assetId)) return m.importdlg_changed_since_review()
   if (row.basis.sha256 === null) return m.importdlg_row_not_attached_unreadable()

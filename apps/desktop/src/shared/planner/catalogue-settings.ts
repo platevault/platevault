@@ -23,10 +23,10 @@ import {
 } from '@/shared/planner/planner-catalog';
 
 /** Settings scope for the default-enabled planner catalogues. */
-export const CATALOGUES_SCOPE = 'catalogues';
+const CATALOGUES_SCOPE = 'catalogues';
 
 /** Every selectable catalogue id, in display order. */
-export const ALL_CATALOGUE_IDS: readonly CatalogueId[] = PLANNER_CATALOGS.map(
+const ALL_CATALOGUE_IDS: readonly CatalogueId[] = PLANNER_CATALOGS.map(
   (c) => c.id,
 );
 

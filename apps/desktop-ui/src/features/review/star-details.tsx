@@ -62,7 +62,7 @@ function warningWord(m: Messages, warning: StarWarning): string {
 }
 
 /** The label/value rows of one star; a star without a fit has no width, radius or model rows. */
-export function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
+function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
   const px = (label: string) => m.fields_label_unit({ label, unit: "px" })
   const items: KeyValueItem[] = [
     { label: m.frame_location(), value: star.x !== null && star.y !== null ? m.frame_star_location({ x: formatDecimal(star.x, 1), y: formatDecimal(star.y, 1) }) : DASH },

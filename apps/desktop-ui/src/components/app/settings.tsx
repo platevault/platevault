@@ -47,7 +47,7 @@ export function SettingsSection({ title, actions, level = 3, children }: Setting
 }
 
 /** Ids a row hands to the control it labels. */
-export interface SettingsRowIds {
+interface SettingsRowIds {
   controlId: string
   labelId: string
   helpId: string | undefined

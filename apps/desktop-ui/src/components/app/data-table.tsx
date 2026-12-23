@@ -199,7 +199,7 @@ function Spacer({ height, columns }: { height: number; columns: number }) {
   )
 }
 
-export interface DataTableSelection<T> {
+interface DataTableSelection<T> {
   selected: string[]
   /** `via: "row"` marks a Ctrl/Cmd or Shift row gesture (see `rowGestures`), so a host can tell it from the header's select-all. */
   onChange: (ids: string[], via?: "row") => void
@@ -219,7 +219,7 @@ export interface DataTableSelection<T> {
   membership?: boolean
 }
 
-export interface DataTableGrouping<T> {
+interface DataTableGrouping<T> {
   /** Group of a row, e.g. its observing night. */
   key: (row: T) => string
   /** Group header content, e.g. "Thu 30 Sep · 3 sessions"; `rows` are the group's rows. */
@@ -257,7 +257,7 @@ export function sortRows<T>(rows: T[], columns: readonly Column<T>[], sort: Tabl
  * One labelled single choice in the toolbar that is not a filter: no "All" and no chip. Its trigger reads
  * "Destination: Archive NAS ▾"; Archive's destination is the case.
  */
-export interface DataTableToolbarSelect {
+interface DataTableToolbarSelect {
   label: string
   value: string
   options: { value: string; label: string }[]

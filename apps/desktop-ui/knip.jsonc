@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": [
+    // Read by scripts/census.mjs by path (readFileSync), never imported.
+    "scripts/census.browser.js",
+    // Loaded by scripts/census-fixture.html through a <script type="module"> tag.
+    "scripts/census-fixture.tsx",
+    // Type declarations for scripts/check-catalogue.mjs, picked up by tsc only.
+    "scripts/check-catalogue.d.mts"
+  ],
+  // Registered in app/catalogue/registry.ts; scripts/check-catalogue.mjs fails if a registered name is not exported.
+  "ignoreIssues": {
+    "src/components/ui/table.tsx": ["exports"],
+    "src/components/app/theme-picker.tsx": ["exports"],
+    "src/components/domain/night-calendar.tsx": ["exports"],
+    "src/components/templates/app-frame.tsx": ["exports"],
+    "src/components/templates/detail-panel.tsx": ["exports"]
+  }
+}

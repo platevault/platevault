@@ -13,7 +13,7 @@ import { formatBytes } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
 /** "{n} copies · {size}", or "–" when the session has no verified duplicate copies. */
-export function duplicatesText(m: Messages, summary: Pick<SessionSummary, "duplicates">): string {
+function duplicatesText(m: Messages, summary: Pick<SessionSummary, "duplicates">): string {
   const duplicates = summary.duplicates
   return duplicates && duplicates.copies > 0 ? m.sessions_duplicates_cell({ count: duplicates.copies, size: formatBytes(duplicates.bytes) }) : "–"
 }
