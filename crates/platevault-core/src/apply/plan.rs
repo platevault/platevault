@@ -53,6 +53,7 @@ use crate::{
 };
 
 mod pins;
+#[allow(clippy::wildcard_imports)]
 use pins::*;
 
 /// Room a filter token may take in a light folder name, leaving the rest
