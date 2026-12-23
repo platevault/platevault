@@ -100,3 +100,39 @@ async fn a_new_filter_name_is_unique_without_regard_to_case() {
     saved.match_values.push("Hbeta".into());
     catalog.save_filter_record(&saved).await.unwrap();
 }
+
+#[tokio::test]
+async fn renaming_a_filter_to_another_filters_name_is_refused() {
+    let (_fx, catalog) = open().await;
+    catalog.save_filter_record(&record("Aa", &["a"])).await.unwrap();
+    catalog.save_filter_record(&record("Bb", &["b"])).await.unwrap();
+    let mut bb = catalog.filter_records().await.unwrap().remove(1);
+    assert_eq!(bb.name, "Bb");
+    bb.name = "aa".into();
+    invalid(&catalog.save_filter_record(&bb).await.unwrap_err(), "name");
+    bb.name = "Cc".into();
+    catalog.save_filter_record(&bb).await.unwrap();
+    // A case-only change of its own name is not a clash.
+    bb = catalog.filter_records().await.unwrap().remove(1);
+    bb.name = "CC".into();
+    catalog.save_filter_record(&bb).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_filter_record_cannot_claim_a_user_alias_and_aliases_and_names_share_one_namespace() {
+    let (_fx, catalog) = open().await;
+    catalog.add_built_in_alias("L", "Lumi 2").await.unwrap();
+    invalid(&catalog.save_filter_record(&record("LUMI 2", &["x"])).await.unwrap_err(), "name");
+    invalid(
+        &catalog.save_filter_record(&record("Other", &["lumi 2"])).await.unwrap_err(),
+        "matchValues",
+    );
+    // An edit of an existing record onto the alias is refused too.
+    catalog.save_filter_record(&record("Other", &["o"])).await.unwrap();
+    let mut other = catalog.filter_records().await.unwrap().remove(0);
+    other.match_values.push(" Lumi 2 ".into());
+    invalid(&catalog.save_filter_record(&other).await.unwrap_err(), "matchValues");
+    // The reverse order stays refused, and a built-in's own name is still the user's to reuse.
+    invalid(&catalog.add_built_in_alias("R", "other").await.unwrap_err(), "alias");
+    catalog.save_filter_record(&record("Ha", &["Ha"])).await.unwrap();
+}

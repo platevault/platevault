@@ -204,7 +204,6 @@ impl Catalog {
                         .await?;
                 if current.is_none() && edit.revision == 0 {
                     refuse_deleted(conn, edit.id).await?;
-                    super::aliases::refuse_taken_name(conn, &edit.name).await?;
                 }
                 let next = next(edit.id, current, edit.revision, "filter")?;
                 let saved = FilterRecord { revision: next, ..edit };
@@ -316,6 +315,7 @@ pub(super) async fn check_removal(
 
 /// Insert or overwrite a filter record at its revision.
 pub(super) async fn write_filter(conn: &mut SqliteConnection, filter: &FilterRecord) -> Result<()> {
+    super::aliases::refuse_clashes(conn, filter).await?;
     sqlx::query(
         "INSERT INTO filters (id, name, match_values, bands, revision, updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \

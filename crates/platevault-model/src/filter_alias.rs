@@ -100,6 +100,12 @@ impl FilterAliases {
         built_in_filter(value).or_else(|| self.by_key.get(&comparison_key(value)).copied())
     }
 
+    /// The built-in filter a value names as one of the user's own aliases.
+    #[must_use]
+    pub fn user_alias(&self, value: &str) -> Option<&'static str> {
+        self.by_key.get(&comparison_key(value)).copied()
+    }
+
     /// As [`same_filter`], also counting the user's aliases.
     #[must_use]
     pub fn same(&self, a: &str, b: &str) -> bool {

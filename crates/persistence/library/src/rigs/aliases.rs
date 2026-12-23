@@ -164,15 +164,49 @@ async fn alias_rows(conn: &mut SqliteConnection) -> Result<Vec<(String, String)>
     rows.iter().map(|row| Ok((row.try_get("alias")?, row.try_get("filter")?))).collect()
 }
 
-/// Refuse a new filter whose name is another filter's name, ignoring case and
-/// surrounding space. A built-in's name is not taken: a record named Ha is the
-/// user's own Ha, and it matches the built-in's aliases (`same_filter`).
-pub(super) async fn refuse_taken_name(conn: &mut SqliteConnection, name: &str) -> Result<()> {
-    let key = name.trim().to_lowercase();
-    let names = sqlx::query("SELECT name FROM filters").fetch_all(&mut *conn).await?;
+/// Refuse a filter record that clashes in the one name space shared by filter
+/// names and user aliases, ignoring case and surrounding space: a name another
+/// record has (checked for a new record or a changed name, so a record already
+/// saved under a clashing name stays editable), and a name or FILTER value that
+/// is one of the user's aliases. A built-in's own name is not taken: a record
+/// named Ha is the user's own Ha, and it matches the built-in's aliases
+/// (`same_filter`).
+pub(super) async fn refuse_clashes(
+    conn: &mut SqliteConnection,
+    filter: &platevault_model::FilterRecord,
+) -> Result<()> {
+    let aliases = read_aliases(conn).await?;
+    if aliases.user_alias(&filter.name).is_some() {
+        return Err(LibraryError::invalid_field(
+            "name",
+            format!("{} is an alias of a built-in filter", filter.name),
+        ));
+    }
+    if let Some(value) = filter.match_values.iter().find(|v| aliases.user_alias(v).is_some()) {
+        return Err(LibraryError::invalid_field(
+            "matchValues",
+            format!("{value} is an alias of a built-in filter"),
+        ));
+    }
+    let id = filter.id.to_string();
+    let stored: Option<String> = sqlx::query_scalar("SELECT name FROM filters WHERE id = ?1")
+        .bind(&id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let key = filter.name.trim().to_lowercase();
+    if stored.is_some_and(|name| name.trim().to_lowercase() == key) {
+        return Ok(());
+    }
+    let names = sqlx::query("SELECT name FROM filters WHERE id <> ?1")
+        .bind(&id)
+        .fetch_all(&mut *conn)
+        .await?;
     for row in &names {
         if row.try_get::<String, _>("name")?.trim().to_lowercase() == key {
-            return Err(LibraryError::invalid_field("name", format!("a filter {name} exists")));
+            return Err(LibraryError::invalid_field(
+                "name",
+                format!("a filter {} exists", filter.name),
+            ));
         }
     }
     Ok(())
