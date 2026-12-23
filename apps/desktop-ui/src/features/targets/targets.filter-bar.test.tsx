@@ -1,7 +1,7 @@
 /** targets tests, part 2 (split from targets.test.tsx). */
 import { TEST_MS, M31, planWindow, snapshot, planReview, M33, renderAt } from "./__fixtures__/targets-test-setup"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it } from "vitest"
 import { formatCount } from "@/lib/format"
@@ -15,6 +15,7 @@ function host(...args: Parameters<typeof answers>) {
   return lib
 }
 afterEach(() => {
+  cleanup()
   clearMocks()
 })
 

@@ -6,7 +6,7 @@
  */
 import { TEST_MS, M31, WINDOW, WINDOWS, subscription, status, detail, renderTarget, openExport } from "./__fixtures__/target-test-setup"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it } from "vitest"
 import { m } from "@/lib/i18n"
@@ -19,6 +19,7 @@ function host(...args: Parameters<typeof answers>) {
   return lib
 }
 afterEach(() => {
+  cleanup()
   clearMocks()
 })
 

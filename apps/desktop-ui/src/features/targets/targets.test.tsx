@@ -25,6 +25,7 @@ function host(...args: Parameters<typeof answers>) {
   return lib
 }
 afterEach(() => {
+  cleanup()
   clearMocks()
 })
 
