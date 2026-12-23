@@ -54,9 +54,7 @@ pub fn require_root_identity(identity: &FileIdentity) -> Result<()> {
 }
 
 pub fn same_volume(left: &VolumeIdentity, right: &VolumeIdentity) -> bool {
-    left.filesystem == right.filesystem
-        && left.stable_id.is_some()
-        && left.stable_id == right.stable_id
+    left.same_volume(right)
 }
 
 /// Remount-stable identity of the same root folder.

@@ -22,10 +22,10 @@
  *   blocker) are reported as such, never as applied.
  */
 import { hashKey, type QueryClient } from "@tanstack/react-query"
-import { useSyncExternalStore } from "react"
 import { type ActionResult, type ApplyProgress, type ApplyReport_Serialize, type ApplyRequest, type ApplyStatus_Serialize, type ApplyWaiting, type ErrorResponse, type ForeignFile_Serialize, type LibraryFailure, library } from "@/api/ipc"
 import { applyPreviewQuery, invalidateProjectReads, projectWrite } from "./queries"
 import { pathKey, samePath } from "@/lib/native-path"
+import { createStore } from "@/lib/store"
 
 export type ApplyRun =
   | { phase: "starting" }
@@ -36,27 +36,26 @@ export type ApplyRun =
 /** How often a running Apply's durable status is read. */
 export const APPLY_STATUS_POLL_MS = 1000
 
-const runs = new Map<string, ApplyRun>()
+const runs = createStore<ReadonlyMap<string, ApplyRun>>(new Map())
 const polls = new Map<string, ReturnType<typeof setTimeout>>()
 const clients = new Map<string, QueryClient>()
 /** The request each Project last started, with the evidence of each ticked file as the user reviewed it. */
 const requests = new Map<string, { request: ApplyRequest; reviewed: ForeignFile_Serialize[] }>()
-const listeners = new Set<() => void>()
+
+const runOf = (projectId: string) => runs.get().get(projectId)
 
 function set(projectId: string, run: ApplyRun | null) {
-  if (run) runs.set(projectId, run)
-  else runs.delete(projectId)
-  for (const listener of listeners) listener()
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
+  runs.set((previous) => {
+    const next = new Map(previous)
+    if (run) next.set(projectId, run)
+    else next.delete(projectId)
+    return next
+  })
 }
 
 /** The Apply of `projectId` this window started, or null. */
 export function useApplyRun(projectId: string): ApplyRun | null {
-  return useSyncExternalStore(subscribe, () => runs.get(projectId) ?? null)
+  return runs.use((all) => all.get(projectId) ?? null)
 }
 
 /** Read the status again after `APPLY_STATUS_POLL_MS`, replacing any read already scheduled. */
@@ -85,11 +84,11 @@ function follow(projectId: string, status: ApplyStatus_Serialize) {
 
 /** Read the running Apply's durable status now. A failed read is shown beside Cancel and read again, never taken for an outcome: the build goes on. */
 async function refresh(projectId: string) {
-  const run = runs.get(projectId)
+  const run = runOf(projectId)
   if (run?.phase !== "running") return
   const result = await library.projectApplyStatus(run.progress.operationId)
   // A run dismissed or replaced meanwhile keeps what it holds now.
-  const now = runs.get(projectId)
+  const now = runOf(projectId)
   if (now?.phase !== "running" || now.progress.operationId !== run.progress.operationId) return
   if (result.ok) follow(projectId, result.data)
   else {
@@ -101,7 +100,7 @@ async function refresh(projectId: string) {
 /** Start the Apply the sheet reviewed: its revision, basis digest and ticked files, exactly as the sheet read them. `reviewed` is each ticked file as the sheet showed it. */
 export function beginApply(client: QueryClient, request: ApplyRequest, reviewed: ForeignFile_Serialize[] = []): Promise<ActionResult<unknown>> {
   const projectId = request.projectId
-  const current = runs.get(projectId)?.phase
+  const current = runOf(projectId)?.phase
   if (current === "starting" || current === "running") return Promise.resolve({ ok: true, data: null })
   requests.set(projectId, { request, reviewed })
   set(projectId, { phase: "starting" })
@@ -132,11 +131,11 @@ export function startApply(client: QueryClient, request: ApplyRequest, reviewed:
  */
 export async function retryApply(client: QueryClient, projectId: string, review: () => void): Promise<void> {
   const last = requests.get(projectId)
-  const run = runs.get(projectId)
+  const run = runOf(projectId)
   if (!last || run?.phase !== "settled") return
   const fresh = await client.fetchQuery({ ...applyPreviewQuery(projectId), staleTime: 0 }).catch(() => null)
   // A run dismissed or replaced meanwhile is left as it is.
-  if (runs.get(projectId) !== run) return
+  if (runOf(projectId) !== run) return
   const { request, reviewed } = last
   const now = new Map((fresh?.foreign ?? []).map((f) => [pathKey(f.path), hashKey([f.evidence])]))
   const unchanged =
@@ -154,7 +153,7 @@ export async function retryApply(client: QueryClient, projectId: string, review:
 
 /** A waiting event: the wait for a tool began or ended, so read the status again. */
 export function applyWaiting(event: ApplyWaiting): void {
-  const run = runs.get(event.projectId)
+  const run = runOf(event.projectId)
   if (run?.phase === "running" && run.progress.operationId === event.operationId) void refresh(event.projectId)
 }
 
@@ -165,11 +164,11 @@ export function applyWaiting(event: ApplyWaiting): void {
  * Cancel is returned for its trigger to show.
  */
 export async function cancelApply(projectId: string): Promise<ActionResult<null> | void> {
-  const run = runs.get(projectId)
+  const run = runOf(projectId)
   if (run?.phase !== "running") return { ok: false, failure: { source: "ipc", command: "projectApplyCancel", detail: "no running Apply" } }
   const result = await library.projectApplyCancel(run.progress.operationId)
   if (!result.ok) return result
-  if (runs.get(projectId)?.phase === "running") follow(projectId, result.data)
+  if (runOf(projectId)?.phase === "running") follow(projectId, result.data)
 }
 
 /**
@@ -178,17 +177,17 @@ export async function cancelApply(projectId: string): Promise<ActionResult<null>
  * Project was never applied; a run this window already holds is left as it is.
  */
 export async function showLatestApply(projectId: string): Promise<ActionResult<"shown" | "none">> {
-  if (runs.has(projectId)) return { ok: true, data: "shown" }
+  if (runOf(projectId) !== undefined) return { ok: true, data: "shown" }
   const result = await library.projectApplyLatest(projectId)
   if (!result.ok) return result
   if (result.data === null) return { ok: true, data: "none" }
-  if (!runs.has(projectId)) follow(projectId, result.data)
+  if (runOf(projectId) === undefined) follow(projectId, result.data)
   return { ok: true, data: "shown" }
 }
 
 /** Put a settled or stopped run away. */
 export function dismissApply(projectId: string): void {
-  const phase = runs.get(projectId)?.phase
+  const phase = runOf(projectId)?.phase
   if (phase === "settled" || phase === "stopped") set(projectId, null)
 }
 
@@ -198,6 +197,5 @@ export function resetApplyRuns(): void {
   polls.clear()
   clients.clear()
   requests.clear()
-  runs.clear()
-  for (const listener of listeners) listener()
+  runs.set(new Map())
 }

@@ -526,7 +526,7 @@ pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedPage, TrashedQu
 mod frame_thumbnails;
 mod measurements;
 mod projects;
-pub use projects::ProgressBasis;
+pub use projects::{pixel_scale_arcsec, ProgressBasis};
 
 pub use frame_thumbnails::{StoredThumbnail, ThumbnailBasis};
 pub use measurements::{validity, ContentIdentity, FrameRecordBasis, ImportReviewInput};

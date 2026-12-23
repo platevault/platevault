@@ -105,6 +105,8 @@ function frame(a: Asset_Serialize, fwhm: number | null): ReviewFrame_Serialize {
     label: LABEL[a.quality],
     quality: a.quality,
     otherCopies: [],
+    // 3.76 um pixels at 530 mm.
+    pixelScaleArcsec: 1.4633125877152495,
     state: {
       assetId: a.id,
       state: fwhm === null ? "not_measured" : "cached",

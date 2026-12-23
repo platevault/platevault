@@ -27,6 +27,7 @@ pub mod inventory;
 pub mod issues;
 pub mod layout;
 pub mod library;
+pub mod link_probe;
 pub mod lookup_provider;
 pub mod model;
 pub mod naming;
