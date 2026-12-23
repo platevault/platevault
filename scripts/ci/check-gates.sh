@@ -59,6 +59,10 @@
 #                   is confined to test files: `generated-drift` is then not needed
 #                   and `contracts-drift` covers the declaration half. Anything but
 #                   'false' (empty, unreadable) means a generator input changed.
+#   OS_MACOS        needs.changes.outputs.os_macos and os_windows: 'true' when a pull
+#   OS_WINDOWS      request touches a crate with code for that OS, a shared driver or
+#                   an unknown path. os-macos and os-windows are then needed. The
+#                   merge queue and main need both whatever these say.
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -76,6 +80,8 @@ HEAVY_TIER="${HEAVY_TIER:-}"
 UI_VITEST="${UI_VITEST:-}"
 DESKTOP_VITEST="${DESKTOP_VITEST:-}"
 DRIFT_CARGO="${DRIFT_CARGO:-true}"
+OS_MACOS="${OS_MACOS:-}"
+OS_WINDOWS="${OS_WINDOWS:-}"
 case "$DRIFT_CARGO" in
   true | false) ;;
   *) DRIFT_CARGO=true ;; # an unreadable output runs the check
@@ -118,6 +124,12 @@ expected() {
       [ "$HEAVY" = true ] || [ "$RUST" = true ] ;;
     rust-doctests | catalog-xvfb)
       [ "$HEAVY" = true ] ;;
+    # The macOS and Windows jobs: every merge_group and push, and a pull request
+    # on that OS's lane. `${OS_...:-}` because the drift test sources this alone.
+    os-macos)
+      [ "$HEAVY" = true ] || [ "${OS_MACOS:-}" = true ] ;;
+    os-windows)
+      [ "$HEAVY" = true ] || [ "${OS_WINDOWS:-}" = true ] ;;
     contracts-drift)
       { [ "$RUST" != true ] || [ "${DRIFT_CARGO:-true}" = false ]; } \
         && { [ "$FRONTEND" = true ] || [ "$SPEC_CONTRACTS" = true ]; } ;;
@@ -170,7 +182,7 @@ if [ "$changes_result" != success ]; then
 fi
 
 failed=0
-for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS HEAVY_TIER; do
+for lane in RUST FRONTEND SCRIPTS SPEC_CONTRACTS HEAVY_TIER OS_MACOS OS_WINDOWS; do
   case "${!lane}" in
     true | false) ;;
     *) echo "::error::lane output $lane is '${!lane}', expected true or false, so no lane decision can be trusted."; failed=1 ;;
@@ -193,7 +205,7 @@ fi
 # it has to see.
 case "$GATE" in
   integration)
-    must_need="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
+    must_need="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy os-macos os-windows" ;;
   ui) must_need="heavy release-scripts" ;;
 esac
 for job in $must_need; do

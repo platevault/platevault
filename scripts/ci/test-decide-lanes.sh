@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/decide-lanes.sh"
 set +e
 mode=${1:-}
-inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP)
+inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP OS_MACOS OS_WINDOWS)
 
 # main's decision before this change, verbatim except for reading env vars.
 old_decide() {
@@ -96,13 +96,35 @@ if [ "$mode" != --against-main ]; then
   # The contracts package tests read the spec contracts from disk.
   scope_check scope-spec-contracts "false false false" 'SPEC_CONTRACTS' 'desktop_vitest=related ui_vitest=full'
   scope_check scope-full-suite "true true true" '' 'desktop_vitest=full ui_vitest=full'
-  # The script prints both blocks, in this order.
+  # The script prints all three blocks, in this order.
   got=$(env -i PATH="$PATH" ALL=true FRONTEND=true FORCE_FULL_SHARED=false FORCE_FULL_RUST=false \
     FORCE_FULL_FRONTEND=false FRONTEND_FULL=false RUST=false SCRIPTS=false DOCS=false UNCLASSIFIED=false \
     DRIFT_INPUTS=false SPEC_CONTRACTS=false DESKTOP_OTHER=false DESKTOP_UI_OTHER=false DESKTOP_UI_SETUP=false \
+    OS_MACOS=false OS_WINDOWS=false \
     bash "$here/decide-lanes.sh" | tr '\n' ' ')
-  want='rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false desktop_vitest=related ui_vitest=related '
-  if [ "$got" = "$want" ]; then echo "ok   script-prints-lanes-then-vitest-scope"; else echo "FAIL script-prints-lanes-then-vitest-scope: got [$got] want [$want]"; fail=1; fi
+  want='rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false desktop_vitest=related ui_vitest=related os_macos=false os_windows=false '
+  if [ "$got" = "$want" ]; then echo "ok   script-prints-lanes-then-vitest-scope-then-os"; else echo "FAIL script-prints-lanes-then-vitest-scope-then-os: got [$got] want [$want]"; fail=1; fi
+fi
+
+# Whether a pull request runs the macOS and Windows jobs (os_lanes), from the
+# full_suite value that decide printed and the filters.
+os_check() { # name full_suite "TRUE_INPUT..." expected
+  local name=$1 full_suite=$2 set_true=$3 want=$4 got v
+  for v in "${inputs[@]}"; do unset "$v"; done
+  for v in $set_true; do export "$v=true"; done
+  got=$(os_lanes "$full_suite" | tr '\n' ' ')
+  got=${got% }
+  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: got [$got] want [$want]"; fail=1; fi
+}
+if [ "$mode" != --against-main ]; then
+  os_check os-docs-only false 'ALL DOCS' 'os_macos=false os_windows=false'
+  os_check os-rust-outside-both false 'ALL RUST' 'os_macos=false os_windows=false'
+  os_check os-macos-crate false 'ALL RUST OS_MACOS' 'os_macos=true os_windows=false'
+  os_check os-windows-crate false 'ALL RUST OS_WINDOWS' 'os_macos=false os_windows=true'
+  os_check os-shared-crate false 'ALL RUST OS_MACOS OS_WINDOWS' 'os_macos=true os_windows=true'
+  os_check os-crate-manifest false 'ALL FORCE_FULL_RUST' 'os_macos=true os_windows=true'
+  # A shared driver or an unknown path (a workflow file, rust-toolchain.toml).
+  os_check os-full-suite true 'ALL UNCLASSIFIED' 'os_macos=true os_windows=true'
 fi
 
 # Input validation: every raw filter boolean must be exactly true or false.
@@ -165,9 +187,9 @@ drift_check() { # ci.yml path; prints the reason and returns 1 on drift
     echo "filter lines that are not single-quoted list entries:"; echo "$bad"
     return 1
   fi
-  # `drift_inputs` only narrows the `rust` patterns, and the desktop_* filters only
-  # narrow `frontend`, so they add nothing to the known set.
-  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" && $1 != "drift_inputs" && $1 !~ /^desktop_/ { print $2 }' <<<"$listed" | sort -u)
+  # `drift_inputs` and the os_* filters only narrow the `rust` patterns, and the
+  # desktop_* filters only narrow `frontend`, so they add nothing to the known set.
+  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" && $1 != "drift_inputs" && $1 !~ /^desktop_/ && $1 !~ /^os_/ { print $2 }' <<<"$listed" | sort -u)
   excluded=$(awk -F'\t' '$1 == "unclassified" && $2 ~ /^!/ { print substr($2, 2) }' <<<"$listed" | sort -u)
   head_pat=$(awk -F'\t' '$1 == "unclassified" && $2 !~ /^!/ { print $2 }' <<<"$listed")
   if [ -n "$known" ] && [ "$known" = "$excluded" ] && [ "$head_pat" = '**' ]; then
@@ -243,5 +265,27 @@ if [ "$mode" != --against-main ]; then
   # A Rust-only change runs the desktop specs that read files from disk too.
   guard_check guards-pull_request-rust-change-runs-rust 'rust-tests=true frontend-tests=true' pull_request success 'rust=true frontend=false desktop_vitest=related'
   guard_check guards-pull_request-docs-only-skips-desktop-vitest 'rust-tests=false frontend-tests=false' pull_request success 'rust=false frontend=false desktop_vitest=none'
+  # The macOS and Windows jobs: the queue and main run both whatever the planner
+  # said, a pull request runs each on its own lane only.
+  os_guards() { # event changes_result planner-output
+    local kv args=() heavy=true
+    [ "$1" = pull_request ] && heavy=false
+    for kv in $3; do args+=("$kv"); done
+    python3 "$here/gate-if-eval.py" "$ci" "event=$1" "heavy=$heavy" "changes_result=$2" "${args[@]}" \
+      | awk -F'\t' '$1 ~ /^os-(macos|windows)$/ { printf "%s=%s ", $1, $2 }'
+  }
+  os_guard_check() { # name want event changes_result planner-output
+    local got
+    got=$(os_guards "$3" "$4" "$5"); got=${got% }
+    if [ "$got" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: got [$got] want [$2]"; fail=1; fi
+  }
+  for event in merge_group push; do
+    os_guard_check "os-guards-$event-docs-only-run-both" 'os-macos=true os-windows=true' "$event" success "$docs_lanes"
+    os_guard_check "os-guards-$event-failed-planner-runs-both" 'os-macos=true os-windows=true' "$event" failure ""
+  done
+  os_guard_check os-guards-pull_request-docs-only-runs-neither 'os-macos=false os-windows=false' pull_request success "$docs_lanes"
+  os_guard_check os-guards-pull_request-failed-planner-runs-neither 'os-macos=false os-windows=false' pull_request failure 'os_macos=true os_windows=true'
+  os_guard_check os-guards-pull_request-macos-lane 'os-macos=true os-windows=false' pull_request success 'os_macos=true os_windows=false'
+  os_guard_check os-guards-pull_request-windows-lane 'os-macos=false os-windows=true' pull_request success 'os_macos=false os_windows=true'
 fi
 exit $fail
