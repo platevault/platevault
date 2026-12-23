@@ -28,6 +28,11 @@
 import { useSyncExternalStore } from 'react';
 import { getPreferences, subscribePreferences } from '@/data/preferences';
 import { m } from '@/lib/i18n';
+import {
+  ROW_HEIGHT_PX,
+  SPACING_BASE_PX,
+  TEXT_SCALE_BASE_PX,
+} from '@/styles/tokens.scale';
 
 /**
  * Memoized dynamic import of the Tauri core API (`isTauri()`). Several
@@ -147,40 +152,16 @@ function isThemeChoice(v: unknown): v is ThemeChoice {
 }
 
 /**
- * Base pixel values for the shared spacing/type-scale tokens (tokens.css
- * `:root`), duplicated here rather than read via `getComputedStyle` —
- * jsdom (vitest) doesn't reliably resolve stylesheet-declared custom
- * properties through computed style, which would make scaling non-
- * deterministic under test. Keep these in sync with tokens.css if its base
- * `--pv-sp-*` / `--pv-text-*` values ever change — `theme.tokens-drift.test.ts`
- * asserts these tables match the parsed tokens.css `:root` values.
+ * Base pixel values for the shared spacing and type-scale tokens, and the
+ * row height per density, read from the token CSS by
+ * scripts/gen-token-types.mjs into tokens.scale.ts (`task check-generated`
+ * fails when the committed file is stale). They are tables rather than
+ * `getComputedStyle` reads because jsdom (vitest) doesn't reliably resolve
+ * stylesheet-declared custom properties, which would make scaling
+ * non-deterministic under test. Row-driven virtualizers (e.g. TargetsTable)
+ * read ROW_HEIGHT_PX so the initial `estimateSize` tracks the active density.
  */
-export const SPACING_BASE_PX: Record<string, number> = {
-  '--pv-sp-0': 2,
-  '--pv-sp-1': 4,
-  '--pv-sp-2': 8,
-  '--pv-sp-3': 12,
-  '--pv-sp-4': 16,
-  '--pv-sp-5': 24,
-  '--pv-sp-6': 32,
-  '--pv-sp-7': 48,
-};
-
-/**
- * Text-scale token values (px) at the 14px default root — the same numbers
- * tokens.css encodes as rem (`11/14`, `12/14`, ...). Kept here, rather than
- * only in rem, so `applyFontSize`'s per-token rounding guard (spec 055 T011)
- * has an integer starting point to scale from.
- */
-export const TEXT_SCALE_BASE_PX: Record<string, number> = {
-  '--pv-text-xs': 11,
-  '--pv-text-sm': 12,
-  '--pv-text-base': 14,
-  '--pv-text-md': 16,
-  '--pv-text-lg': 18,
-  '--pv-text-xl': 20,
-  '--pv-text-2xl': 24,
-};
+export { ROW_HEIGHT_PX, SPACING_BASE_PX, TEXT_SCALE_BASE_PX };
 
 /** Rescales the spacing token table onto <html> inline styles; `scale === 1` clears the override (back to tokens.css defaults). */
 function applyTokenScale(base: Record<string, number>, scale: number): void {
@@ -332,21 +313,6 @@ const DENSITY_SPACING_SCALE: Record<string, number> = {
   compact: 0.75,
   comfortable: 1,
   spacious: 1.25,
-};
-
-/**
- * `--pv-row-height` px per density choice (tokens.css `:root` base + the
- * `.density-compact`/`.density-spacious` overrides) — duplicated here for the
- * same reason as SPACING_BASE_PX/TEXT_SCALE_BASE_PX (jsdom can't reliably
- * resolve stylesheet custom properties). Row-driven virtualizers (e.g.
- * TargetsTable) read this instead of a hardcoded estimate so the initial
- * `estimateSize` tracks the active density; `theme.tokens-drift.test.ts`
- * keeps it in sync with tokens.css.
- */
-export const ROW_HEIGHT_PX: Record<string, number> = {
-  compact: 24,
-  comfortable: 32,
-  spacious: 40,
 };
 
 export function applyDensity(density?: string): void {

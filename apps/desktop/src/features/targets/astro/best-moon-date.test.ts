@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment node
 
 /**
  * best-moon-date.test.ts — spec 044 FR-009 amendment (iteration 2026-07-17).

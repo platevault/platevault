@@ -143,6 +143,38 @@ platform = 'cfg(windows)'
 retries = 1
 
 # ---------------------------------------------------------------------------
+# Release-candidate journey set (`suite: release` in e2e.yml): the e2e profile
+# without five lower-risk variants whose behaviour a component test or the
+# nightly lane covers (test audit, 2026-12-22). The Ubuntu, Windows and macOS
+# release shards select this profile. The destructive filesystem, restart
+# persistence and native window journeys stay in it.
+#
+# The five run in the nightly lane instead: the smoke-ubuntu job of e2e.yml
+# runs them with `--profile e2e` and an explicit list when heavy.yml calls it
+# with `suite: smoke`. The standalone `suite: macos` dispatch also keeps the
+# `e2e` profile, so it still runs all of them. Keep the two lists identical.
+# Both profiles select the tests by exact name. The nightly step checks each
+# of the five names against the archive before it runs, so a rename or a typo
+# in one name fails the step; in the release matrix it shows as a missing
+# journey.
+#
+# `inherits` keeps the e2e profile's retries, timeouts and overrides. A
+# `default-filter` is not inherited, so the legacy-binary exclusion repeats.
+# ---------------------------------------------------------------------------
+[profile.e2e-rc]
+inherits = "e2e"
+default-filter = """
+not binary_id(/library_rebuild_journeys$/)
+& not (
+  test(=calibration_ui_confirmed_master_shows_kind_conditional_detail)
+  | test(=inbox_ui_unsplit_unclassified_folder_badge_is_not_classified)
+  | test(=targets_ui_astronomy_columns_disclose_placeholder_without_site)
+  | test(=settings_ui_ingestion_toggle_autosaves_no_global_save_button)
+  | test(=targets_ui_identity_columns_stay_pinned_while_table_scrolls)
+)
+"""
+
+# ---------------------------------------------------------------------------
 # CI profile for the Layer-1 workspace test run (spec: build/adopt-nextest).
 #
 # Used by CI via `cargo nextest run --workspace --profile ci`. Local `task test`
@@ -184,7 +216,8 @@ path = "junit.xml"
 # `library_rebuild_journeys` (crates/e2e-tests) is the real-UI binary for the
 # rebuilt `apps/desktop-ui` frontend. Until the `astro-plan-qnv6v` cutover the
 # legacy runs must not pick it up, so the default, e2e and ci profiles carry a
-# default-filter that excludes it. Remove the three filters at cutover.
+# default-filter that excludes it. Remove the four filters (default, e2e,
+# e2e-rc and ci) at cutover.
 #
 # The `binary_id(/regex/)` form is deliberate: nextest rejects a config whose
 # exact `binary(...)` or `binary_id(...)` name matches nothing, and the binary
