@@ -39,6 +39,7 @@ pub mod planning_calendar;
 pub mod planning_project;
 pub mod plate_solve;
 pub mod preferences;
+pub mod project_folder;
 pub mod project_groups;
 pub mod project_output;
 pub mod project_picker;

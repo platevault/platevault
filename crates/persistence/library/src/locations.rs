@@ -11,9 +11,9 @@ use super::{
     add_issue, insert_location, issues, load_location, load_operation_row,
     location_failure_from_row, location_from_row, mark_scope_incomplete, path_key, plan_overlap,
     recheck_overlap, require_absolute, require_active, require_revision, require_root_identity,
-    root_scope, running_operation, same_root, scoped, search_again, set_location_unavailable,
-    settings_audit, valid_name, valid_reason, Catalog, LibraryError, LocationFailure,
-    LocationRegistration, Result, StaleRoots,
+    root_scope, roots_overlap, running_operation, same_root, scoped, search_again,
+    set_location_unavailable, settings_audit, valid_name, valid_reason, Catalog, LibraryError,
+    LocationFailure, LocationRegistration, Result, StaleRoots,
 };
 
 impl Catalog {
@@ -204,6 +204,17 @@ impl Catalog {
         rows.iter().map(location_from_row).collect()
     }
 
+    /// The registered location `parent` is inside, is, or contains, whatever
+    /// its role, or `None` (PREP-FR-22; the overlap rule of LIB-FR-01). A
+    /// Retired location's root is free (LIB-FR-15).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` when the catalog cannot be read.
+    pub async fn overlapping_location(&self, parent: &NativePath) -> Result<Option<Location>> {
+        let mut conn = self.reader().await?;
+        overlapping_location_in(&mut conn, parent).await
+    }
+
     /// Every location with its last access failure, each pair read from one
     /// location row, so availability and reason never come from different states.
     ///
@@ -215,6 +226,25 @@ impl Catalog {
         let mut conn = self.reader().await?;
         read_locations_with_failures(&mut conn, || async {}).await
     }
+}
+
+/// The active location `parent` overlaps, compared by that location's own
+/// case and normalization rules.
+pub async fn overlapping_location_in(
+    conn: &mut SqliteConnection,
+    parent: &NativePath,
+) -> Result<Option<Location>> {
+    let rows =
+        sqlx::query("SELECT * FROM locations WHERE lifecycle = 'active' ORDER BY created_at, id")
+            .fetch_all(&mut *conn)
+            .await?;
+    for row in &rows {
+        let location = location_from_row(row)?;
+        if roots_overlap(&location.path, parent, &location.identity.volume) {
+            return Ok(Some(location));
+        }
+    }
+    Ok(None)
 }
 
 // Locations with their failures, both read from the same row. `between` runs after

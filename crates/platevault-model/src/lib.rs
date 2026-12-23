@@ -110,6 +110,8 @@ mod project_picker;
 pub use project_picker::*;
 mod project_view;
 pub use project_view::*;
+mod project_folder;
+pub use project_folder::*;
 mod project_lifecycle;
 pub use project_lifecycle::*;
 mod project_output;

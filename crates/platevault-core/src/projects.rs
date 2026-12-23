@@ -391,7 +391,9 @@ impl Library {
     ///
     /// # Errors
     /// `InvalidInput` naming the processing location when it is relative, or
-    /// for one that is not a path of this operating system; otherwise as
+    /// for one that is not a path of this operating system; `InvalidField`
+    /// naming `parent` when the guard refuses it ([`Library::check_project_parent`],
+    /// PREP-FR-22); otherwise as
     /// `Catalog::set_project_view_settings`.
     pub async fn set_project_view_settings(
         &self,
@@ -401,6 +403,7 @@ impl Library {
     ) -> Result<ProjectDesired, LibraryError> {
         if let Some(parent) = &settings.parent {
             layout::require_absolute_processing_location(&parent.to_path_buf()?)?;
+            self.check_project_parent(parent).await?;
         }
         self.catalog().set_project_view_settings(id, expected, settings).await
     }

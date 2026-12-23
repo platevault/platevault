@@ -855,6 +855,45 @@ async fn a_relative_processing_location_is_refused_and_an_absolute_one_saves() {
     assert_eq!(desired(&world).await.settings, settings, "the absolute location is stored");
 }
 
+/// PREP-FR-22, PREP-AC-42 (astro_plan-sgc7c): a parent inside, equal to or
+/// containing a registered location, of either role, is refused at save
+/// naming that location, and nothing is stored; a sibling folder saves.
+#[tokio::test]
+async fn a_processing_location_overlapping_a_registered_location_is_refused() {
+    let world = world().await;
+    let before = desired(&world).await;
+    let captures = world.captures.path.to_path_buf().unwrap();
+    let calibration = world.calibration.path.to_path_buf().unwrap();
+    let overlapping = [
+        (captures.join("Projects"), &world.captures.name),
+        (captures.clone(), &world.captures.name),
+        (captures.parent().unwrap().to_path_buf(), &world.captures.name),
+        (calibration, &world.calibration.name),
+    ];
+    for (parent, named) in overlapping {
+        let mut settings = before.settings.clone();
+        settings.parent = Some(NativePath::from_path(&parent));
+        let error = world
+            .library
+            .set_project_view_settings(world.project, before.revision, &settings)
+            .await
+            .unwrap_err();
+        let LibraryError::InvalidField { field, message } = &error else {
+            panic!("{}: expected a field refusal, got {error:?}", parent.display());
+        };
+        assert_eq!(field.as_str(), "parent");
+        assert!(message.contains(named.as_str()), "{}: {message}", parent.display());
+        assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+    }
+    let mut settings = before.settings.clone();
+    settings.parent = Some(NativePath::from_path(&world.parent));
+    world
+        .library
+        .set_project_view_settings(world.project, before.revision, &settings)
+        .await
+        .unwrap();
+}
+
 /// STO-IMP-FR-09, STO-IMP-AC-12 (astro_plan-fwlbz): a Project's own keywords
 /// are refused at save, naming the field and WBPP, when WBPP would read one
 /// in the other; MOSAIC-PANEL saves.
