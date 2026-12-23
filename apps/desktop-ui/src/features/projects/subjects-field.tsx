@@ -29,6 +29,21 @@ function pickerSource(result: TargetsSearchResult): TargetSource {
   return result.source === "simbad" || result.source === "sesame" || result.source === "catalogue" ? result.source : "mine"
 }
 
+const CLASS_ORDER = ["galaxy", "nebula", "cluster", "other"] as const
+type ObjectClass = (typeof CLASS_ORDER)[number]
+
+/** The coarse class a target's wire object type lists under in the picker. */
+function objectClass(objectType: string): ObjectClass {
+  if (objectType === "galaxy" || objectType === "galaxy_cluster") return "galaxy"
+  if (objectType.endsWith("_nebula") || objectType === "supernova_remnant") return "nebula"
+  if (objectType === "open_cluster" || objectType === "globular_cluster") return "cluster"
+  return "other"
+}
+
+function classLabel(m: ReturnType<typeof useMessages>, cls: ObjectClass): string {
+  return cls === "galaxy" ? m.targets_class_galaxies() : cls === "nebula" ? m.targets_class_nebulae() : cls === "cluster" ? m.targets_class_clusters() : m.targets_class_other()
+}
+
 export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onChange: (update: (was: Subject[]) => Subject[]) => void }) {
   const m = useMessages()
   const [query, setQuery] = useState("")
@@ -43,9 +58,18 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
   // Online results group under the provider that answered; the lookup's state shows once, on the first online group.
   const groups: TargetResultGroup[] = (["mine", "catalogue", "sesame", "simbad"] as const).map((source) => ({
     source,
+    // Catalogue results arrive ranked; a stable sort by class keeps that rank inside each class.
     items: results
       .filter((r) => pickerSource(r) === source)
-      .map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
+      .map((r) => ({ r, cls: objectClass(r.target.objectType) }))
+      .sort((a, b) => CLASS_ORDER.indexOf(a.cls) - CLASS_ORDER.indexOf(b.cls))
+      .map(({ r, cls }) => ({
+        id: `${r.source}:${r.target.id}`,
+        name: r.target.designation,
+        detail: r.target.commonName ?? undefined,
+        added: subjects.some((s) => s.targetId === r.target.id),
+        group: source === "catalogue" ? classLabel(m, cls) : undefined,
+      })),
     status: source === "sesame" ? (search.isFetching ? "loading" : skipped) : undefined,
   }))
   const add = (targetId: string, name: string) => onChange((was) => (was.some((s) => s.targetId === targetId) ? was : [...was, { targetId, name }]))

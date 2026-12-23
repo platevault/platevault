@@ -124,6 +124,74 @@ fn known_designations_and_aliases_resolve_offline_with_seed_provenance() {
     );
 }
 
+fn designations(query: &str, limit: usize) -> Vec<String> {
+    index()
+        .search(&text(query, limit), &[])
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.candidate.designation)
+        .collect()
+}
+
+#[test]
+fn famous_objects_rank_first_for_short_and_common_name_queries() {
+    // F-22: text-only ranking buried famous targets under faint NGCs.
+    assert_eq!(designations("crab", 5)[0], "M 1");
+    let m3 = index().search(&text("m 3", 30), &[]).unwrap();
+    assert_eq!(m3[0].candidate.designation, "M 3");
+    let messier = |hit: &targets::TargetSearchHit| {
+        hit.candidate.catalogues.iter().any(|c| c.catalogue == Catalogue::Messier)
+    };
+    let leading = m3.iter().take_while(|hit| messier(hit)).count();
+    assert!(
+        leading >= 5 && m3[leading..].iter().all(|hit| !messier(hit)),
+        "Messier objects must precede every other catalogue"
+    );
+}
+
+#[test]
+fn within_a_catalogue_larger_objects_rank_first() {
+    let hits = index().search(&text("ngc 1", 400), &[]).unwrap();
+    let sizes: Vec<f64> = hits
+        .iter()
+        .filter(|hit| hit.rank == Some(RANK_PREFIX) && hit.candidate.common_name.is_none())
+        .filter(|hit| {
+            let has = |wanted| hit.candidate.catalogues.iter().any(|c| c.catalogue == wanted);
+            has(Catalogue::Ngc) && !has(Catalogue::Messier) && !has(Catalogue::Caldwell)
+        })
+        .map(|hit| hit.candidate.angular_size.map_or(0.0, |s| s.major_arcmin))
+        .collect();
+    assert!(sizes.len() > 10);
+    assert!(sizes.windows(2).all(|w| w[0] >= w[1]), "not size-ordered: {sizes:?}");
+}
+
+#[test]
+fn stars_and_double_stars_are_hidden_unless_named_exactly() {
+    let hidden = |hit: &targets::TargetSearchHit| {
+        matches!(hit.candidate.object_type.as_str(), "double_star" | "other")
+    };
+    for query in ["hd", "hd 1", "ngc 2", "a", "ads"] {
+        let hits = index().search(&text(query, 50), &[]).unwrap();
+        assert!(
+            hits.iter().filter(|hit| hit.rank != Some(RANK_EXACT)).all(|hit| !hidden(hit)),
+            "{query}"
+        );
+    }
+    // An exact designation still finds a hidden type.
+    let seed_json: serde_json::Value = serde_json::from_slice(SEED_JSON).unwrap();
+    let double = seed_json["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["object_type"] == "double_star")
+        .expect("seed has double stars")["primary_designation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hits = index().search(&text(&double, 5), &[]).unwrap();
+    assert_eq!(hits[0].candidate.designation, double);
+}
+
 #[test]
 fn typed_cone_returns_exactly_the_seed_objects_inside_it_nearest_first() {
     let center = cone(M31_RA, M31_DEC, 1.0);
