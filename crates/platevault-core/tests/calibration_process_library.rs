@@ -367,6 +367,7 @@ fn os_trash(fx: &Fixture) -> Arc<dyn platevault_core::custody::trash::OsTrash> {
 
 /// A registered dark whose count and every matching value are known: nothing
 /// stands in the way of its two raws.
+#[cfg(target_os = "linux")]
 async fn clear_dark(fx: &Fixture) -> Uuid {
     fx.world
         .sql(
@@ -379,6 +380,7 @@ async fn clear_dark(fx: &Fixture) -> Uuid {
     registered_dark(fx, "master_dark_300s.fits", &keywords).await
 }
 
+#[cfg(target_os = "linux")]
 fn dark_raws(fx: &Fixture) -> &[(PathBuf, Vec<u8>)] {
     &fx.raws[..apply_support::DARKS.len()]
 }

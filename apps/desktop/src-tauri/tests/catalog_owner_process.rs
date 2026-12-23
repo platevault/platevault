@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use desktop_shell::library_shell::{CATALOG_FILE, DATA_DIR_ENV, STARTUP_PROBE_ENV};
+#[cfg(target_os = "linux")]
+use desktop_shell::library_shell::CATALOG_FILE;
+use desktop_shell::library_shell::{DATA_DIR_ENV, STARTUP_PROBE_ENV};
 use persistence_library::CATALOG_OPEN_PROBE_ENV;
 
 const BIN: &str = env!("CARGO_BIN_EXE_platevault-library");
