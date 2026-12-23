@@ -24,8 +24,8 @@ use std::sync::LazyLock;
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use skymath::{
     alt_az, altitude_crossings, circular_distance, lunar_separation, moon_crossings,
-    moon_illumination, moon_phase_angle, moon_position_topocentric, sun_position, transit,
-    twilight, Angle, CrossingOutcome, Equatorial, Location, Twilight, TwilightOutcome,
+    moon_illumination, moon_phase_angle, moon_position_topocentric, precess, sun_position, transit,
+    twilight, Angle, CrossingOutcome, Epoch, Equatorial, Location, Twilight, TwilightOutcome,
 };
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
@@ -38,7 +38,18 @@ use crate::{
 };
 
 /// How every window is computed; named in each window basis.
-pub const METHOD: &str = "skymath 0.7.2, geometric, no refraction";
+///
+/// Window altitudes are geometric (no refraction). The Moon's displayed rise
+/// and set cross -0.8333 degrees. Time scales are not distinguished: UT1, TT
+/// and UTC are taken as equal. Moon age is the phase angle over 180 degrees
+/// times half a mean synodic month.
+pub const METHOD: &str = "skymath 0.7.2, geometric altitudes, no refraction; Moon rise and set at \
+     -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 180 x half a synodic month";
+
+/// Altitude of the Moon's centre at displayed rise and set: 34' refraction
+/// plus about 15.5' semi-diameter (the topocentric position already holds
+/// parallax). Window criteria keep the geometric obstruction floor.
+const MOON_RISE_SET_DEG: f64 = -0.8333;
 
 /// Separation sampling step and bisection resolution (R7).
 const SEPARATION_STEP: Duration = Duration::minutes(10);
@@ -388,8 +399,8 @@ pub fn night_sky(
     let bounds = night_bounds(&zone, night)?;
     let probes = probes(bounds);
     let dark = dark_spans(level, &probes, bounds, &location);
-    // The Moon's own rise and set are its true-horizon crossings.
-    let up = moon_up_spans(&probes, bounds, &location, 0.0);
+    // The Moon's own rise and set are almanac-style: upper limb with refraction.
+    let up = moon_up_spans(&probes, bounds, &location, MOON_RISE_SET_DEG);
     let rise = up.iter().map(|span| span.start).find(|at| *at > bounds.start);
     let set = up.iter().map(|span| span.end).find(|at| *at < bounds.end);
     let middle = bounds.start + (bounds.end - bounds.start) / 2;
@@ -828,19 +839,43 @@ fn whole_minutes(spans: &[Span]) -> u32 {
 /// The day, from the context's night, whose midpoint Sun is closest to
 /// opposite `position` in right ascension.
 fn next_opposition(position: Equatorial, context: &NightContext) -> Result<Date, LibraryError> {
-    let opposite = Angle::from_degrees(position.ra().degrees() + 180.0).normalized_0_360();
-    let middle = context.middle();
-    let best = (0..=OPPOSITION_SCAN_DAYS)
-        .map(|day| {
-            let sun = sun_position(middle + Duration::days(i64::from(day))).ra();
-            (day, circular_distance(sun, opposite).degrees().abs())
-        })
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map_or(0, |(day, _)| day);
+    let table = sun_ra_j2000_table(context.middle());
+    let best = opposition_day(position.ra().degrees(), &table);
     context
         .night
         .checked_add(Duration::days(i64::from(best)))
         .ok_or_else(|| out_of_range(context.night))
+}
+
+/// The Sun's right ascension in degrees, in the J2000 frame, for each day
+/// offset `0..=OPPOSITION_SCAN_DAYS` from `from`. `sun_position` is of date,
+/// so each position is precessed back: a J2000 target compares against the
+/// Sun in the same frame.
+#[must_use]
+pub fn sun_ra_j2000_table(from: OffsetDateTime) -> Vec<f64> {
+    (0..=OPPOSITION_SCAN_DAYS)
+        .map(|day| {
+            let sun = sun_position(from + Duration::days(i64::from(day)));
+            precess(sun, Epoch::J2000).ra().degrees()
+        })
+        .collect()
+}
+
+/// The day offset in `sun_table` (from [`sun_ra_j2000_table`]) whose Sun is
+/// closest to opposite a target at `ra_j2000_deg`, J2000. Shortcut: whole-day
+/// resolution; bisect the transit difference for hours.
+#[must_use]
+pub fn opposition_day(ra_j2000_deg: f64, sun_table: &[f64]) -> u32 {
+    let opposite = Angle::from_degrees(ra_j2000_deg + 180.0).normalized_0_360();
+    sun_table
+        .iter()
+        .enumerate()
+        .map(|(day, sun)| {
+            let gap = circular_distance(Angle::from_degrees(*sun), opposite).degrees().abs();
+            (u32::try_from(day).unwrap_or(u32::MAX), gap)
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map_or(0, |(day, _)| day)
 }
 
 struct Sky {
