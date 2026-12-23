@@ -13,9 +13,12 @@ mod apply_support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(unix)]
 use std::time::SystemTime;
 
-use apply_support::{world, World, HA};
+#[cfg(unix)]
+use apply_support::HA;
+use apply_support::{world, World};
 use platevault_core::handoff::{ViewLaunch, ViewLauncher};
 use platevault_core::*;
 
