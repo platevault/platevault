@@ -9,19 +9,19 @@ import type { SessionSummary } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { useFollowLink } from "@/components/app/links"
-import { formatBytes } from "@/lib/format"
+import { EMPTY, formatBytes } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
 /** "{n} copies · {size}", or "–" when the session has no verified duplicate copies. */
 export function duplicatesText(m: Messages, summary: Pick<SessionSummary, "duplicates">): string {
   const duplicates = summary.duplicates
-  return duplicates && duplicates.copies > 0 ? m.sessions_duplicates_cell({ count: duplicates.copies, size: formatBytes(duplicates.bytes) }) : "–"
+  return duplicates && duplicates.copies > 0 ? m.sessions_duplicates_cell({ count: duplicates.copies, size: formatBytes(duplicates.bytes) }) : EMPTY
 }
 
 export function DuplicatesBadge({ summary }: { summary: Pick<SessionSummary, "duplicates"> & { session: { id: string } } }) {
   const m = useMessages()
   const follow = useFollowLink()
   const label = duplicatesText(m, summary)
-  if (label === "–") return label
+  if (label === EMPTY) return label
   return <ActionButton size="xs" action={{ id: "duplicates-review", label, run: () => follow({ to: "/sessions/$sessionId/duplicates", params: { sessionId: summary.session.id } }) }} />
 }

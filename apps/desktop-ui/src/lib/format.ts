@@ -7,6 +7,14 @@
  */
 import { getLocale, type Locale } from "@/paraglide/runtime"
 
+/** The placeholder for a value that is absent. */
+export const EMPTY = "–"
+
+/** `fmt(value)`, or the placeholder when the value is null or undefined. */
+export function orEmpty<T>(value: T | null | undefined, fmt: (value: T) => string = String): string {
+  return value === null || value === undefined ? EMPTY : fmt(value)
+}
+
 const numberFormats = new Map<string, Intl.NumberFormat>()
 
 function numberFormat(minDigits: number, maxDigits = minDigits): Intl.NumberFormat {
@@ -130,6 +138,21 @@ export function formatTime(iso: string, timeZone?: string): string {
   return new Intl.DateTimeFormat(getLocale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(
     new Date(iso),
   )
+}
+
+/** The abbreviation of the viewer's own time zone at an instant: "CEST". */
+function localZoneAbbreviation(iso: string): string {
+  return zoneAbbreviation(iso, Intl.DateTimeFormat().resolvedOptions().timeZone)
+}
+
+/** Clock time in the viewer's zone, zone named: "22:59 CEST". */
+export function formatLocalTime(iso: string): string {
+  return `${formatTime(iso)} ${localZoneAbbreviation(iso)}`
+}
+
+/** Date and time in the viewer's zone, zone named: "18 Sep 2026, 22:59 CEST". */
+export function formatLocalDateTime(iso: string): string {
+  return `${formatDateTime(iso)} ${localZoneAbbreviation(iso)}`
 }
 
 /** Right ascension in degrees to "20h 59m 00s". */

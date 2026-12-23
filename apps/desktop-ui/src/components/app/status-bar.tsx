@@ -21,7 +21,7 @@
  *   `ListOperationRow` rows.
  */
 import { Link } from "@tanstack/react-router"
-import { CircleCheck, Info, type LucideIcon, OctagonX, SquareCheck, TriangleAlert, X } from "lucide-react"
+import { CircleCheck, type LucideIcon, SquareCheck, X } from "lucide-react"
 import type { ReactElement, ReactNode, Ref } from "react"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils"
 import { MenuItems, useAction } from "./actions"
 import type { MenuItem } from "./contracts"
 import { titleWhenCut } from "./cut-title"
+import { SEVERITY } from "./issue-copy"
 import { useFollowLink } from "./links"
 
 /** Data attributes a host passes through for its own focus moves and tests. */
@@ -356,9 +357,9 @@ export function ListEmptyRow({ children }: { children: ReactNode }) {
 
 const NOTICE_GLYPH: Record<"success" | "warning" | "danger" | "neutral", { icon: LucideIcon; tone: ListTone }> = {
   success: { icon: CircleCheck, tone: "success" },
-  warning: { icon: TriangleAlert, tone: "warning" },
-  danger: { icon: OctagonX, tone: "danger" },
-  neutral: { icon: Info, tone: "muted" },
+  warning: { icon: SEVERITY.warning.icon, tone: "warning" },
+  danger: { icon: SEVERITY.danger.icon, tone: "danger" },
+  neutral: { icon: SEVERITY.info.icon, tone: "muted" },
 }
 
 export interface ListNoticeProps {

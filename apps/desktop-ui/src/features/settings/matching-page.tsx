@@ -32,7 +32,7 @@ import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDial
 import { Section } from "@/components/app/page"
 import { curveText, MOON_BANDS, MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { SettingsPage } from "@/components/templates/settings-page"
-import { formatBytes, numberText } from "@/lib/format"
+import { formatBytes, numberText, orEmpty } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { libraryCriteriaQuery, settingsWrite, workflowQuery } from "./queries"
@@ -51,13 +51,11 @@ interface Threshold {
 
 const GROUPS: readonly Threshold["group"][] = ["framing", "flats", "darks", "bias"]
 
-const valueText = (value: number | null) => (value === null ? "–" : numberText(value))
-
 export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
   const { framing, flats, darkBias } = settings
   const deg = m.criteria_unit_degrees()
   const pct = m.settings_unit_percent()
-  const row = (group: Threshold["group"], id: string, setting: string, value: number | null, unit: string): Threshold => ({ id, group, setting, value: valueText(value), unit })
+  const row = (group: Threshold["group"], id: string, setting: string, value: number | null, unit: string): Threshold => ({ id, group, setting, value: orEmpty(value, numberText), unit })
   const check = (group: Threshold["group"], id: string, setting: string): Threshold => ({ id: `${group}-${id}`, group, setting, value: m.settings_matching_check_value(), unit: "–" })
   return [
     row("framing", "centre", m.equipment_matching_centre(), framing.maxCentreOffsetArcmin, m.settings_unit_arcmin()),

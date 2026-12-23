@@ -33,7 +33,8 @@
 //! the scan as `Failed`, discarding the undelivered batch.
 
 mod identity;
-#[cfg(test)]
+// Read by the Unix file-ID path and its tests.
+#[cfg(all(test, unix))]
 pub(crate) use identity::inode_only::{reads_inode_only, with_inode_only_ids};
 
 #[path = "inventory/browse.rs"]

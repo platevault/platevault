@@ -18,12 +18,10 @@ import { UnknownValue } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
 import { readFailureMessage } from "@/components/app/run-result"
 import { type CutoutKind, StarCutouts } from "@/components/domain/star-cutouts"
-import { formatDecimal, formatList } from "@/lib/format"
+import { EMPTY, formatDecimal, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useFrameStars, useOpenFrame, useStarCutouts } from "./queries"
 import { cutoutImage } from "./stars"
-
-const DASH = "–"
 
 function stateWord(m: Messages, star: StarRecord): string {
   return star.state === "fitted" ? m.frame_fitted() : star.state === "failed" ? m.status_failed_fit() : m.frame_star_not_fitted()
@@ -65,7 +63,7 @@ function warningWord(m: Messages, warning: StarWarning): string {
 export function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
   const px = (label: string) => m.fields_label_unit({ label, unit: "px" })
   const items: KeyValueItem[] = [
-    { label: m.frame_location(), value: star.x !== null && star.y !== null ? m.frame_star_location({ x: formatDecimal(star.x, 1), y: formatDecimal(star.y, 1) }) : DASH },
+    { label: m.frame_location(), value: star.x !== null && star.y !== null ? m.frame_star_location({ x: formatDecimal(star.x, 1), y: formatDecimal(star.y, 1) }) : EMPTY },
     { label: m.frame_star_state(), value: stateWord(m, star) },
   ]
   if (star.reasons.length > 0) items.push({ label: m.frame_star_no_fit_reason(), value: formatList(star.reasons.map((r) => reasonWord(m, r))) })
@@ -73,7 +71,7 @@ export function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
     const add = (label: string, value: number | null, digits: number, text?: (v: string) => string) => {
       if (value !== null) items.push({ label, value: text ? text(formatDecimal(value, digits)) : formatDecimal(value, digits) })
     }
-    items.push({ label: m.frame_psf_model(), value: star.model === "elliptical_gaussian" ? m.frame_psf_elliptical_gaussian() : DASH })
+    items.push({ label: m.frame_psf_model(), value: star.model === "elliptical_gaussian" ? m.frame_psf_elliptical_gaussian() : EMPTY })
     add(px(m.measure_metric_fwhm()), star.fwhmPx, 2)
     add(px(m.frame_fwhm_major()), star.fwhmMajorPx, 2)
     add(px(m.frame_fwhm_minor()), star.fwhmMinorPx, 2)

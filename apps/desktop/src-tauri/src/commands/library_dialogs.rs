@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use app_core::native::{reveal_path, RevealOpener};
 use contracts_core::error_code::ErrorCode;
 use contracts_core::native::RevealSelection;
+use desktop_services::native::{reveal_path, RevealOpener};
 use platevault_core::library::Library;
 use platevault_core::{ErrorResponse, FolderListing, FolderRoot, LibraryError, NativePath};
 use tauri::{AppHandle, State};

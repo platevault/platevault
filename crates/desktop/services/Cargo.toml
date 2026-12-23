@@ -15,6 +15,7 @@ license.workspace = true
 audit = { path = "../../audit" }
 contracts_core = { path = "../../contracts/core" }
 fs_pathsafe = { path = "../../fs/pathsafe" }
+percent-encoding = { workspace = true }
 persistence_core = { path = "../../persistence/core" }
 persistence_lifecycle = { path = "../../persistence/lifecycle" }
 platevault_core = { path = "../../platevault-core" }

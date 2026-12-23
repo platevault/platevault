@@ -309,7 +309,7 @@ impl Library {
         Box::pin(library.recover_imports(check)).await;
         // CAL (068, F4): match the sessions whose calibration matching an
         // earlier run left pending (LIB-FR-23, LIB-FR-25).
-        library.match_calibration_after_commit().await;
+        library.match_calibration_after_scan().await;
         Ok(library)
     }
 

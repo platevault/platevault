@@ -175,6 +175,17 @@ verify pills and the derived recommendation update accordingly.
 6. **Given** a target with unknown coordinates, **When** its row renders,
    **Then** the guidance shows an explicit "unknown" state rather than a
    recommendation.
+7. **Given** the shipped defaults and a full Moon (age 0 d from full), **When**
+   the Crab Nebula (M1) is 12° from the Moon, **Then** all seven bands show
+   not-viable and the derived summary reads avoid tonight. Required separations
+   are R 60°, G 100°, L 100°, B 160°, Ha 50°, SII 55°, OIII 80°, each above 12°.
+   The Crab passes at 12° only when the Moon is far from full: Ha from 7.12 d
+   from full (`4 * sqrt(50/12 - 1)`), SII from 7.57 d, OIII from 9.52 d.
+   R, G, L and B need 20.0, 37.9, 37.9 and 56.2 d, beyond a lunation (14.77 d
+   at most), so they never pass.
+8. **Given** a filter with class narrowband or broadband, **When** the planner
+   reads its Moon rule, **Then** the class selects the profile (FR-010a).
+   **Given** a filter with no class, **Then** it reads as broadband.
 
 ---
 
@@ -292,8 +303,23 @@ by soonest-next-opposition.
 - **FR-010**: The per-band parameters (`distance_b`, `width_b` for each of
   the seven bands) MUST be user-configurable via a compact per-band table in
   Settings → Target Planner, constrained to valid ranges, MUST persist across
-  restarts, and MUST offer a reset-to-defaults action. Shipped defaults:
-  L/R/G/B 120°/14d; Ha/SII 60°/7d; OIII 110°/10d.
+  restarts, and MUST offer a reset-to-defaults action. Shipped defaults
+  (amended 2026-12-23, owner ruling "ship what the physics and we support";
+  distance at full Moon in degrees / width in days): R 60/10; G 100/14;
+  L 100/14; B 160/16; Ha 50/4; SII 55/4; OIII 80/4. One table, in
+  [`data-model.md`](data-model.md#default-table). The order R < G = L < B
+  satisfies the 2026-07-14 Q21 ruling. The numbers are researched defaults,
+  tunable, low to medium confidence (Moon sources:
+  `docs/research/moon-numbers-broadband.md`,
+  `docs/research/moon-numbers-narrowband.md`). The formula is unchanged
+  (FR-009); `docs/research/r10-moon-model.md` stays its derivation.
+- **FR-010a** (filter class, added 2026-12-23): Every filter has a class,
+  narrowband or broadband. The class selects the Moon profile. A new filter
+  gets a class guessed from its name; the user can edit it. A filter without
+  a class counts as broadband; the user can set it. There is no numeric
+  filter bandwidth. UI labels are the one words "Narrowband" and "Broadband".
+  Assumption, owner may overrule: an unmapped filter uses L (broadband) or Ha
+  (narrowband), and a dual-band filter is narrowband.
 - **FR-011**: The user MUST be able to filter the planner's target list by
   derived recommendation category, and the existing group-by-recommendation
   behavior MUST operate on the real values.
@@ -423,14 +449,17 @@ by soonest-next-opposition.
   and NINA's Target Scheduler), driven solely by Moon age/illumination and
   separation. Target type/brightness (e.g., "galaxies don't benefit from
   narrowband") does NOT influence Track A guidance — galaxies are handled
-  naturally by reading the L/R/G/B pills; no target-type auto-modulation and
-  no narrowband/broadband selector in v1.
+  naturally by reading the L/R/G/B pills; no target-type auto-modulation.
+  (Amended 2026-12-23: the filter's narrowband or broadband class selects its
+  profile, FR-010a; there is still no per-target selector.)
 - **Fixed filter vocabulary**: the band set is the fixed broadband set
   L/R/G/B and narrowband set Ha/SII/OIII; it is not derived from the user's
   actual filter inventory in session metadata.
-- **Default parameters**: L/R/G/B `distance` 120° / `width` 14d; Ha/SII
-  60°/7d; OIII 110°/10d (OIII is empirically the most Moon-sensitive
-  narrowband band) — per the spec-044 astronomy-libraries research;
+- **Default parameters** (amended 2026-12-23): the table in
+  [`data-model.md`](data-model.md#default-table), R 60/10, G 100/14, L 100/14,
+  B 160/16, Ha 50/4, SII 55/4, OIII 80/4. They replace the spec-044 guess
+  (L/R/G/B 120/14, Ha/SII 60/7, OIII 110/10), which had no source for OIII and
+  ignored Q21. OIII is stricter than Ha because its Moon flux is higher;
   user-adjustable per FR-010.
 - **Site gate, not site input**: the planner requires an observing site to
   exist before rendering astronomy (product decision shared with Track B),

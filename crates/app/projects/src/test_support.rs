@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 
 /// Platform-absolute path of the project folder registered by test setups.
 #[cfg(windows)]
-pub(crate) const TEST_PROJECT_ROOT: &str = "C:/library/projects-root";
+pub const TEST_PROJECT_ROOT: &str = "C:/library/projects-root";
 #[cfg(not(windows))]
 pub const TEST_PROJECT_ROOT: &str = "/library/projects-root";
 

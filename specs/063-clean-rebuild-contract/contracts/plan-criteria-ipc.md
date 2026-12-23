@@ -1,7 +1,8 @@
 # Plan criteria IPC contract: FROZEN v4
 
-Status: **FROZEN v4** (2026-12-10, D-W178), clarified as **v4.1** (D-W179). v4 makes a site
-save's obstruction floor optional. v4.1 fixes which catalogs the migration upgrades. The rest is
+Status: **FROZEN v4** (2026-12-10, D-W178), clarified as **v4.2** (D-W181). v4 makes a site
+save's obstruction floor optional. v4.1 (D-W179) fixes which catalogs the migration upgrades. v4.2
+seeds new Moon defaults. The rest is
 v3 as clarified by D-W177. w1 builds the UI against this file; w2 implements it.
 A wire change after freeze is the next version (v5) with a new decision entry, never an edit in place. A
 clarification that changes no wire shape is listed under the clarifications of its version
@@ -9,8 +10,8 @@ clarification that changes no wire shape is listed under the clarifications of i
 decision entry.
 Canonical copy: `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` in the repo;
 the hand-off copy is `/local/home/sjors/fleet/shared/beads-run/platevault/w2r3-plan-criteria-ipc.md`.
-Decisions: D-W175 (the ruling), D-W176 (v3), D-W177 (v3 clarifications), D-W178 (v4) and D-W179
-(v4.1) in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+Decisions: D-W175 (the ruling), D-W176 (v3), D-W177 (v3 clarifications), D-W178 (v4), D-W179
+(v4.1) and D-W181 (v4.2) in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
 
 ## Clarifications of v4
 
@@ -23,6 +24,13 @@ field, key, command or error code changes: the generated TS is v4's.
    supported baseline of the v30 step. A v29 catalog upgrades and keeps its data; a v23 catalog
    is refused and left unchanged, as D-W115 rules for any catalog older than the baseline
    ([Migration](#migration)). The landing-order rule is unchanged.
+
+v4.2, owner's ruling of 2026-12-23, D-W181. No type, field, key, command or error code changes.
+
+2. **The seeded Moon defaults change.** The seed value of `moon` in `PlanCriteriaValues::SEED`
+   (the seed table under [Types](#types)) is the D-W181 set. The seed is data, so the wire shape is
+   v4's. Existing libraries keep their stored curves; a new library and an invalid-band
+   migration fallback take the new values ([Migration](#migration)).
 
 ## Changes from v3
 
@@ -173,7 +181,7 @@ The seed (`PlanCriteriaValues::SEED`, a `const`):
 | --- | --- |
 | `minAltitudeDeg` | `30` |
 | `darkness` | `"astronomical"` |
-| `moon` | `MoonAvoidance::default()`: L, R, G, B 120°/14 d; Ha, SII 60°/7 d; OIII 110°/10 d |
+| `moon` | `MoonAvoidance::default()`, amended by D-W181 (2026-12-23): R 60°/10 d; G, L 100°/14 d; B 160°/16 d; Ha 50°/4 d; SII 55°/4 d; OIII 80°/4 d. The code copy is the typed registry entry (bead lliwo); the spec copy is spec 047 `data-model.md` "Default table"; the golden test (bead cxfqb) pins them together. This row repeats the numbers as a pointer |
 | `minDurationMinutes` | `60` |
 
 ### `PlanCriteriaOverride`: a project's overrides
@@ -431,8 +439,8 @@ location for them, and no reply folds a limit into `criteria`:
 | `CalendarSnapshot` (both exports) | `CalendarSnapshot.moonLimits` (kept) | as `WindowSet`, per snapshot |
 | `ReminderReview` | `ReminderReview.moonLimits` (new) | as `WindowSet`, for the nights `upcoming` covers |
 
-Acceptance case (w2 tests it): the library holds Ha `{distanceDeg: 60, widthDays: 7}` and OIII
-`{distanceDeg: 110, widthDays: 10}` (the seed), and a night has a 10-day-old Moon. With no rig,
+Acceptance case (w2 tests it): the library holds Ha `{distanceDeg: 50, widthDays: 4}` and OIII
+`{distanceDeg: 80, widthDays: 4}` (the seed), and a night has a 10-day-old Moon. With no rig,
 `planning_target_rows` for that night answers two different entries for Ha and OIII in
 `moonLimits`, each with its own band and the page's night. `targets_get` for a row of that page
 answers the same two entries. `planning_tonight` and the calendar's night for the same date
@@ -786,7 +794,10 @@ Acceptance cases (w2 tests them):
 - The catalog's `moonAvoidance` has OIII 80°/5 d and the per-user `plannerMoonAvoidance` has OIII
   40°/2 d: the library row's OIII is 80°/5 d.
 - The catalog's `moonAvoidance` has Ha with `widthDays: 0` (invalid) and SII 70°/8 d: the row's Ha
-  is the default 60°/7 d and SII 70°/8 d.
+  is the default 50°/4 d (D-W181) and SII 70°/8 d.
+- Existing libraries keep their stored curves: a catalog's valid `moonAvoidance` curve, such as an
+  old 120°/14 d, is carried over unchanged. Only a new library and the fallback for an invalid
+  band take the D-W181 defaults.
 
 ## Change log
 
@@ -803,4 +814,6 @@ Acceptance cases (w2 tests them):
   moves to it. See [Changes from v3](#changes-from-v3).
 - v4.1 (2026-12-10, D-W179): clarified, no wire shape changes. The criteria migration upgrades
   from the v29 baseline only; a catalog from the last release (v23) is refused unchanged. See
+  [Clarifications of v4](#clarifications-of-v4).
+- v4.2 (2026-12-23, D-W181): clarified, no wire shape change; seeded Moon defaults. See
   [Clarifications of v4](#clarifications-of-v4).

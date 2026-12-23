@@ -46,6 +46,8 @@ mod archive_destinations;
 #[path = "calendar.rs"]
 mod calendar;
 
+// Its one test is Unix-only: master adoption is unsupported elsewhere.
+#[cfg(unix)]
 #[path = "calibration_import.rs"]
 mod calibration_import;
 
@@ -183,6 +185,9 @@ mod network;
 
 #[path = "planning_library.rs"]
 mod planning_library;
+
+#[path = "planning_moon_separation.rs"]
+mod planning_moon_separation;
 
 #[path = "planning_obstruction_floor.rs"]
 mod planning_obstruction_floor;

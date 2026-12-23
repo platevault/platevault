@@ -386,7 +386,7 @@ relations. Relation-proposal commands cannot duplicate these owned writes.
 - Response: `ReclassificationPlan`.
 - Guard: at least one corrected field must change immutable identity or equipment resolution.
 - Guard: corrected values must satisfy canonical field types and metadata-profile rules.
-- Guard: dark-flat is not an accepted frame-kind correction.
+- Guard: there is no dark-flat kind (spec 068 CAL-FR-29), so it is not an accepted frame-kind correction.
 - Effect: plan generation does not change sessions, groups, mosaics, or projects.
 - Idempotency: repeating `commandId` returns the same plan and replacement keys.
 
@@ -443,8 +443,9 @@ A dark with no cooling set point uses unknown temperature mode. It remains
 blocked from automatic assignment, matching, building, and reuse until an
 equipment decision marks the camera unregulated.
 
-Dark-flat detection terminates before an Inbox item, session, resolution,
-match, plan, or event in this contract can be created.
+There is no dark-flat kind (spec 068 CAL-FR-29). A dark-flat value reads
+Unknown and creates no calibration session, resolution, match, plan, or event
+in this contract.
 
 ## Events
 
@@ -468,7 +469,6 @@ match, plan, or event in this contract can be created.
 | `equipment.optical_profile_review_required` | Focal-length evidence falls in a review range or conflicts. | `sessionId`, `differences: BoundedList<Difference, 100>` |
 | `calibration.cooling_set_point_required` | A regulated dark lacks a cooling set point. | `sessionId`, `cameraId` |
 | `calibration.flat_gain_required` | A flat has missing or ambiguous gain. | `sessionId`, `evidenceRefs: BoundedList<string, 100>` |
-| `calibration.dark_flat_unsupported` | A dormant input receives dark-flat. | `sourceRecordId` |
 | `reclassification.plan_not_found` | A plan ID is unknown. | `planId` |
 | `reclassification.plan_not_open` | A plan is not open. | `planId`, `state` |
 | `reclassification.plan_stale` | Evidence or an accepted group head changed. | `planId`, `staleRevisionCount`, `decisionSnapshotId` |

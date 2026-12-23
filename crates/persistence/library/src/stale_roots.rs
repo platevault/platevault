@@ -15,9 +15,11 @@ use sqlx::SqliteConnection;
 use uuid::Uuid;
 
 use super::{
-    blocking, conflict, device_of, location_from_row, lstat, real_directory, root_proven,
-    roots_overlap, scoped, stamp_of, Catalog, LibraryError, Result,
+    blocking, conflict, location_from_row, real_directory, root_proven, roots_overlap, scoped,
+    Catalog, LibraryError, Result,
 };
+#[cfg(unix)]
+use super::{device_of, lstat, stamp_of};
 
 /// How a registered root that no longer resolves is treated by an overlap check.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,8 +199,9 @@ impl Catalog {
         Ok(Searched { candidate: plan.candidate, absent })
     }
 
-    /// Run `hook` on the search thread before each stale-root search.
-    #[cfg(test)]
+    /// Run `hook` on the search thread before each stale-root search. Its
+    /// callers are Unix-only tests.
+    #[cfg(all(test, unix))]
     pub(super) async fn set_stale_search_hook(&self, hook: impl FnMut() + Send + 'static) {
         *self.stale_search_hook.lock().await = Some(Box::new(hook));
     }

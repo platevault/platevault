@@ -244,6 +244,21 @@ async fn adopt_file_where(
     scan_support::scan_to_end(library, calibration).await;
     let assets = library.catalog().location_assets(calibration).await.unwrap();
     let asset = assets.into_iter().find(|asset| pick(&asset.relative_path.display()))?;
+    // A master inside the Calibration location is adopted where it lies by
+    // the scan (CAL-FR-06, astro_plan-8zmy6): its settled adoption is the
+    // result; one the scan could not adopt gets the explicit review.
+    let adoptions = library
+        .calibration_list_adoptions(Some(platevault_model::AdoptionState::Completed), 0, 0)
+        .await
+        .unwrap();
+    if let Some(adopted) = adoptions.into_iter().find(|operation| {
+        operation.master.as_ref().is_some_and(|master| {
+            master.provenance.source.asset_id == Some(asset.id)
+                && master.relative_path == asset.relative_path
+        })
+    }) {
+        return Some(Ok(adopted));
+    }
     let review = library
         .calibration_review_adoption(
             &AdoptionSource::Asset {

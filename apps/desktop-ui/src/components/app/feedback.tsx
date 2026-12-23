@@ -12,7 +12,7 @@
  *   `PageNotice` in the template's notice slot, rendered by `NoticeSlot`.
  * Nothing is inserted above a list.
  */
-import { CircleAlert, CircleHelp, Info, type LucideIcon, RotateCw, TriangleAlert, Unplug } from "lucide-react"
+import { CircleAlert, CircleHelp, type LucideIcon, RotateCw, Unplug } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useMessages, usePreferences } from "@/app/preferences"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { showToast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
 import type { Action } from "./contracts"
+import { SEVERITY } from "./issue-copy"
 import { failureMessage, failureRoute, isPromise, type RunOutcome, type Settled, settled, settlePending } from "./run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "./status"
 import { recordNotification } from "./notification-history"
@@ -105,26 +106,28 @@ export type NoticeTone = "info" | "offline" | "warning"
 
 // Harness v4: an inline info bar (as in Xcode or Mail), tinted by tone, hairline edge, 5 px radius.
 const NOTICE: Record<NoticeTone, { icon: LucideIcon; className: string }> = {
-  info: { icon: Info, className: "border-border bg-foreground/[0.035] [&>svg]:text-info" },
+  info: { icon: SEVERITY.info.icon, className: "border-border bg-foreground/[0.035] [&>svg]:text-info" },
   offline: { icon: Unplug, className: "border-warning/30 bg-warning/[0.07] [&>svg]:text-warning" },
-  warning: { icon: TriangleAlert, className: "border-warning/30 bg-warning/[0.07] [&>svg]:text-warning" },
+  warning: { icon: SEVERITY.warning.icon, className: "border-warning/30 bg-warning/[0.07] [&>svg]:text-warning" },
 }
 
 export interface NoticeProps {
   tone: NoticeTone
-  title: string
+  title: ReactNode
   children?: ReactNode
   /** Recovery or alternative actions, e.g. Reconnect, Choose another location. */
   actions?: ReactNode
   className?: string
+  /** Hooks for tests and e2e, such as `data-mixed-darks`. */
+  [dataAttribute: `data-${string}`]: string | undefined
 }
 
 /** Inline callout for an offline, uncertain or partial state, with its recovery or alternative actions. */
-export function Notice({ tone, title, children, actions, className }: NoticeProps) {
+export function Notice({ tone, title, children, actions, className, ...data }: NoticeProps) {
   const meta = NOTICE[tone]
   const Icon = meta.icon
   return (
-    <Alert role="status" className={cn("rounded-md px-3 py-2", meta.className, className)}>
+    <Alert role="status" className={cn("rounded-md px-3 py-2", meta.className, className)} {...data}>
       <Icon aria-hidden="true" />
       <AlertTitle>{title}</AlertTitle>
       {children ? <AlertDescription>{children}</AlertDescription> : null}
@@ -303,6 +306,11 @@ export function UnknownValue({ label, reason }: { label?: string; reason?: strin
       {reason ? `${word} · ${reason}` : word}
     </span>
   )
+}
+
+/** A dashed frame for a value that was not measured or a picture that cannot be drawn; `className` sizes it. */
+export function Placeholder({ className, children }: { className?: string; children: ReactNode }) {
+  return <span className={cn("flex items-center justify-center rounded-sm border border-dashed px-1 text-center text-xs text-muted-foreground", className)}>{children}</span>
 }
 
 /** Structural loading placeholder for a table. */
