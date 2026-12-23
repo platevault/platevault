@@ -18,7 +18,7 @@ export function WhyGuidance({ m, bands, curves, compact = false }: { m: Messages
     </Button>
   )
   return (
-    <Preview trigger={trigger} title={m.target_why_guidance()}>
+    <Preview focusOnPress trigger={trigger} title={m.target_why_guidance()} label={m.target_why_guidance()}>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         {bands.map((band) => (
           <Fragment key={band}>
