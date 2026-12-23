@@ -216,12 +216,6 @@ pub struct RigHiddenFilter {
     pub value: String,
 }
 
-/// The writer's text rules as the Edit filters dialog must apply them
-/// (`apps/desktop-ui/src/features/settings/rig-filter-text.ts`): every
-/// character `str::trim` strips, and the comparison key of a sample set of
-/// strings around case, composition and whitespace. The dialog's tests check
-/// its own trim and key against this file, so the two cannot drift apart.
-/// Run with `PLATEVAULT_WRITE_FIXTURES=1` to rewrite it after a rule change.
 #[cfg(test)]
 mod filter_aliases {
     use super::{Band, RigFilter};
@@ -256,8 +250,27 @@ mod filter_aliases {
         assert!(l.matches_in(&aliases, "lumi 2") && !l.matches(" lumi 2"));
         assert!(!ha.matches_in(&aliases, "Lumi 2"));
     }
+
+    /// F-33: a filter name is at most `MAX_FILTER_NAME_CHARS` characters,
+    /// counted as characters and after trimming; no exemption for any name.
+    #[test]
+    fn a_filter_name_over_the_cap_is_refused() {
+        let at_cap = "é".repeat(super::MAX_FILTER_NAME_CHARS);
+        assert!(
+            super::normalize_rig_filters(&[filter(&format!(" {at_cap} "), vec![Band::L])]).is_ok()
+        );
+        let over = format!("{at_cap}x");
+        let refused = super::normalize_rig_filters(&[filter(&over, vec![Band::L])]).unwrap_err();
+        assert!(matches!(refused, crate::LibraryError::InvalidField { .. }), "{refused:?}");
+    }
 }
 
+/// The writer's text rules as the Edit filters dialog must apply them
+/// (`apps/desktop-ui/src/features/settings/rig-filter-text.ts`): every
+/// character `str::trim` strips, and the comparison key of a sample set of
+/// strings around case, composition and whitespace. The dialog's tests check
+/// its own trim and key against this file, so the two cannot drift apart.
+/// Run with `PLATEVAULT_WRITE_FIXTURES=1` to rewrite it after a rule change.
 #[cfg(test)]
 mod writer_text_rules {
     use super::{filter_key, writer_match_values};
