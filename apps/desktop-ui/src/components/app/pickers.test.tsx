@@ -220,3 +220,24 @@ describe("TargetPicker search failure", () => {
     expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
   })
 })
+
+describe("TargetPicker class groups", () => {
+  it("lists a source's results under one labelled group per class, keeping result order", async () => {
+    const groups = [
+      {
+        source: "catalogue" as const,
+        items: [
+          { id: "a", name: "M 31", group: "Galaxies" },
+          { id: "b", name: "M 1", group: "Nebulae" },
+          { id: "c", name: "NGC 253", group: "Galaxies" },
+        ],
+      },
+    ]
+    render(<TargetPicker label={m.project_subjects()} query="m" onQueryChange={vi.fn()} groups={groups} onPick={vi.fn()} />)
+    await userEvent.setup().click(screen.getByRole("combobox"))
+    expect(await screen.findByText(`${m.project_search_catalogues()} · Galaxies`)).toBeInTheDocument()
+    expect(screen.getByText(`${m.project_search_catalogues()} · Nebulae`)).toBeInTheDocument()
+    const names = screen.getAllByRole("option").map((option) => option.textContent)
+    expect(names).toEqual(["M 31", "NGC 253", "M 1"])
+  })
+})

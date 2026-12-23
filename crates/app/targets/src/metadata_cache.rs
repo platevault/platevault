@@ -94,8 +94,7 @@ fn cache_key(path: &Path) -> Result<CacheKey, MetadataExtractError> {
 }
 
 fn extract_uncached(path: &Path) -> Result<Arc<RawFileMetadata>, MetadataExtractError> {
-    let ext =
-        path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let ext = path.extension().and_then(|e| e.to_str()).map_or_default(str::to_ascii_lowercase);
 
     let extracted = if XisfExtractor.supports_extension(&ext) {
         XisfExtractor.extract(path)?

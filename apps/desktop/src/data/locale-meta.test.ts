@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment node
 
 /**
  * locale-meta.test.ts — spec 061 T010/research D6.

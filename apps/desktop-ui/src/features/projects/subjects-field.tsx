@@ -29,19 +29,38 @@ function pickerSource(result: TargetsSearchResult): TargetSource {
   return result.source === "simbad" || result.source === "sesame" || result.source === "catalogue" ? result.source : "mine"
 }
 
-const squash = (text: string | null | undefined) => (text ?? "").toLowerCase().replace(/\s+/g, "")
+const CLASS_ORDER = ["galaxy", "nebula", "cluster", "other"] as const
+type ObjectClass = (typeof CLASS_ORDER)[number]
+
+/** The coarse class a target's wire object type lists under in the picker. */
+function objectClass(objectType: string): ObjectClass {
+  if (objectType === "galaxy" || objectType === "galaxy_cluster") return "galaxy"
+  if (objectType.endsWith("_nebula") || objectType === "supernova_remnant") return "nebula"
+  if (objectType === "open_cluster" || objectType === "globular_cluster") return "cluster"
+  return "other"
+}
+
+const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+
+/** The query names the result's designation, common name or matched alias, ignoring case, spaces and punctuation. */
+function isExact(query: string, result: TargetsSearchResult): boolean {
+  const q = squash(query)
+  return q !== "" && [result.target.designation, result.target.commonName, result.matchedAlias].some((name) => name != null && squash(name) === q)
+}
+
+function classLabel(m: ReturnType<typeof useMessages>, cls: ObjectClass): string {
+  return cls === "galaxy" ? m.targets_class_galaxies() : cls === "nebula" ? m.targets_class_nebulae() : cls === "cluster" ? m.targets_class_clusters() : m.targets_class_other()
+}
 
 /**
- * Orders one source's results for the typed text: an exact designation or matched alias first, then the shorter
- * designation ("M 10" before "M 100"), then the order core gave. shortcut: the UI only reorders; dropping noisy
- * catalogue matches and localising names is the resolver's job (backend lane).
+ * Orders one source's results for the typed text: an exact name or matched alias first, then the shorter
+ * designation ("M 10" before "M 100"), then the order core gave. The picker's class grouping is a later stable sort.
+ * shortcut: the UI only reorders; dropping noisy catalogue matches and localising names is the resolver's job (backend lane).
  */
 export function rankResults(results: readonly TargetsSearchResult[], query: string): TargetsSearchResult[] {
-  const wanted = squash(query)
-  const rank = (r: TargetsSearchResult) => (squash(r.target.designation) === wanted || squash(r.matchedAlias) === wanted ? 0 : 1)
   return results
-    .map((r, i) => ({ r, i }))
-    .sort((a, b) => rank(a.r) - rank(b.r) || a.r.target.designation.length - b.r.target.designation.length || a.i - b.i)
+    .map((r, i) => ({ r, i, exact: isExact(query, r) }))
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || a.r.target.designation.length - b.r.target.designation.length || a.i - b.i)
     .map(({ r }) => r)
 }
 
@@ -59,10 +78,21 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
   // Online results group under the provider that answered; the lookup's state shows once, on the first online group.
   const groups: TargetResultGroup[] = (["mine", "catalogue", "sesame", "simbad"] as const).map((source) => ({
     source,
+    // Ranked first (exact, then shorter designation); a stable sort by class keeps that rank inside each class.
     items: rankResults(
       results.filter((r) => pickerSource(r) === source),
       text,
-    ).map((r) => ({ id: `${r.source}:${r.target.id}`, name: r.target.designation, detail: r.target.commonName ?? undefined, added: subjects.some((s) => s.targetId === r.target.id) })),
+    )
+      .map((r) => ({ r, cls: objectClass(r.target.objectType), exact: isExact(text, r) }))
+      // An exact name or alias match leads the list whatever its class; the rest keep rank inside each class.
+      .sort((a, b) => Number(b.exact) - Number(a.exact) || CLASS_ORDER.indexOf(a.cls) - CLASS_ORDER.indexOf(b.cls))
+      .map(({ r, cls }) => ({
+        id: `${r.source}:${r.target.id}`,
+        name: r.target.designation,
+        detail: r.target.commonName ?? undefined,
+        added: subjects.some((s) => s.targetId === r.target.id),
+        group: source === "catalogue" ? classLabel(m, cls) : undefined,
+      })),
     status: source === "sesame" ? (search.isFetching ? "loading" : skipped) : undefined,
   }))
   const add = (targetId: string, name: string) => onChange((was) => (was.some((s) => s.targetId === targetId) ? was : [...was, { targetId, name }]))

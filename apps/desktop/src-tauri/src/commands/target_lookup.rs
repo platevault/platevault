@@ -398,10 +398,6 @@ pub struct TargetMoonOppositionBatchResponse {
     pub results: Vec<MoonOppositionResult>,
 }
 
-/// Search window: matches the TS `nextOpposition` scan (a touch over one
-/// synodic year of solar RA drift).
-const OPPOSITION_SCAN_DAYS: u32 = 366;
-
 /// Build a J2000 `Equatorial` from decimal-degree RA/Dec, wrapping RA into
 /// `[0, 360)` and clamping Dec into `[-90, 90]` (same domain-safety treatment
 /// as `targeting::coords::to_equatorial`). Returns `None` for non-finite input.
@@ -414,34 +410,12 @@ fn target_equatorial(ra_deg: f64, dec_deg: f64) -> Option<targeting::Equatorial>
     targeting::Equatorial::j2000(ra, dec).ok()
 }
 
-/// The Sun's geocentric RA (degrees) for each day offset `0..=OPPOSITION_SCAN_DAYS`
-/// from `at` — computed once per batch (see [`TargetMoonOppositionBatchRequest::at`]),
-/// never per target.
-fn sun_ra_table(at: time::OffsetDateTime) -> Vec<f64> {
-    (0..=OPPOSITION_SCAN_DAYS)
-        .map(|day| skymath::sun_position(at + time::Duration::days(i64::from(day))).ra().degrees())
-        .collect()
-}
-
-/// Next opposition-like (midnight-culmination) date for a target at `ra_deg`,
-/// searching forward from `at` using the memoized `table` (mirrors the TS
-/// `nextOpposition` coarse daily scan, FR-014/SC-003).
+/// Next opposition-like (midnight-culmination) date for a target at `ra_deg`
+/// (J2000), searching forward from `at` in the batch's memoized J2000 Sun
+/// table. Shares `platevault_core::planning::opposition_day` with the Targets
+/// list, so both compare the Sun and the target in one frame.
 fn next_opposition(ra_deg: f64, at: time::OffsetDateTime, table: &[f64]) -> OppositionResult {
-    let target_opposition_ra = targeting::Angle::from_degrees(ra_deg - 180.0).normalized_0_360();
-    let (best_day, _) = table
-        .iter()
-        .enumerate()
-        .map(|(day, &sun_ra)| {
-            let diff = skymath::circular_distance(
-                targeting::Angle::from_degrees(sun_ra),
-                target_opposition_ra,
-            )
-            .degrees()
-            .abs();
-            (u32::try_from(day).unwrap_or(u32::MAX), diff)
-        })
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .unwrap_or((0, 0.0));
+    let best_day = platevault_core::planning::opposition_day(ra_deg, table);
 
     let date = at + time::Duration::days(i64::from(best_day));
     OppositionResult {
@@ -478,7 +452,7 @@ pub async fn target_moon_opposition_batch(
     // Computed once per batch, not per target (moon position + the Sun's
     // daily RA table are the same for every row on one observing night).
     let moon = skymath::moon_position(at);
-    let table = sun_ra_table(at);
+    let table = platevault_core::planning::sun_ra_j2000_table(at);
 
     let results = req
         .targets
@@ -524,6 +498,31 @@ mod moon_opposition_tests {
         }
         assert_eq!(resp.results[0].id, "m31");
         assert_eq!(resp.results[1].id, "m42");
+    }
+
+    /// The Sun's RA of date runs about 0.41 deg ahead of its J2000 RA in
+    /// December 2026. A J2000 target whose opposite point sits 0.3 deg short
+    /// of the J2000 Sun on day 5 must resolve to day 5; comparing against the
+    /// of-date Sun picked day 4.
+    #[tokio::test]
+    async fn opposition_compares_sun_and_target_in_one_epoch() {
+        let at = time::macros::datetime!(2026-12-22 00:00 UTC);
+        let sun_day5 = skymath::precess(
+            skymath::sun_position(at + time::Duration::days(5)),
+            skymath::Epoch::J2000,
+        )
+        .ra()
+        .degrees();
+        let req = TargetMoonOppositionBatchRequest {
+            targets: vec![MoonOppositionTargetInput {
+                id: "t".to_owned(),
+                ra_deg: (sun_day5 - 0.3 - 180.0).rem_euclid(360.0),
+                dec_deg: 10.0,
+            }],
+            at: "2026-12-22T00:00:00Z".to_owned(),
+        };
+        let resp = target_moon_opposition_batch(req).await.unwrap();
+        assert_eq!(resp.results[0].opposition.as_ref().unwrap().days_until, 5);
     }
 
     /// Non-finite RA/Dec returns `None` rather than a fabricated value.

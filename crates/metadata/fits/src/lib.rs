@@ -56,11 +56,7 @@ pub struct FitsExtractor;
 
 impl MetadataExtractor for FitsExtractor {
     fn extract(&self, path: &Path) -> Result<Option<RawFileMetadata>, MetadataExtractError> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
+        let ext = path.extension().and_then(|e| e.to_str()).map_or_default(str::to_ascii_lowercase);
 
         if !self.supports_extension(&ext) {
             return Ok(None);
@@ -273,13 +269,22 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     // Plate-solved WCS pointing (spec 052 P3, FR-012): passthrough keyword
     // reads only — interpretation (the CTYPE solve-gate, CD/CROTA2 rotation)
     // lives once in `metadata_core::interpret_wcs_pointing`.
+    let cd_matrix = match (
+        get(header, "CD1_1"),
+        get(header, "CD1_2"),
+        get(header, "CD2_1"),
+        get(header, "CD2_2"),
+    ) {
+        (Some(a), Some(b), Some(c), Some(d)) => Some([[a, b], [c, d]]),
+        _ => None,
+    };
     if let Some(wcs) = interpret_wcs_pointing(
         get_str(header, "CTYPE1").as_deref(),
         get_str(header, "CTYPE2").as_deref(),
         get(header, "CRVAL1"),
         get(header, "CRVAL2"),
-        get(header, "CD1_1"),
-        get(header, "CD2_1"),
+        cd_matrix,
+        get_str(header, "ROWORDER").is_some_and(|o| o.trim().eq_ignore_ascii_case("TOP-DOWN")),
         get(header, "CROTA2"),
     ) {
         meta.wcs_ra_deg = Some(wcs.ra_deg);
@@ -663,11 +668,30 @@ mod tests {
             pad80("CRVAL1  =            10.684708 / [deg] solved RA"),
             pad80("CRVAL2  =             41.26875 / [deg] solved Dec"),
             pad80("CD1_1   =        -0.0001935"),
-            pad80("CD2_1   =         0.0000501"),
+            pad80("CD1_2   =                 0.0"),
+            pad80("CD2_1   =                 0.0"),
+            pad80("CD2_2   =         0.0001935"),
         ]);
         approx(meta.wcs_ra_deg, 10.684_708);
         approx(meta.wcs_dec_deg, 41.268_75);
-        assert!(meta.wcs_rotation_deg.is_some());
+        // Classic FITS (bottom-up), north up, east left.
+        approx(meta.wcs_rotation_deg, 0.0);
+    }
+
+    #[test]
+    fn wcs_rotation_honours_roworder_top_down() {
+        let meta = parse(&[
+            pad80("CTYPE1  = 'RA---TAN'"),
+            pad80("CTYPE2  = 'DEC--TAN'"),
+            pad80("CRVAL1  =                 10.0"),
+            pad80("CRVAL2  =                 20.0"),
+            pad80("ROWORDER= 'TOP-DOWN'"),
+            pad80("CD1_1   =        -0.0001935"),
+            pad80("CD1_2   =                 0.0"),
+            pad80("CD2_1   =                 0.0"),
+            pad80("CD2_2   =        -0.0001935"),
+        ]);
+        approx(meta.wcs_rotation_deg, 0.0);
     }
 
     #[test]

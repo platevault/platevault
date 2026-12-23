@@ -65,6 +65,18 @@ async function reviewMapping(user: ReturnType<typeof userEvent.setup>) {
 const rowOf = (dialog: HTMLElement, line: number) => within(dialog).getByRole("rowheader", { name: m.importdlg_row_n({ n: String(line) }) }).closest("tr")!
 const statusLine = () => screen.getByRole("group", { name: m.review_status_line() })
 
+// These cases spell clock times, and the UI shows them in the user's zone, so
+// they run in Asia/Dubai (UTC+4, no DST) and expect the UTC instants shifted by
+// four hours. A zone other than UTC makes a caller that hard-codes UTC fail.
+const runnerZone = process.env.TZ
+beforeAll(() => {
+  process.env.TZ = "Asia/Dubai"
+})
+afterAll(() => {
+  if (runnerZone === undefined) delete process.env.TZ
+  else process.env.TZ = runnerZone
+})
+
 describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
   it("lists matched, ambiguous and no-match rows and the unavailable column, then confirms once and reads values as imported and unverified", async () => {
     const { host, user } = await open()
@@ -109,8 +121,8 @@ describe("Review Import measurements (PIX-FR-06/07, J22 S14, S15)", () => {
     const options = await screen.findAllByRole("option")
     expect(options.map((o) => o.textContent)).toEqual([
       m.importdlg_unattached(),
-      `M42_Ha_300s_0003.fits · ${host.frames[2]!.display.path.display} · 21:15 · 300 s`,
-      `M42_Ha_300s_0004.fits · ${host.frames[3]!.display.path.display} · 21:20 · 300 s`,
+      `M42_Ha_300s_0003.fits · ${host.frames[2]!.display.path.display} · 01:15 · 300 s`,
+      `M42_Ha_300s_0004.fits · ${host.frames[3]!.display.path.display} · 01:20 · 300 s`,
     ])
     await user.click(screen.getByRole("option", { name: new RegExp("^M42_Ha_300s_0004.fits") }))
     await user.click(within(dialog).getByRole("button", { name: m.importdlg_import_rows({ count: 3 }) }))

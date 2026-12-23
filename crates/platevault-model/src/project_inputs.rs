@@ -626,7 +626,7 @@ impl ProjectCapture {
         quality_when_added: ApplicableQuality,
     ) -> Result<Self, LibraryError> {
         copies.sort_by_key(|copy| copy.asset_id);
-        let capture_key = copies.first().map(|copy| copy.asset_id).unwrap_or_default();
+        let capture_key = copies.first().map_or_default(|copy| copy.asset_id);
         let capture = Self { capture_key, session_id, copies, inclusion, quality_when_added };
         capture.validate()?;
         Ok(capture)

@@ -26,7 +26,7 @@ async fn raw(db: &Path) -> SqliteConnection {
 }
 
 fn field(error: &LibraryError) -> String {
-    error.field().map(ToString::to_string).unwrap_or_default()
+    error.field().map_or_default(ToString::to_string)
 }
 
 fn conflict(error: &LibraryError) -> (Uuid, u64) {
