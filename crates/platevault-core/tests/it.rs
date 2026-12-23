@@ -181,6 +181,9 @@ mod network;
 #[path = "planning_library.rs"]
 mod planning_library;
 
+#[path = "planning_moon_separation.rs"]
+mod planning_moon_separation;
+
 #[path = "planning_obstruction_floor.rs"]
 mod planning_obstruction_floor;
 
