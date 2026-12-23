@@ -259,7 +259,7 @@ fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String 
     format!(
         "{} from {} ({:.6}, {:.6}), time zone {}. Local {} to {} ({} minutes). \
          Criteria: altitude at least {} degrees, {darkness}, {moon}, at least {} minutes. \
-         Astronomical suitability only, computed with skymath 0.7.2, geometric, no refraction.",
+         Astronomical suitability only, computed with skymath 0.8.0, geometric, no refraction.",
         snapshot.designation,
         snapshot.site.name,
         snapshot.site.latitude_deg,

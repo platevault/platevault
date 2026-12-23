@@ -9,7 +9,7 @@
 //! normalization, stable target identities and text-rank buckets come from
 //! `simbad-resolver`; cone membership and in-frame tests come from
 //! `target-match`, which is built on skymath 0.6, while coordinate validation
-//! and averaging use this crate's skymath 0.7.2. The two skymath versions never
+//! and averaging use this crate's skymath 0.8.0. The two skymath versions never
 //! share types: every crossing goes through `f64` degrees.
 //!
 //! Nothing here persists state. The catalog owns saved targets; callers pass
@@ -208,7 +208,7 @@ impl SkyObject for Positioned {
     }
 }
 
-/// Validate ICRS degrees with skymath 0.7.2.
+/// Validate ICRS degrees with skymath 0.8.0.
 fn validated_coordinates(ra_deg: f64, dec_deg: f64) -> Option<SkyCoordinates> {
     skymath::Equatorial::j2000(
         skymath::Angle::from_degrees(ra_deg),
