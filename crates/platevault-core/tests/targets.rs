@@ -168,7 +168,7 @@ fn within_a_catalogue_larger_objects_rank_first() {
 #[test]
 fn stars_and_double_stars_are_hidden_unless_named_exactly() {
     let hidden = |hit: &targets::TargetSearchHit| {
-        matches!(hit.candidate.object_type.as_str(), "double_star" | "other")
+        matches!(hit.candidate.object_type.as_str(), "double_star")
     };
     for query in ["hd", "hd 1", "ngc 2", "a", "ads"] {
         let hits = index().search(&text(query, 50), &[]).unwrap();
@@ -190,6 +190,17 @@ fn stars_and_double_stars_are_hidden_unless_named_exactly() {
         .to_owned();
     let hits = index().search(&text(&double, 5), &[]).unwrap();
     assert_eq!(hits[0].candidate.designation, double);
+}
+
+#[test]
+fn imaging_targets_typed_other_stay_searchable_by_name() {
+    // Flaming Star (IC 405), Crescent (HD 192163) and Cen A are seed type `other`.
+    for (query, designation) in
+        [("flaming", "IC 405"), ("crescent", "HD 192163"), ("cen a", "NAME Centaurus A")]
+    {
+        let found = designations(query, 10);
+        assert!(found.iter().any(|d| d == designation), "{query}: {found:?}");
+    }
 }
 
 #[test]

@@ -438,10 +438,11 @@ impl Prominence {
     }
 }
 
-/// Seed object types that are not imaging targets: they only appear for an
+/// Seed object types that are not imaging targets (double stars; `other` holds
+/// real targets such as IC 405 and Cen A): they only appear for an
 /// exact name or designation (F-22).
 const fn hidden_by_default(record: &SeedRecord) -> bool {
-    matches!(record.object_type, ObjectType::DoubleStar | ObjectType::Other)
+    matches!(record.object_type, ObjectType::DoubleStar)
 }
 
 impl RankedHit<'_> {
@@ -678,8 +679,7 @@ impl TargetIndex {
     /// `saved` are durable catalog records (for example from
     /// `Catalog::find_targets`); a saved record shadows the seed record with
     /// the same id. Results rank by text match, then prominence and size, then cone
-    /// separation. Non-exact text matches hide double stars and other
-    /// non-imaging types. Results keep
+    /// separation. Non-exact text matches hide double stars. Results keep
     /// each record's own provenance.
     ///
     /// # Errors
