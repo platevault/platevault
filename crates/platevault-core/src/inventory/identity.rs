@@ -689,7 +689,7 @@ pub(super) fn share_unmounted(registered: VolumeKind, observed: VolumeKind) -> b
 /// was mounted as, so it stays the same across remounts. SMB and AFP names are
 /// case-insensitive; NFS export paths keep their case.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
-pub(super) fn share_address(scheme: &str, source: &str) -> Option<String> {
+fn share_address(scheme: &str, source: &str) -> Option<String> {
     let source = source.trim().replace('\\', "/");
     let authority_path = |rest: &str| match rest.split_once('/') {
         Some((authority, path)) => (authority.to_owned(), format!("/{path}")),
