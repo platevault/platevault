@@ -3,7 +3,7 @@
 # Shared block from sjors-agentic/ci-workflows: the supply-chain audit. The other
 # jobs stay local: no shared block runs this repository's lane planner
 # (`changes`), ratchets, scoped test selection, Tauri system libraries, Xvfb
-# groups or the check-gates.sh aggregates that ruleset 29349839 requires by
+# groups or the check-gates.sh verdict that rulesets 29349839 and 25950814 require by
 # name. This is a public repository, so every job runs on ubuntu-latest.
 #
 # No fast gate: in the 30 merge groups of 2026-12-19 and 2026-12-20 the slow stage
@@ -14,8 +14,8 @@ name: CI
 
 # Feature 037 — automated real-stack verification on every change.
 # - Unit + integration (L1+L2): real-backend integration + lint + bindings-drift
-#   gates, split into parallel Linux jobs behind one required aggregate context
-#   (the `integration` job). Pull requests, the merge queue and main run on
+#   gates, split into parallel Linux jobs behind the one required context of this
+#   workflow, "ci-gate / verdict" (the `verdict` job). Pull requests, the merge queue and main run on
 #   ubuntu-latest only; Windows and macOS run before a release, in
 #   platform-tests.yml (called by release-candidate.yml).
 # - Heavy tier (heavy.yml): mock-mode Playwright, the perf baseline, the MCP
@@ -36,8 +36,8 @@ name: CI
 # only. The merge queue and main run every test lane in full whatever the change
 # and whatever `changes` decided, even when it failed: their job guards read
 # `github.event_name`, not a lane output.
-# Required contexts still report on a PR because the
-# aggregates run under `always()` and a skipped job counts as passing.
+# The required context still reports on a PR because the `verdict` job runs
+# under `always()` and decides which skipped jobs are idle by design.
 #
 # Path-aware gating (see the `changes` job): work that a change cannot affect is
 # skipped. Full-suite triggers (workflows, Cargo/lockfiles, package manifests,
@@ -165,7 +165,7 @@ jobs:
       # can have skipped them. The workspace tests, which seed no cache, are then
       # skipped: the queue ran them on the same
       # tree. Everything else still runs on the push, because the Rust and vitest
-      # jobs fill the caches that queue runs restore, and the aggregates need a
+      # jobs fill the caches that queue runs restore, and the verdict job needs a
       # green run of the exact main SHA (scripts/pv-watch-queue.sh). Absent,
       # failed or unreadable evidence reads as false and runs everything.
       queue_covered: ${{ steps.queue.outputs.covered || 'false' }}
@@ -412,14 +412,14 @@ jobs:
   #            +- frontend-tests (x4) vitest shards
   #            +- frontend-workspace-tests  packages and desktop-ui
   #            +- ...
-  #   all of the above -- integration  the required aggregate, see below
+  #   all of the above -- verdict  the required aggregate, see below
   #
   # Every gate that ran before still runs, with the same condition, except the
   # release desktop_shell check, the MCP bridge tests, the perf baseline and
   # mock-mode Playwright: they moved to the heavy tier (heavy.yml, the `heavy`
   # job below). Each job
   # skips at JOB level when its lane is idle (never step by step; see the header
-  # for why), and `integration` turns the set into one required context.
+  # for why), and `verdict` turns the set into one required context.
   # ---------------------------------------------------------------------------
 
   # Fast greps and formatting. No compile, so no rust-cache. fetch-depth 2: the
@@ -656,7 +656,7 @@ jobs:
           echo "SCOPE=$(printf '%s' "$args" | tr '\n' ' ')" >> "$GITHUB_ENV"
           # An empty partition is legal, so a shard never fails for having no
           # tests. Whether the WHOLE selection was empty is decided once, by the
-          # `integration` gate, from the counts the shards leave behind. (A
+          # `verdict` job, from the counts the shards leave behind. (A
           # `nextest list` count here would build every test binary a second
           # time, 1.3 min per shard.)
           #
@@ -1082,10 +1082,18 @@ jobs:
             exit "$rc"
           fi
 
-  # The one required context for every Linux gate above. Branch protection and
-  # the merge queue require "Unit + integration (L1+L2) — ubuntu-latest", and
-  # that name is published here and nowhere else, so the set of jobs behind it
-  # can change (shard counts, new gates) without touching the ruleset.
+  # The one required context for this workflow. Branch protection and the merge
+  # queue require "ci-gate / verdict", and that name is published here and
+  # nowhere else, so the set of jobs behind it can change (shard counts, new
+  # gates) without touching the ruleset. It replaced four required contexts, each a
+  # job of a few seconds: "Unit + integration (L1+L2) — ubuntu-latest" (the Linux
+  # gates below), "UI mock-mode (Playwright)" (the heavy tier and the release
+  # scripts), "Supply chain (cargo-deny)" (the shared audit) and "Detect changes
+  # (CI)" (`changes`, whose result this job reads and fails on). Their checks are the
+  # three groups of scripts/ci/check-gates.sh, run in one call below. "Real-UI smoke
+  # (L3) — ubuntu-latest" (e2e.yml) and "Release Gate" (release-gate.yml) stay
+  # required under their own names: they belong to other workflows, which have
+  # other triggers, and a job cannot `needs` a job of another workflow.
   #
   # It always runs and always concludes success or failure. scripts/ci/check-gates.sh
   # decides: change detection must have succeeded, every job the change needs
@@ -1103,8 +1111,8 @@ jobs:
   # nothing at all when it was skipped, so a docs-only PR needed a stand-in to
   # make the required contexts appear. A plain job with `if: always()` never has
   # that problem.
-  integration:
-    name: Unit + integration (L1+L2) — ubuntu-latest
+  verdict:
+    name: ci-gate / verdict
     needs:
       - changes
       - rust-guards
@@ -1119,6 +1127,9 @@ jobs:
       - frontend-tests
       - frontend-workspace-tests
       - catalog-copy
+      - supply-chain-audit
+      - heavy
+      - release-scripts
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1130,7 +1141,9 @@ jobs:
       - name: Every job this change needs succeeded
         shell: bash
         env:
-          GATE: integration
+          # integration: the Linux gates. ui: the heavy tier and the release
+          # scripts. supply-chain: the shared audit, needed except on a push.
+          GATE: integration,ui,supply-chain
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
@@ -1213,28 +1226,6 @@ jobs:
       # lockfile or policy file changed.
       full-scan-reason: ${{ needs.changes.outputs.rust == 'true' && 'the Rust lane is active' || '' }}
 
-  # Stays local as a thin wrapper: ruleset 29349839 requires the context
-  # "Supply chain (cargo-deny)", and a reusable-workflow call reports as
-  # "<caller> / <job>". It passes only when the audit above succeeded.
-  supply-chain:
-    name: Supply chain (cargo-deny)
-    needs: [changes, supply-chain-audit]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: The supply-chain audit succeeded
-        env:
-          RESULT: ${{ needs.supply-chain-audit.result }}
-          VERDICT: ${{ needs.supply-chain-audit.outputs.verdict }}
-        run: |
-          echo "supply-chain audit: result ${RESULT:-none}, verdict ${VERDICT:-none}"
-          if [ "$RESULT" != success ]; then
-            echo "::error::The supply-chain audit did not succeed (result: ${RESULT:-none}). Open the Supply chain audit job for the findings."
-            exit 1
-          fi
-
   # The heavy tier (heavy.yml): mock-mode Playwright, the perf baseline, the MCP
   # bridge tests, the release desktop_shell check and the Real-UI smoke subset.
   # They left the merge queue (measured 2026-12-19: about 25 of 116 job-minutes,
@@ -1253,56 +1244,6 @@ jobs:
       contents: read
     with:
       real-ui-smoke: false
-
-  # Gate for the heavy tier on a PR, and for the release scripts. Published as
-  # "UI mock-mode (Playwright)" — the context required by branch protection. The
-  # name stayed when mock-mode Playwright moved into the heavy tier, so the
-  # ruleset needs no change.
-  #
-  # The jobs it waits for skip on most runs: `heavy` without the `ci:heavy`
-  # label (always in the merge queue and on main), release-scripts when no
-  # release script changed. A
-  # `skipped` conclusion does NOT satisfy a required check on GitHub — only
-  # `success` does. Splitting the actual work from the required-context gate lets
-  # the gate always report `success` on a legitimate skip while still reporting
-  # `failure` when a job fails or is unexpectedly absent. The run check lives in
-  # the step so the `if: always()` keeps this job reporting a definitive
-  # conclusion on every PR regardless of the lane.
-  ui-e2e-gate:
-    name: UI mock-mode (Playwright)
-    # A failed or cancelled heavy or release-scripts run fails this context,
-    # and so does a skipped one when the change needs it (`heavy` on a labelled
-    # PR). Nothing here
-    # waits on Windows or macOS: those run in platform-tests.yml before a
-    # release. scripts/ci/check-gates.sh decides, from the lane outputs of
-    # `changes`: change detection must have succeeded, a draft fails with its own
-    # message, every needed job must have concluded `success`, and a docs-only
-    # change has no needed job.
-    needs: [changes, heavy, release-scripts]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts/ci
-      - name: Every job this change needs succeeded
-        shell: bash
-        env:
-          GATE: ui
-          NEEDS: ${{ toJSON(needs) }}
-          DRAFT: ${{ github.event.pull_request.draft == true }}
-          EVENT: ${{ github.event_name }}
-          QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
-          HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
-          UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
-          DESKTOP_VITEST: ${{ needs.changes.outputs.desktop_vitest }}
-          RUST: ${{ needs.changes.outputs.rust }}
-          FRONTEND: ${{ needs.changes.outputs.frontend }}
-          SCRIPTS: ${{ needs.changes.outputs.scripts }}
-          SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
-          ALL_FILES: ${{ needs.changes.outputs.all_files }}
-        run: bash scripts/ci/check-gates.sh
 
   # The release publishing scripts, keyless. They are Node scripts that run on
   # Linux here; the Windows and macOS runs (real Windows paths with spaces and
