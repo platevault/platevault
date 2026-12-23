@@ -1,3 +1,6 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use super::*;
 
 /// PRJ-FR-02, PRJ-AC-25 (D-W94, D-W96): removing a rig or a subject changes
