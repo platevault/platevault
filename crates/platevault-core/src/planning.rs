@@ -23,9 +23,10 @@ use std::sync::LazyLock;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use skymath::{
-    alt_az, altitude_crossings, circular_distance, lunar_separation, moon_crossings,
-    moon_illumination, moon_phase_angle, moon_position_topocentric, precess, sun_position, transit,
-    twilight, Angle, CrossingOutcome, Epoch, Equatorial, Location, Twilight, TwilightOutcome,
+    alt_az, altitude_crossings, circular_distance, lunar_separation, moon_age_from_full_days,
+    moon_crossings, moon_illumination, moon_phase_angle, moon_position_topocentric, precess,
+    sun_position, transit, twilight, Angle, CrossingOutcome, Epoch, Equatorial, Location, Twilight,
+    TwilightOutcome,
 };
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
@@ -424,7 +425,7 @@ pub fn night_sky(
         moon: NightMoon {
             illumination: moon_illumination(middle),
             phase: moon_phase(middle),
-            age_days: moon_phase_angle(middle).degrees() / 180.0 * HALF_SYNODIC_DAYS,
+            age_days: moon_age_from_full_days(middle),
             rise_utc: rise.map(whole_second),
             set_utc: set.map(whole_second),
         },
@@ -683,7 +684,7 @@ impl NightContext {
     /// new, from the Moon's phase angle.
     #[must_use]
     pub fn moon_age_days(&self) -> f64 {
-        moon_phase_angle(self.middle()).degrees() / 180.0 * HALF_SYNODIC_DAYS
+        moon_age_from_full_days(self.middle())
     }
 
     /// Seconds of darkness at the criteria's level, each dark interval's
@@ -723,9 +724,6 @@ impl NightContext {
         Self { criteria: PlanCriteria { moon, ..self.criteria }, ..self.clone() }
     }
 }
-
-/// Half a mean synodic month, in days.
-const HALF_SYNODIC_DAYS: f64 = 29.530_589 / 2.0;
 
 /// Days ahead [`target_night`] searches for the next opposition.
 const OPPOSITION_SCAN_DAYS: u16 = 366;
