@@ -42,8 +42,8 @@ use crate::{
 ///
 /// Window altitudes are geometric (no refraction). The Moon's displayed rise
 /// and set cross -0.8333 degrees. Time scales are not distinguished: UT1, TT
-/// and UTC are taken as equal. Moon age is the phase angle over 180 degrees
-/// times half a mean synodic month.
+/// and UTC are taken as equal. Moon age is the phase angle over 12.190749
+/// degrees per day.
 pub const METHOD: &str = "skymath 0.8.0, geometric altitudes, no refraction; Moon rise and set at \
      -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 12.190749 deg per day";
 
