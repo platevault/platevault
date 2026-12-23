@@ -33,18 +33,19 @@ const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 export function guessBands(value: string): Band[] {
   const v = value.toLowerCase()
   const found = new Set<Band>()
-  if (/h-?a|halpha|h-alpha/.test(v)) found.add("Ha")
-  if (/o-?iii|o3/.test(v)) found.add("OIII")
-  if (/s-?ii|s2/.test(v)) found.add("SII")
-  if (/extreme|enhance|dual|duo/.test(v)) {
+  // Word-boundary matches, so "Sharpstar L" or "Alpha" do not hit the Ha pattern.
+  if (/\b(h-?a|h-?alpha)\b/.test(v)) found.add("Ha")
+  if (/\b(o-?iii|o3)\b/.test(v)) found.add("OIII")
+  if (/\b(s-?ii|s2)\b/.test(v)) found.add("SII")
+  if (/\b(extreme|enhance|enhancer|dual|duo)\b/.test(v)) {
     found.add("Ha")
     found.add("OIII")
   }
   if (found.size === 0) {
-    if (/^l$|lum/.test(v)) found.add("L")
-    else if (/^r$|red/.test(v)) found.add("R")
-    else if (/^g$|green/.test(v)) found.add("G")
-    else if (/^b$|blue/.test(v)) found.add("B")
+    if (/\b(l|lum|luminance)\b/.test(v)) found.add("L")
+    else if (/\b(r|red)\b/.test(v)) found.add("R")
+    else if (/\b(g|green)\b/.test(v)) found.add("G")
+    else if (/\b(b|blue)\b/.test(v)) found.add("B")
   }
   return BANDS.filter((band) => found.has(band))
 }

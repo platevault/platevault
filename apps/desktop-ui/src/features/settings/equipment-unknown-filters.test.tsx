@@ -93,6 +93,16 @@ describe("guessBands", () => {
     expect(guessBands("Lum")).toEqual(["L"])
     expect(guessBands("Clear")).toEqual([])
   })
+
+  it("matches whole words only, not substrings", () => {
+    expect(guessBands("Sharpstar L")).toEqual(["L"])
+    expect(guessBands("Alpha")).toEqual([])
+    expect(guessBands("Shared")).toEqual([])
+    expect(guessBands("Antlia 3nm Ha")).toEqual(["Ha"])
+    expect(guessBands("H-alpha 7nm")).toEqual(["Ha"])
+    expect(guessBands("Baader O-III")).toEqual(["OIII"])
+    expect(guessBands("Red")).toEqual(["R"])
+  })
 })
 
 describe("Settings › Equipment unknown filters", () => {
