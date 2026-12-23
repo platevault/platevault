@@ -524,6 +524,42 @@ fn a_small_mosaic_regroups_to_one_session_per_panel() {
     assert_eq!(sessions, expected);
 }
 
+/// astro_plan-vn68z (F-15, real data): Crab GREEN on C925 + ASI2600MM
+/// (0.573 x 0.383 degrees): 4 lights at 83.64-83.65 / 22.02 and one at
+/// 83.69 / 22.04 (about 3′ away), every one at ROTATANG 90° and none
+/// plate-solved. The four within 0.3′ of each other cover over 97 % of one
+/// another at any orientation, so at the 90 % Settings coverage they are one
+/// session; before, the angle-free bound (at most about 55 %) left each alone.
+/// The fifth may cover under 90 % (about 87 % at worst), which is unknown
+/// without a sky angle: nothing joins it, and the night stays as it was.
+#[test]
+fn f15_unsolved_lights_with_one_rotator_angle_share_a_session_by_their_proven_coverage() {
+    let night = |count: usize, rotator: [f64; 5]| -> Vec<Asset> {
+        [(83.64, 22.02), (83.645, 22.02), (83.65, 22.02), (83.64, 22.021), (83.69, 22.04)]
+            .into_iter()
+            .take(count)
+            .enumerate()
+            .map(|(index, (ra, dec))| {
+                let mut asset = light(index as u128, ra, dec, None);
+                asset.effective.mechanical_rotation_deg = Some(rotator[index]);
+                asset
+            })
+            .collect()
+    };
+    let rig = FieldOfView { width_deg: 0.573, height_deg: 0.383 };
+    assert_eq!(on_rig(&night(4, [90.0; 5]), rig, 90.0), vec![vec![0, 1, 2, 3]]);
+    assert_eq!(
+        on_rig(&night(5, [90.0; 5]), rig, 90.0),
+        vec![vec![0], vec![1], vec![2], vec![3], vec![4]]
+    );
+    assert_eq!(on_rig(&night(5, [90.0; 5]), rig, 80.0), vec![vec![0, 1, 2, 3, 4]]);
+    // A light turned 30 degrees is not proven to cover 90 % of the rest.
+    assert_eq!(
+        on_rig(&night(4, [90.0, 90.0, 90.0, 120.0, 90.0]), rig, 90.0),
+        vec![vec![0], vec![1], vec![2], vec![3]]
+    );
+}
+
 /// The night of `a_scan_of_four_thousand_frames_at_one_pointing_regroups_inside_its_bound`
 /// at 256 frames, regrouped after each of 4 batches of 64 through one memo: one
 /// session of the whole night.

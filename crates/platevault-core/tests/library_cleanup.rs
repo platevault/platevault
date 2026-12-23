@@ -1330,7 +1330,7 @@ async fn a_stale_hold_refusal_cannot_block_a_copy_another_driver_is_moving() {
                 .reserve_cleanup_move(storage, &checked, &[pinned].into(), &refusal)
                 .await
                 .unwrap();
-            seen.lock().unwrap().push(held.map(|(_, holder)| holder).unwrap_or_default());
+            seen.lock().unwrap().push(held.map_or_default(|(_, holder)| holder));
         });
     });
     let trash = hook_trash(world.temp.path(), 0, hook, Vec::new());

@@ -293,7 +293,7 @@ fn item<'a>(operation: &'a ImportOperation, relative: &str) -> &'a ImportItem {
 }
 
 fn destination_text(item: &ImportItem) -> String {
-    item.destination_path.as_ref().map(NativePath::display).unwrap_or_default()
+    item.destination_path.as_ref().map_or_default(NativePath::display)
 }
 
 fn reason_code(item: &ImportItem) -> Option<ReasonCode> {

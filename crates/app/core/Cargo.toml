@@ -92,6 +92,7 @@ targeting_resolver = { path = "../../targeting/resolver", features = ["test-fixt
 # gates the `test_support` modules in both persistence crates; must not be
 # enabled in production builds.
 app_core_inbox = { path = "../inbox" }
+desktop_services = { path = "../../desktop/services" }
 persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
 persistence_plans = { path = "../../persistence/plans", features = ["test-fixture"] }
 persistence_lifecycle = { path = "../../persistence/lifecycle", features = ["test-fixture"] }

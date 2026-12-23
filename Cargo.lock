@@ -112,6 +112,7 @@ dependencies = [
  "camino",
  "contracts_core",
  "dashmap",
+ "desktop_services",
  "domain_core",
  "dunce",
  "filetime",
@@ -338,6 +339,7 @@ dependencies = [
  "persistence_plans",
  "persistence_sessions",
  "persistence_targets",
+ "platevault_core",
  "serde_json",
  "sessions",
  "simbad-resolver",
@@ -1665,11 +1667,11 @@ dependencies = [
 name = "desktop_services"
 version = "0.1.0"
 dependencies = [
- "app_core",
  "audit",
  "base64 0.22.1",
  "contracts_core",
  "flate2",
+ "fs_pathsafe",
  "minisign",
  "minisign-verify",
  "notify-rust",
@@ -1688,6 +1690,7 @@ dependencies = [
  "sqlx",
  "tar",
  "tempfile",
+ "thiserror 2.0.19",
  "tokio",
  "tracing",
  "tracing-appender",

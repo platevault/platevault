@@ -20,10 +20,8 @@
 //! `LogEntry` is a derived projection; no new schema is introduced.
 
 //!
-//! Extracted from `app_core` into its own crate (spec 042 / T253 O3b) as a pure
-//! leaf: it has zero `crate::` references and nothing else in `app_core`
-//! references it. `app_core` re-exports this crate at `app_core::log_stream` so the
-//! public surface stays byte-identical.
+//! Moved here from `app_core::log_stream` so the library shell's services no
+//! longer depend on the legacy `app_core` stack.
 #![allow(clippy::doc_markdown)] // spec/domain terminology not appropriate for backticks
 
 use contracts_core::log::{LogEntry, LogEntrySource, LogExportErrorCode, LogLevel};
@@ -90,9 +88,20 @@ impl From<LogError> for ContractError {
             LogError::Io(e) => {
                 Self::new(ErrorCode::IoError, e.to_string(), ErrorSeverity::Fatal, false)
             }
-            LogError::UnfinishedExport(file) => crate::errors::export_unfinished_file(file),
+            LogError::UnfinishedExport(file) => export_unfinished_file(file),
         }
     }
+}
+
+/// The contract error for an export that left its own unfinished file.
+///
+/// shortcut: a copy of `app_core_errors::export_unfinished_file`, kept so this
+/// module needs no legacy crate. The legacy copy leaves with `app_core_errors`.
+fn export_unfinished_file(file: fs_pathsafe::export_dest::UnfinishedFile) -> ContractError {
+    let message = file.to_string();
+    let path = file.into_path();
+    ContractError::new(ErrorCode::ExportUnfinishedFile, message, ErrorSeverity::Blocking, false)
+        .with_details(serde_json::json!({ "path": path.to_string_lossy() }))
 }
 
 // ── Level ordering ────────────────────────────────────────────────────────────
