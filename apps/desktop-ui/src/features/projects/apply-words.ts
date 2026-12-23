@@ -52,7 +52,7 @@ export function applyBlocker(m: Messages, blocker: ApplyBlocker, sessionName: (i
     case "operation_running":
       return { label: m.apply_blocker_operation_running({ operation: operationText(m, blocker.kind) }) }
     case "no_processing_location":
-      return { label: m.apply_refused_no_folder(), link: viewLink }
+      return { label: m.apply_blocker_no_view_folder(), link: viewLink }
     case "processing_location_unavailable":
       return { label: m.apply_blocker_location_unavailable({ path: pathText(blocker.path) }), link: viewLink }
     case "project_folder_occupied":

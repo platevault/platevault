@@ -6425,7 +6425,7 @@
   "apply_refused_changed": "O projeto mudou desde que isto foi aberto: revise as alterações mais recentes",
   "apply_refused_developer_mode": "Links simbólicos exigem o Modo de Desenvolvedor no Windows",
   "apply_refused_locked": "O Projeto está fechado",
-  "apply_refused_no_folder": "Escolha primeiro um local de processamento",
+  "apply_blocker_no_view_folder": "Escolha primeiro uma pasta da Visualização (aba Visualização › Pasta)",
   "apply_refused_no_inputs": "Adicione uma sessão primeiro",
   "apply_refused_nothing": "Nada para aplicar",
   "apply_refused_offline": [
