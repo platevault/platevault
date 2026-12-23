@@ -53,7 +53,7 @@ const GROUPS: readonly Threshold["group"][] = ["framing", "flats", "darks", "bia
 
 const valueText = (value: number | null) => (value === null ? "–" : numberText(value))
 
-function thresholdRows(m: Messages, settings: Matching): Threshold[] {
+export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
   const { framing, flats, darkBias } = settings
   const deg = m.criteria_unit_degrees()
   const pct = m.settings_unit_percent()
