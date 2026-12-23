@@ -2,7 +2,17 @@
 // West of UTC: a date-only value read as midnight UTC falls on the day before here.
 process.env.TZ = "America/Los_Angeles"
 import { describe, expect, it } from "vitest"
-import { formatDate, formatLocalDateTime, formatLocalTime } from "./format"
+import { EMPTY, formatDate, formatLocalDateTime, formatLocalTime, numberText, orEmpty } from "./format"
+
+describe("orEmpty", () => {
+  it("replaces only null and undefined; zero and the empty string are values", () => {
+    expect(orEmpty(null)).toBe(EMPTY)
+    expect(orEmpty(undefined)).toBe(EMPTY)
+    expect(orEmpty(0, numberText)).toBe("0")
+    expect(orEmpty(5)).toBe("5")
+    expect(orEmpty("")).toBe("")
+  })
+})
 
 describe("formatDate", () => {
   it("reads a date-only value as the calendar date it names, in a zone west of UTC", () => {
