@@ -42,12 +42,11 @@ fn schema_required_keys(schema: &Value, section: &str) -> BTreeSet<String> {
 fn schema_property_keys(schema: &Value, section: &str) -> BTreeSet<String> {
     schema["properties"][section]["properties"]
         .as_object()
-        .map(|obj| obj.keys().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|obj| obj.keys().cloned().collect())
 }
 
 fn object_keys(value: &Value) -> BTreeSet<String> {
-    value.as_object().map(|obj| obj.keys().cloned().collect()).unwrap_or_default()
+    value.as_object().map_or_default(|obj| obj.keys().cloned().collect())
 }
 
 fn schema_enum_values(schema: &Value, path: &[&str]) -> BTreeSet<String> {

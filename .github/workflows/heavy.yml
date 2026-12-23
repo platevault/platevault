@@ -108,7 +108,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@c45f46d541e3dc26a86abfd256b18729ac90892f # 1.99.0
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Perf baseline ratchet
         env:
@@ -283,6 +283,13 @@ jobs:
           cargo nextest run -p platevault_core --test it
           --profile ci --no-tests=fail --run-ignored only
           -E 'test(/^grouping_membership_r5::/)'
+      # Scale cases and seeded campaigns the queue replaced with small witnesses
+      # (crates/persistence/library: `#[ignore = "PR-justified: ... nightly (heavy.yml)"]`).
+      - name: Parked persistence scale cases and campaigns (ignored in the queue)
+        run: >-
+          cargo nextest run -p persistence_library
+          --profile ci --no-tests=fail --run-ignored only
+          -E 'test(a_browse_row_of_one_hundred_thousand_members_stays_small) | test(a_page_of_one_hundred_thousand_trashed_frames_stays_bounded) | test(a_trashed_walk_reads_each_frame_trashed_throughout_exactly_once) | test(a_browse_walk_reads_each_session_listed_throughout_exactly_once) | test(no_scan_restores_a_digest_bound_frame_without_reading_its_current_bytes) | test(no_scan_restores_a_held_frame_of_a_location_marked_offline_without_a_read) | test(no_scan_restores_a_held_frame_of_a_location_that_lost_its_root_without_a_read)'
 
   # ESLint over the whole desktop tree with no result cache. The pull-request lane
   # restores a cache from this job and lints only changed files, which cannot see

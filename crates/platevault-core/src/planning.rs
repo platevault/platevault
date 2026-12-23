@@ -24,8 +24,8 @@ use std::sync::LazyLock;
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use skymath::{
     alt_az, altitude_crossings, circular_distance, lunar_separation, moon_crossings,
-    moon_illumination, moon_phase_angle, moon_position_topocentric, sun_position, transit,
-    twilight, Angle, CrossingOutcome, Equatorial, Location, Twilight, TwilightOutcome,
+    moon_illumination, moon_phase_angle, moon_position_topocentric, precess, sun_position, transit,
+    twilight, Angle, CrossingOutcome, Epoch, Equatorial, Location, Twilight, TwilightOutcome,
 };
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
@@ -38,7 +38,18 @@ use crate::{
 };
 
 /// How every window is computed; named in each window basis.
-pub const METHOD: &str = "skymath 0.7.2, geometric, no refraction";
+///
+/// Window altitudes are geometric (no refraction). The Moon's displayed rise
+/// and set cross -0.8333 degrees. Time scales are not distinguished: UT1, TT
+/// and UTC are taken as equal. Moon age is the phase angle over 180 degrees
+/// times half a mean synodic month.
+pub const METHOD: &str = "skymath 0.7.2, geometric altitudes, no refraction; Moon rise and set at \
+     -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 180 x half a synodic month";
+
+/// Altitude of the Moon's centre at displayed rise and set: 34' refraction
+/// plus about 15.5' semi-diameter (the topocentric position already holds
+/// parallax). Window criteria keep the geometric obstruction floor.
+const MOON_RISE_SET_DEG: f64 = -0.8333;
 
 /// Separation sampling step and bisection resolution (R7).
 const SEPARATION_STEP: Duration = Duration::minutes(10);
@@ -388,8 +399,8 @@ pub fn night_sky(
     let bounds = night_bounds(&zone, night)?;
     let probes = probes(bounds);
     let dark = dark_spans(level, &probes, bounds, &location);
-    // The Moon's own rise and set are its true-horizon crossings.
-    let up = moon_up_spans(&probes, bounds, &location, 0.0);
+    // The Moon's own rise and set are almanac-style: upper limb with refraction.
+    let up = moon_up_spans(&probes, bounds, &location, MOON_RISE_SET_DEG);
     let rise = up.iter().map(|span| span.start).find(|at| *at > bounds.start);
     let set = up.iter().map(|span| span.end).find(|at| *at < bounds.end);
     let middle = bounds.start + (bounds.end - bounds.start) / 2;
@@ -828,288 +839,43 @@ fn whole_minutes(spans: &[Span]) -> u32 {
 /// The day, from the context's night, whose midpoint Sun is closest to
 /// opposite `position` in right ascension.
 fn next_opposition(position: Equatorial, context: &NightContext) -> Result<Date, LibraryError> {
-    let opposite = Angle::from_degrees(position.ra().degrees() + 180.0).normalized_0_360();
-    let middle = context.middle();
-    let best = (0..=OPPOSITION_SCAN_DAYS)
-        .map(|day| {
-            let sun = sun_position(middle + Duration::days(i64::from(day))).ra();
-            (day, circular_distance(sun, opposite).degrees().abs())
-        })
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map_or(0, |(day, _)| day);
+    let table = sun_ra_j2000_table(context.middle());
+    let best = opposition_day(position.ra().degrees(), &table);
     context
         .night
         .checked_add(Duration::days(i64::from(best)))
         .ok_or_else(|| out_of_range(context.night))
 }
 
-struct Sky {
-    position: Equatorial,
-    location: Location,
-    criteria: PlanCriteria,
-    /// The site's obstruction floor: it bounds visibility and Moon-up, and no
-    /// usable minute is below it, whatever the criteria's minimum (FR-044).
-    floor_deg: f64,
+/// The Sun's right ascension in degrees, in the J2000 frame, for each day
+/// offset `0..=OPPOSITION_SCAN_DAYS` from `from`. `sun_position` is of date,
+/// so each position is precessed back: a J2000 target compares against the
+/// Sun in the same frame.
+#[must_use]
+pub fn sun_ra_j2000_table(from: OffsetDateTime) -> Vec<f64> {
+    (0..=OPPOSITION_SCAN_DAYS)
+        .map(|day| {
+            let sun = sun_position(from + Duration::days(i64::from(day)));
+            precess(sun, Epoch::J2000).ra().degrees()
+        })
+        .collect()
 }
 
-impl Sky {
-    /// The altitude a usable minute must reach: the criteria's minimum or
-    /// the site's obstruction floor, whichever is higher.
-    fn usable_altitude_deg(&self) -> f64 {
-        self.criteria.min_altitude_deg.max(self.floor_deg)
-    }
-
-    fn night(&self, zone: &TimeZone, night: Date) -> Result<NightSpans, LibraryError> {
-        let context =
-            NightContext::of(zone.clone(), self.location, self.criteria, self.floor_deg, night)?;
-        Ok(self.spans(&context))
-    }
-
-    /// The night's intervals for this Target over the Target-independent ones
-    /// of `context`, which shares this Sky's site and criteria.
-    fn spans(&self, context: &NightContext) -> NightSpans {
-        let bounds = context.bounds;
-        let above_at = |degrees: f64| {
-            let threshold = Angle::from_degrees(degrees);
-            merge(context.probes.iter().map(|near| {
-                crossing_span(
-                    altitude_crossings(self.position, threshold, *near, &self.location),
-                    bounds,
-                )
-            }))
-        };
-        let visible = above_at(self.floor_deg);
-        let above = above_at(self.usable_altitude_deg());
-        let moon_allowed = match self.criteria.moon {
-            MoonCriterion::None => vec![bounds],
-            MoonCriterion::BelowHorizon => context.moon_down.clone(),
-            MoonCriterion::MinSeparation { min_separation_deg } => {
-                let apart = self.separated(bounds, min_separation_deg);
-                union(&context.moon_down, &apart)
-            }
-        };
-        let windows = intersect(&intersect(&context.dark, &above), &moon_allowed);
-        NightSpans {
-            night: context.night,
-            start: bounds.start,
-            end: bounds.end,
-            dark: context.dark.clone(),
-            above,
-            visible,
-            moon_allowed,
-            windows,
-        }
-    }
-
-    /// Where the topocentric separation is at least `limit` degrees.
-    fn separated(&self, bounds: Span, limit: f64) -> Vec<Span> {
-        let apart = |at: OffsetDateTime| {
-            lunar_separation(self.position, at, &self.location).degrees() >= limit
-        };
-        let mut spans = Vec::new();
-        let mut open = apart(bounds.start).then_some(bounds.start);
-        let mut previous = bounds.start;
-        while previous < bounds.end {
-            let next = (previous + SEPARATION_STEP).min(bounds.end);
-            let inside = apart(next);
-            if inside != open.is_some() {
-                let edge = bisect(previous, next, &apart, !inside);
-                match open.take() {
-                    Some(from) => spans.push(Span { start: from, end: edge }),
-                    None => open = Some(edge),
-                }
-            }
-            previous = next;
-        }
-        if let Some(from) = open {
-            spans.push(Span { start: from, end: bounds.end });
-        }
-        spans.retain(|span| span.end > span.start);
-        spans
-    }
-
-    /// Whether one instant meets every criterion under the same primitives.
-    fn meets(&self, at: OffsetDateTime) -> bool {
-        let altitude = alt_az(self.position, at, &self.location).altitude.degrees();
-        if altitude < self.usable_altitude_deg() {
-            return false;
-        }
-        let sun = alt_az(sun_position(at), at, &self.location).altitude.degrees();
-        if sun >= self.criteria.darkness.sun_altitude_deg() {
-            return false;
-        }
-        let moon_up = || {
-            alt_az(moon_position_topocentric(at, &self.location), at, &self.location)
-                .altitude
-                .degrees()
-                >= self.floor_deg
-        };
-        match self.criteria.moon {
-            MoonCriterion::None => true,
-            MoonCriterion::BelowHorizon => !moon_up(),
-            MoonCriterion::MinSeparation { min_separation_deg } => {
-                !moon_up()
-                    || lunar_separation(self.position, at, &self.location).degrees()
-                        >= min_separation_deg
-            }
-        }
-    }
-
-    /// The highest altitude within `start..=end`: the boundaries, and the
-    /// transit nearest the middle when it falls inside. Any transit inside a
-    /// window shorter than a sidereal day is the one nearest its middle.
-    fn peak_altitude(&self, start: OffsetDateTime, end: OffsetDateTime) -> f64 {
-        let altitude = |at| self.altitude(at);
-        let culmination = transit(self.position, start + (end - start) / 2, &self.location);
-        let edges = altitude(start).max(altitude(end));
-        if start < culmination && culmination < end {
-            edges.max(altitude(culmination))
-        } else {
-            edges
-        }
-    }
-
-    /// The Target's geometric altitude at `at`.
-    fn altitude(&self, at: OffsetDateTime) -> f64 {
-        alt_az(self.position, at, &self.location).altitude.degrees()
-    }
-}
-
-/// The night's local noons, in UTC.
-fn night_bounds(zone: &TimeZone, night: Date) -> Result<Span, LibraryError> {
-    let start = local_noon(zone, night)?;
-    let next = night.next_day().ok_or_else(|| out_of_range(start))?;
-    Ok(Span { start, end: local_noon(zone, next)? })
-}
-
-/// The instants every crossing primitive is queried at: the night's start,
-/// middle and end.
-fn probes(bounds: Span) -> [OffsetDateTime; 3] {
-    [bounds.start, bounds.start + (bounds.end - bounds.start) / 2, bounds.end]
-}
-
-/// Where the Sun is below the `level` limit within the night.
-fn dark_spans(
-    level: Darkness,
-    probes: &[OffsetDateTime],
-    bounds: Span,
-    location: &Location,
-) -> Vec<Span> {
-    let kind = match level {
-        Darkness::Civil => Twilight::Civil,
-        Darkness::Nautical => Twilight::Nautical,
-        Darkness::Astronomical => Twilight::Astronomical,
-    };
-    merge(probes.iter().map(|near| match twilight(kind, *near, location) {
-        TwilightOutcome::Night { dusk, dawn } => clip(Span { start: dusk, end: dawn }, bounds),
-        TwilightOutcome::AlwaysDark => Some(bounds),
-        TwilightOutcome::NeverDark => None,
-    }))
-}
-
-/// Where the topocentric Moon's center is at or above `horizon_deg`, the
-/// geometric horizon or a site's obstruction floor, within the night.
-fn moon_up_spans(
-    probes: &[OffsetDateTime],
-    bounds: Span,
-    location: &Location,
-    horizon_deg: f64,
-) -> Vec<Span> {
-    let horizon = Angle::from_degrees(horizon_deg);
-    merge(probes.iter().map(|near| crossing_span(moon_crossings(horizon, *near, location), bounds)))
-}
-
-/// The instant within `(low, high]` where `predicate` changes, to one second;
-/// `before` is its value at `low`. Returns the first instant past the edge
-/// when the span opens, and the last instant before it when the span closes.
-fn bisect(
-    mut low: OffsetDateTime,
-    mut high: OffsetDateTime,
-    predicate: &impl Fn(OffsetDateTime) -> bool,
-    before: bool,
-) -> OffsetDateTime {
-    while high - low > BISECTION_RESOLUTION {
-        let middle = low + (high - low) / 2;
-        if predicate(middle) == before {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    if before {
-        low
-    } else {
-        high
-    }
-}
-
-fn plan_night(
-    sky: &Sky,
-    zone: &TimeZone,
-    target: &TargetRecord,
-    site: &ObservingSite,
-    spans: &NightSpans,
-) -> Result<NightPlan, LibraryError> {
-    let mut windows = Vec::new();
-    for span in &spans.windows {
-        let Some((start, end)) = round_inward(sky, *span) else { continue };
-        let minutes = u32::try_from((end - start).whole_minutes()).unwrap_or(u32::MAX);
-        if minutes < sky.criteria.min_duration_minutes {
-            continue;
-        }
-        windows.push(ObservingWindow {
-            key: WindowKey::new(target.candidate.id, site.id, start)?,
-            start_utc: start,
-            end_utc: end,
-            start_local: local(zone, start)?,
-            end_local: local(zone, end)?,
-            time_zone: site.time_zone.clone(),
-            duration_minutes: minutes,
-            night: spans.night,
-            site_name: site.name.clone(),
-            peak_altitude_deg: sky.peak_altitude(start, end),
-        });
-    }
-    let no_window_reason = windows.is_empty().then(|| {
-        if spans.dark.is_empty() {
-            NoWindowReason::NeverDark
-        } else if spans.visible.is_empty() {
-            NoWindowReason::TargetNeverAbove
-        } else if intersect(&spans.dark, &spans.visible).is_empty() {
-            NoWindowReason::NoOverlap
-        } else if intersect(&spans.dark, &spans.above).is_empty() {
-            // Visible above the floor in darkness, never at the minimum (FR-044).
-            NoWindowReason::BelowMinimumAltitude
-        } else if spans.windows.is_empty() {
-            NoWindowReason::MoonExcluded
-        } else {
-            NoWindowReason::ShorterThanMinimum
-        }
-    });
-    let visible = !intersect(&spans.dark, &spans.visible).is_empty();
-    Ok(NightPlan { night: spans.night, windows, no_window_reason, visible })
-}
-
-/// Round a span inward to whole minutes, then step each boundary inward until
-/// it meets the criteria under the same primitives, so every listed minute does.
-fn round_inward(sky: &Sky, span: Span) -> Option<(OffsetDateTime, OffsetDateTime)> {
-    let mut start = floor_minute(span.start);
-    if start < span.start {
-        start += Duration::MINUTE;
-    }
-    let mut end = floor_minute(span.end);
-    while start <= end && !sky.meets(start) {
-        start += Duration::MINUTE;
-    }
-    while end >= start && !sky.meets(end) {
-        end -= Duration::MINUTE;
-    }
-    (start < end).then_some((start, end))
-}
-
-fn floor_minute(at: OffsetDateTime) -> OffsetDateTime {
-    at - Duration::seconds(i64::from(at.second()))
-        - Duration::nanoseconds(i64::from(at.nanosecond()))
+/// The day offset in `sun_table` (from [`sun_ra_j2000_table`]) whose Sun is
+/// closest to opposite a target at `ra_j2000_deg`, J2000. Shortcut: whole-day
+/// resolution; bisect the transit difference for hours.
+#[must_use]
+pub fn opposition_day(ra_j2000_deg: f64, sun_table: &[f64]) -> u32 {
+    let opposite = Angle::from_degrees(ra_j2000_deg + 180.0).normalized_0_360();
+    sun_table
+        .iter()
+        .enumerate()
+        .map(|(day, sun)| {
+            let gap = circular_distance(Angle::from_degrees(*sun), opposite).degrees().abs();
+            (u32::try_from(day).unwrap_or(u32::MAX), gap)
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map_or(0, |(day, _)| day)
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,3 +939,7 @@ fn complement(spans: &[Span], bounds: Span) -> Vec<Span> {
     }
     out
 }
+
+mod sky;
+#[allow(clippy::wildcard_imports)]
+use sky::*;

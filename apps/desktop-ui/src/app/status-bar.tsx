@@ -30,7 +30,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { Bell, CircleAlert, CircleCheck, HardDrive } from "lucide-react"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, ACTIVITY_CHANGED_EVENT, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
+import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { StepLink } from "@/components/app/contracts"
 import { toast } from "@/components/app/feedback"
@@ -69,8 +69,13 @@ const WIDE = "(min-width: 1440px)"
 const RECENT_SCANS = 20
 
 /** The status bar's library reads. */
-export const ISSUES_QUERY = libraryQuery("libraryIssues")
-const LOCATIONS_QUERY = libraryQuery("libraryListLocations")
+/**
+ * Locations and issues are read again every 30 s as well: the library's availability check (also every 30 s) marks
+ * an ejected root Offline without a scan, so no event announces it (F-32, J38 S5).
+ */
+const AVAILABILITY_POLL_MS = 30_000
+export const ISSUES_QUERY = { ...libraryQuery("libraryIssues"), refetchInterval: AVAILABILITY_POLL_MS }
+const LOCATIONS_QUERY = { ...libraryQuery("libraryListLocations"), refetchInterval: AVAILABILITY_POLL_MS }
 const SCANS_QUERY = libraryQuery("libraryListOperations", null, 0, RECENT_SCANS)
 /** The transfers and archives running now: a bounded read of running rows only, read again every 3 s while the bar shows it (no event announces them). */
 const RUNNING_QUERY = { ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 }
@@ -184,11 +189,7 @@ function listedRunning(client: QueryClient, operationId: string): boolean {
 /** One refresher per status read, for the window's lifetime (see the module comment). */
 export function useStatusRefresh(): void {
   const client = useQueryClient()
-  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityRunningOperations"))
-  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("libraryIssues"))
-  useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryIssues"), settled)
-  useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListLocations"), settled)
-  useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryLocationFootprints"), settled)
+  // A settled scan, new captures and a saved Activity row refresh every library read in `useRefreshOnLibraryChange` (api/changes.ts).
   // A scan that starts or settles changes the list; progress within a listed scan does not.
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"), (event) => settled(event) || !listedRunning(client, event.operationId))
 }

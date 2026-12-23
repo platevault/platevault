@@ -112,7 +112,7 @@ pub async fn read_provenance(
 
             // Newest entry's captured_at = `current.captured_at`. History is
             // already newest-first per persistence layer ordering.
-            let captured_at = history.first().map(|h| h.captured_at.clone()).unwrap_or_default();
+            let captured_at = history.first().map_or_default(|h| h.captured_at.clone());
             let source_id = history.first().and_then(|h| h.source_id.clone());
 
             ProvenanceField {

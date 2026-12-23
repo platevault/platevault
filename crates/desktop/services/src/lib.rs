@@ -18,6 +18,7 @@ pub mod captures;
 pub mod channels;
 pub mod jobs;
 pub mod locale;
+pub mod log_export;
 pub mod log_stream;
 mod logging;
 pub mod notifications;
