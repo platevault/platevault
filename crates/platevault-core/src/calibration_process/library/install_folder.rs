@@ -140,13 +140,13 @@ impl InstallFolder {
         let (path, identity) = self.chain.last().expect("the root is always there");
         #[cfg(test)]
         let identity = &tests::seen_level(path, identity);
-        let mut same = installable(identity, root);
+        let same = installable(identity, root);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
+        let same = {
             let held = rustix::fs::fstat(&self.handle)
                 .map_err(|error| import_error(std::io::Error::from(error)))?;
-            same &= held.st_dev == self.root_dev;
-        }
+            same && held.st_dev == self.root_dev
+        };
         if !same {
             return Err(import_error(format!(
                 "{} is on another volume than the Calibration location, or one without stable \

@@ -599,6 +599,7 @@ struct Known {
     /// display name (macOS).
     #[cfg_attr(not(windows), allow(dead_code))]
     registry: &'static str,
+    #[cfg(not(windows))]
     bundle: &'static str,
 }
 
@@ -635,6 +636,7 @@ fn known() -> [Known; 3] {
             fixed: paths(FIXED[0]),
             program: "PixInsight",
             registry: "PixInsight.exe",
+            #[cfg(not(windows))]
             bundle: "PixInsight",
         },
         Known {
@@ -643,6 +645,7 @@ fn known() -> [Known; 3] {
             fixed: paths(FIXED[1]),
             program: "siril",
             registry: "siril.exe",
+            #[cfg(not(windows))]
             bundle: "Siril",
         },
         Known {
@@ -651,6 +654,7 @@ fn known() -> [Known; 3] {
             fixed: paths(FIXED[2]),
             program: "SetiAstroSuitePro",
             registry: "SetiAstroSuitePro.exe",
+            #[cfg(not(windows))]
             bundle: "SetiAstroSuitePro",
         },
     ]
@@ -854,6 +858,7 @@ mod tests {
             fixed: fixed.iter().map(|path| path.to_path_buf()).collect(),
             program,
             registry: "",
+            #[cfg(not(windows))]
             bundle: "",
         }
     }

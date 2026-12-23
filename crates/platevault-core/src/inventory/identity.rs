@@ -531,7 +531,7 @@ fn unchanged_length(meta: &Metadata, handle_len: u64) -> std::io::Result<()> {
 /// The handle could not be opened or queried, or the entry is a reparse
 /// point: the node is then unknown.
 #[cfg(windows)]
-pub(crate) fn file_node(path: &Path) -> std::io::Result<(u64, u64, u64)> {
+pub fn file_node(path: &Path) -> std::io::Result<(u64, u64, u64)> {
     windows_handle::information(path)
         .map(|info| (info.volume_serial_number(), info.file_index(), info.number_of_links()))
 }

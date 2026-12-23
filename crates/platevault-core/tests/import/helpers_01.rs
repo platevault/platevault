@@ -185,6 +185,7 @@ async fn a_root_reselected_during_a_move_still_refuses(stop: ItemPhase) {
     assert_adopted_on(&library, &a, &b).await;
 }
 
+#[cfg(unix)]
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
@@ -516,12 +517,14 @@ fn steps_taken() -> Vec<String> {
 /// offers Retry), each item's phase, hold and indexing, and each session's
 /// dark, flat and bias decision, with F1 named.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(unix)]
 struct Seen {
     state: ImportState,
     items: Vec<(String, ImportItemPhase, Option<ImportBlock>, bool, bool)>,
     sessions: Vec<[String; 3]>,
 }
 
+#[cfg(unix)]
 async fn seen(library: &Library, import: Uuid, f1: Uuid) -> Seen {
     let shown = library.import_operation(import).await.unwrap();
     let items = shown
