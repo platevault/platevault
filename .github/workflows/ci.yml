@@ -805,10 +805,11 @@ jobs:
           tools: nextest
       # $PACKAGES is a word list of `-p <crate>` flags and has to split, so the
       # SC2086 quote would collapse it into one bad argument.
+      # --keep-going lints every crate, so one run reports every OS-only finding.
       - name: Clippy (macOS surface crates, all targets, deny warnings)
         run: |
           # shellcheck disable=SC2086
-          cargo clippy $PACKAGES --all-targets -- -D warnings
+          cargo clippy $PACKAGES --all-targets --keep-going -- -D warnings
       - name: Tests (macOS surface crates, known failures excluded)
         run: |
           # shellcheck disable=SC2086
@@ -887,10 +888,11 @@ jobs:
           & (Join-Path $dir 'cargo-nextest.exe') nextest --version
       # $PACKAGES is a word list of `-p <crate>` flags and has to split, so the
       # SC2086 quote would collapse it into one bad argument.
+      # --keep-going lints every crate, so one run reports every OS-only finding.
       - name: Clippy (Windows surface crates, all targets, deny warnings)
         run: |
           # shellcheck disable=SC2086
-          cargo clippy $PACKAGES --all-targets -- -D warnings
+          cargo clippy $PACKAGES --all-targets --keep-going -- -D warnings
       - name: Tests (Windows surface crates, known failures excluded)
         run: |
           # shellcheck disable=SC2086
