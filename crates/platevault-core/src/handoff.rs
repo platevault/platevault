@@ -597,6 +597,7 @@ struct Known {
     program: &'static str,
     /// The `App Paths` registry key (Windows) and the bundle's program and
     /// display name (macOS).
+    #[cfg_attr(not(windows), allow(dead_code))]
     registry: &'static str,
     bundle: &'static str,
 }
