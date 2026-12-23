@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// Scratch proof for the os-surface CI change (do not merge).
 
 //! macOS notification center bindings for reminders (spec 072 R13) and the
 //! update offer (astro-plan-c72oo).
