@@ -104,6 +104,26 @@ pub fn observe_root(root: &Path) -> Result<ObservedRoot, LibraryError> {
     })
 }
 
+/// The volume a folder is on and its kind, for a folder that need not be
+/// registered and may sit on a filesystem without stable file IDs (FAT,
+/// `exFAT`); nothing but the volume is qualified.
+///
+/// # Errors
+/// The I/O error kind when the folder cannot be inspected, and
+/// `IdentityConflict` when the volume cannot be qualified.
+pub fn observe_volume(folder: &Path) -> Result<ObservedVolume, LibraryError> {
+    let meta = fs::metadata(folder).map_err(|error| LibraryError::from_io(folder, &error))?;
+    let probed = OsVolumes.probe(folder, &meta)?;
+    Ok(ObservedVolume { volume: probed.volume, kind: probed.kind })
+}
+
+/// A folder's volume and what kind of volume it is.
+#[derive(Clone, Debug)]
+pub struct ObservedVolume {
+    pub volume: VolumeIdentity,
+    pub kind: VolumeKind,
+}
+
 /// Observe the remount-stable identity of a folder.
 ///
 /// # Errors
