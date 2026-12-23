@@ -69,6 +69,33 @@ impl ProjectFolderRefusal {
     }
 }
 
+/// The Project folder default as New Project's Location step reads it
+/// (PREP-FR-22, PREP-AC-41).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum ProjectFolderDefault {
+    /// No Project has saved a parent yet: nothing is pre-filled and there is
+    /// no assumed root.
+    NotSet,
+    /// The last parent used, in use as the pre-fill.
+    Available { parent: NativePath },
+    /// The last parent used, which cannot be used now. It is shown as
+    /// unavailable, nothing is pre-filled and no other drive is substituted.
+    Unavailable { parent: NativePath, cause: DefaultUnavailable },
+}
+
+/// Why the Project folder default cannot be used.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cause", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum DefaultUnavailable {
+    /// The folder is gone, offline or not a folder.
+    Missing,
+    /// The folder no longer passes the Project folder guard.
+    Refused { refusal: ProjectFolderRefusal },
+}
+
 /// The host operating system a system-folder list is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HostOs {

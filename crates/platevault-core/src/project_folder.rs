@@ -12,10 +12,9 @@
 use std::path::Path;
 
 use crate::library::blocking;
-
 use crate::{
-    normalise_parent, HostOs, LibraryError, NativePath, ProjectFolderRefusal, WINDOWS_SYSTEM_ENV,
-    WRITE_CHECK_PREFIX,
+    normalise_parent, DefaultUnavailable, HostOs, LibraryError, NativePath, ProjectFolderDefault,
+    ProjectFolderRefusal, WINDOWS_SYSTEM_ENV, WRITE_CHECK_PREFIX,
 };
 
 /// The system folders of one operating system and the user's home folder.
@@ -170,6 +169,39 @@ impl crate::library::Library {
             None => Ok(()),
         }
     }
+}
+
+impl crate::library::Library {
+    /// The parent last saved for a Project, as the Location step's pre-fill
+    /// (PREP-FR-22, PREP-AC-41): `Available` while the folder exists and
+    /// passes the guard; `Unavailable` when it is gone or no longer passes,
+    /// and then nothing is pre-filled and no other folder is put in its
+    /// place.
+    ///
+    /// # Errors
+    /// The catalog's read failure.
+    pub async fn project_folder_default(&self) -> Result<ProjectFolderDefault, LibraryError> {
+        let Some(parent) = self.catalog().project_folder_default().await? else {
+            return Ok(ProjectFolderDefault::NotSet);
+        };
+        let overlap = self.catalog().overlapping_location(&parent).await?;
+        let overlap = overlap.map(|location| location.name);
+        let checked = parent.clone();
+        let cause = blocking(move || Ok(default_unavailable(&checked, overlap.as_deref()))).await?;
+        Ok(match cause {
+            Some(cause) => ProjectFolderDefault::Unavailable { parent, cause },
+            None => ProjectFolderDefault::Available { parent },
+        })
+    }
+}
+
+/// Why `parent` cannot be the default now, if it cannot.
+fn default_unavailable(parent: &NativePath, overlap: Option<&str>) -> Option<DefaultUnavailable> {
+    let is_folder = parent.to_path_buf().is_ok_and(|path| path.is_dir());
+    if !is_folder {
+        return Some(DefaultUnavailable::Missing);
+    }
+    here(parent, overlap).map(|refusal| DefaultUnavailable::Refused { refusal })
 }
 
 #[cfg(test)]

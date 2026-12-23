@@ -478,6 +478,7 @@ const NOT_SETTINGS: &[&str] = &[
     "calibration_decisions",
     "calibration_processes",
     "catalog_meta",
+    "project_folder_default",
     "copy_links",
     "correction_previews",
     "corrections",
