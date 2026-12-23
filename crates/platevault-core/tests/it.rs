@@ -46,6 +46,8 @@ mod archive_destinations;
 #[path = "calendar.rs"]
 mod calendar;
 
+// Its one test is Unix-only: master adoption is unsupported elsewhere.
+#[cfg(unix)]
 #[path = "calibration_import.rs"]
 mod calibration_import;
 
