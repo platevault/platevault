@@ -13,13 +13,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Keep in sync with rust-toolchain.toml (channel and components).
-ARG RUST_TOOLCHAIN=1.99.0
+# The channel and components come from rust-toolchain.toml, so a bump there
+# needs no edit here. Bare `rustup toolchain install` installs what the file
+# in the working directory names.
 # Toolchain lives outside $HOME and $CARGO_HOME so the run command can point
 # both at writable mounts and still find rustc.
 ENV RUSTUP_HOME=/usr/local/rustup \
     PATH=/usr/local/cargo/bin:$PATH
+WORKDIR /toolchain
+COPY rust-toolchain.toml .
 RUN curl -fsSL https://sh.rustup.rs \
     | CARGO_HOME=/usr/local/cargo sh -s -- -y --profile minimal \
-        --default-toolchain "${RUST_TOOLCHAIN}" --component rustfmt,clippy \
+        --default-toolchain none \
+    && CARGO_HOME=/usr/local/cargo rustup toolchain install --profile minimal \
+    && CARGO_HOME=/usr/local/cargo rustup default \
+        "$(rustup show active-toolchain | cut -d' ' -f1)" \
     && chmod -R a+rX /usr/local/rustup /usr/local/cargo
+WORKDIR /
