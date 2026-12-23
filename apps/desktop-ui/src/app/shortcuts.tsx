@@ -72,6 +72,11 @@ function popupOpen(): boolean {
   return [...document.querySelectorAll("[role=menu], [role=listbox]")].some((el) => !inClosingPalette(el) && (el.checkVisibility?.() ?? true))
 }
 
+/** A button that is disabled but kept focusable: Base UI cancels every keydown on it, so a cancelled key there is not a screen handling the key. */
+function onDisabledButton(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("button[aria-disabled='true']") !== null
+}
+
 /**
  * The one test for whether the shell may act on an unmodified single key:
  * single keys are on, nothing handled the key, no modifier is held, the key is
@@ -80,7 +85,7 @@ function popupOpen(): boolean {
  * `goSequenceWouldClaim` both use it.
  */
 function shellMayHandleSingleKey(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return false
+  if ((event.defaultPrevented && !onDisabledButton(event.target)) || event.metaKey || event.ctrlKey || event.altKey) return false
   // A key that is part of an IME composition is text being composed, never a shortcut.
   if (event.isComposing || event.keyCode === 229) return false
   if (!getPreferences().singleKeyShortcuts) return false
