@@ -32,7 +32,8 @@
 //! net for edge cases.
 
 use crate::{
-    parse_frame_type, path_looks_like_master, DetectInput, MasterDetection, MasterDetector,
+    parse_frame_type, path_looks_like_master, read_frame_type, DetectInput, MasterDetection,
+    MasterDetector, Reading,
 };
 
 /// Detector for PixInsight / WBPP-created calibration masters.
@@ -86,14 +87,21 @@ impl MasterDetector for PixInsightDetector {
     }
 }
 
-/// Try to infer a frame type from the file name or path when IMAGETYP is absent.
+/// Infer a frame type from the names when IMAGETYP is absent (CAL-FR-29).
 ///
-/// Looks for type keywords in the lowercased path/name.
+/// Reads the file name, then each folder segment left to right, each on its
+/// own and never as a joined path. The first string that names a kind, or
+/// reads Unknown (names both dark and flat), decides; `None` when none does.
 fn infer_frame_type_from_path(file_name: &str, rel_path: &str) -> Option<metadata_core::FrameType> {
-    let combined = format!("{} {}", file_name.to_ascii_lowercase(), rel_path.to_ascii_lowercase());
-    // Reuse parse_frame_type; strip "master" first.
-    let without_master = combined.replace("master", "");
-    parse_frame_type(&without_master)
+    let folders = rel_path.split(['/', '\\']);
+    for name in std::iter::once(file_name).chain(folders) {
+        match read_frame_type(name) {
+            Reading::Kind(kind) => return Some(kind),
+            Reading::Unknown => return None,
+            Reading::NoKind => {}
+        }
+    }
+    None
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -180,6 +188,31 @@ mod tests {
     fn pixinsight_no_imagetyp_no_master_path_returns_none() {
         let inp = input(None, None, "dark_001.fits", "calibration/darks/");
         assert!(PixInsightDetector.detect(&inp).is_none());
+    }
+
+    /// CAL-AC-34: with no IMAGETYP, a master reads its file name first, then
+    /// each folder segment left to right, each on its own.
+    #[test]
+    fn a_headerless_master_reads_names_file_first_then_folders() {
+        let kind = |file: &str, dir: &str| {
+            PixInsightDetector.detect(&input(None, None, file, dir)).map(|d| d.frame_type)
+        };
+        assert_eq!(kind("master.xisf", "Dark/Flat/"), Some(FrameType::Dark));
+        assert_eq!(kind("master.xisf", "Flat/Dark/"), Some(FrameType::Flat));
+        assert_eq!(kind("master.xisf", "Darks/Flats/"), None);
+        assert_eq!(kind("master.xisf", "Dark Flat/"), None, "a two-word dark flat reads Unknown");
+        assert_eq!(kind("masterDark.xisf", "Dark Flat/"), Some(FrameType::Dark), "file name first");
+        assert_eq!(kind("masterDark_A.fits", ""), Some(FrameType::Dark));
+        assert_eq!(kind("dark_001.fits", "Dark Flat/"), None, "a non-master has no kind");
+    }
+
+    /// CAL-AC-34: a present IMAGETYP decides and no name is read.
+    #[test]
+    fn the_header_wins_over_the_names() {
+        let flat = PixInsightDetector.detect(&input(Some("FLAT"), None, "Flat_Dark_x.fits", ""));
+        assert_eq!(flat.unwrap().frame_type, FrameType::Flat);
+        let unknown = PixInsightDetector.detect(&input(Some("Dark Flat"), None, "Dark_x.fits", ""));
+        assert!(unknown.is_none(), "a two-word dark flat header reads Unknown");
     }
 
     /// Asserted against the detector rather than `detect_master`, because
