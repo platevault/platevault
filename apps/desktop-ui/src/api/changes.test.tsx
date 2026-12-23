@@ -113,11 +113,13 @@ describe("useRefreshOnLibraryChange", () => {
       { wrapper },
     )
     await waitFor(() => expect(view.result.current.isSuccess).toBe(true))
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    // The refresh is throttled to one run per 250 ms, so a loop adds about one read per
+    // window: sample past three windows, or a looping client looks settled.
+    await new Promise((resolve) => setTimeout(resolve, 400))
     const settled = h.reads()
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await new Promise((resolve) => setTimeout(resolve, 1000))
     expect(h.reads()).toBe(settled)
-    expect(settled).toBeLessThan(5)
+    expect(settled).toBeLessThanOrEqual(2)
     view.unmount()
   }, 5000)
 

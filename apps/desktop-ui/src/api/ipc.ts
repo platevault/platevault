@@ -145,7 +145,8 @@ const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
   "libraryPreferences", "librarySetupState", "libraryBrowseRoots", "libraryBrowseFolder", "libraryPickFolder",
   "libraryPickFile", "libraryPickFileIn", "libraryReveal", "libraryUpdateStatus", "libraryUpdateOffer",
   "libraryUpdateCheck", "libraryUpdateCheckOnStartup", "libraryNativeMenuSetLabels", "libraryNativeQuitAnswer",
-  "libraryReminderOpenTake", "libraryOpenDeveloperSettings",
+  "libraryReminderOpenTake", "libraryOpenDeveloperSettings", "projectInputs", "projectApplyStatus",
+  "projectApplyLatest",
 ])
 
 function libraryClient(announce: boolean): LibraryClient {
