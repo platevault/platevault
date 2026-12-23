@@ -821,6 +821,7 @@
   "session_add_session": "Adicionar sessão",
   "session_added_to_project": "{session} adicionada a {project}",
   "sessions_add_count": "Adicionar {count} sessões",
+  "sessions_add_needs_target": "{count} selecionada(s) sem Alvo. Desmarque-as ou dê um Alvo a elas primeiro.",
   "session_no_target_chosen": "nenhum Alvo escolhido",
   "session_target_for": "Alvo de {name}",
   "session_choose_a_target": "Escolha um Alvo",

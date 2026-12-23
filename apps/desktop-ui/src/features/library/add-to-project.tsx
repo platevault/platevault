@@ -228,6 +228,22 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
       back()
     })
   })
+  // Why Add does nothing: shown in the dialog in words, not only in the blockers preview that needs a hover.
+  const withoutTarget = sessions.filter((s) => s.available !== false && s.targetId === null && s.available !== null).length
+  const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
+  const unavailable =
+    unread !== undefined
+      ? blocked(unread)
+      : selection.state === "blocked" && selection.reason === "unavailable"
+        ? blocked(sessions.some((s) => s.available === false) ? m.target_no_available_session() : m.session_no_target())
+        : selection.state !== "ready"
+          ? blocked(m.home_reading())
+          : projects.isError
+            ? blocked(m.projects_read_failed())
+            : projects.isPending
+              ? blocked(m.home_reading())
+              : undefined
+  const why = unavailable ? (withoutTarget > 0 && unread === undefined ? m.sessions_add_needs_target({ count: withoutTarget }) : unavailable.reason) : null
   if (creating)
     return <NewProject open onOpenChange={(open) => !open && onClose()} onCreated={(id, revision, name) => setCreated({ id, revision, name })} />
   return (
@@ -240,17 +256,7 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         label,
         kind: "primary",
         opensDialog: isNew,
-        unavailable: unread !== undefined
-          ? { action: m.actions_blocked({ action: label }), reason: unread, blockers: [] }
-          : selection.state === "blocked" && selection.reason === "unavailable"
-            ? { action: m.actions_blocked({ action: label }), reason: sessions.some((s) => s.available === false) ? m.target_no_available_session() : m.session_no_target(), blockers: [] }
-            : selection.state !== "ready"
-              ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
-              : projects.isError
-                ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
-                : projects.isPending
-                  ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
-                  : undefined,
+        unavailable,
         run: async () => {
           if (!commit()) return
           if (isNew) {
@@ -269,6 +275,10 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         options={[...openProjects.map((p) => ({ value: p.id, label: p.name })), ...gone, { value: NEW_PROJECT, label: m.newproject_title() }]}
         onChange={(next) => set({ projectId: next, projectName: openProjects.find((p) => p.id === next)?.name ?? "" })}
       />
+      {/* Always mounted so a screen reader announces the reason when it appears. */}
+      <p role="status" data-testid="add-blocked-reason">
+        {why ? `${m.actions_blocked({ action: label })} · ${why}` : null}
+      </p>
     </FormDialog>
   )
 }
