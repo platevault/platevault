@@ -12158,6 +12158,12 @@ export type ReviewFrame_Deserialize = {
 	/**  The capture's other copies outside the Trash. */
 	otherCopies: string[],
 	state: FrameState_Deserialize,
+	/**
+	 *  Arcseconds per pixel from the copy's focal length, pixel size and frame
+	 *  size; `None` when any is unknown. Rust owns the conversion, so a client
+	 *  converts a pixel measurement to arcseconds through this and no port.
+	 */
+	pixelScaleArcsec: number | null,
 };
 
 /**
@@ -12175,6 +12181,12 @@ export type ReviewFrame_Serialize = {
 	/**  The capture's other copies outside the Trash. */
 	otherCopies: string[],
 	state: FrameState_Serialize,
+	/**
+	 *  Arcseconds per pixel from the copy's focal length, pixel size and frame
+	 *  size; `None` when any is unknown. Rust owns the conversion, so a client
+	 *  converts a pixel measurement to arcseconds through this and no port.
+	 */
+	pixelScaleArcsec: number | null,
 };
 
 /**  `pix_review_list`: the context's frames the filter admits, sorted. */
