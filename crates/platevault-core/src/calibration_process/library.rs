@@ -780,10 +780,7 @@ impl ProcessEffects for Effects<'_> {
                 error: LibraryError::SourceUnavailable(format!(
                     "{refusal}; PlateVault could not remove the attempt folder it made at {} \
                      ({error}); the process needs attention",
-                    attempt
-                        .to_path_buf()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default()
+                    attempt.to_path_buf().map_or_default(|path| path.display().to_string())
                 )),
                 leftover: Some(attempt),
             });

@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       # cache-on-failure is left at its default (false): a cancelled or killed
       # job can leave a torn/partial target/ dir, and saving that on

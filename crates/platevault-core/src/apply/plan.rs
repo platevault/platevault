@@ -459,7 +459,7 @@ fn session_folders(
     let mut earlier_darks = Vec::with_capacity(lit.len());
     for (index, (group, session, settings)) in lit.iter().enumerate() {
         let group_folder = names.group_folders.get(&group.id).cloned().flatten();
-        let group_root: PathBuf = group_folder.clone().map(PathBuf::from).unwrap_or_default();
+        let group_root: PathBuf = group_folder.clone().map_or_default(PathBuf::from);
         let night = night_folder(session.night, flat_index[index]);
         let night_dir = group_root.join(&night);
         let mut lights = night_dir.join("Lights");

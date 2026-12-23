@@ -123,8 +123,7 @@ fn root_id(shown: &NativePath) -> String {
 /// `/` and the mounts of `/proc/self/mountinfo` ([`linux_mounts`]).
 #[cfg(target_os = "linux")]
 fn os_mounts() -> Vec<Mount> {
-    let listed =
-        std::fs::read("/proc/self/mountinfo").map(|text| linux_mounts(&text)).unwrap_or_default();
+    let listed = std::fs::read("/proc/self/mountinfo").map_or_default(|text| linux_mounts(&text));
     with_slash_first(listed)
 }
 

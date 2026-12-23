@@ -250,7 +250,7 @@ impl Run<'_> {
                         source_sha256: snapshot.sha256.clone().unwrap_or_default(),
                         source_fingerprint: snapshot.fingerprint.clone(),
                         written: Some(made.identity),
-                        header_patch: entry.patch.map(|patch| patch.changes).unwrap_or_default(),
+                        header_patch: entry.patch.map_or_default(|patch| patch.changes),
                         patched_sha256: made.patched_sha256,
                     });
                     if let Some(live) = &self.live {
@@ -804,7 +804,7 @@ impl Run<'_> {
         let inputs = catalog.apply_inputs(self.journal.project_id).await?;
         let mut foreign = catalog.apply_foreign_items(self.journal.operation_id).await?;
         if before(self.journal.phase, ApplyPhase::ForeignTransferred) {
-            let placed = inputs.installed.as_ref().map(placed).unwrap_or_default();
+            let placed = inputs.installed.as_ref().map_or_default(placed);
             self.move_foreign_items(&mut foreign, placed).await?;
             self.advance(ApplyPhase::ForeignTransferred, None).await?;
             if let Some(report) = self.interrupted() {
@@ -823,7 +823,7 @@ impl Run<'_> {
         if let Some(manifest) = applied.filter(|_| for_siril(&inputs)) {
             self.install_siril(&inputs, manifest).await?;
         }
-        let delivered = applied.map(Delivered::of).unwrap_or_default();
+        let delivered = applied.map_or_default(Delivered::of);
         let Some(old) = inputs.previous.clone() else {
             let report = self.report(Some(ApplyOutcome::Applied), foreign, Vec::new(), delivered);
             catalog.settle_apply(&self.journal, &[], true, &report).await?;

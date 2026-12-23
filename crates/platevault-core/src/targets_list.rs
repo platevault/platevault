@@ -512,7 +512,7 @@ impl Library {
 /// Whether the filter bar's search and, in My targets, its catalogues keep a
 /// record.
 fn bar_keeps(query: &TargetsQuery, candidate: &crate::TargetCandidate) -> bool {
-    let needle = query.text.as_deref().map(fold).unwrap_or_default();
+    let needle = query.text.as_deref().map_or_default(fold);
     let named = needle.is_empty() || names_match(candidate, &needle);
     let catalogued = query.show != TargetsShow::MyTargets
         || query.catalogues.is_empty()

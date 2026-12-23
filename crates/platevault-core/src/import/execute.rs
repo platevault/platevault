@@ -215,7 +215,7 @@ impl Library {
             else {
                 continue;
             };
-            let folder = path.relative_path()?.parent().map(Path::to_path_buf).unwrap_or_default();
+            let folder = path.relative_path()?.parent().map_or_default(Path::to_path_buf);
             if !scopes.contains(&(location_id, folder.clone())) {
                 scopes.push((location_id, folder));
             }

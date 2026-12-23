@@ -88,7 +88,7 @@ pub(super) fn pin_folder(folder: &Path, pin: &HashSet<EntrySource>) -> PathBuf {
     files.sort();
     let digest = Sha256::digest(files.join("\n").as_bytes());
     let tag = hex::encode(&digest[..4]);
-    let mut name = folder.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    let mut name = folder.file_name().map_or_default(std::ffi::OsStr::to_os_string);
     name.push(format!("_{tag}"));
     folder.with_file_name(name)
 }
