@@ -193,6 +193,39 @@ enum Pager {
     Offset,
 }
 
+/// Read the next page of `query` the way `pager` does, into `read_ids`.
+/// Returns whether another page follows.
+#[cfg(unix)]
+async fn read_page(
+    catalog: &Catalog,
+    pager: Pager,
+    query: &SessionBrowseQuery,
+    after: &mut Option<String>,
+    read_ids: &mut Vec<Uuid>,
+) -> bool {
+    match pager {
+        Pager::Keyset => {
+            let page = SessionBrowseQuery { after: after.clone(), ..query.clone() };
+            let page = catalog.sessions_browse(&page).await.unwrap();
+            read_ids.extend(page.rows.iter().map(|s| s.session.id));
+            *after = page.next;
+            after.is_some()
+        }
+        Pager::Offset => {
+            let fresh = SessionBrowseQuery {
+                limit: u32::try_from(read_ids.len()).unwrap() + query.limit,
+                ..query.clone()
+            };
+            let read = catalog.sessions_browse(&fresh).await.unwrap();
+            let page: Vec<Uuid> =
+                read.rows.iter().skip(read_ids.len()).map(|s| s.session.id).collect();
+            let more = page.len() == usize::try_from(query.limit).unwrap();
+            read_ids.extend(page);
+            more
+        }
+    }
+}
+
 /// One seeded walk under `sort`: sessions trashed (removed) and put back
 /// (inserted, ahead of or behind the cursor) between pages. Returns why it
 /// broke the contract, or `None`: each session listed for the whole walk
@@ -227,27 +260,7 @@ async fn walk(pager: Pager, seed: u64, sort: SessionSort) -> Option<String> {
     let mut read_ids: Vec<Uuid> = Vec::new();
     let mut after = None;
     loop {
-        let more = match pager {
-            Pager::Keyset => {
-                let page = SessionBrowseQuery { after: after.clone(), ..query.clone() };
-                let page = catalog.sessions_browse(&page).await.unwrap();
-                read_ids.extend(page.rows.iter().map(|s| s.session.id));
-                after = page.next;
-                after.is_some()
-            }
-            Pager::Offset => {
-                let fresh = SessionBrowseQuery {
-                    limit: u32::try_from(read_ids.len()).unwrap() + limit,
-                    ..query.clone()
-                };
-                let read = catalog.sessions_browse(&fresh).await.unwrap();
-                let page: Vec<Uuid> =
-                    read.rows.iter().skip(read_ids.len()).map(|s| s.session.id).collect();
-                let more = page.len() == usize::try_from(limit).unwrap();
-                read_ids.extend(page);
-                more
-            }
-        };
+        let more = read_page(&catalog, pager, &query, &mut after, &mut read_ids).await;
         if !more {
             break;
         }
@@ -276,6 +289,7 @@ async fn walk(pager: Pager, seed: u64, sort: SessionSort) -> Option<String> {
 /// and a descending column; the offset control breaks it on the same seeds.
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "PR-justified: the seeded campaign, 80 catalogs; nightly (heavy.yml), the queue runs the witness of a removal and a put-back before the cursor"]
 async fn a_browse_walk_reads_each_session_listed_throughout_exactly_once() {
     let sorts = [
         SessionSort::default(),
@@ -290,6 +304,52 @@ async fn a_browse_walk_reads_each_session_listed_throughout_exactly_once() {
     }
     assert!(keyset.is_empty(), "{keyset:?}");
     assert!(!offset.is_empty(), "the offset control keeps the contract on every seed");
+}
+
+/// Four sessions in pages of one. After page 1 its row is trashed (removed
+/// before the cursor); after page 2 it is put back (inserted before the
+/// cursor). Returns the ids read and the whole order.
+#[cfg(unix)]
+async fn witness_walk(pager: Pager, sort: SessionSort) -> (Vec<Uuid>, Vec<Uuid>) {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = indexed_catalog(dir.path(), 4).await;
+    let query = SessionBrowseQuery { sort, limit: 1, ..Default::default() };
+    let whole = SessionBrowseQuery { limit: 100, ..query.clone() };
+    let order: Vec<Uuid> =
+        catalog.sessions_browse(&whole).await.unwrap().rows.iter().map(|s| s.session.id).collect();
+    assert_eq!(order.len(), 4);
+    let (mut read, mut after) = (Vec::new(), None);
+    // Bounded, so a cursor that never advances fails the test, not hangs it.
+    for page in 0..order.len() + 2 {
+        let more = read_page(&catalog, pager, &query, &mut after, &mut read).await;
+        match page {
+            0 => set_trashed(&catalog, order[0], true).await,
+            1 => set_trashed(&catalog, order[0], false).await,
+            _ => {}
+        }
+        if !more {
+            break;
+        }
+    }
+    (read, order)
+}
+
+/// The keyset cursor reads each session listed throughout exactly once when
+/// the row it just read is removed and later put back; the offset control
+/// skips a row, under both the default order and a descending column.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browse_walk_reads_each_session_once_across_a_removal_and_put_back() {
+    let sorts = [
+        SessionSort::default(),
+        SessionSort { column: SessionSortColumn::Filter, descending: true },
+    ];
+    for sort in sorts {
+        let (keyset, order) = witness_walk(Pager::Keyset, sort).await;
+        assert_eq!(keyset, order, "{sort:?}: the keyset walk");
+        let (offset, order) = witness_walk(Pager::Offset, sort).await;
+        assert_ne!(offset, order, "{sort:?}: the offset control keeps the contract");
+    }
 }
 
 #[tokio::test]

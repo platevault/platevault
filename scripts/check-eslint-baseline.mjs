@@ -24,6 +24,11 @@
  * Usage:
  *   node scripts/check-eslint-baseline.mjs             # enforce (CI mode)
  *   node scripts/check-eslint-baseline.mjs --generate   # rewrite the baseline to match current alm/* violations
+ *   node scripts/check-eslint-baseline.mjs --only <path> # smoke: lint one path, never writes the baseline
+ *
+ * The lint target is fixed to src/ unless `--only` is passed explicitly.
+ * No environment variable can change it, so an inherited variable cannot
+ * narrow the production gate or the baseline `--generate` writes.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -34,7 +39,7 @@ import path from 'node:path';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(here, '..');
 const DESKTOP_ROOT = path.join(REPO_ROOT, 'apps/desktop');
-const LINT_TARGET = 'src/';
+const DEFAULT_LINT_TARGET = 'src/';
 const BASELINE_PATH = path.join(here, 'eslint-alm-baseline.txt');
 
 // `eslint` is a devDependency of apps/desktop, not the repo root — resolve it
@@ -111,7 +116,39 @@ function lintedFileFloorError(count, target) {
   return `eslint linted ${count} file(s) under ${target} — the lint target moved or the config excludes everything, so this gate measures nothing until that is fixed.`;
 }
 
+/**
+ * Reads the command line. The target is `src/` unless `--only <path>` is given;
+ * `--only` cannot be combined with `--generate`, because a baseline written from
+ * one file would drop every other entry. Returns `{ error }` for a bad command
+ * line. Deliberately ignores the environment.
+ */
+function parseArgs(argv) {
+  const generate = argv.includes('--generate');
+  const onlyIndex = argv.indexOf('--only');
+  if (onlyIndex === -1) {
+    return { target: DEFAULT_LINT_TARGET, generate };
+  }
+  const only = argv[onlyIndex + 1];
+  if (only === undefined || only.startsWith('--')) {
+    return { error: '--only needs a path to lint.' };
+  }
+  if (generate) {
+    return {
+      error:
+        '--only cannot be combined with --generate: a baseline written from one path would drop every other entry.',
+    };
+  }
+  return { target: only, generate: false };
+}
+
 async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.error !== undefined) {
+    console.error(args.error);
+    process.exitCode = 2;
+    return;
+  }
+  const { target: lintTarget, generate } = args;
   // ESLINT_CACHE_LOCATION turns on ESLint's result cache (content strategy, so a
   // fresh checkout's mtimes do not matter). Without it every run lints from scratch.
   const cacheLocation = process.env.ESLINT_CACHE_LOCATION;
@@ -121,9 +158,9 @@ async function main() {
       ? { cache: true, cacheLocation, cacheStrategy: 'content' }
       : {}),
   });
-  const results = await eslint.lintFiles([LINT_TARGET]);
+  const results = await eslint.lintFiles([lintTarget]);
 
-  const floorError = lintedFileFloorError(results.length, LINT_TARGET);
+  const floorError = lintedFileFloorError(results.length, lintTarget);
   if (floorError !== null) {
     console.error(floorError);
     process.exitCode = 1;
@@ -153,7 +190,7 @@ async function main() {
     }
   }
 
-  if (process.argv.includes('--generate')) {
+  if (generate) {
     writeBaseline(currentAlmKeys);
     console.log(
       `eslint-alm-baseline.txt regenerated: ${currentAlmKeys.size} entries.`,
@@ -193,4 +230,4 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }
 
-export { baselineKey, lintedFileFloorError };
+export { baselineKey, lintedFileFloorError, parseArgs };
