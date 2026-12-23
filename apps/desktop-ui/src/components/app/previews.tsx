@@ -52,6 +52,8 @@ export interface PreviewProps {
   trigger: ReactElement
   /** A short heading, when the trigger's own text does not already name the card. */
   title?: string
+  /** The card's accessible name, when no `title` shows one. */
+  label?: string
   children: ReactNode
   /** Activating the trigger moves focus into the card, for cards whose links have no other keyboard path. */
   focusOnPress?: boolean
@@ -59,7 +61,7 @@ export interface PreviewProps {
   disabled?: boolean
 }
 
-export function Preview({ trigger, title, children, focusOnPress = false, disabled = false }: PreviewProps) {
+export function Preview({ trigger, title, label, children, focusOnPress = false, disabled = false }: PreviewProps) {
   const [open, setOpen] = useState(false)
   const [presses, setPresses] = useState(0)
   // Typed as the default <a>; it holds whatever element `trigger` renders.
@@ -95,7 +97,7 @@ export function Preview({ trigger, title, children, focusOnPress = false, disabl
             : undefined
         }
       />
-      <HoverCardContent ref={popupRef} data-preview="">
+      <HoverCardContent ref={popupRef} data-preview="" aria-label={label}>
         {title ? <p className="font-medium text-pretty">{title}</p> : null}
         {children}
       </HoverCardContent>
