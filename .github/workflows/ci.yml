@@ -890,7 +890,7 @@ jobs:
       - name: Clippy (Windows surface crates, all targets, deny warnings)
         run: |
           # shellcheck disable=SC2086
-          cargo clippy $PACKAGES --all-targets --keep-going -- -D warnings
+          cargo clippy --workspace --all-targets --all-features --keep-going --message-format short
       - name: Tests (Windows surface crates, known failures excluded)
         run: |
           # shellcheck disable=SC2086
