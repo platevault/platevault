@@ -846,6 +846,8 @@
   "sessions_column_frames": "Frames",
   "sessions_scope": "Em {locations}",
   "sessions_provisional_count": "{count} de escaneamento incompleto",
+  "session_stack_warning": "Parece uma imagem empilhada de {count} quadros, não um único light",
+  "session_stack_warning_master": "Parece uma imagem empilhada (o tipo diz master), não um único light",
   "sessions_trashed_file": "Arquivo",
   "sessions_trashed_observed": "Última observação",
   "sessions_trashed_at": "Na Lixeira desde",

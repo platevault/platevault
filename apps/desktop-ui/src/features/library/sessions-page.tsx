@@ -52,7 +52,7 @@ import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedFramesQuery } from "./queries"
-import { keyParts, sessionLabel } from "@/components/domain/session-label"
+import { keyParts, sessionLabel, stackedOf } from "@/components/domain/session-label"
 import { pathText } from "@/lib/path-text"
 import { useSessionDetail } from "./session-dock"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
@@ -316,6 +316,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
                 {" "}
               </span>
             ))}
+            {stackedOf(s.session.key) !== null && <span>{stackedOf(s.session.key) === "master" ? m.session_stack_warning_master() : m.session_stack_warning({ count: stackedOf(s.session.key) as number })} </span>}
             {own.dismissed.map((issue) => (
               <span key={issue.id}>{`${issueCopy(m, issue).text} (${m.issues_filter_dismissed()})`} </span>
             ))}

@@ -796,6 +796,8 @@
   "sessions_column_frames": "Frames",
   "sessions_scope": "In {locations}",
   "sessions_provisional_count": "{count} from an incomplete scan",
+  "session_stack_warning": "Looks like a stacked image of {count} frames, not a single light",
+  "session_stack_warning_master": "Looks like a stacked image (its type says master), not a single light",
   "sessions_trashed_file": "File",
   "sessions_trashed_observed": "Last observed",
   "sessions_trashed_at": "Trashed",
