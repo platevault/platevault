@@ -35,8 +35,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
-    SqliteRow, SqliteSynchronous,
+    SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqliteRow,
+    SqliteSynchronous,
 };
 use sqlx::{Connection, Row};
 use tokio::sync::{Mutex, MutexGuard};
@@ -119,7 +119,6 @@ fn record_open_for_probe() {
         panic!("cannot write the catalog open probe {}: {error}", path.display());
     }
 }
-const READER_CONNECTIONS: u32 = 4;
 const MAX_PAGE: u32 = 1000;
 /// The most bytes one list reply carries as JSON, its `next` cursor included.
 /// Each row is counted with the cursor the reply would end on if it stopped
@@ -369,6 +368,7 @@ macro_rules! asset_sql {
 mod codec;
 mod connection;
 mod guards;
+mod reader_pool;
 use codec::{
     db_revision, db_size, element_key, from_json, from_text, json_ids, now, parse_uuid, revision,
     to_json, to_text,
@@ -903,10 +903,7 @@ impl Catalog {
         planning::recover_sending(&mut writer).await?;
         measurements::recover_interrupted(&mut writer).await?;
         duplicate_scan::recover_interrupted(&mut writer).await?;
-        let readers = SqlitePoolOptions::new()
-            .max_connections(READER_CONNECTIONS)
-            .connect_with(base.read_only(true))
-            .await?;
+        let readers = reader_pool::connect(base).await?;
         Ok(Self {
             writer: Mutex::new(writer),
             writer_options,
