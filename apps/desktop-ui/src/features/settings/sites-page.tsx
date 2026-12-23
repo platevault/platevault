@@ -26,13 +26,13 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus, SlidersHorizontal } from "lucide-react"
-import { useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { library, type ObservingSite, type PlanCriteriaValues, type PlanningSites, type SiteInput } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { NumberField, TextField } from "@/components/app/fields"
+import { ComboboxField, NumberField, TextField } from "@/components/app/fields"
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { SiteLocationField } from "@/components/app/pickers"
@@ -41,6 +41,7 @@ import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
+import { suggestZone, zoneIds } from "@/lib/time-zone"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { settingsWrite, sitesQuery } from "./queries"
@@ -66,7 +67,7 @@ function siteColumns(m: Messages, defaultId: string | null): Column<ObservingSit
     { id: "default", header: m.settings_default(), sortValue: (s) => (s.id === defaultId ? 0 : 1), cell: (s) => (s.id === defaultId ? <StatusBadge kind="site" value="default" /> : "") },
     { id: "coordinates", header: m.site_coordinates_header(), sortValue: (s) => s.latitudeDeg, cell: (s) => coordinates(m, s) },
     { id: "elevation", header: m.site_elevation(), align: "right", sortValue: (s) => s.elevationM, cell: (s) => (s.elevationM === null ? "–" : m.site_elevation_value({ metres: numberText(s.elevationM) })) },
-    { id: "zone", header: m.site_time_zone(), sortValue: (s) => s.timeZone, cell: (s) => s.timeZone },
+    { id: "zone", header: m.site_time_zone(), sortValue: (s) => s.timeZone, cell: (s) => (s.timeZone || m.site_time_zone_unset()) },
   ]
 }
 
@@ -164,6 +165,18 @@ export function SitesPage() {
   )
 }
 
+/** The zone ids grouped by region (the part before the slash), with `current` kept even when the webview's list lacks it. */
+function zoneGroupsFor(current: string, other: string) {
+  const ids = zoneIds()
+  if (current && !ids.includes(current)) ids.push(current)
+  const regions = new Map<string, string[]>()
+  for (const id of ids) {
+    const region = id.includes("/") ? id.slice(0, id.indexOf("/")) : other
+    regions.set(region, [...(regions.get(region) ?? []), id])
+  }
+  return [...regions].map(([label, items]) => ({ label, items: items.map((value) => ({ value, label: value })) }))
+}
+
 interface SiteDraft {
   name: string
   latitudeDeg: number | null
@@ -193,6 +206,8 @@ function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite |
     obstructionFloorDeg: site?.obstructionFloorDeg ?? null,
     timeZone: site?.timeZone ?? "",
   }))
+  const suggested = useRef<string | null>(null)
+  const zoneGroups = useMemo(() => zoneGroupsFor(values.timeZone, m.site_time_zone_group_other()), [values.timeZone, m])
   const label = site ? m.site_save_changes_button() : m.tonight_add_site()
   const within = (value: number | null, limit: number) => value !== null && Number.isFinite(value) && Math.abs(value) <= limit
   const errors = {
@@ -224,11 +239,26 @@ function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite |
       <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
       <SiteLocationField
         value={{ latitude: values.latitudeDeg, longitude: values.longitudeDeg, elevation: values.elevationM }}
-        onChange={(next) => set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation })}
+        onChange={(next) => {
+          // A new site's empty zone is filled from the computer's zone when the site is near it; the user's own choice is never replaced.
+          const fill = !site && (values.timeZone === "" || values.timeZone === suggested.current) ? suggestZone(next.longitude) : null
+          if (fill) suggested.current = fill
+          set({ latitudeDeg: next.latitude, longitudeDeg: next.longitude, elevationM: next.elevation, ...(fill ? { timeZone: fill } : {}) })
+        }}
         errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
       />
       <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} error={shown(errors, "obstructionFloorDeg")} />
-      <TextField label={m.site_time_zone()} placeholder={m.site_time_zone_placeholder()} value={values.timeZone} onChange={(timeZone) => set({ timeZone })} error={shown(errors, "timeZone")} />
+      <ComboboxField
+        label={m.site_time_zone()}
+        tip={m.site_time_zone_tip()}
+        description={site && !site.timeZone ? m.site_time_zone_unset() : undefined}
+        placeholder={m.site_time_zone_placeholder()}
+        value={values.timeZone || null}
+        onChange={(timeZone) => set({ timeZone: timeZone ?? "" })}
+        groups={zoneGroups}
+        error={shown(errors, "timeZone")}
+        required
+      />
     </FormDialog>
   )
 }

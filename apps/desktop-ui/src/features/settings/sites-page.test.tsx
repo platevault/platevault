@@ -216,6 +216,70 @@ describe("Settings › Observing sites", () => {
   )
 
   it(
+    "pre-fills a new site's zone from the computer's zone when the longitude is near it, and saves it",
+    async () => {
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Europe/Amsterdam" } as Intl.ResolvedDateTimeFormatOptions)
+      const host = serve([], null)
+      const user = renderAt("/settings/sites")
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.tonight_add_site()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const zone = within(dialog).getByRole("combobox", { name: new RegExp(m.site_time_zone()) })
+      expect(zone).toHaveValue("")
+      const field = (label: string) => within(dialog).getByRole("spinbutton", { name: new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })
+      await user.type(field(m.site_latitude_field()), "52.1")
+      await user.type(field(m.site_longitude_field()), "5.1")
+      await waitFor(() => expect(zone).toHaveValue("Europe/Amsterdam"))
+      await user.type(within(dialog).getByRole("textbox", { name: new RegExp(m.site_name()) }), "Test Home")
+      await user.click(within(dialog).getByRole("button", { name: m.tonight_add_site() }))
+      await waitFor(() => expect(host.sent("planning_save_site")).toHaveLength(1))
+      expect((host.sent("planning_save_site")[0] as { site: { timeZone: string } }).site.timeZone).toBe("Europe/Amsterdam")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps the zone empty for a site far from the computer's zone, and says when a saved site has none",
+    async () => {
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Europe/Amsterdam" } as Intl.ResolvedDateTimeFormatOptions)
+      const host = serve([{ ...site("u", "Test Unset"), timeZone: "" }], "u")
+      const user = renderAt("/settings/sites")
+      const row = (await screen.findByRole("rowheader", { name: "Test Unset" })).closest("tr") as HTMLElement
+      expect(within(row).getByText(m.site_time_zone_unset())).toBeInTheDocument()
+      await user.click(within(row).getByRole("button", { name: /Test Unset/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      expect(within(dialog).getByText(m.site_time_zone_unset())).toBeInTheDocument()
+      expect(within(dialog).getByRole("combobox", { name: new RegExp(m.site_time_zone()) })).toHaveValue("")
+      await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
+      expect(await screen.findByText(m.site_error_time_zone_empty())).toBeInTheDocument()
+      expect(host.sent("planning_save_site")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "round-trips a site's zone through an edit",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      const row = (await screen.findByRole("rowheader", { name: "Test Alpha" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Test Alpha/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const zone = within(dialog).getByRole("combobox", { name: new RegExp(m.site_time_zone()) })
+      expect(zone).toHaveValue("Europe/Amsterdam")
+      await user.click(zone)
+      await user.clear(zone)
+      await user.type(zone, "Europe/Athens")
+      await user.click(await screen.findByRole("option", { name: "Europe/Athens" }))
+      await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
+      await waitFor(() => expect(host.sent("planning_save_site")).toHaveLength(1))
+      expect((host.sent("planning_save_site")[0] as { site: { timeZone: string } }).site.timeZone).toBe("Europe/Athens")
+    },
+    TEST_MS,
+  )
+
+  it(
     "fills the coordinates from Use my location, names a denied permission, and shows Map unavailable offline (J15 S6)",
     async () => {
       serve([], null)

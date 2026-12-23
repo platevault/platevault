@@ -250,6 +250,9 @@ mod session_matching;
 #[path = "source_paths.rs"]
 mod source_paths;
 
+#[path = "site_time_zone.rs"]
+mod site_time_zone;
+
 #[path = "state_boundaries.rs"]
 mod state_boundaries;
 
