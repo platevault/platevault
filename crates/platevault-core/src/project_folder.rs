@@ -11,8 +11,11 @@
 
 use std::path::Path;
 
+use crate::library::blocking;
+
 use crate::{
-    HostOs, LibraryError, NativePath, ProjectFolderRefusal, WINDOWS_SYSTEM_ENV, WRITE_CHECK_PREFIX,
+    normalise_parent, HostOs, LibraryError, NativePath, ProjectFolderRefusal, WINDOWS_SYSTEM_ENV,
+    WRITE_CHECK_PREFIX,
 };
 
 /// The system folders of one operating system and the user's home folder.
@@ -116,24 +119,53 @@ pub fn write_refusal(parent: &Path) -> Option<ProjectFolderRefusal> {
     }
 }
 
+/// The path the guard judges. An existing folder is canonicalised (links,
+/// `..`, the macOS `/Volumes` alias, Windows short names; `dunce` keeps the
+/// `\\?\` prefix off). A folder that does not exist yet is judged by its
+/// text, with `..` and the Windows prefixes resolved.
+///
+/// # Errors
+/// `UnresolvablePath` for a missing folder whose text cannot be normalised.
+pub fn resolve_parent(parent: &NativePath) -> Result<NativePath, ProjectFolderRefusal> {
+    let existing = parent.to_path_buf().ok().and_then(|path| dunce::canonicalize(path).ok());
+    if let Some(path) = existing {
+        return Ok(NativePath::from_path(&path));
+    }
+    normalise_parent(parent)
+        .map_err(|reason| ProjectFolderRefusal::UnresolvablePath { cause: reason })
+}
+
 /// The whole guard on this host, for a parent that overlaps `overlap` (or no
-/// location).
+/// location). It runs on the resolved path ([`resolve_parent`]) and reads the
+/// disk.
 #[must_use]
 pub fn here(parent: &NativePath, overlap: Option<&str>) -> Option<ProjectFolderRefusal> {
-    parent_refusal(parent, overlap, &SystemFolders::current())
-        .or_else(|| parent.to_path_buf().ok().and_then(|path| write_refusal(&path)))
+    let resolved = match resolve_parent(parent) {
+        Ok(resolved) => resolved,
+        Err(refusal) => return Some(refusal),
+    };
+    parent_refusal(&resolved, overlap, &SystemFolders::current())
+        .or_else(|| resolved.to_path_buf().ok().and_then(|path| write_refusal(&path)))
 }
 
 impl crate::library::Library {
     /// Refuse a Project parent that overlaps a registered location, is a
-    /// system folder or cannot be written (PREP-FR-22).
+    /// system folder or cannot be written (PREP-FR-22). The overlap and the
+    /// system folders are judged on the resolved path ([`resolve_parent`]).
     ///
     /// # Errors
     /// `InvalidField` naming `parent` with the refusal's diagnostic, or the
     /// catalog's read failure.
     pub async fn check_project_parent(&self, parent: &NativePath) -> Result<(), LibraryError> {
-        let overlap = self.catalog().overlapping_location(parent).await?;
-        match here(parent, overlap.as_ref().map(|location| location.name.as_str())) {
+        let chosen = parent.clone();
+        let resolved = match blocking(move || Ok(resolve_parent(&chosen))).await? {
+            Ok(resolved) => resolved,
+            Err(refusal) => return Err(LibraryError::invalid_field("parent", refusal.describe())),
+        };
+        let overlap = self.catalog().overlapping_location(&resolved).await?;
+        let named = overlap.map(|location| location.name);
+        let refusal = blocking(move || Ok(here(&resolved, named.as_deref()))).await?;
+        match refusal {
             Some(refusal) => Err(LibraryError::invalid_field("parent", refusal.describe())),
             None => Ok(()),
         }

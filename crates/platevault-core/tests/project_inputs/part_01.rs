@@ -894,6 +894,39 @@ async fn a_processing_location_overlapping_a_registered_location_is_refused() {
         .unwrap();
 }
 
+/// PREP-FR-22 (astro_plan-sgc7c): a `..` path, and a link to a registered
+/// location, are judged by where they lead, not by their text.
+#[tokio::test]
+async fn a_dot_dot_path_or_a_link_into_a_registered_location_is_refused() {
+    let world = world().await;
+    let before = desired(&world).await;
+    let captures = world.captures.path.to_path_buf().unwrap();
+    let mut tries = vec![
+        captures.join("Projects").join("..").join("Deeper"),
+        captures.parent().unwrap().join("nowhere").join("..").join(captures.file_name().unwrap()),
+    ];
+    #[cfg(unix)]
+    {
+        let link = world.temp.path().join("link-to-captures");
+        std::os::unix::fs::symlink(&captures, &link).unwrap();
+        tries.push(link);
+    }
+    for parent in tries {
+        let mut settings = before.settings.clone();
+        settings.parent = Some(NativePath::from_path(&parent));
+        let result = world
+            .library
+            .set_project_view_settings(world.project, before.revision, &settings)
+            .await;
+        let error = result.expect_err(&parent.display().to_string());
+        let LibraryError::InvalidField { message, .. } = &error else {
+            panic!("{}: expected a field refusal, got {error:?}", parent.display());
+        };
+        assert!(message.contains(world.captures.name.as_str()), "{}: {message}", parent.display());
+    }
+    assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+}
+
 /// STO-IMP-FR-09, STO-IMP-AC-12 (astro_plan-fwlbz): a Project's own keywords
 /// are refused at save, naming the field and WBPP, when WBPP would read one
 /// in the other; MOSAIC-PANEL saves.

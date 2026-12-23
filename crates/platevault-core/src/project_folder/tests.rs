@@ -1,5 +1,5 @@
 use super::*;
-use crate::{LINUX_SYSTEM_FOLDERS, MACOS_SYSTEM_FOLDERS};
+use crate::{UnresolvableReason, LINUX_SYSTEM_FOLDERS, MACOS_SYSTEM_FOLDERS};
 
 fn unix(text: &str) -> NativePath {
     NativePath::UnixBytes(text.as_bytes().to_vec())
@@ -91,4 +91,100 @@ fn a_folder_that_cannot_be_written_is_refused_and_leaves_no_file() {
     let file = temp.path().join("file");
     std::fs::write(&file, b"x").unwrap();
     assert_eq!(write_refusal(&file), Some(ProjectFolderRefusal::NotWritable), "not a folder");
+}
+
+/// The guard runs on the normalised path, so `..` cannot step into a system
+/// folder, out of the home folder or around a root.
+#[test]
+fn dot_dot_cannot_hide_a_system_home_or_root_path() {
+    let linux = unix_host(HostOs::Linux, LINUX_SYSTEM_FOLDERS);
+    let judged = |host: &SystemFolders, path: NativePath| {
+        host.refusal(&normalise_parent(&path).expect("normalises"))
+    };
+    for path in ["/data/../usr", "/home/sjors/../../usr/local", "/usr/local/../.."] {
+        let expected = if path == "/usr/local/../.." {
+            ProjectFolderRefusal::VolumeRoot
+        } else {
+            ProjectFolderRefusal::SystemFolder
+        };
+        assert_eq!(judged(&linux, unix(path)), Some(expected), "{path}");
+    }
+    assert_eq!(
+        judged(&linux, unix("/home/sjors/Astro/..")),
+        Some(ProjectFolderRefusal::HomeFolder)
+    );
+    assert_eq!(judged(&linux, unix("/../..")), Some(ProjectFolderRefusal::VolumeRoot));
+    assert_eq!(judged(&linux, unix("/data/x/../projects")), None);
+
+    let host = windows_host();
+    for path in
+        [r"C:\Users\Sjors\Astro\..\..\..\Windows", r"C:\Users\Sjors\Astro\..\..\..\Windows\.."]
+    {
+        let expected = if path.ends_with("..") && path.contains(r"Windows\..") {
+            ProjectFolderRefusal::VolumeRoot
+        } else {
+            ProjectFolderRefusal::SystemFolder
+        };
+        assert_eq!(judged(&host, windows(path)), Some(expected), "{path}");
+    }
+    assert_eq!(
+        judged(&host, windows(r"C:\Users\Sjors\..\Sjors")),
+        Some(ProjectFolderRefusal::HomeFolder)
+    );
+    assert_eq!(
+        judged(&host, windows(r"C:\Users\Sjors\..\..\..\..")),
+        Some(ProjectFolderRefusal::VolumeRoot)
+    );
+}
+
+#[test]
+fn windows_prefixes_and_trailing_dots_resolve_before_the_guard() {
+    let host = windows_host();
+    let judged = |path: &str| host.refusal(&normalise_parent(&windows(path)).expect("normalises"));
+    assert_eq!(judged(r"\\?\C:\Windows"), Some(ProjectFolderRefusal::SystemFolder));
+    assert_eq!(judged(r"\\?\C:\"), Some(ProjectFolderRefusal::VolumeRoot));
+    assert_eq!(judged(r"\\.\C:\Windows"), Some(ProjectFolderRefusal::SystemFolder));
+    assert_eq!(judged(r"C:\Windows."), Some(ProjectFolderRefusal::SystemFolder));
+    assert_eq!(judged(r"C:\Windows "), Some(ProjectFolderRefusal::SystemFolder));
+    assert_eq!(judged("C:/Windows/Temp"), Some(ProjectFolderRefusal::SystemFolder));
+    assert_eq!(judged(r"\\?\C:\Users\Sjors\Astro"), None);
+    assert_eq!(
+        normalise_parent(&windows(r"\\?\UNC\srv\share\a\..\b")).unwrap(),
+        windows(r"\\srv\share\b")
+    );
+}
+
+#[test]
+fn what_text_cannot_resolve_is_refused_with_a_named_reason() {
+    assert_eq!(
+        normalise_parent(&windows(r"\\.\PhysicalDrive0")),
+        Err(UnresolvableReason::DevicePath)
+    );
+    assert_eq!(normalise_parent(&windows(r"C:\PROGRA~1")), Err(UnresolvableReason::ShortName));
+    let refusal = ProjectFolderRefusal::UnresolvablePath { cause: UnresolvableReason::ShortName };
+    assert!(refusal.describe().contains("8.3"));
+    // A missing folder is judged by text; the same refusal comes back from `resolve_parent`.
+    let missing = unix("/definitely/missing/../here");
+    assert_eq!(resolve_parent(&missing), Ok(unix("/definitely/here")));
+}
+
+/// An existing folder is judged by what it is: a link to a system folder, and
+/// a `..` through a link, resolve before the guard.
+#[cfg(unix)]
+#[test]
+fn an_existing_parent_is_canonicalised_before_the_guard() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(temp.path()).unwrap();
+    let link = real.join("to-usr");
+    std::os::unix::fs::symlink("/usr", &link).unwrap();
+    let resolved = resolve_parent(&NativePath::from_path(&link)).unwrap();
+    assert_eq!(resolved, NativePath::from_path(Path::new("/usr")));
+    let host = unix_host(HostOs::Linux, LINUX_SYSTEM_FOLDERS);
+    assert_eq!(host.refusal(&resolved), Some(ProjectFolderRefusal::SystemFolder));
+    // `link/../x` goes through the link: canonical `/usr/..` is `/`, not the temp folder.
+    let through = NativePath::from_path(&link.join(".."));
+    assert_eq!(resolve_parent(&through).unwrap(), NativePath::from_path(Path::new("/")));
+    // A folder that does not exist yet keeps its text.
+    let missing = NativePath::from_path(&real.join("new"));
+    assert_eq!(resolve_parent(&missing).unwrap(), missing);
 }

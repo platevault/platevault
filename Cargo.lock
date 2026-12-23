@@ -5300,6 +5300,7 @@ dependencies = [
  "camino",
  "codspeed-divan-compat",
  "csv",
+ "dunce",
  "fs4",
  "fs_dir_handle_windows",
  "fs_file_handle_linux",

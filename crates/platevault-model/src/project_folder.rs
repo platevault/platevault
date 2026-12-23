@@ -11,6 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::NativePath;
+
 /// Why a folder is refused as a Project's parent. The desktop words each
 /// reason from its tag; `describe` is the English diagnostic for logs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -28,6 +30,21 @@ pub enum ProjectFolderRefusal {
     SystemFolder,
     /// The folder is on a read-only volume, or `PlateVault` cannot write to it.
     NotWritable,
+    /// The path cannot be reduced to one the guard can compare, so it is
+    /// refused rather than guessed at.
+    UnresolvablePath { cause: UnresolvableReason },
+}
+
+/// Why a path that does not exist yet cannot be normalised.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum UnresolvableReason {
+    /// A Windows device path (`\\.\...`) that is not a drive.
+    DevicePath,
+    /// A Windows 8.3 short name (`PROGRA~1`), which names a folder the guard
+    /// cannot see by text.
+    ShortName,
 }
 
 impl ProjectFolderRefusal {
@@ -42,6 +59,12 @@ impl ProjectFolderRefusal {
             Self::HomeFolder => "the folder is the home folder itself".into(),
             Self::SystemFolder => "the folder is an operating-system folder".into(),
             Self::NotWritable => "the folder is on a read-only volume or cannot be written".into(),
+            Self::UnresolvablePath { cause: UnresolvableReason::DevicePath } => {
+                "the folder is a Windows device path".into()
+            }
+            Self::UnresolvablePath { cause: UnresolvableReason::ShortName } => {
+                "the folder uses a Windows 8.3 short name; use the full name".into()
+            }
         }
     }
 }
@@ -102,3 +125,88 @@ pub const WINDOWS_SYSTEM_ENV: &[&str] =
 /// The prefix of the file the writability check creates in the parent and
 /// removes at once.
 pub const WRITE_CHECK_PREFIX: &str = ".platevault-write-check-";
+
+/// `path` with `.` and `..` resolved by text, and on Windows the `\\?\` and
+/// `\\.\` prefixes removed, a trailing dot or space cut from each name (which
+/// Windows does too) and `/` read as `\`. A `..` at the root stays at the root.
+/// For a folder that does not exist yet; an existing one is canonicalised
+/// instead, which also resolves links and short names.
+///
+/// # Errors
+/// [`UnresolvableReason`] for a device path or a short name, which text cannot
+/// resolve.
+pub fn normalise_parent(path: &NativePath) -> Result<NativePath, UnresolvableReason> {
+    match path {
+        NativePath::UnixBytes(bytes) => {
+            let mut parts: Vec<&[u8]> = Vec::new();
+            for part in bytes.split(|byte| *byte == b'/') {
+                match part {
+                    b"" | b"." => {}
+                    b".." => {
+                        parts.pop();
+                    }
+                    _ => parts.push(part),
+                }
+            }
+            let mut out = Vec::new();
+            if bytes.first() == Some(&b'/') {
+                out.push(b'/');
+            }
+            out.extend(parts.join(&b'/'));
+            Ok(NativePath::UnixBytes(out))
+        }
+        NativePath::WindowsUtf16(units) => {
+            let text = String::from_utf16_lossy(units).replace('/', "\\");
+            let (unc, rest) = if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+                (true, rest)
+            } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+                (false, rest)
+            } else if let Some(rest) = text.strip_prefix("\\\\.\\") {
+                if !is_drive_name(rest.split('\\').next().unwrap_or_default()) {
+                    return Err(UnresolvableReason::DevicePath);
+                }
+                (false, rest)
+            } else {
+                (text.starts_with("\\\\"), text.as_str())
+            };
+            // The first name is the drive, or the server of a share; `..` stops there.
+            let floor = if unc { 2 } else { 1 };
+            let mut parts: Vec<&str> = Vec::new();
+            for part in rest.split('\\') {
+                let part = if matches!(part, "." | "..") {
+                    part
+                } else {
+                    part.trim_end_matches(['.', ' '])
+                };
+                match part {
+                    "" | "." => {}
+                    ".." => {
+                        if parts.len() > floor {
+                            parts.pop();
+                        }
+                    }
+                    _ if is_short_name(part) => return Err(UnresolvableReason::ShortName),
+                    _ => parts.push(part),
+                }
+            }
+            let mut out = String::new();
+            if unc {
+                out.push_str("\\\\");
+            }
+            out.push_str(&parts.join("\\"));
+            if parts.len() == 1 && is_drive_name(parts[0]) {
+                out.push('\\');
+            }
+            Ok(NativePath::WindowsUtf16(out.encode_utf16().collect()))
+        }
+    }
+}
+
+fn is_drive_name(name: &str) -> bool {
+    matches!(name.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
+}
+
+/// A name with `~` and a digit, such as `PROGRA~1`.
+fn is_short_name(name: &str) -> bool {
+    name.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
+}

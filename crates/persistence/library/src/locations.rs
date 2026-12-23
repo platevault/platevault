@@ -234,6 +234,9 @@ pub async fn overlapping_location_in(
     conn: &mut SqliteConnection,
     parent: &NativePath,
 ) -> Result<Option<Location>> {
+    // `..` and the Windows prefixes would hide an overlap from the component
+    // compare; a path that cannot be normalised is compared as given.
+    let parent = &platevault_model::normalise_parent(parent).unwrap_or_else(|_| parent.clone());
     let rows =
         sqlx::query("SELECT * FROM locations WHERE lifecycle = 'active' ORDER BY created_at, id")
             .fetch_all(&mut *conn)
