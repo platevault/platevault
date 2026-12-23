@@ -181,11 +181,9 @@ red or unknown cases.
 4. **Given** a dark lacks a cooling set point, **When** it is ingested, **Then**
    it is preserved with unknown temperature mode and cannot be automatically
    assigned, matched, built, or reused.
-5. **Given** a detected dark-flat frame, **When** scan classification completes,
-   **Then** it is not misclassified as another calibration type and creates no
-   Inbox item, session, match, plan, or user-facing dark-flat surface. No
-   reclassification or exclusion control is offered because the file never
-   becomes an Inbox candidate.
+5. **Given** a frame whose IMAGETYP reads "Dark Flat", **When** scan
+   classification completes, **Then** it reads Unknown, is not
+   classified as another calibration type, and no dark-flat surface exists.
 
 ---
 
@@ -457,12 +455,10 @@ its old pin until the user accepts a replacement plan.
 #### Calibration organization and matching
 
 - **FR-060**: Supported calibration types for this feature MUST be dark, bias,
-  and flat. Dark-flat handling MUST remain unavailable to users and MUST NOT
-  leak detected dark-flat frames into another supported type. Detection MUST
-  terminate in a defensive no-op before Inbox candidates or plan events are
-  produced. Manual reclassification MUST NOT offer dark-flat, and any dormant
-  plan path receiving that type MUST reject or no-op rather than map it to dark
-  or flat.
+  and flat. There is no dark-flat type (spec 068 CAL-FR-29). A frame whose
+  IMAGETYP matches the dark/flat pair rule of spec 068 CAL-FR-29, such as
+  "Dark Flat", reads Unknown and MUST NOT be mapped to dark or flat. Manual
+  reclassification offers only the supported types.
 - **FR-061**: Every supported calibration ingestion MUST create immutable
   sessions separated by observing night.
 - **FR-062**: Dark and bias sessions MUST be organized beneath a stable
@@ -683,8 +679,7 @@ its old pin until the user accepts a replacement plan.
 - **SC-009**: Supported calibration sessions remain distinct across observing
   nights, and every automatic reuse recommendation displays recipe compatibility,
   age, and applicable temperature or orientation evidence.
-- **SC-010**: Dark-flat test input produces zero user-facing Inbox items,
-  sessions, matches, or plans and is never presented as dark, bias, or flat.
+- **SC-010**: A "Dark Flat" test input reads Unknown, as any unparsed IMAGETYP does, and is never presented as dark, bias, or flat.
 - **SC-011**: Concurrent acceptance of two proposals from the same base produces
   one accepted successor and one visible stale conflict, with zero partial
   memberships, edges, lineage, or project changes.
@@ -717,8 +712,7 @@ its old pin until the user accepts a replacement plan.
   root does not create a scientific session relation.
 - Session removal unrelated to a correction or supersession remains governed by
   existing project lifecycle behavior and is outside this feature.
-- Detected dark-flat metadata support is retained internally for future work,
-  but no dark-flat product surface is part of this feature.
+- No dark-flat support exists, internal or product (spec 068 CAL-FR-29).
 
 ## Dependencies and boundaries
 
@@ -733,9 +727,10 @@ its old pin until the user accepts a replacement plan.
   under stable metadata groups; no separate split-plan workflow is implemented.
 - This specification supersedes the dark-flat product requirements in Specs
   001, 006, 027, and 041. Those historical artifacts remain unchanged as
-  decision history. Dormant parsing, detection, domain representation,
-  generated/reserved contracts, persistence guards, and negative tests remain;
-  only reachable product flows are prohibited.
+  decision history. Amended 2026-12-23 (owner): dark flats are dropped
+  entirely (spec 068 CAL-FR-29). The dormant dark-flat parsing, domain
+  representation, reserved contracts, persistence values and the
+  `calibration.dark_flat_unsupported` error code are removed, not retained.
 - Product implementation MUST NOT begin until `research.md`, `plan.md`,
   `data-model.md`, `contracts/`, and the Beads-native child decomposition under
   `astro-plan-ic9h` exist and the required SpecKit review gates pass. This
