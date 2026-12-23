@@ -105,6 +105,7 @@ async fn opened_in(world: World, program: Option<&Path>) -> (World, Profile) {
 }
 
 /// Flip one byte of `path` in place, keeping its file, size and time.
+#[cfg(unix)]
 fn rewrite_in_place(path: &Path) -> Vec<u8> {
     let before = fs::read(path).unwrap();
     let modified = fs::metadata(path).unwrap().modified().unwrap();
@@ -117,6 +118,7 @@ fn rewrite_in_place(path: &Path) -> Vec<u8> {
     before
 }
 
+#[cfg(unix)]
 fn original(world: &World) -> PathBuf {
     world.captures.path.to_path_buf().unwrap().join(HA[0])
 }
@@ -264,6 +266,7 @@ async fn an_edited_copy_stops_open() {
 }
 
 /// The frames a Copies View holds, by View-relative path, sorted.
+#[cfg(unix)]
 fn view_frames(world: &World) -> Vec<String> {
     let mut frames: Vec<String> = World::tree(&world.view())
         .into_iter()
@@ -274,6 +277,7 @@ fn view_frames(world: &World) -> Vec<String> {
 }
 
 /// The changed entries an Open refusal names in its response.
+#[cfg(unix)]
 fn drifted(refused: &LibraryError) -> (Vec<String>, u32) {
     let drift = refused.response(None, None).drift.expect("the refusal names the drift");
     (drift.entries.iter().map(NativePath::display).collect(), drift.more)
@@ -437,6 +441,7 @@ async fn a_profile_is_deleted_only_while_no_project_names_it() {
 
 /// The profile's evidence after Apply: the same profile, no longer proven
 /// read-only.
+#[cfg(unix)]
 async fn lose_read_only_evidence(world: &World, profile: &Profile) {
     let input = ProfileInput {
         capability_evidence: CapabilityEvidence {
@@ -1016,6 +1021,7 @@ async fn reveal_is_unavailable_without_the_installed_folder_identity() {
 }
 
 /// The names an unverified View carries, by entry display path.
+#[cfg(unix)]
 fn unverified(status: ViewStatus) -> (Vec<String>, u32) {
     match status {
         ViewStatus::Unverified { drift } => {

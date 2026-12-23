@@ -798,6 +798,7 @@ fn lacking<T>(level: u8, run: impl FnOnce() -> T) -> T {
 
 /// [`place`] as [`Library::place_guarded`] runs it: once, and again
 /// over the saved link mark when the first call only set it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn publish(
     root: &CalibrationRoot,
     staging: &Path,
@@ -1078,6 +1079,7 @@ fn a_stop_between_create_and_journal_needs_attention() {
 
 /// Point 3: while a copy's fence is held, no operation can claim the
 /// process, so a recovery never runs beside a thread still writing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_held_copy_fence_blocks_a_new_claim() {
     let id = Uuid::new_v4();

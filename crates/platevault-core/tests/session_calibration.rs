@@ -327,6 +327,7 @@ impl World {
     }
 
     /// The flat pin state of `session`.
+    #[cfg(unix)]
     async fn flat_of(&self, session: Uuid) -> PinState {
         let status = self.catalog().session_calibration(session, InventoryProbe::default());
         status.await.unwrap().calibration.flat
@@ -426,7 +427,9 @@ async fn actors(world: &World, session: Uuid, kind: InputKind) -> Vec<String> {
     .unwrap()
 }
 
+#[cfg(unix)]
 const MASTER_SOURCE: &str = "stacks/master_flat_Ha.fits";
+#[cfg(unix)]
 const MASTER_DESTINATION: &str = "masters/MasterFlat_Ha.fits";
 
 // Master adoption is refused off unix (`persistence_library` `require_supported`), so the
@@ -509,6 +512,7 @@ async fn adopt_masters(world: &World, masters: &[(&str, &str, CaptureMetadata)])
 }
 
 /// Every library-owned issue as its kind and count, in the order listed.
+#[cfg(unix)]
 fn library_counts(view: &IssueView) -> Vec<(IssueKind, u64)> {
     view.issues
         .iter()
