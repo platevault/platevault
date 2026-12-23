@@ -1,4 +1,5 @@
 use super::*;
+use crate::TargetSource;
 use simbad_resolver::Store;
 
 fn ns() -> Uuid {
@@ -431,6 +432,10 @@ async fn warm_from_canonical_target_backfills_durable_rows() {
         primary_designation: "M 31".to_owned(),
         common_name: Some("Andromeda Galaxy".to_owned()),
         object_type: ObjectType::Galaxy,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 10.684_708,
         dec_deg: 41.268_75,
         v_mag: Some(3.44),
@@ -462,6 +467,10 @@ async fn warm_from_canonical_target_preserves_cached_galaxy_dimensions() {
         primary_designation: "M 31".to_owned(),
         common_name: Some("Andromeda Galaxy".to_owned()),
         object_type: ObjectType::Galaxy,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 10.684_708,
         dec_deg: 41.268_75,
         v_mag: Some(3.44),
@@ -510,6 +519,10 @@ async fn warm_from_canonical_target_preserves_galaxy_dimensions_on_oid_miss() {
         primary_designation: "M 31".to_owned(),
         common_name: Some("Andromeda Galaxy".to_owned()),
         object_type: ObjectType::Galaxy,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 10.684_708,
         dec_deg: 41.268_75,
         v_mag: Some(3.44),
@@ -560,6 +573,10 @@ async fn warm_from_canonical_target_ignores_dimensions_of_a_different_oid() {
         primary_designation: "M 31".to_owned(),
         common_name: Some("Andromeda Galaxy".to_owned()),
         object_type: ObjectType::Galaxy,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 10.684_708,
         dec_deg: 41.268_75,
         v_mag: Some(3.44),
