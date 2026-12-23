@@ -405,28 +405,32 @@ impl Drop for PickerOpen<'_> {
 
 static FOLDER_PICKER: PickerGate = PickerGate(std::sync::atomic::AtomicBool::new(false));
 
-/// Pick a folder.
+/// Run `picker` only when no other picker holds `gate`; `None` when one does.
+/// Logs the open and close.
+async fn pick_folder_gated<F: std::future::Future>(
+    gate: &PickerGate,
+    picker: F,
+) -> Option<F::Output> {
+    let _open = gate.enter()?;
+    tracing::info!("folder picker opened");
+    let answer = picker.await;
+    tracing::info!("folder picker closed");
+    Some(answer)
+}
+
+/// Pick a folder. A request made while another picker is open returns
+/// `Ok(None)`, as a cancelled picker does: the first one is already visible.
 ///
 /// # Errors
-/// `SourceUnavailable` when the picker could not run or another picker is
-/// still open; `InvalidInput` when it answered something other than a local
-/// path.
+/// `SourceUnavailable` when the picker could not run; `InvalidInput` when it
+/// answered something other than a local path.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
-    let Some(_open) = FOLDER_PICKER.enter() else {
-        return Err(fail(None)(LibraryError::SourceUnavailable(
-            "a folder picker is already open; close it first".into(),
-        )));
-    };
-    tracing::info!("folder picker opened");
-    let answer = pick_folder_native(app).await;
-    tracing::info!(
-        picked = matches!(answer, Ok(Some(_))),
-        ok = answer.is_ok(),
-        "folder picker closed"
-    );
-    answer
+    pick_folder_gated(&FOLDER_PICKER, pick_folder_native(app)).await.unwrap_or_else(|| {
+        tracing::warn!("folder picker refused: another folder picker is already open");
+        Ok(None)
+    })
 }
 
 async fn pick_folder_native(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
@@ -890,15 +894,33 @@ fn native(chosen: tauri::Result<Option<FilePath>>) -> Result<Option<NativePath>,
 #[cfg(test)]
 mod tests {
     /// F-9 (astro_plan-0ghsd): a second folder picker while one is open is
-    /// refused with a reason, never queued behind it in silence; closing the
-    /// first (or dropping its request) opens the gate again.
-    #[test]
-    fn a_second_folder_picker_is_refused_while_one_is_open() {
+    /// refused, never queued behind it in silence; finishing the first or
+    /// dropping its request opens the gate again.
+    #[tokio::test]
+    async fn a_second_folder_picker_is_refused_while_one_is_open() {
+        use futures_util::FutureExt;
         let gate = super::PickerGate::default();
-        let first = gate.enter().expect("an idle gate admits a picker");
-        assert!(gate.enter().is_none(), "a picker is already open");
+        let (tx, rx) = tokio::sync::oneshot::channel::<u8>();
+        let mut first = Box::pin(super::pick_folder_gated(&gate, async move { rx.await.unwrap() }));
+        assert!(first.as_mut().now_or_never().is_none(), "the first picker is pending");
+
+        let second = super::pick_folder_gated(&gate, async { unreachable!("refused picker ran") });
+        assert!(second.await.is_none(), "a second picker is refused while one is open");
+
+        tx.send(7).unwrap();
+        assert_eq!(first.await, Some(7));
+        assert_eq!(super::pick_folder_gated(&gate, async { 1 }).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_pending_folder_picker_reopens_the_gate() {
+        use futures_util::FutureExt;
+        let gate = super::PickerGate::default();
+        let mut first = Box::pin(super::pick_folder_gated(&gate, std::future::pending::<u8>()));
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(super::pick_folder_gated(&gate, async { 2 }).await.is_none());
         drop(first);
-        assert!(gate.enter().is_some(), "the gate reopens once the first closed");
+        assert_eq!(super::pick_folder_gated(&gate, async { 3 }).await, Some(3));
     }
 
     #[test]
