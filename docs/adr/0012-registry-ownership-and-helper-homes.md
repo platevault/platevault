@@ -32,7 +32,8 @@ A data file is allowed only for a consumer that is not code, and then it is gene
 | --- | --- | --- |
 | Spec and ADR | The value and its name | A spec states a value once. The Rust constant cites the spec id in its doc comment. No test parses spec markdown. A wrong number in a spec is fixed by hand. |
 | `crates/platevault-model` | Every value that changes behaviour: defaults, limits, bounds, ids, kinds, states, thresholds | One typed const, enum or type per fact. A `registry` module in this crate lists what TypeScript receives. No new crate. |
-| Leaf crates (`metadata_core`, `skymath`) | Vocabulary that must stay dependency-free: frame types and parsing, sky and Moon math | `platevault-model` imports them. |
+| `metadata_core` (in-repo leaf crate) | Vocabulary that must stay dependency-free: frame types and parsing | `platevault-model` imports it. |
+| `skymath` (external crates.io crate) | Sky and Moon math | Not an in-repo leaf. Moon formula changes are released in `skymath` separately. `platevault-model` gains the dependency only when the Moon entry lands. |
 | `subframe-metrics` (ADR 0011) | The measurement algorithm and its tunables | Stays standalone, with no PlateVault dependency. Display, level and review limits stay in `platevault-model`. Nothing is exported from it. |
 | `contracts_core` | Wire types that cross IPC | Types come from specta. Values come from `Builder::constant`. |
 | SQL | Stores values, defines none | Fix drift by deleting dead spellings, not by adding parity tests. |
@@ -43,7 +44,7 @@ A data file is allowed only for a consumer that is not code, and then it is gene
 | Network hosts | A Rust const for hosts Rust calls; one TS module for webview hosts | The privacy page and installer notice are edited by hand. |
 | Mocks and fixtures | Nothing | The mock is design input. Repo fixtures import the exported value. |
 
-Exported band order is the Rust `Band` order (`L R G B Ha SII OIII`). A display list that needs another order (`GOAL_CHANNELS`) keeps it locally.
+Recommended default for exported band order: the Rust `Band` order (`L R G B Ha SII OIII`). The owner has not ruled (see Pending). A display list that needs another order (`GOAL_CHANNELS`) keeps it locally.
 
 ### 3. Rust constants reach TypeScript through `Builder::constant`
 
@@ -107,19 +108,19 @@ No check is added only to check. These are rejected: a hotkey lint script with a
 
 | Decision | Choice |
 | --- | --- |
-| Go-to leader key | `Ctrl+G` on every OS, so `G` stays free as "good" on a row |
+| Go-to leader key | `Ctrl+G`, `Cmd+G` on Mac, so `G` stays free as "good" on rows and in Review. Ruled by the owner on 2026-12-23 in the conductor chat ("cmd-g is good", answering the go-to leader proposal) |
 | Registry home | A `registry` module in `platevault-model`. No new crate: a crate adds about 8 dependency edges and `metadata_core` has no specta |
 | Helper home | Modules per concern in the existing homes plus the one-table `lib/README.md`. No package, no barrel |
-| Band order | Rust `Band` order |
-| Moon defaults | One typed registry entry, never a spec-only table. It ships today's values marked pending owner ruling, and the ruling edits one table |
+| Moon defaults | One typed registry entry, never a spec-only table. Owner ruling 2026-12-23: ship what the physics and we support, with researched defaults per band (distance at full Moon and width in days). The ADR states no values: they are "values per spec 047/063 Moon table", fixed in the Moon spec PR. Bandwidth is not a parameter: a narrowband or broadband class on the filter selects the profile |
 
-Pending, not decided here: the Moon narrowband values and the R, G, B split; `routeLink` (no caller; recommended delete); the fate of `packages/contracts` and the bindings path at cutover.
+Pending, not decided here: exported band order (recommended default: Rust `Band` order); `routeLink` (no caller; recommended delete); the fate of `packages/contracts` and the bindings path at cutover.
 
 ## Consequences
 
 - A fact has one owner. A changed default changes in one place and `check-generated` shows it in the TypeScript diff.
 - Registry work is small PRs on a fixed order: the export path first, then value lists, then each consumer. Each PR deletes the copies it replaces.
 - `platevault-model` gains a `registry` module and hand `ALL` arrays with their `match` guards (about 6 lines per enum).
+- The Moon entry needs a released `skymath` with the Moon helpers (`moon_age_from_full_days`, `moon_avoidance_lorentzian_at_age`, added in skymath #75; 0.8.0 is being released). It lands after that release.
 - Struct constants carry spike risk until the first one is compared with its generated type.
 - Helper modules grow inside `desktop-ui`. A second consumer would reopen the package question.
 - No scanner enforces "never retype a Rust fact". Review catches it. This is accepted under the rule on checks above.
