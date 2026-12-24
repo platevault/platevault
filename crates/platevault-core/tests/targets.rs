@@ -856,7 +856,7 @@ fn offered_at(
     index().candidates_for_frames(&[long(header_pointed(label, ra, dec), focal_mm)], &[])
 }
 
-fn designations(offered: &[targets::TargetAssessment]) -> Vec<&str> {
+fn offered_designations(offered: &[targets::TargetAssessment]) -> Vec<&str> {
     offered.iter().map(|a| a.candidate.designation.as_str()).collect()
 }
 
@@ -1096,7 +1096,7 @@ fn fixtures_compact() -> Vec<Fixture> {
 fn fixture_table_of_real_fields() {
     for row in fixtures_m31().into_iter().chain(fixtures_whole()).chain(fixtures_compact()) {
         let offered = offered_at(row.label, row.at.0, row.at.1, row.focal_mm);
-        let names = designations(&offered);
+        let names = offered_designations(&offered);
         let scores: Vec<String> = offered
             .iter()
             .take(4)
@@ -1147,7 +1147,7 @@ fn an_object_beyond_the_field_is_offered_only_while_it_covers_enough_of_it() {
     let near = offered_at(None, 23.4621, 30.66 + 1.3, 400.0);
     let far = offered_at(None, 23.4621, 30.66 + 2.0, 400.0);
     assert!(coverage_of(&near, "M 33").is_some_and(|(cover, ..)| cover >= targets::EDGE_MIN_COVER));
-    assert!(!designations(&far).contains(&"M 33"), "{:?}", designations(&far));
+    assert!(!offered_designations(&far).contains(&"M 33"), "{:?}", offered_designations(&far));
 }
 
 /// All panels of a mosaic count together: the union covers more of the object
