@@ -13,13 +13,14 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
-import { type ActionResult, type CalibrationInputSummary_Serialize, type CalibrationProcess, type ErrorResponse, type InputKind, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type CalibrationProcess, type ErrorResponse, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column } from "@/components/app/contracts"
 import { EmptyState, type PageNotice } from "@/components/app/feedback"
 import { ListPage } from "@/components/templates/list-page"
 import type { PageViews } from "@/components/templates/parts"
+import { calibrationKindText } from "@/components/domain/calibration-model"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { processActions, processState, processStatusText, processStepsText, StackDialog } from "./calibration-process"
@@ -29,9 +30,6 @@ import { allRawSetInputsQuery, homeWrite, invalidateLibraryReads } from "./queri
 /** What the confirmation's fresh read found that it had not shown: reviewed in the dialog, then confirmed again. */
 const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 
-export function kindLabel(m: Messages, kind: InputKind): string {
-  return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
-}
 
 function rawsLabel(m: Messages, raws: RawsOutcome | null): string {
   switch (raws) {
@@ -102,7 +100,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
       label,
       unavailable: hard.length ? { action: label, reason: m.calibration_trash_raws_held(), blockers: hard.map((b) => ({ label: blockerText(m, b) })) } : undefined,
       confirm: {
-        title: m.calibration_trash_raws_title({ kind: kindLabel(m, row.kind) }),
+        title: m.calibration_trash_raws_title({ kind: calibrationKindText(m, row.kind) }),
         summary: () => (soft.length ? m.calibration_trash_raws_confirm({ count: formatCount(read.handed), reasons: soft.map((b) => blockerText(m, b)).join("; ") }) : m.calibration_trash_raws_clear({ count: formatCount(read.handed) })),
         confirm: { label, kind: "destructive" },
       },
@@ -121,7 +119,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
     }
   }
   const columns: Column<CalibrationProcess>[] = [
-    { id: "kind", header: m.calibration_column_kind(), rowHeader: true, sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
+    { id: "kind", header: m.calibration_column_kind(), rowHeader: true, sortValue: (r) => r.kind, cell: (r) => calibrationKindText(m, r.kind) },
     { id: "state", header: m.calibration_state(), sortValue: (r) => processStatusText(m, r), cell: (r) => processStatusText(m, r) },
     { id: "steps", header: m.calibration_steps(), sortValue: (r) => processStepsText(m, r), cell: (r) => processStepsText(m, r) },
     { id: "camera", header: m.calibration_key_camera(), sortValue: (r) => setOf.get(r.sessionId)?.group.camera ?? "", cell: (r) => setOf.get(r.sessionId)?.group.camera ?? "–" },
@@ -142,7 +140,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
         columns,
         columnsId: "calibration-raw-sets",
         getRowId: (r) => r.id,
-        rowLabel: (r) => kindLabel(m, r.kind),
+        rowLabel: (r) => calibrationKindText(m, r.kind),
         primaryRowAction: trash,
         rowActions: (r) => process(r).more,
         loading: processes.isPending,
@@ -151,7 +149,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
         empty: <EmptyState icon={Layers} title={m.calibration_no_raw_sets()} action={null} />,
       }}
     />
-    {stackRow ? <StackDialog key={stackRow.id} process={stackRow} kind={kindLabel(m, stackRow.kind)} onClose={() => setStackFor(null)} /> : null}
+    {stackRow ? <StackDialog key={stackRow.id} process={stackRow} kind={calibrationKindText(m, stackRow.kind)} onClose={() => setStackFor(null)} /> : null}
     </>
   )
 }
