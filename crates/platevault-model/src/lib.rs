@@ -43,6 +43,8 @@ pub mod naming;
 pub use naming::*;
 mod filter_alias;
 pub use filter_alias::*;
+pub mod registry;
+
 pub mod rig;
 pub use rig::*;
 mod equipment_record;

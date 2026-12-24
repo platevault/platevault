@@ -486,7 +486,7 @@ macro_rules! library_commands {
 #[must_use]
 pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::collect_commands;
-    tauri_specta::Builder::<tauri::Wry>::new()
+    let builder = tauri_specta::Builder::<tauri::Wry>::new()
         // As in the legacy builder: `serde_json::Value` is registered as a
         // named type so its self-referential shape is emitted once rather than
         // inlined forever, and 64-bit integers (sizes, counts, revisions) are
@@ -530,8 +530,14 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("STARTUP_STATUS_EVENT", splash::STARTUP_STATUS_EVENT)
         .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
         .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
+        .constant("UPDATE_STATUS_EVENT", crate::updater::UPDATE_STATUS_EVENT)
+        .constant("UPDATE_OFFER_EVENT", crate::updater::UPDATE_OFFER_EVENT)
         .typ::<splash::StartupStage>()
-        .commands(library_commands!(collect_commands))
+        .commands(library_commands!(collect_commands));
+    // Registry values are exported by one loop, never one line each.
+    platevault_core::registry::exports()
+        .into_iter()
+        .fold(builder, |builder, (name, value)| builder.constant(name, value))
 }
 
 /// Build the shell, open its catalog and run the event loop.

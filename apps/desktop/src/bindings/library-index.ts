@@ -2998,6 +2998,8 @@ export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
+export const LOW_SPACE_PERCENT = {"end":50,"start":1} as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
@@ -3011,6 +3013,10 @@ export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
+export const UPDATE_OFFER_EVENT = "update:offer" as const;
+
+export const UPDATE_STATUS_EVENT = "update:status" as const;
 
 /* Types */
 /**  Who performed a recorded action: the user, or the app on its own. */
