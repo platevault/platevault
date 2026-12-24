@@ -70,7 +70,7 @@ function install(initiallyReady: boolean) {
     if (command === "plugin:event|unlisten") return null
     if (command === "library_session") return librarySession()
     if (command === "pix_session_intake") return admission(ready)
-    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
     if (command === "library_list_locations" || command === "library_list_sessions") return []
     if (command === "rig_filters_get") return null
     if (command === "pix_reopen_review") {
@@ -172,7 +172,7 @@ describe("Reopen review on a Ready session", () => {
       if (command === "plugin:event|unlisten") return null
       if (command === "library_session") return base
       if (command === "pix_session_intake") return admission(true, true)
-      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       if (command === "library_list_locations" || command === "library_list_sessions") return []
       if (command === "rig_filters_get") return null
       return null

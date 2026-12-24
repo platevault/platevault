@@ -93,7 +93,7 @@ function host(answers: Record<string, Answer> = {}) {
     if (answer) return answer(fields)
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "archive_destinations":
       case "library_list_operations":

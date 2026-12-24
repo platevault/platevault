@@ -62,6 +62,11 @@ const ISSUES: IssueView = {
     { severity: "warning", page: { kind: "project", id: PROJECT }, count: 2, rows: 2 },
     { severity: "danger", page: { kind: "locations" }, count: 1, rows: 1 },
   ],
+  pageRows: [
+    { page: { kind: "sessions" }, rows: 3 },
+    { page: { kind: "project", id: PROJECT }, rows: 2 },
+    { page: { kind: "locations" }, rows: 1 },
+  ],
 }
 
 function location(id: string, availability: "available" | "offline"): LocationState {
@@ -944,5 +949,29 @@ describe("issue counters", () => {
     const nav = await screen.findByRole("navigation", { name: m.shell_nav_main() })
     await waitFor(() => expect(within(nav).getByText(m.shell_nav_sessions_badge({ count: 3 }))).toBeInTheDocument())
     expect(within(nav).getByText(m.shell_nav_projects_badge({ count: 2 }))).toBeInTheDocument()
+  })
+
+  it("badge the rows the counters count, not the issues on them (F-35)", async () => {
+    // One session holds a danger and a warning issue, a second only a warning: 2 rows on Sessions, 3 issues.
+    const two: IssueView = {
+      issues: [
+        issue({ id: "pin", kind: "pin-drift", severity: "danger", page: { kind: "sessions" }, owner: { kind: "session", id: "s1" } }),
+        issue({ id: "drift", kind: "drift", severity: "warning", page: { kind: "sessions" }, owner: { kind: "session", id: "s1" } }),
+        issue({ id: "drift2", kind: "drift", severity: "warning", page: { kind: "sessions" }, owner: { kind: "session", id: "s2" } }),
+      ],
+      dismissed: [],
+      counts: { danger: 1, warning: 2, info: 0 },
+      pages: [
+        { severity: "danger", page: { kind: "sessions" }, count: 1, rows: 1 },
+        { severity: "warning", page: { kind: "sessions" }, count: 2, rows: 2 },
+      ],
+      pageRows: [{ page: { kind: "sessions" }, rows: 2 }],
+    }
+    libraryHost({ library_issues: () => two })
+    renderShell(["/", "/sessions"], "/")
+    const nav = await screen.findByRole("navigation", { name: m.shell_nav_main() })
+    await waitFor(() => expect(within(nav).getByText(m.shell_nav_sessions_badge({ count: 2 }))).toBeInTheDocument())
+    expect(within(nav).queryByText(m.shell_nav_sessions_badge({ count: 3 }))).toBeNull()
+    expect(within(windowStatusBar()).getByRole("button", { name: m.status_bar_warnings({ count: 2 }) })).toBeInTheDocument()
   })
 })
