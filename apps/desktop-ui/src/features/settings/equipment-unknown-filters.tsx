@@ -19,7 +19,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ActionError, Notice } from "@/components/app/feedback"
 import { ChoiceListField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
@@ -167,6 +167,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
   }
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.equipment_add_value({ value })}
@@ -174,12 +175,11 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
         id: "save-unknown-filter",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => refusing(settingsWrite(client, save), {}),
       }}
     >
       <TextField label={m.equipment_name()} value={value} onChange={() => undefined} readOnly />
-      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} error={errors.bands} />
+      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} field="bands" error={errors.bands} />
     </FormDialog>
   )
 }

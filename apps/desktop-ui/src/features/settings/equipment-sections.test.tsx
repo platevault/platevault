@@ -216,8 +216,9 @@ describe("Settings › Equipment sections", () => {
       await user.keyboard("{Escape}")
       const dialog = await addFromMenu(user, m.equipment_telescope())
       const save = () => within(dialog).getByRole("button", { name: m.settings_save() })
-      expect(save()).toHaveAttribute("aria-disabled", "true")
+      // FR-046: Save stays available; with the name blank it focuses the Name field and writes nothing.
       await user.click(save())
+      expect(within(dialog).getByRole("textbox", { name: m.equipment_name() })).toHaveFocus()
       expect(saved.telescopes).toEqual([])
       await user.type(within(dialog).getByRole("textbox", { name: m.equipment_name() }), "Esprit 120")
       await user.click(save())
@@ -300,9 +301,9 @@ describe("Settings › Equipment sections", () => {
       await user.clear(from)
       await user.type(from, "2026-09-01")
       const save = within(dialog).getByRole("button", { name: m.settings_save() })
-      expect(save).toHaveAttribute("aria-disabled", "true")
       await user.click(save)
       expect(await within(dialog).findByText(m.equipment_error_version_date())).toBeInTheDocument()
+      expect(from).toHaveFocus()
       expect(host.sent("library_save_equipment")).toEqual([])
       expect(saved.versions).toEqual([])
       expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "RedCat 51", focalLengthMm: 250 })
@@ -798,9 +799,9 @@ describe("Settings › Equipment sections", () => {
       await user.type(focal, "5")
       await user.clear(focal)
       const save = within(dialog).getByRole("button", { name: m.settings_save() })
-      expect(save).toHaveAttribute("aria-disabled", "true")
       await user.click(save)
       expect(await within(dialog).findByText(m.equipment_error_mm())).toBeInTheDocument()
+      expect(focal).toHaveFocus()
       expect(host.sent("library_save_equipment")).toEqual([])
     },
     TEST_MS,

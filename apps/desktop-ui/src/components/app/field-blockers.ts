@@ -44,6 +44,8 @@ function invalidControls(root: ParentNode): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('[aria-invalid="true"]')]
 }
 
+const FOCUSABLE = "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [role=checkbox], [role=radio], [tabindex]"
+
 export interface FieldBlockers {
   /** One message per invalid field, to pass as the Field's `error` (it sets aria-invalid and aria-describedby). */
   errors: Readonly<Record<string, readonly string[]>>
@@ -63,7 +65,10 @@ export function useFieldBlockers(blockers: readonly Blocker[]): FieldBlockers {
     (root: ParentNode | null | undefined) => {
       const invalid = root ? invalidControls(root) : []
       if (invalid.length === 0) return false
-      invalid[0]?.focus()
+      // A group (role=group, such as a checkbox list) is no tab stop itself: focus lands on its first control.
+      const first = invalid[0]
+      const target = first?.matches(FOCUSABLE) ? first : (first?.querySelector<HTMLElement>(FOCUSABLE) ?? first)
+      target?.focus()
       announce(m.fields_invalid_count({ count: invalid.length }))
       return true
     },

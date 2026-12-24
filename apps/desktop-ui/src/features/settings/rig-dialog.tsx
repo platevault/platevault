@@ -35,7 +35,7 @@ import { type ActionResult, type ColorKind, type Equipment, type EquipmentInput,
 import { useMessages } from "@/app/preferences"
 import { Notice, toast } from "@/components/app/feedback"
 import { NumberField, SelectField, TextField } from "@/components/app/fields"
-import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { formatList, formatNight } from "@/lib/format"
 import { rigVersionsQuery } from "./equipment-queries"
 import { type RecordAt, sameValue } from "./equipment-sections"
@@ -404,10 +404,11 @@ export function RigDialog({
 
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={changeOpen}
       title={rig ? m.settings_edit_title({ name: rig.equipment.name }) : m.settings_add_rig()}
-      confirm={{ id: "save-rig", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () =>
+      confirm={{ id: "save-rig", label, kind: "primary", run: () =>
           refusing(
             saveRig().then((result) => {
               if (result.ok && rig === null && values.createId) onSaved?.(values.createId)
@@ -421,11 +422,11 @@ export function RigDialog({
       {rigAhead ? <Notice tone="warning" title={m.equipment_rig_saved_without_version()} /> : null}
       {keptFields.length > 0 ? <Notice tone="info" title={keptMessage(keptFields)} /> : null}
       {savedFrom ? <Notice tone="info" title={m.equipment_version_saved_from({ night: formatNight(savedFrom, true) })} /> : null}
-      <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
+      <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} autoFocus />
       <SelectField<Pick> label={m.equipment_camera()} value={values.cameraId} options={cameraOptions} onChange={(cameraId) => set({ cameraId })} />
       <SelectField<Pick> label={m.equipment_telescope()} value={values.telescopeId} options={telescopeOptions} onChange={(telescopeId) => pickOptics({ telescopeId })} />
       <SelectField<Pick> label={m.equipment_reducer()} value={values.reducerId} options={reducerOptions} onChange={(reducerId) => pickOptics({ reducerId })} />
-      <NumberField label={m.equipment_native_focal_length()} min={1} step={1} value={values.focalLengthMm} onChange={(focalLengthMm) => set({ focalLengthMm })} error={shown(errors, "focalLengthMm")} />
+      <NumberField label={m.equipment_native_focal_length()} min={1} step={1} value={values.focalLengthMm} onChange={(focalLengthMm) => set({ focalLengthMm })} field="focalLengthMm" error={shown(errors, "focalLengthMm")} />
       {addsVersion ? (
         <TextField
           label={m.equipment_version_from()}
@@ -433,7 +434,7 @@ export function RigDialog({
           inputMode="numeric"
           value={values.validFrom}
           onChange={(validFrom) => set({ validFrom })}
-          error={shown(errors, "validFrom")}
+          field="validFrom" error={shown(errors, "validFrom")}
         />
       ) : null}
     </FormDialog>

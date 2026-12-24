@@ -28,7 +28,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionMenu } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { NumberField, SelectField, SwitchField, TextField } from "@/components/app/fields"
-import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { SettingsPage } from "@/components/templates/settings-page"
 import { formatDegrees, formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -288,18 +288,19 @@ export function CameraDialog({ camera, gone, open, onOpenChange, onSaved }: { ca
 
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={camera ? m.settings_edit_title({ name: camera.alias ?? camera.model }) : m.equipment_add_camera()}
-      confirm={{ id: "save-camera", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save().then((r) => (r.ok && onSaved?.(), r)), CAMERA_PATHS) }}
+      confirm={{ id: "save-camera", label, kind: "primary", run: () => refusing(save().then((r) => (r.ok && onSaved?.(), r)), CAMERA_PATHS) }}
     >
       {gone && camera ? <DeletedElsewhere name={camera.alias ?? camera.model} /> : null}
-      <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} error={shown(errors, "model")} autoFocus />
-      <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} error={shown(errors, "alias")} />
+      <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} field="model" error={shown(errors, "model")} autoFocus />
+      <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} field="alias" error={shown(errors, "alias")} />
       <SelectField<CameraDraft["colorKind"]> label={m.equipment_camera_kind()} value={values.colorKind} options={kinds} onChange={(colorKind) => set({ colorKind })} />
-      <NumberField label={m.equipment_pixel_size()} min={0.1} step={0.01} value={values.pixelSizeUm} onChange={(pixelSizeUm) => set({ pixelSizeUm })} error={shown(errors, "pixelSizeUm")} />
-      <NumberField label={m.equipment_sensor_width()} min={1} step={1} value={values.sensorWidthPx} onChange={(sensorWidthPx) => set({ sensorWidthPx })} error={shown(errors, "sensorWidthPx")} />
-      <NumberField label={m.equipment_sensor_height()} min={1} step={1} value={values.sensorHeightPx} onChange={(sensorHeightPx) => set({ sensorHeightPx })} error={shown(errors, "sensorHeightPx")} />
+      <NumberField label={m.equipment_pixel_size()} min={0.1} step={0.01} value={values.pixelSizeUm} onChange={(pixelSizeUm) => set({ pixelSizeUm })} field="pixelSizeUm" error={shown(errors, "pixelSizeUm")} />
+      <NumberField label={m.equipment_sensor_width()} min={1} step={1} value={values.sensorWidthPx} onChange={(sensorWidthPx) => set({ sensorWidthPx })} field="sensorWidthPx" error={shown(errors, "sensorWidthPx")} />
+      <NumberField label={m.equipment_sensor_height()} min={1} step={1} value={values.sensorHeightPx} onChange={(sensorHeightPx) => set({ sensorHeightPx })} field="sensorHeightPx" error={shown(errors, "sensorHeightPx")} />
       <SwitchField label={m.equipment_no_darks()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
       <SwitchField label={m.equipment_no_bias()} checked={values.noBias} onChange={(noBias) => set({ noBias })} />
     </FormDialog>

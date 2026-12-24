@@ -29,7 +29,7 @@ export interface PlanCriteriaFieldsProps {
 
 export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: showMoon = true }: PlanCriteriaFieldsProps) {
   const m = useMessages()
-  const problem = (field: CriteriaField) => (quiet ? { invalid: errorOf(field) !== undefined } : { error: errorOf(field) })
+  const problem = (field: CriteriaField) => (quiet ? { field, invalid: errorOf(field) !== undefined } : { field, error: errorOf(field) })
   const darkness: Record<Darkness, string> = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }
   const moon: Record<Exclude<MoonKind, "">, string> = { none: m.criteria_moon_none(), below_horizon: m.criteria_moon_below_horizon(), min_separation: m.criteria_moon_min_separation() }
   const choose = { value: "" as const, label: m.status_not_set(), disabled: true }
