@@ -24,7 +24,7 @@ app_core app_core_cache app_core_calibration app_core_errors app_core_inbox app_
 
 So the audit uses two steps instead:
 
-1. **Module reach.** Starting at `apps/desktop/src-tauri/src/library_shell.rs`, follow every `crate::` path that is not in a comment or a `#[cfg(test)]` block. This gives the modules the rebuilt shell uses. The follow-up was done with a throwaway script, not committed. It reads `crate::commands::<name>` and `crate::<name>` paths and grouped `use crate::{...}` forms. It does not follow `super::` paths or macros.
+1. **Module reach.** Starting at `apps/desktop/src-tauri/src/library_shell.rs`, follow every `crate::` path that is not in a comment or a `#[cfg(test)]` block. This gives the modules the rebuilt shell uses. The follow-up was done with a throwaway script, not committed. It reads `crate::commands::<name>` and `crate::<name>` paths and grouped `use crate::{...}` forms. It does not follow macros. The first version also skipped `super::` paths and `#[cfg(feature = ...)]` blocks, which wrongly put four modules in the Delete set. A second pass searched every kept command module and `library_shell.rs` for `super::<name>`, `self::<name>`, `commands::<name>` and grouped `use super::{...}` forms of each Delete name, with comments stripped and `cfg` blocks included. Both rules apply to the lists below.
 2. **Crate closure of the keep side.** For every workspace crate the reachable modules name in a `crate_name::` path, take the closure of its dependencies from the unit graph:
 
 ```
@@ -84,11 +84,21 @@ Open consequence for the owner: the rebuilt shell does not use `targeting_resolv
 
 ## Verdicts: `desktop_shell` modules
 
-`apps/desktop/src-tauri/src/library_shell.rs` reaches these 37 command modules: `appearance`, `archive_destinations`, `calibration_inputs`, `calibration_process`, `frame_review`, `frame_type_suggestion`, `home`, `import`, `import_devices`, `issues`, `library`, `library_cleanup`, `library_dialogs`, `library_update`, `lookup_provider`, `naming`, `observing_plans`, `plan_criteria`, `plate_solve`, `profiles`, `project_apply`, `project_goals`, `project_inputs`, `project_output`, `project_picker`, `project_progress`, `project_wrap_up`, `rigs`, `session_calibration`, `session_filters`, `sessions_archive`, `sessions_browse`, `settings_activity`, `setup`, `targets_list`, `view_previous`, `workflow_settings`. **Keep.**
+`apps/desktop/src-tauri/src/library_shell.rs` reaches these 37 command modules by `crate::` paths: `appearance`, `archive_destinations`, `calibration_inputs`, `calibration_process`, `frame_review`, `frame_type_suggestion`, `home`, `import`, `import_devices`, `issues`, `library`, `library_cleanup`, `library_dialogs`, `library_update`, `lookup_provider`, `naming`, `observing_plans`, `plan_criteria`, `plate_solve`, `profiles`, `project_apply`, `project_goals`, `project_inputs`, `project_output`, `project_picker`, `project_progress`, `project_wrap_up`, `rigs`, `session_calibration`, `session_filters`, `sessions_archive`, `sessions_browse`, `settings_activity`, `setup`, `targets_list`, `view_previous`, `workflow_settings`. **Keep.**
 
-These 41 command modules are not reached from `library_shell.rs`. Each is a **Delete** candidate: `artifacts`, `audit`, `calibration`, `calibration_tolerances`, `cleanup`, `dev`, `dev_digest`, `e2e_window`, `envelope`, `equipment`, `firstrun`, `inbox`, `ingestion`, `inventory`, `inventory_frame`, `lifecycle`, `log`, `manifests`, `native`, `onboarding`, `patterns`, `plan_apply`, `plans`, `preferences`, `prepared_views`, `projects`, `protection`, `recovery`, `review`, `roots`, `search`, `sessions` (with `sessions/groups.rs`), `settings`, `status`, `stops`, `target_favourites`, `target_lookup`, `target_management`, `tools`, `update`. They total 9149 lines. `commands/plan_criteria/wire.rs` is a submodule of a kept module and stays.
+Three more command modules are used by kept code through `super::` or a `cfg` block, so they are **Keep** too:
 
-The count of 41 differs from the bead's "about 40 of 81 modules". The directory holds 78 `.rs` files plus `sessions/` and `plan_criteria/`.
+| Module | Used from | Lines |
+| --- | --- | --- |
+| `update` | `commands/library_update.rs:17` (`use super::update;`) | 183 |
+| `stops` | `commands/project_wrap_up.rs:47` (`use super::stops::{Entered, Stops};`) | 83 |
+| `e2e_window` | `library_shell.rs:1156` (`crate::commands::e2e_window::with_e2e_commands`, under `#[cfg(feature = "e2e")]`). Needed by the rebuilt shell's e2e build only | 165 |
+
+One module is **Needs a decision**: `native` (205 lines). `commands/library_dialogs.rs:22` and `commands/profiles.rs:28` (both Keep) use `super::native::TauriRevealOpener` (defined at `native.rs:144`). The rest of `native.rs` takes `crate::commands::lifecycle::AppState` (`native.rs:21`), and `lifecycle.rs` uses `app_core` and `persistence_lifecycle`. Keeping `native` whole therefore keeps `lifecycle` and `app_core`. Moving `TauriRevealOpener` into a kept module and deleting the rest of `native.rs` avoids that. astro_plan-jpak2.14 chooses.
+
+These 36 command modules are not reached from kept code by any of the forms above. Each is a **Delete** candidate: `artifacts`, `audit`, `calibration`, `calibration_tolerances`, `cleanup`, `dev`, `dev_digest`, `envelope`, `equipment`, `firstrun`, `inbox`, `ingestion`, `inventory`, `inventory_frame`, `lifecycle`, `log`, `manifests`, `onboarding`, `patterns`, `plan_apply`, `plans`, `preferences`, `prepared_views`, `projects`, `protection`, `recovery`, `review`, `roots`, `search`, `sessions` (with `sessions/groups.rs`), `settings`, `status`, `target_favourites`, `target_lookup`, `target_management`, `tools`. They total 8513 lines. `commands/plan_criteria/wire.rs` is a submodule of a kept module and stays.
+
+The 77 modules declared in `commands/mod.rs` (78 `.rs` files including `mod.rs`, plus the `sessions/` and `plan_criteria/` directories) split into 37 reached by `crate::` paths, 3 kept through `super::` or `cfg` use, 1 needing a decision and 36 Delete. The bead's "about 40 of 81 modules" is close to the 36 plus 1.
 
 Other top-level modules, each checked with `rg` for references outside `lib.rs`:
 
@@ -135,7 +145,7 @@ The crate has no `common` directory at its root. The shared code is `crates/e2e-
 ## Not checked
 
 - Whether the rebuilt shell compiles with each Delete candidate removed. `cargo check` after removal is jpak2.14's gate.
-- `super::` paths and macro-generated paths in the module reach.
+- Macro-generated paths in the module reach. `super::` and `cfg` use was checked for the command modules and the top-level modules in the table above, not for each file of the crates.
 - Feature-gated dependencies other than the default and `--offline` resolution. The `dev-tools` and `e2e` features of `desktop_shell` were not run through the unit graph.
 - Crates not named in the table, such as `workflow_artifacts`, `workflow_profiles`, `calibration_*`, `sessions`, `patterns` and `subframe_metrics`. The first two appear in the keep closure output; no verdict is given for any of them.
 - The remaining `crates/e2e-tests/tests` files and the `apps/desktop/scripts` files.
