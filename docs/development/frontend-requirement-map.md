@@ -45,8 +45,8 @@ An earlier, separate review of journey traces is `docs/reviews/2026-12-10-spec-c
 | Status | Rows |
 | covered | 89 |
 | TOKEN-covered | 16 |
-| VALIDATOR | 76 |
-| TEST-NEEDED | 23 |
+| VALIDATOR | 81 |
+| TEST-NEEDED | 18 |
 | BACKEND-ONLY | 30 |
 | NOT-UI | 10 |
 | JOURNEY-ONLY | 0 |
@@ -57,7 +57,7 @@ An earlier, separate review of journey traces is `docs/reviews/2026-12-10-spec-c
 
 ## 063 clean rebuild contract
 
-BACKEND-ONLY 8, NOT-UI 3, TEST-NEEDED 2, TOKEN-covered 16, VALIDATOR 31.
+BACKEND-ONLY 8, NOT-UI 3, TEST-NEEDED 3, TOKEN-covered 16, VALIDATOR 30.
 
 | Requirement | Surface route | Code that cites it | Validator that cites it | Journeys citing it | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -124,7 +124,7 @@ BACKEND-ONLY 8, NOT-UI 3, TEST-NEEDED 2, TOKEN-covered 16, VALIDATOR 31.
 
 ## 064 library inventory
 
-BACKEND-ONLY 3, NOT-UI 2, TEST-NEEDED 3, VALIDATOR 8, covered 16.
+BACKEND-ONLY 3, NOT-UI 2, TEST-NEEDED 5, VALIDATOR 6, covered 16.
 
 | Requirement | Surface route | Code that cites it | Validator that cites it | Journeys citing it | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -163,12 +163,12 @@ BACKEND-ONLY 3, NOT-UI 2, TEST-NEEDED 3, VALIDATOR 8, covered 16.
 
 ## 065 project goals
 
-BACKEND-ONLY 1, TEST-NEEDED 3, VALIDATOR 7, WITHDRAWN 4, covered 17.
+BACKEND-ONLY 1, TEST-NEEDED 2, VALIDATOR 8, WITHDRAWN 4, covered 17.
 
 | Requirement | Surface route | Code that cites it | Validator that cites it | Journeys citing it | Status |
 | --- | --- | --- | --- | --- | --- |
 | PRJ-FR-01 | no route (lib, api or script)<br>/sessions (shared library parts)<br>/projects, /projects/$projectId | `src/api/equipment.ts`<br>`src/features/library/create-project.ts`<br>+3 more | `src/features/library/t2-session-actions.test.tsx`<br>`src/features/projects/new-project-dialog.test.tsx`<br>+3 more | J05, J14, J18, J20, J21, J33, J37 | covered |
-| PRJ-FR-02 | /projects, /projects/$projectId | `src/features/projects/subjects-rigs-dialog.tsx` | none | J14, J20, J21, J33, J35, J37 | TEST-NEEDED |
+| PRJ-FR-02 | /projects, /projects/$projectId | `src/features/projects/subjects-rigs-dialog.tsx` | none | J14, J20, J21, J33, J35, J37 | VALIDATOR |
 | PRJ-FR-03 | shared component<br>/projects, /projects/$projectId<br>/settings/* | `src/components/domain/goal-fields.tsx`<br>`src/features/projects/goal-draft.ts`<br>+3 more | `src/components/domain/goal-fields.test.ts`<br>`src/features/projects/goal-draft.test.ts`<br>+2 more | J14, J20, J33, J41 | covered |
 | PRJ-FR-04 | /settings/* | `src/features/settings/goal-templates-page.tsx` | none | J05, J14, J20, J21, J22, J25, J27, J29, J32 | VALIDATOR |
 | PRJ-FR-05 | none | none | none | J05, J14, J20, J32, J33 | BACKEND-ONLY |
@@ -230,7 +230,7 @@ VALIDATOR 5, WITHDRAWN 4, covered 12.
 
 ## 067 frame review
 
-BACKEND-ONLY 9, NOT-UI 2, VALIDATOR 6, WITHDRAWN 1, covered 13.
+BACKEND-ONLY 8, NOT-UI 2, TEST-NEEDED 3, VALIDATOR 4, WITHDRAWN 1, covered 13.
 
 | Requirement | Surface route | Code that cites it | Validator that cites it | Journeys citing it | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -245,7 +245,7 @@ BACKEND-ONLY 9, NOT-UI 2, VALIDATOR 6, WITHDRAWN 1, covered 13.
 | PIX-FR-09 | shared component<br>/sessions/$sessionId (review) | `src/components/domain/plate-evidence.tsx`<br>`src/features/review/stars.ts` | `src/features/review/plate-evidence.test.tsx` | J22 | covered |
 | PIX-FR-10 | /sessions/$sessionId (review) | `src/features/review/model.ts`<br>`src/features/review/prefs.ts`<br>+1 more | `e2e/review-table-states.spec.ts`<br>`src/features/review/review-workspace.test.tsx` | J22 | covered |
 | PIX-FR-11 | shared component<br>/sessions/$sessionId (review) | `src/components/domain/frame-thumbnails.tsx`<br>`src/features/review/model.ts` | `src/features/review/review-workspace.test.tsx` | J22 | covered |
-| PIX-FR-12 | shared component<br>/sessions/$sessionId (review) | `src/components/domain/frame-thumbnails.tsx`<br>`src/features/review/pixels.ts`<br>+1 more | none | J22 | TEST-NEEDED |
+| PIX-FR-12 | shared component<br>/sessions/$sessionId (review) | `src/components/domain/frame-thumbnails.tsx`<br>`src/features/review/pixels.ts`<br>+1 more | none | J22 | VALIDATOR |
 | PIX-FR-13 | /sessions/$sessionId (review) | `src/features/review/keys.ts`<br>`src/features/review/model.ts` | `src/features/review/keys.test.ts`<br>`src/features/review/review-workspace.test.tsx` | J22, J37, J43 | covered |
 | PIX-FR-14 | /sessions/$sessionId (review) | `src/features/review/columns.tsx`<br>`src/features/review/model.ts`<br>+3 more | `src/features/review/review-workspace.test.tsx` | J18, J22, J32, J37, J43 | covered |
 | PIX-FR-15 | shared component<br>/sessions/$sessionId (review) | `src/components/app/data-table.tsx`<br>`src/components/domain/session-plots.tsx`<br>+3 more | `src/features/review/review-workspace.test.tsx`<br>`src/features/review/threshold.test.ts` | J22 | covered |
@@ -304,7 +304,7 @@ BACKEND-ONLY 1, NOT-UI 1, TEST-NEEDED 1, VALIDATOR 7, WITHDRAWN 4, covered 15.
 
 ## 069 application handoff
 
-BACKEND-ONLY 4, TEST-NEEDED 1, VALIDATOR 7, WITHDRAWN 5, covered 6.
+BACKEND-ONLY 4, TEST-NEEDED 3, VALIDATOR 5, WITHDRAWN 5, covered 6.
 
 | Requirement | Surface route | Code that cites it | Validator that cites it | Journeys citing it | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -323,7 +323,7 @@ BACKEND-ONLY 4, TEST-NEEDED 1, VALIDATOR 7, WITHDRAWN 5, covered 6.
 | PREP-FR-13 | none | none | none | none | WITHDRAWN |
 | PREP-FR-14 | none | none | none | J27 | WITHDRAWN |
 | PREP-FR-15 | app shell<br>/projects, /projects/$projectId<br>/settings/* | `src/app/shell-contract.ts`<br>`src/features/projects/apply-sheet.tsx`<br>+2 more | none | J18, J24, J41 | VALIDATOR |
-| PREP-FR-16 | shared component | `src/components/domain/calibration-from-library.ts` | none | J23, J24, J25, J26, J33, J41, J42 | TEST-NEEDED |
+| PREP-FR-16 | shared component | `src/components/domain/calibration-from-library.ts` | none | J23, J24, J25, J26, J33, J41, J42 | VALIDATOR |
 | PREP-FR-17 | /projects, /projects/$projectId | `src/features/projects/apply-sheet.tsx`<br>`src/features/projects/view-settings.tsx` | none | J24 | VALIDATOR |
 | PREP-FR-18 | /projects, /projects/$projectId | `src/features/projects/view-wait.tsx` | `src/features/projects/view-wait.test.tsx` | J24, J25, J33 | covered |
 | PREP-FR-19 | none | none | none | J24, J25, J27 | BACKEND-ONLY |
@@ -352,7 +352,7 @@ BACKEND-ONLY 1, VALIDATOR 4, WITHDRAWN 5, covered 1.
 
 ## 071 storage custody
 
-BACKEND-ONLY 3, NOT-UI 1, TEST-NEEDED 1, VALIDATOR 5, WITHDRAWN 2, covered 6.
+BACKEND-ONLY 3, NOT-UI 1, VALIDATOR 6, WITHDRAWN 2, covered 6.
 
 | Requirement | Surface route | Code that cites it | Validator that cites it | Journeys citing it | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -362,8 +362,8 @@ BACKEND-ONLY 3, NOT-UI 1, TEST-NEEDED 1, VALIDATOR 5, WITHDRAWN 2, covered 6.
 | STO-FR-04 | /projects, /projects/$projectId | `src/features/projects/clean-up-session.ts`<br>`src/features/projects/wrap-up.tsx` | none | J06, J26, J27, J39 | VALIDATOR |
 | STO-FR-05 | /projects, /projects/$projectId | `src/features/projects/wrap-up.tsx` | `src/features/projects/wrap-up-clean-up.test.tsx` | J04, J06, J07, J27, J39 | covered |
 | STO-FR-06 | /sessions, /sessions/$sessionId<br>/projects, /projects/$projectId<br>/activity | `src/features/library/sessions-archive.tsx`<br>`src/features/projects/wrap-up.tsx`<br>+2 more | `src/features/library/library.test.tsx`<br>`src/features/library/sessions-archive.test.tsx`<br>+1 more | J07, J27, J28, J34, J41 | covered |
-| STO-FR-07 | /sessions, /sessions/$sessionId | `src/features/library/sessions-archive.tsx` | none | J26, J27, J28, J34 | TEST-NEEDED |
-| STO-FR-08 | /projects, /projects/$projectId | `src/features/projects/close-run.ts` | none | J28, J34 | TEST-NEEDED |
+| STO-FR-07 | /sessions, /sessions/$sessionId | `src/features/library/sessions-archive.tsx` | none | J26, J27, J28, J34 | VALIDATOR |
+| STO-FR-08 | /projects, /projects/$projectId | `src/features/projects/close-run.ts` | none | J28, J34 | VALIDATOR |
 | STO-FR-09 | none | none | none | none | WITHDRAWN |
 | STO-FR-10 | /projects, /projects/$projectId | `src/features/projects/apply-sheet.tsx`<br>`src/features/projects/previous-panel.tsx` | `src/features/projects/view-tab.test.tsx` | J24, J25, J27 | covered |
 | STO-FR-11 | none | none | none | J28, J39 | NOT-UI |
@@ -424,7 +424,7 @@ Each row below was GAP-V, TOKEN-GAP-V or UNCITED in the first map. VALIDATOR mea
 | LIB-FR-23 (064) | VALIDATOR | `src/components/domain/calibration-choices.test.tsx`, `src/features/projects/calibrate-tab.test.tsx` |
 | LIB-FR-25 (064) | VALIDATOR | `src/features/library/calibration-import-masters.test.tsx` ("Used for and Better for" block); `calibration-choices.test.tsx` covers the pin offer only |
 | LIB-FR-32 (064) | TEST-NEEDED | write a case in `src/features/settings/setup-roles.test.tsx` that offers only Captures and Calibration (`locations-footprint.test.tsx` has two footprint-read tests and no role assertion) |
-| PRJ-FR-02 (065) | TEST-NEEDED | write `src/features/projects/subjects-rigs-dialog.test.tsx` |
+| PRJ-FR-02 (065) | VALIDATOR | `src/features/projects/project-page.test.tsx` ("Subjects and rigs…": editing subjects and rigs sends `project_add_sessions` and `project_remove_sessions` never). It does not test hidden goals coming back when a subject is re-added or re-pointed |
 | PRJ-FR-04 (065) | VALIDATOR | `src/features/projects/sessions-tab.test.tsx`, `crates/persistence/library/tests/project_progress.rs` |
 | PRJ-FR-28 (065) | VALIDATOR | `src/features/projects/view-tab.test.tsx` |
 | PRJ-FR-31 (065) | VALIDATOR | `crates/app/projects/tests/group_queries.rs` (grouping by rig and framing) |
@@ -432,8 +432,8 @@ Each row below was GAP-V, TOKEN-GAP-V or UNCITED in the first map. VALIDATOR mea
 | VSEL-FR-15 (066) | VALIDATOR | `src/features/projects/sessions-tab-count.test.ts` |
 | PIX-FR-04 (067) | VALIDATOR | `src/features/review/pixels.test.ts`, `crates/platevault-pixels/tests/display.rs` |
 | PIX-FR-08 (067) | VALIDATOR | `src/features/review/threshold.test.ts` |
-| PIX-FR-12 (067) | TEST-NEEDED | extend `src/components/domain/frame-thumbnails.test.tsx` with the SHA-256 re-decode case (it has three tests, none on the cache or the hash) |
-| PIX-FR-19 (067) | TEST-NEEDED | write the noise tests of PIX-AC-23 to PIX-AC-27 in `crates/platevault-pixels/tests/measure.rs` (the noise estimator is in `measure.rs`; `display.rs` has no noise test, and no test recovers sigma) |
+| PIX-FR-12 (067) | VALIDATOR | `crates/platevault-core/tests/frame_display.rs` (`thumbnail_cached_by_sha_and_redecoded_on_change`: the thumbnail's `sha256` equals the frame digest, and a digest change decodes it again); `src/components/domain/frame-thumbnails.test.tsx` covers the states only |
+| PIX-FR-19 (067) | TEST-NEEDED | write the noise tests of PIX-AC-23 to PIX-AC-27 in `crates/platevault-pixels/tests/measure.rs` (the noise estimator is in `measure.rs`; `display.rs` has no noise test, and no test checks the PIX-FR-19 estimator properties; the golden file `crates/platevault-pixels/tests/golden/measure-v1.txt` pins one `background_noise` value only) |
 | PIX-FR-20 (067) | NOT-UI | 067-frame-review/spec.md:117: no SNR is built until a follow-up amendment |
 | PIX-FR-21 (067) | BACKEND-ONLY | 067-frame-review/spec.md:118: version of the method `platevault.stars` |
 | PIX-FR-22 (067) | TEST-NEEDED | write a case in `src/features/review/review-workspace.test.tsx` for the "undersampled" label below 2 px (no test or source file holds that word) |
@@ -449,23 +449,23 @@ Each row below was GAP-V, TOKEN-GAP-V or UNCITED in the first map. VALIDATOR mea
 | CAL-FR-04 (068) | TEST-NEEDED | write `src/components/domain/calibration-model.test.ts` (master flat vs raw flats) |
 | CAL-FR-09 (068) | VALIDATOR | `src/features/projects/calibrate-tab.test.tsx` |
 | CAL-FR-17 (068) | VALIDATOR | `src/features/library/calibration-page.test.tsx` |
-| CAL-FR-19 (068) | VALIDATOR | `crates/platevault-core/tests/calibration_rules.rs` (`flats_need_the_same_channel_and_a_known_optical_train`); the Matching page test shows thresholds, not the hard checks |
+| CAL-FR-19 (068) | VALIDATOR | `crates/platevault-core/tests/calibration_rules.rs` (`flats_need_the_same_channel_and_a_known_optical_train`); the Matching page test shows thresholds, not the hard checks; the cited test covers channel and optical train only, with no rig-version or sensor-size case |
 | CAL-FR-20 (068) | VALIDATOR | `crates/platevault-core/tests/session_framing.rs` (rotation thresholds) |
 | CAL-FR-28 (068) | BACKEND-ONLY | 068-calibration-inputs/spec.md:109: detection never reads the role; validator `crates/platevault-core/tests/session_calibration.rs` |
 | PREP-FR-06 (069) | TEST-NEEDED | write `src/features/projects/apply-review.test.tsx` (processing location) |
 | PREP-FR-09 (069) | TEST-NEEDED | write the Running, Applied, Failed and Canceled states in `src/features/projects/apply-sheet.test.tsx` (`operation-panel.test.tsx` covers the controls only) |
 | PREP-FR-15 (069) | VALIDATOR | `src/features/projects/apply-sheet.refusals.test.tsx` |
-| PREP-FR-16 (069) | TEST-NEEDED | write a View layout test in `crates/platevault-core/src/apply/tests.rs` (no `GROUP_` or `PANEL_` assertion there) |
+| PREP-FR-16 (069) | VALIDATOR | `crates/platevault-core/tests/view_layout.rs` (`a_group_folder_carries_its_keyword_only_for_its_kind` asserts `GROUP_RedCat` and `PANEL_Panel-2`; later cases assert the `GROUP_RedCat/NIGHT_…/Lights` and `Flats/Ha` folders) |
 | PREP-FR-17 (069) | VALIDATOR | `crates/platevault-core/src/apply/tests.rs` (Siril sets are symlinks, PREP-AC-03/08); the layout folders `lights/`, `flats/`, `darks/`, `biases/` are built in `apply/plan.rs` and have no test of their own |
 | PREP-FR-22 (069) | VALIDATOR | `crates/platevault-core/src/project_folder/tests.rs` |
-| PREP-FR-23 (069) | TEST-NEEDED | write a probe test in `crates/platevault-core/src/project_folder/tests.rs` (its tests cover the folder guard; none probes links or copies) |
+| PREP-FR-23 (069) | TEST-NEEDED | extend `crates/platevault-core/src/link_probe/tests.rs`: its 2 tests check one folder with no sources (symlink Available, hard link, `other_volume` false) and that the probe leaves no file. No case covers a different volume, a removable or network volume, or a refused symlink (PREP-AC-44, 46) |
 | RES-FR-07 (070) | VALIDATOR | `src/features/projects/output-tab.test.tsx` |
 | RES-FR-08 (070) | VALIDATOR | `src/features/projects/output-tab.test.tsx` |
 | RES-FR-11 (070) | VALIDATOR | `crates/platevault-core/tests/project_output/part_01.rs` |
 | STO-FR-01 (071) | VALIDATOR | `src/features/projects/wrap-up-clean-up.test.tsx` |
 | STO-FR-04 (071) | VALIDATOR | `src/features/projects/wrap-up-clean-up.test.tsx` (review of what goes to the Trash); `clean-up-session.test.ts` covers the opening stamp only |
-| STO-FR-07 (071) | TEST-NEEDED | extend `src/features/library/sessions-archive.test.tsx` with the hash compare and retire rule (it has two tests, on the review list) |
-| STO-FR-08 (071) | TEST-NEEDED | write `src/features/projects/close-run.test.ts` (offline inputs after disconnect) |
+| STO-FR-07 (071) | VALIDATOR | `crates/platevault-core/tests/custody.rs` (`transfer_rereads_destination_and_retains_source_on_mismatch` asserts the destination re-read, `DestinationMismatch`, source kept, nothing trashed; `source_drift_retains_both_versions`) |
+| STO-FR-08 (071) | VALIDATOR | `crates/platevault-core/tests/project_apply/part_01.rs` (`an_offline_original_refuses_apply_and_changes_nothing`), `crates/platevault-core/tests/custody.rs` (`journal_resumes_after_interruption_without_filename_presence`), `src/features/projects/apply-sheet.unresolved.test.tsx` (offline input actions). No test asserts that totals and membership are kept after a disconnect |
 | STO-FR-16 (071) | VALIDATOR | `crates/platevault-core/tests/wrap_up_trash.rs`, `src/features/projects/wrap-up-menu.test.tsx` |
 | PLAN-FR-02 (072) | VALIDATOR | `src/features/settings/matching-page.test.tsx`, `src/features/targets/planned-calendar.test.tsx` |
 | PLAN-FR-03 (072) | VALIDATOR | `src/features/settings/sites-page.test.tsx` |
@@ -519,7 +519,7 @@ Counts: VALIDATOR 39, TEST-NEEDED 4, BACKEND-ONLY 17, NOT-UI 8
 | PRJ-FR-05 | BACKEND-ONLY | crates/platevault-core/tests/project_acceptance.rs (no file change before Apply) |
 | PRJ-FR-06 | VALIDATOR | apps/desktop-ui/src/features/projects/sessions-tab.test.tsx |
 | PRJ-FR-11 | VALIDATOR | apps/desktop-ui/src/features/projects/project-page.test.tsx |
-| PRJ-FR-12 | VALIDATOR | apps/desktop-ui/src/features/settings/goal-templates-page.test.tsx |
+| PRJ-FR-12 | VALIDATOR | apps/desktop-ui/src/features/settings/goal-templates-page.test.tsx (deadline, band, season rule, Finish-by), apps/desktop-ui/src/features/settings/settings.test.tsx (lists the built-in goals, duplicates a template). Partial: no test deletes a template or creates one from blank |
 | PRJ-FR-16 | TEST-NEEDED | no test for Trashed records hidden from Project, totals and Home; extend apps/desktop-ui/src/features/projects/projects.test.tsx |
 | PRJ-FR-21 | VALIDATOR | apps/desktop-ui/src/features/projects/no-folder-wording.test.ts, apps/desktop-ui/src/components/domain/goal-fields.test.ts |
 | PRJ-FR-30 | TEST-NEEDED | no Duplicate test; add to apps/desktop-ui/src/features/projects/projects-row-menu.test.tsx (same gap as FR-036) |
@@ -544,7 +544,7 @@ Counts: VALIDATOR 39, TEST-NEEDED 4, BACKEND-ONLY 17, NOT-UI 8
 | STO-FR-14 | VALIDATOR | apps/desktop-ui/src/features/projects/wrap-up-clean-up.test.tsx, crates/platevault-core/tests/wrap_up_trash.rs |
 | STO-FR-15 | BACKEND-ONLY | crates/platevault-core/tests/wrap_up_trash.rs, crates/platevault-core/tests/library_cleanup.rs |
 | PLAN-FR-01 | VALIDATOR | apps/desktop-ui/src/features/settings/sites-page.test.tsx |
-| PLAN-FR-04 | VALIDATOR | apps/desktop-ui/src/features/targets/planned-calendar.test.tsx |
+| PLAN-FR-04 | VALIDATOR | apps/desktop-ui/src/features/targets/targets.test.tsx (Planned view: the Export calendar dialog shows the file name and the window count over seven nights, and sends `planning_export_plan_calendar` with the reviewed digest). The site and time zone lines are not asserted |
 | PLAN-FR-05 | NOT-UI | scope statement (astronomical only, no weather or account); nothing to test |
 | PLAN-FR-08 | BACKEND-ONLY | crates/platevault-core/tests/planning_windows.rs |
 | PLAN-FR-09 | VALIDATOR | crates/platevault-core/tests/planning_project.rs, apps/desktop-ui/src/features/targets/target.projects.test.tsx |
