@@ -82,6 +82,9 @@ pub struct ApplyInputs {
     pub rigs: usize,
     /// The processing location; `None` until the user chooses one.
     pub parent: Option<NativePath>,
+    /// The name of the registered location the processing location overlaps
+    /// (PREP-FR-22); `None` when it overlaps none.
+    pub parent_overlap: Option<String>,
     /// The profile the Project's View opens in (`projects.profile_id`), with
     /// the capability evidence a Symlinks View is checked against
     /// (PREP-AC-11); `None` until the user sets one.
