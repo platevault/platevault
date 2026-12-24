@@ -7,7 +7,7 @@
 //! All inputs arrive as already-extracted metadata.
 //!
 //! Public surface:
-//! - [`CalibrationKind`] — dark / flat / bias (dark_flat reserved, not matched).
+//! - [`CalibrationKind`] — dark / flat / bias.
 //! - [`Dimension`] / [`MatchingRuleConfig`] — rule configuration.
 //! - [`CalibrationMatch`] — ranked suggestion with dimension breakdown.
 //! - [`SessionInfo`] / [`MasterInfo`] — pure-data input types (no DB row types).
@@ -34,19 +34,13 @@ pub use rotation::{flat_light_rotation_match, RotationMatch, RotationWarning};
 
 use serde::{Deserialize, Serialize};
 
-/// Kind of calibration frame.
-///
-/// `DarkFlat` is reserved for forward-compatibility but MUST NOT be
-/// matched, suggested, or assigned in v1. Files landing with dark_flat IMAGETYP
-/// should be treated as unclassified by the caller.
+/// Kind of calibration frame: dark, flat or bias.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CalibrationKind {
     Dark,
     Flat,
     Bias,
-    /// Reserved — not matched or exposed in v1 UI.
-    DarkFlat,
 }
 
 /// A named matching dimension (metadata field).
@@ -76,7 +70,6 @@ impl CalibrationKind {
             Self::Dark => "dark",
             Self::Flat => "flat",
             Self::Bias => "bias",
-            Self::DarkFlat => "dark_flat",
         }
     }
 }
@@ -95,8 +88,7 @@ impl std::error::Error for ParseCalibrationKindError {}
 
 /// Single canonical, strict parser for [`CalibrationKind`].
 ///
-/// Accepts the canonical serde strings plus the legacy `flat_dark` alias for
-/// `DarkFlat`. Unknown values are rejected (no silent fallback); callers apply
+/// Accepts the canonical serde strings only. Unknown values are rejected (no silent fallback); callers apply
 /// any fallback explicitly (e.g. `.unwrap_or(CalibrationKind::Dark)` or
 /// `.ok()`), keeping the fallback policy visible at each call site.
 impl std::str::FromStr for CalibrationKind {
@@ -107,7 +99,6 @@ impl std::str::FromStr for CalibrationKind {
             "dark" => Ok(Self::Dark),
             "flat" => Ok(Self::Flat),
             "bias" => Ok(Self::Bias),
-            "dark_flat" | "flat_dark" => Ok(Self::DarkFlat),
             other => Err(ParseCalibrationKindError(other.to_owned())),
         }
     }
@@ -296,7 +287,6 @@ fn evaluate_master(
         CalibrationKind::Dark => rules::dark::evaluate(session, master, config),
         CalibrationKind::Flat => rules::flat::evaluate(session, master, config),
         CalibrationKind::Bias => rules::bias::evaluate(session, master, config),
-        CalibrationKind::DarkFlat => None, // FR-001: never matched in v1
     }
 }
 
@@ -408,29 +398,6 @@ mod tests {
     fn suggest_returns_empty_when_no_masters() {
         let session = default_session();
         let matches = suggest(&session, &[], &[], &MatchingRuleConfig::default()).unwrap();
-        assert!(matches.is_empty());
-    }
-
-    #[test]
-    fn suggest_skips_dark_flat_masters() {
-        let session = default_session();
-        let dark_flat_master = MasterInfo {
-            id: "m-df".to_owned(),
-            kind: CalibrationKind::DarkFlat,
-            gain: Some(100.0),
-            offset: Some(50.0),
-            exposure_s: Some(300.0),
-            temp_c: Some(-10.0),
-            filter: None,
-            rotation_deg: None,
-            binning: None,
-            optic_train: None,
-            camera_body_id: None,
-            source_session_id: None,
-            observing_night_date: None,
-        };
-        let matches =
-            suggest(&session, &[dark_flat_master], &[], &MatchingRuleConfig::default()).unwrap();
         assert!(matches.is_empty());
     }
 

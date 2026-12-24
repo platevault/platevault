@@ -161,7 +161,7 @@ function isThemeChoice(v: unknown): v is ThemeChoice {
  * non-deterministic under test. Row-driven virtualizers (e.g. TargetsTable)
  * read ROW_HEIGHT_PX so the initial `estimateSize` tracks the active density.
  */
-export { ROW_HEIGHT_PX, SPACING_BASE_PX, TEXT_SCALE_BASE_PX };
+export { ROW_HEIGHT_PX };
 
 /** Rescales the spacing token table onto <html> inline styles; `scale === 1` clears the override (back to tokens.css defaults). */
 function applyTokenScale(base: Record<string, number>, scale: number): void {
@@ -555,7 +555,7 @@ function applyEngineZoom(percent: ZoomPercent): void {
  * early as possible in the boot sequence keeps the at-100%-then-jump window
  * as short as achievable without a native zoom-on-create hook.
  */
-export function applyZoom(percent: ZoomPercent = getZoomChoice()): void {
+function applyZoom(percent: ZoomPercent = getZoomChoice()): void {
   applyEngineZoom(percent);
 }
 
@@ -601,11 +601,6 @@ function subscribe(l: () => void): () => void {
 export function useThemeChoice(): [ThemeChoice, (c: ThemeChoice) => void] {
   const choice = useSyncExternalStore(subscribe, getThemeChoice);
   return [choice, setThemeChoice];
-}
-
-/** Hook: the resolved (concrete) theme id, tracks OS changes under `system`. */
-export function useResolvedTheme(): ThemeId {
-  return useSyncExternalStore(subscribe, () => resolveTheme());
 }
 
 /** Hook: [choice, setChoice] for the app-wide font size. */

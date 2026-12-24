@@ -84,7 +84,7 @@ fn sessions() -> Vec<SessionInfo> {
 }
 
 fn masters() -> Vec<MasterInfo> {
-    use CalibrationKind::{Bias, Dark, DarkFlat, Flat};
+    use CalibrationKind::{Bias, Dark, Flat};
     vec![
         master("d-exact", Dark, 100.0, Some(300.0), Some(-10.0), None, None, Some("2026-03-01")),
         master("d-warm", Dark, 100.0, Some(300.0), Some(-6.0), None, None, Some("2026-02-01")),
@@ -113,7 +113,6 @@ fn masters() -> Vec<MasterInfo> {
         ),
         master("b-1", Bias, 100.0, Some(0.0), None, None, None, Some("2026-01-15")),
         master("b-gain", Bias, 0.0, Some(0.0), None, None, None, Some("2026-03-10")),
-        master("df-1", DarkFlat, 100.0, Some(2.0), None, None, None, None),
     ]
 }
 

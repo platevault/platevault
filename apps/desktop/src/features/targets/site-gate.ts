@@ -18,24 +18,10 @@
  * phase/lunar separation/filter guidance/opposition (047) against it.
  */
 
-import { activeSite, useActiveSite } from '@/shared/observing-sites/site-store';
+import { useActiveSite } from '@/shared/observing-sites/site-store';
 
 /** Test-only override; `null` = use the real binding. */
 let testOverride: boolean | null = null;
-
-/**
- * Whether a default observing site exists — true when the observing-site store
- * has an active site. Non-reactive read for comparators; the hook below
- * subscribes for live updates.
- */
-export function readSiteExists(): boolean {
-  return activeSite() !== null;
-}
-
-/** Non-hook read (comparators, tests). Honours the test override. */
-export function siteExists(): boolean {
-  return testOverride ?? readSiteExists();
-}
 
 /**
  * Test seam: force the gate to a fixed value (or `null` to restore the real

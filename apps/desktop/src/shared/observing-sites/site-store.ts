@@ -37,8 +37,8 @@ export const USABLE_ALTITUDE_KEY = 'usableAltitudeDeg';
 /** Default usable-altitude threshold (degrees) — mirrors the Rust default. */
 export const DEFAULT_USABLE_ALTITUDE_DEG = 30;
 /** Usable-altitude valid range (degrees). */
-export const USABLE_ALTITUDE_MIN = 0;
-export const USABLE_ALTITUDE_MAX = 90;
+const USABLE_ALTITUDE_MIN = 0;
+const USABLE_ALTITUDE_MAX = 90;
 
 /** The resolved observing-site state used across the planner. */
 export interface ObservingState {
@@ -67,9 +67,7 @@ function coerceIdRef(value: unknown, sites: ObserverSite[]): string | null {
 }
 
 /** Coerce a raw `observing`-scope values bag into a clean {@link ObservingState}. */
-export function coerceObservingState(
-  values: Record<string, unknown>,
-): ObservingState {
+function coerceObservingState(values: Record<string, unknown>): ObservingState {
   const sites = coerceSites(values[SITES_KEY]);
   return {
     sites,
@@ -80,7 +78,7 @@ export function coerceObservingState(
 }
 
 /** Resolve the active site object from a state (active pointer, else null). */
-export function resolveActiveSite(state: ObservingState): ObserverSite | null {
+function resolveActiveSite(state: ObservingState): ObserverSite | null {
   if (state.activeSiteId === null) return null;
   return state.sites.find((s) => s.id === state.activeSiteId) ?? null;
 }
@@ -163,13 +161,6 @@ export async function saveSites(
   });
   current = next;
   emit();
-}
-
-/** Persist just the active-site pointer (US3 active switch). */
-export async function saveActiveSiteId(
-  activeSiteId: string | null,
-): Promise<void> {
-  await saveSites(current.sites, current.defaultSiteId, activeSiteId);
 }
 
 /**

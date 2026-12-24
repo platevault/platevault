@@ -177,7 +177,6 @@ tracing-appender = "0.2.5"
 uuid = { version = "1", features = ["serde", "v4"] }
 # Spec 042 stdlib adoption (not yet wired — pinned for staged per-story adoption):
 anyhow = "1"
-byteorder = "1"
 camino = { version = "1", features = ["serde1"] }
 csv = "1"
 dashmap = "6"
@@ -189,7 +188,6 @@ path-clean = "1"
 percent-encoding = "2"
 semver = "1"
 strum = { version = "0.27", features = ["derive"] }
-strum_macros = "0.27"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # dev-dependencies (referenced via [dev-dependencies] in consuming crates):
 proptest = "1"

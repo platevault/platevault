@@ -9,17 +9,11 @@ path = "src/lib.rs"
 
 [dependencies]
 persistence_core = { path = "../core" }
-serde.workspace = true
-serde_json.workspace = true
 sqlx.workspace = true
-thiserror.workspace = true
-time.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 persistence_core = { path = "../core", features = ["test-fixture"] }
 persistence_sessions = { path = ".", features = ["test-fixture"] }
-tempfile.workspace = true
 tokio.workspace = true
 
 [features]

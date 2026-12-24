@@ -38,7 +38,7 @@ import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { type CalibrationKind, KIND_NAME } from "@/components/domain/calibration-model"
-import { formatCount, formatExposure, formatNight } from "@/lib/format"
+import { formatCount, formatExposure } from "@/lib/format"
 import { type MessageRef, msg, say } from "@/lib/i18n"
 import { BoxTable } from "./box"
 import type { Blocker, BlockerColumns, Column, StepLink } from "./contracts"
@@ -272,11 +272,6 @@ export interface MasterVersionSummary {
   origin: MasterOrigin
 }
 
-/** The observing night of a capture time: the date 12 hours earlier, so a night's frames after midnight stay on it. */
-function nightOf(capturedAt: string): string {
-  return new Date(new Date(capturedAt).getTime() - 12 * 3600 * 1000).toISOString().slice(0, 10)
-}
-
 const ORIGIN_NAME: Record<MasterOrigin, MessageRef> = {
   library: msg("calibration_origin_indexed"),
   generated: msg("calibration_origin_generated"),
@@ -315,7 +310,6 @@ export function MasterPreview({ label, link, master, version, age, usedBy, compa
     { label: m.domain_criterion_temperature(), value: master.ccdTempC === null ? none : `${Math.round(master.ccdTempC)} °C` },
     { label: m.calibration_key_exposure(), value: master.exposureS === null ? none : formatExposure(master.exposureS) },
     { label: m.calibration_version(), value: position > 0 ? m.calibration_version_n_of({ n: formatCount(position), count: formatCount(master.versions.length) }) : none },
-    { label: m.tonight_night(), value: formatNight(nightOf(version.capturedAt), true) },
     { label: m.calibration_frames(), value: version.frameCount === null ? none : formatCount(version.frameCount) },
     { label: m.calibration_origin(), value: say(m, ORIGIN_NAME[version.origin]) },
     { label: m.calibration_used_by(), value: m.about_count_projects({ count: usedBy, n: formatCount(usedBy) }) },

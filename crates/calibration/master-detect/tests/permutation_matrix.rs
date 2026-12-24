@@ -67,13 +67,6 @@ const TYPES: &[TypeSpec] = &[
         pi_label: "Master Bias",
         lower: "bias",
     },
-    TypeSpec {
-        name: "DarkFlat",
-        primary: "DARKFLAT",
-        synonyms: &["Dark Flat"],
-        pi_label: "Master DarkFlat",
-        lower: "darkflat",
-    },
 ];
 
 fn frame_type_of(name: &str) -> FrameType {
@@ -82,7 +75,6 @@ fn frame_type_of(name: &str) -> FrameType {
         "Dark" => FrameType::Dark,
         "Flat" => FrameType::Flat,
         "Bias" => FrameType::Bias,
-        "DarkFlat" => FrameType::DarkFlat,
         other => panic!("unknown type spec name: {other}"),
     }
 }
@@ -289,7 +281,7 @@ fn leak(s: impl Into<String>) -> &'static str {
 #[test]
 fn detect_master_permutation_matrix() {
     let cases = build_cases();
-    assert!(cases.len() >= 55, "expected a comprehensive matrix, got {} cases", cases.len());
+    assert!(cases.len() >= 45, "expected a comprehensive matrix, got {} cases", cases.len());
 
     let mut failures = Vec::new();
     for case in &cases {

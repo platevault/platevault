@@ -16,9 +16,9 @@ import type { LibraryArgs, LibraryCommand } from "@/api/ipc"
 import { library } from "@/api/ipc"
 import type { AppRouter } from "@/routes"
 
-export const BRIDGE_VERSION = 1
+const BRIDGE_VERSION = 1
 
-export type PvE2eViolation = { rule: string; impact: string; help: string; nodes: string[] }
+type PvE2eViolation = { rule: string; impact: string; help: string; nodes: string[] }
 
 export type PvE2eBridge = {
   readonly version: typeof BRIDGE_VERSION

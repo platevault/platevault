@@ -119,12 +119,12 @@ export const INTAKE_STEP_VALUES = ["target", "rig", "review"] as const
 /** A Project's tabs (features/projects/project-page.tsx `PROJECT_TABS`), and the old `wrap-up` link it redirects. */
 export const PROJECT_STAGE_VALUES = ["sessions", "calibrate", "view", "output", "wrap-up"] as const
 /** The Sessions filters (features/library/sessions-page.tsx `FILTERS`), Needs review and All. */
-export const SESSION_FILTER_VALUES = ["all", "needs-review", "needs-target", "not-in-project", "needs-calibration", "duplicates", "trashed"] as const
+const SESSION_FILTER_VALUES = ["all", "needs-review", "needs-target", "not-in-project", "needs-calibration", "duplicates", "trashed"] as const
 /** The Import sheet's steps (features/library/import-dialog.tsx `STEPS`). */
 export const IMPORT_STEP_VALUES = ["source", "review", "run"] as const
 
 /** The Import sheet's keys, on every route (the root's search). */
-export const OVERLAY_SEARCH = {
+const OVERLAY_SEARCH = {
   sheet: oneOf(["import"]),
   importId: text,
   importStep: oneOf(IMPORT_STEP_VALUES),

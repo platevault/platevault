@@ -179,23 +179,6 @@ export const chevronOpen = style({
 
 // ── Collapsed summary ─────────────────────────────────────────────────────────
 
-export const summary = style({
-  listStyle: 'none',
-  margin: `${uvars.sp1} 0 0`,
-  padding: `0 0 0 ${uvars.sp4}`,
-  display: 'flex',
-  flexDirection: 'column',
-  gap: uvars.sp1,
-});
-
-export const summaryLine = style({
-  display: 'flex',
-  alignItems: 'baseline',
-  gap: uvars.sp2,
-  fontSize: uvars.textXs,
-  minWidth: 0,
-});
-
 export const summaryType = style({
   display: 'inline-flex',
   gap: uvars.sp1,
@@ -213,12 +196,6 @@ export const summaryTypeName = style({
 export const summaryTypeCount = style({
   color: vars.textMuted,
   fontVariantNumeric: 'tabular-nums',
-});
-
-export const summaryCount = style({
-  color: vars.text,
-  fontWeight: '600',
-  flexShrink: 0,
 });
 
 export const summaryArrow = style({
@@ -291,30 +268,6 @@ export const path = style({
 });
 
 // ── Action rows ───────────────────────────────────────────────────────────────
-
-export const row = style({
-  display: 'grid',
-  gridTemplateColumns: 'auto 1fr 1fr',
-  gap: uvars.sp2,
-  padding: `${uvars.sp1} 0`,
-  borderBottom: `1px solid ${vars.border}`,
-  fontSize: uvars.textXs,
-  alignItems: 'baseline',
-});
-
-export const kind = style({
-  color: vars.textSecondary,
-  textTransform: 'uppercase',
-  letterSpacing: uvars.trackingNormal,
-  fontWeight: '600',
-});
-
-export const planFilename = style({
-  color: vars.text,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-});
 
 // ── Stale badge / banner ──────────────────────────────────────────────────────
 

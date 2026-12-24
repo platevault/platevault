@@ -14,14 +14,13 @@
 import { commands } from '@/bindings';
 import { unwrap } from '@/api/ipc';
 import { errMessage, isContractError } from '@/lib/errors';
-import { useAsyncAction } from './useAsyncAction';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
 /** Valid entity kinds for audit correlation (must match Rust EntityKind enum). */
-export type EntityKind =
+type EntityKind =
   | 'inbox_item'
   | 'inventory_row'
   | 'project_manifest'
@@ -42,7 +41,7 @@ export interface RevealResult {
 }
 
 /** Error shape for reveal failures. */
-export interface RevealError {
+interface RevealError {
   code: string;
   message: string;
   path: string;
@@ -61,11 +60,6 @@ class RevealError_impl extends Error implements RevealError {
     this.code = code;
     this.path = path;
   }
-}
-
-/** Type guard for reveal errors. */
-export function isRevealError(err: unknown): err is RevealError {
-  return err instanceof RevealError_impl;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,33 +137,3 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // React hook (T025)
 // ---------------------------------------------------------------------------
-
-export interface UseRevealInOsReturn {
-  reveal: (path: string, ctx?: RevealContext) => Promise<RevealResult | null>;
-  loading: boolean;
-  error: RevealError | null;
-  clearError: () => void;
-}
-
-/**
- * React hook wrapping `revealInOs` with loading/error state.
- *
- * On `path.not_exists` or `os.command_failed`, surfaces the error so callers
- * can render a toast with a "Copy path" action (T029).
- */
-export function useRevealInOs(): UseRevealInOsReturn {
-  const { run, loading, error, clearError } = useAsyncAction<
-    [path: string, ctx?: RevealContext],
-    RevealResult | null,
-    RevealError
-  >(
-    revealInOs,
-    (err, path) =>
-      isRevealError(err)
-        ? err
-        : { code: 'os.command_failed', message: errMessage(err), path },
-    null,
-  );
-
-  return { reveal: run, loading, error, clearError };
-}

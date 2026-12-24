@@ -60,7 +60,7 @@ interface FrameRow {
   availability: Availability | null
 }
 
-export function decisionWord(m: Messages, decision: FrameDecision): string {
+function decisionWord(m: Messages, decision: FrameDecision): string {
   return decision === "included" ? m.project_frame_state_included() : decision === "user" ? m.import_phase_excluded() : decision === "unusable" ? m.project_frame_state_unusable() : m.project_frame_state_other()
 }
 

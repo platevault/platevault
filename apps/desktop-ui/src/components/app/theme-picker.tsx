@@ -44,7 +44,7 @@ function schemeThemeLabel(m: Messages, scheme: ThemeScheme): string {
   return scheme === "dark" ? m.theme_picker_dark_theme() : m.theme_picker_light_theme()
 }
 
-export function themeMode(theme: ThemePreference): ThemeMode {
+function themeMode(theme: ThemePreference): ThemeMode {
   return theme === "system" ? "system" : themeInfo(theme).scheme
 }
 
@@ -62,7 +62,7 @@ interface ThemeChoice {
 }
 
 /** The preference after choosing `mode`, from the current choice. */
-export function themeForMode({ theme, resolvedTheme, systemThemes }: ThemeChoice, mode: ThemeMode): ThemePreference {
+function themeForMode({ theme, resolvedTheme, systemThemes }: ThemeChoice, mode: ThemeMode): ThemePreference {
   if (mode === "system") return "system"
   if (theme === "system") return systemThemes[mode]
   if (themeInfo(resolvedTheme).scheme === mode) return resolvedTheme

@@ -250,8 +250,7 @@ async fn compute_missing_flag(
 }
 
 fn str_to_cal_kind(kind: &str) -> contracts_core::calibration::CalibrationKind {
-    // Canonical parser handles the `flat_dark` legacy alias; unknown values
-    // fall back to Dark, preserving prior behavior.
+    // Unknown values fall back to Dark, preserving prior behavior.
     kind.parse().unwrap_or(contracts_core::calibration::CalibrationKind::Dark)
 }
 

@@ -20,7 +20,7 @@ import { message as messageClass } from './modal.css';
 import { Btn } from '@/ui';
 import { m } from '@/lib/i18n';
 
-export type ConfirmModalActionVariant = 'destructive' | 'danger';
+type ConfirmModalActionVariant = 'destructive' | 'danger';
 
 export interface ConfirmModalProps {
   /** Controlled open state. */
