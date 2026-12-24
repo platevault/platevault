@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { library } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { m } from "@/lib/i18n"
+import { Toaster } from "@/test/toaster"
 import { AddSessionsToProjectDialog, type NewProjectSheet, type SessionTarget } from "./add-to-project"
 
 const S1 = "11111111-1111-1111-1111-111111111111"
@@ -91,11 +92,12 @@ const NewProjectStub: NewProjectSheet = ({ open, onOpenChange, onCreated }) => {
 }
 
 let client = createQueryClient()
-const view = (onClose = () => undefined, sessions: { sessionId: string; targetId: string | null; decisionRevision: number | null; available?: boolean | null }[] = BOTH) => {
+const view = (onClose = () => undefined, sessions: SessionTarget[] = BOTH) => {
   client = createQueryClient()
   return render(
     <QueryClientProvider client={client}>
       <AddSessionsToProjectDialog sessions={sessions} newProject={NewProjectStub} onClose={onClose} />
+      <Toaster />
     </QueryClientProvider>,
   )
 }
@@ -110,21 +112,40 @@ async function openNewProject(user: ReturnType<typeof userEvent.setup>) {
 describe("Add selected Sessions to a Project", () => {
   it("says in the dialog why Add is blocked when no selected session has a Target", async () => {
     host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
-    view(undefined, [{ sessionId: S2, targetId: null, decisionRevision: 5 }])
+    view(undefined, [{ sessionId: S2, targetId: null, decisionRevision: 5, name: "Night of 3 May" }])
     const reason = await screen.findByTestId("add-blocked-reason")
-    expect(reason).toHaveTextContent(m.sessions_add_needs_target({ count: 1 }))
+    expect(reason).toHaveTextContent(m.sessions_add_needs_target({ count: 1, names: "Night of 3 May" }))
     expect(reason).toHaveTextContent(m.actions_blocked({ action: m.newproject_title() }))
   })
 
-  it("F-28: adds the sessions that have a Target, says how many were left out, and names them in the result", async () => {
+  it("F-28: adds the sessions that have a Target and names the ones left out in the dialog and the result toast", async () => {
     const calls = host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
     const user = userEvent.setup()
-    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: 5 }])
-    await waitFor(() => expect(screen.getByTestId("add-blocked-reason")).toHaveTextContent(m.sessions_add_left_out({ count: 1 })))
+    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: 5, name: "Night of 3 May" }])
+    await waitFor(() => expect(screen.getByTestId("add-blocked-reason")).toHaveTextContent(m.sessions_add_left_out({ count: 1, names: "Night of 3 May" })))
     await user.click(await screen.findByRole("button", { name: m.sessions_add_count({ count: 1 }) }))
     await waitFor(() => expect(calls).toHaveLength(1))
     expect(calls[0]![1]).toMatchObject({ projectId: "p-1", sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }] })
     expect((calls[0]![1] as { sessions: unknown[] }).sessions).toHaveLength(1)
+    // The partial-add toast, not the plain one, and it carries the left-out name.
+    expect(await screen.findByText(m.sessions_added_some_to_project({ count: 1, project: "Cygnus HOO", skipped: 1, names: "Night of 3 May" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.sessions_added_to_project({ count: 1, project: "Cygnus HOO" }))).not.toBeInTheDocument()
+  })
+
+  it("F-28: the left-out names show the first three and a count of the rest", async () => {
+    host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
+    const none = (sessionId: string, name: string) => ({ sessionId, targetId: null, decisionRevision: 5, name })
+    view(undefined, [BOTH[0]!, none("s-a", "A"), none("s-b", "B"), none("s-c", "C"), none("s-d", "D")])
+    await waitFor(() => expect(screen.getByTestId("add-blocked-reason")).toHaveTextContent(m.sessions_add_left_out({ count: 4, names: "A, B, C +1" })))
+  })
+
+  it("adds every session with no partial-add wording when none is left out", async () => {
+    const calls = host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
+    const user = userEvent.setup()
+    view()
+    await user.click(await screen.findByRole("button", { name: m.sessions_add_count({ count: 2 }) }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(await screen.findByText(m.sessions_added_to_project({ count: 2, project: "Cygnus HOO" }))).toBeInTheDocument()
   })
 
   it("adds both sessions to an existing Project at its revision in one call", async () => {

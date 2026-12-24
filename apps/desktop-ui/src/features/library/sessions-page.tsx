@@ -438,7 +438,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
       const shown = shownRow?.session.decisionRevision ?? null
       // Offline in the row or the detail read, or a failed read: a chosen session that is not available cannot join; one in flight is not settled.
       const available = query?.error && !query.isFetching ? false : read ? read.detail.summary.availability === "available" && (shownRow?.availability ?? "available") === "available" : null
-      return { sessionId, targetId: read?.currentTarget ?? null, decisionRevision: shown, available }
+      return { sessionId, targetId: read?.currentTarget ?? null, decisionRevision: shown, available, name: shownRow ? sessionLabel(m, shownRow.session) : undefined }
     })} unread={addUnread} newProject={newProject} onClose={() => setAdding(null)} /> : null}
     {addingOne && addingRow ? <AddToProjectDialog session={{ sessionId: addingRow.session.id, groupingRevision: addingRow.session.groupingRevision, decisionRevision: addingRow.session.decisionRevision }} target={null} sessionName={addingOne.name} open onOpenChange={(open) => !open && setAddingOne(null)} /> : null}
     {cleaning ? (

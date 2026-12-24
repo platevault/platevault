@@ -774,9 +774,26 @@
   "session_add_session": "Add session",
   "session_added_to_project": "Added {session} to {project}",
   "sessions_add_count": "Add {count} sessions",
-  "sessions_add_needs_target": "{count} selected without a Target. Deselect them, or give them a Target first.",
-  "sessions_add_left_out": "{count} selected without a Target will be left out. Give them a Target first.",
-  "sessions_added_some_to_project": "Added {count} to {project} · {skipped} need a Target first",
+  "sessions_add_needs_target": "{count} selected without a Target: {names}. Deselect them, or give them a Target first.",
+  "sessions_add_left_out": "{count} selected without a Target will be left out: {names}. Give them a Target first.",
+  "sessions_added_some_to_project": [
+    {
+      "declarations": [
+        "input count",
+        "input project",
+        "input skipped",
+        "input names",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Added {count} session to {project}. Left out, no Target yet: {names}",
+        "countPlural=*": "Added {count} sessions to {project}. Left out, no Target yet: {names}"
+      }
+    }
+  ],
   "session_no_target_chosen": "no Target chosen",
   "session_target_for": "Target for {name}",
   "session_choose_a_target": "Choose a Target",
