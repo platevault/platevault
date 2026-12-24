@@ -18,7 +18,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { type ActionResult, type Availability, failureOf, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
+import { type ActionResult, type Availability, failureOf, type InputKind, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
@@ -31,7 +31,7 @@ import { CurrentLink, useFollowLink } from "@/components/app/links"
 import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { sessionLabel } from "@/components/domain/session-label"
-import { formatCount, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
+import { formatCount, formatList, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
@@ -54,14 +54,18 @@ export interface SessionPickerProps {
   onClose: () => void
 }
 
+/** Every unsettled kind at once ("Choose its bias and flats first"), so one read names all the answers still owed. */
+export function chooseFirst(m: Messages, kinds: readonly InputKind[]): string {
+  const names = kinds.flatMap((k) => (k === "bias" ? [m.domain_join_kind_bias()] : k === "dark" ? [m.domain_join_kind_darks()] : k === "flat" ? [m.domain_join_kind_flats()] : []))
+  return names.length === 0 ? m.domain_join_choose_flats() : m.domain_join_choose_kinds({ kinds: formatList(names) })
+}
+
 function blockerText(m: Messages, row: Pick<ReadRow, "blockers">): string | null {
   const blocker = row.blockers[0]
   if (!blocker) return null
   switch (blocker.blocker) {
-    case "calibration_unsettled": {
-      const kind = blocker.kinds[0]
-      return kind === "dark" ? m.domain_join_choose_darks() : kind === "bias" ? m.domain_join_choose_bias() : m.domain_join_choose_flats()
-    }
+    case "calibration_unsettled":
+      return chooseFirst(m, blocker.kinds)
     case "project_locked":
       return m.project_closed()
     case "superseded":
