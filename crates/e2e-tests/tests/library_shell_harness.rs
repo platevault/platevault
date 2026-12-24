@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Harness checks for the rebuilt library shell (astro_plan-s9d3t): window
-//! label, restart that keeps user data, keys, and the J38/J42 Project
-//! fixture. Run with `PV_E2E_APP_BIN=<target>/debug/platevault-library`,
+//! label, restart that keeps user data, keys, the J38/J42 Project fixture and
+//! the volume table (Card-2, Cold-1, eject and mount: J38 S5, S7, S11). Run with `PV_E2E_APP_BIN=<target>/debug/platevault-library`,
 //! `PV_E2E_WINDOW_LABEL=library` and the rebuilt frontend served on
 //! `PV_DEV_URL`/`PV_LIBRARY_FRONTEND_URL`.
 
@@ -18,7 +18,7 @@ use common::library::{
     drift_pixels, register_calibration, scan_and_wait, seed_failed_apply_and_master_offer,
     seed_ngc7000_project, write_flat, write_light,
 };
-use common::library::{ipc, press};
+use common::library::{eventually, ipc, press, VolumeTable};
 use common::E2eApp;
 use serde_json::json;
 
@@ -237,5 +237,77 @@ async fn library_seeds_ngc7000_project() -> Result<()> {
     .await?;
     assert!(projects.to_string().contains("NGC 7000 HOO"), "{projects}");
     tokio::time::sleep(Duration::from_millis(100)).await;
+    app.shutdown().await
+}
+
+/// J38 S5/S7/S11 on a host with one disk: `Cold-1` is a registered, ejectable
+/// library volume and `Card-2` a removable import device. Ejecting `Cold-1`
+/// takes its location Offline, mounting it brings it back, and `Card-2` is
+/// listed while its folder is there.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend"]
+async fn library_second_volume_ejects_and_mounts() -> Result<()> {
+    if !rebuilt_shell() {
+        return Ok(());
+    }
+    let app = E2eApp::launch().await?;
+    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
+        Ok(base) => {
+            std::fs::create_dir_all(&base)?;
+            tempfile::tempdir_in(base)?
+        }
+        Err(_) => tempfile::tempdir()?,
+    };
+    let mut volumes = VolumeTable::of(&app);
+    let cold = volumes.add(&dir.path().join("Cold-1"), "E2E-COLD-1", true, false)?;
+    let card = volumes.add(&dir.path().join("Card-2"), "E2E-CARD-2", true, true)?;
+    let captures = cold.join("captures");
+    write_light(&captures, "l0.fits", Some("NGC 7000"), "Ha", "2026-08-01", 22)?;
+    let location = common::library::register_and_scan(&app, &captures, "Cold-1 captures").await?;
+
+    // Card-2 is a device while mounted; Cold-1 is a library volume, not one.
+    let device_names = || async {
+        let devices = ipc(&app, "import_devices_list", json!({})).await?;
+        Ok::<_, anyhow::Error>(
+            devices
+                .as_array()
+                .map(|all| {
+                    all.iter().filter_map(|d| d["name"].as_str().map(str::to_owned)).collect()
+                })
+                .unwrap_or_else(Vec::<String>::new),
+        )
+    };
+    eventually("Card-2 listed", 20, || async {
+        Ok((device_names().await? == ["Card-2"]).then_some(()))
+    })
+    .await?;
+
+    let state = || async {
+        let states = ipc(&app, "library_list_locations", json!({})).await?;
+        Ok::<_, anyhow::Error>(
+            states
+                .as_array()
+                .and_then(|all| all.iter().find(|s| s["location"]["id"] == location.as_str()))
+                .and_then(|s| s["location"]["availability"].as_str().map(str::to_owned)),
+        )
+    };
+    assert_eq!(state().await?.as_deref(), Some("available"));
+
+    // The availability check runs every 30 s.
+    volumes.eject(&cold)?;
+    eventually("Cold-1 captures offline", 75, || async {
+        Ok((state().await?.as_deref() == Some("offline")).then_some(()))
+    })
+    .await?;
+    volumes.mount(&cold)?;
+    eventually("Cold-1 captures back", 75, || async {
+        Ok((state().await?.as_deref() == Some("available")).then_some(()))
+    })
+    .await?;
+
+    volumes.eject(&card)?;
+    eventually("Card-2 gone", 20, || async { Ok(device_names().await?.is_empty().then_some(())) })
+        .await?;
     app.shutdown().await
 }

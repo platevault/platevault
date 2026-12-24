@@ -164,7 +164,7 @@ dev-tools = ["app_core/dev-tools", "dep:tauri-plugin-mcp-bridge", "dep:tungsteni
 # Release binaries MUST NOT enable this feature (Constitution Principle V).
 # Also compiles the headless OS-trash double the harness needs, since the Shell
 # trash blocks forever without an interactive window-station.
-e2e = ["dep:tauri-plugin-webdriver", "app_core/e2e-trash-fake"]
+e2e = ["dep:tauri-plugin-webdriver", "app_core/e2e-trash-fake", "platevault_core/e2e-volumes"]
 
 # The workspace table with `unsafe_code` at `deny` instead of `forbid`, so
 # `src/macos_quit.rs` (AppKit delegate calls through objc2) can allow it for
