@@ -317,6 +317,22 @@ export const commands = {
 	 */
 	libraryLocationFootprints: () => typedError<LocationFootprint[], ErrorResponse>(__TAURI_INVOKE("library_location_footprints")),
 	/**
+	 *  The notices for Results locations the catalog retired, not yet dismissed:
+	 *  each names the location and the master candidates in it that no adoption
+	 *  took in (LIB-FR-32, LIB-AC-48). Read-only.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	libraryRetiredResultsNotices: () => typedError<RetiredResultsNotice[], ErrorResponse>(__TAURI_INVOKE("library_retired_results_notices")),
+	/**
+	 *  Dismiss one retired Results location's notice; it does not come back.
+	 * 
+	 *  # Errors
+	 *  `NotFound` when the location has no notice.
+	 */
+	libraryDismissRetiredResultsNotice: (locationId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_dismiss_retired_results_notice", { locationId })),
+	/**
 	 *  The folders of one location no finished scan has read since they failed,
 	 *  newest failure first, the root left out (LIB-FR-06).
 	 * 
@@ -12182,6 +12198,13 @@ export type RetireSession = {
 	groupingRevision: number,
 	/**  The location's copies among the session's members. */
 	assetIds: string[],
+};
+
+/**  A retired Results location with its notice still showing. */
+export type RetiredResultsNotice = {
+	locationId: string,
+	name: string,
+	mastersNotAdopted: number,
 };
 
 /**

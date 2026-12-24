@@ -751,6 +751,54 @@ pub async fn library_location_footprints(
         .collect())
 }
 
+/// A retired Results location with its notice still showing.
+#[derive(Clone, Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RetiredResultsNotice {
+    pub location_id: Uuid,
+    pub name: String,
+    pub masters_not_adopted: u64,
+}
+
+/// The notices for Results locations the catalog retired, not yet dismissed:
+/// each names the location and the master candidates in it that no adoption
+/// took in (LIB-FR-32, LIB-AC-48). Read-only.
+///
+/// # Errors
+/// `PersistenceFailure` when the catalog cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_retired_results_notices(
+    library: State<'_, Arc<Library>>,
+) -> Reply<Vec<RetiredResultsNotice>> {
+    let notices = library.retired_results_notices().await.map_err(fail(None))?;
+    Ok(notices
+        .into_iter()
+        .map(|n| RetiredResultsNotice {
+            location_id: n.location_id,
+            name: n.name,
+            masters_not_adopted: n.masters_not_adopted,
+        })
+        .collect())
+}
+
+/// Dismiss one retired Results location's notice; it does not come back.
+///
+/// # Errors
+/// `NotFound` when the location has no notice.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_dismiss_retired_results_notice(
+    library: State<'_, Arc<Library>>,
+    location_id: Uuid,
+) -> Reply<()> {
+    library
+        .catalog()
+        .dismiss_retired_results_notice(location_id)
+        .await
+        .map_err(fail(Some(location_id)))
+}
+
 /// The folders of one location no finished scan has read since they failed,
 /// newest failure first, the root left out (LIB-FR-06).
 ///

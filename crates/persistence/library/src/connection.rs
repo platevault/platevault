@@ -101,6 +101,7 @@ pub async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
 /// changed, and the stored role text stays for [`location_from_row`] to decode.
 /// Idempotent: a retired row no longer matches.
 async fn retire_results_locations(conn: &mut SqliteConnection) -> Result<()> {
+    crate::retired_results::record_notices(conn, LEGACY_RESULTS_ROLE).await?;
     sqlx::query(
         "UPDATE locations SET lifecycle = 'retired', decision_revision = decision_revision + 1 \
          WHERE role = ?1 AND lifecycle = 'active'",

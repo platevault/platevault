@@ -19,11 +19,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { FolderPlus, Pencil } from "lucide-react"
 import { useEffect, useState } from "react"
-import { library, type StorageSettings, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { library, type RetiredResultsNotice, type StorageSettings, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, type PageNotice, TableSkeleton } from "@/components/app/feedback"
+import { ActionError, Notice, type PageNotice, TableSkeleton } from "@/components/app/feedback"
 import { NumberField } from "@/components/app/fields"
 import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
@@ -33,7 +33,7 @@ import type { Messages } from "@/lib/i18n"
 import { DefaultArchiveSection } from "./archive-default"
 import { AddLocationDialog, failureDetail, hasIssue, locationColumns, useLocationActions, useLocationRows } from "./locations"
 import { Read, readError } from "./parts"
-import { settingsWrite, workflowQuery } from "./queries"
+import { retiredResultsNoticesQuery, settingsWrite, workflowQuery } from "./queries"
 
 /** The share the library accepts, as `StorageSettings::LOW_SPACE_PERCENT` validates it. */
 const LOW_SPACE = { min: 1, max: 50 }
@@ -64,6 +64,7 @@ export function LocationsPage() {
   }, [focused])
   return (
     <SettingsPage title={m.common_locations()} notice={notice}>
+      <RetiredResultsNotices />
       {shown ? (
         <>
         {footprintError ? <ActionError message={m.location_footprint_read_failed()} onRetry={retryFootprints} /> : null}
@@ -94,6 +95,51 @@ export function LocationsPage() {
       <AddLocationDialog role={null} open={adding} onOpenChange={setAdding} />
       {actions.dialogs}
     </SettingsPage>
+  )
+}
+
+/**
+ * One dismissible notice per Results location the catalog retired (LIB-FR-32,
+ * LIB-AC-48): it names the location and, when masters in it were not adopted,
+ * how many, and points to Import masters on Calibration. Dismissing it is kept
+ * in the catalog, so it does not come back.
+ */
+function RetiredResultsNotices() {
+  const notices = useQuery(retiredResultsNoticesQuery())
+  if (!notices.data?.length) return null
+  return (
+    <>
+      {notices.data.map((notice) => (
+        <RetiredResultsNoticeRow key={notice.locationId} notice={notice} />
+      ))}
+    </>
+  )
+}
+
+function RetiredResultsNoticeRow({ notice }: { notice: RetiredResultsNotice }) {
+  const m = useMessages()
+  const navigate = useNavigate()
+  const client = useQueryClient()
+  const count = notice.mastersNotAdopted
+  const dismiss = {
+    id: `dismiss-retired-notice-${notice.locationId}`,
+    label: m.location_retired_results_notice_dismiss(),
+    run: async () => void (await settingsWrite(client, () => library.libraryDismissRetiredResultsNotice(notice.locationId))),
+  }
+  const importMasters = { id: `import-masters-${notice.locationId}`, label: m.calibration_import_masters(), run: () => void navigate({ to: "/calibration" }) }
+  return (
+    <Notice
+      tone="info"
+      title={m.location_retired_results_notice_title({ name: notice.name })}
+      actions={
+        <>
+          {count > 0 ? <ActionButton action={importMasters} /> : null}
+          <ActionButton action={dismiss} />
+        </>
+      }
+    >
+      {count > 0 ? m.location_retired_results_notice_detail({ count, name: notice.name }) : m.location_retired_results_notice_none({ name: notice.name })}
+    </Notice>
   )
 }
 

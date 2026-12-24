@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, RetiredResultsNotice, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -137,6 +137,8 @@ export interface Catalog {
   unread: Record<string, NativePathWire[]>
   /** What `library_location_footprints` answers. */
   footprints: LocationFootprint[]
+  /** What `library_retired_results_notices` answers; `library_dismiss_retired_results_notice` removes one. */
+  retiredNotices: RetiredResultsNotice[]
   workflow: WorkflowSettingsRecord_Serialize
   libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
@@ -171,6 +173,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     scans: [],
     unread: {},
     footprints: [],
+    retiredNotices: [],
     workflow: structuredClone(WORKFLOW),
     libraryCriteria: structuredClone(LIBRARY_CRITERIA),
     rigs: [structuredClone(RIG)],
@@ -264,6 +267,11 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.unread[a.locationId as string] ?? []
       case "library_location_footprints":
         return state.footprints
+      case "library_retired_results_notices":
+        return state.retiredNotices
+      case "library_dismiss_retired_results_notice":
+        state.retiredNotices = state.retiredNotices.filter((n) => n.locationId !== a.locationId)
+        return null
       case "library_data_location":
         return nativePath("/PlateVault/Data")
       case "library_open_developer_settings":

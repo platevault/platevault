@@ -33,6 +33,8 @@ export const dashboardQuery = () => libraryQuery("homeDashboard", {})
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
 /** Every location's frame count and footprint (LIB-FR-21), one read for the table. */
 export const footprintsQuery = () => libraryQuery("libraryLocationFootprints")
+/** Notices for Results locations the catalog retired and the user has not dismissed (LIB-FR-32). */
+export const retiredResultsNoticesQuery = () => libraryQuery("libraryRetiredResultsNotices")
 
 /** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
 export const scopeKey = componentsKey
