@@ -8403,5 +8403,47 @@
   "calibration_reason_register_failed": "Não foi possível registrar",
   "calibration_stack_title": "Empilhar {kind}",
   "calibration_stack_no_folder": "Escolha uma pasta de saída",
-  "calibration_stack_no_tool": "Escolha uma ferramenta"
+  "calibration_stack_no_tool": "Escolha uma ferramenta",
+  "project_folder_default_label": "Pasta de projeto padrão",
+  "project_folder_default_unavailable": "A última pasta de projeto, {path}, não está disponível. Escolha outra.",
+  "project_folder_guard_inside_location": "Não é possível usar esta pasta · ela está dentro de {name}, um local registrado",
+  "project_folder_guard_contains_location": "Não é possível usar esta pasta · ela contém {name}, um local registrado",
+  "project_folder_guard_is_location": "Não é possível usar esta pasta · ela é {name}, um local registrado",
+  "project_folder_guard_system_root": "Não é possível usar esta pasta · ela é a raiz de uma unidade ou do sistema de arquivos",
+  "project_folder_guard_system_home": "Não é possível usar esta pasta · ela é a própria pasta pessoal. Escolha uma pasta dentro dela.",
+  "project_folder_guard_system_folder": "Não é possível usar esta pasta · ela é uma pasta do sistema operacional ou está dentro de uma",
+  "project_folder_guard_read_only": "Não é possível usar esta pasta · ela está em um volume somente leitura ou não pode ser gravada",
+  "project_folder_guard_apply_refused": "Não é possível aplicar · a pasta do Projeto não passa mais na verificação: {reason}",
+  "link_chip_ready": "Pronto",
+  "link_chip_other_volume": "Outro volume",
+  "link_chip_removable": "Removível",
+  "link_chip_network": "Rede",
+  "link_chip_privilege": "Privilégio",
+  "link_chip_filesystem": "Sistema de arquivos",
+  "link_chip_ready_tooltip": "Links vão funcionar aqui. A pasta do Projeto e as fontes estão no mesmo volume, e um link de teste foi criado.",
+  "link_chip_other_volume_tooltip": "A pasta do Projeto está em outro disco fixo, diferente das fontes. Links funcionam, então Link continua selecionado.",
+  "link_chip_removable_tooltip": "A pasta do Projeto está em uma unidade removível. Links quebram quando ela é desconectada, então Copiar está selecionado. Você ainda pode escolher Link.",
+  "link_chip_network_tooltip": "A pasta do Projeto está em um compartilhamento de rede. Links podem quebrar quando ele fica offline, então Copiar está selecionado. Você ainda pode escolher Link.",
+  "link_chip_privilege_tooltip": "O Windows não permite que o PlateVault crie links simbólicos. Ative o Modo de Desenvolvedor ou use Copiar.",
+  "link_chip_filesystem_tooltip": "Este sistema de arquivos, como FAT ou exFAT, não aceita links simbólicos, então Link fica desativado e Copiar está selecionado.",
+  "link_chip_siril_refused_tooltip": "O Siril precisa de links simbólicos e esta pasta não pode tê-los. Aplicar é recusado. Escolha outra pasta de Projeto.",
+  "location_retired_results_notice_title": "{name} foi desativado",
+  "location_retired_results_notice_detail": [
+    {
+      "declarations": [
+        "input count",
+        "input name",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} master não adotado de {name}. Nenhum arquivo foi alterado. Vá para Importar masters para trazê-lo.",
+        "countPlural=*": "{count} masters não adotados de {name}. Nenhum arquivo foi alterado. Vá para Importar masters para trazê-los."
+      }
+    }
+  ],
+  "location_retired_results_notice_none": "O PlateVault não tem mais um tipo de local Resultados. {name} foi desativado e nenhum arquivo foi alterado.",
+  "location_retired_results_notice_dismiss": "Dispensar"
 }
