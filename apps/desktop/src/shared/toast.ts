@@ -14,9 +14,9 @@ import { useSyncExternalStore, useCallback } from 'react';
 // Types
 // ---------------------------------------------------------------------------
 
-export type ToastVariant = 'info' | 'error' | 'success' | 'warn';
+type ToastVariant = 'info' | 'error' | 'success' | 'warn';
 
-export interface ToastAction {
+interface ToastAction {
   label: string;
   onClick: () => void;
 }
@@ -96,7 +96,7 @@ export function addToast(options: AddToastOptions): string {
 }
 
 /** Dismiss a toast by id. */
-export function dismissToast(id: string): void {
+function dismissToast(id: string): void {
   const idx = toasts.findIndex((t) => t.id === id);
   if (idx === -1) return;
   toasts = toasts.filter((t) => t.id !== id);

@@ -8,7 +8,7 @@
  * Project group still names, and nothing changes.
  */
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query"
-import { Plus } from "lucide-react"
+import { Inbox } from "lucide-react"
 import { useId } from "react"
 import { type ActionResult, type Band, type FilterRecord, library, type Reducer, type Rig, type Telescope } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -20,7 +20,7 @@ import { ChoiceListField, NumberField, TextField } from "@/components/app/fields
 import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { UsedByPreview } from "@/components/app/previews"
 import { ListSection } from "@/components/templates/settings-page"
-import { formatList, numberText } from "@/lib/format"
+import { formatList, numberText, orEmpty } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useHeldSave } from "./held-save"
 import { DeletedElsewhere, Read } from "./parts"
@@ -28,9 +28,8 @@ import { settingsWrite } from "./queries"
 import { formatValues, parseValues } from "./rig-filter-text"
 import { rigLink } from "./rig-history"
 
-export const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
+const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
-const dash = (value: number | null) => (value === null ? "–" : numberText(value))
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
 
 /** The record a dialog saves over: its id (a new record's chosen id) and its revision (null to create). */
@@ -92,7 +91,7 @@ export function RecordSection<T>({
   return (
     <ListSection
       title={title}
-      table={{ label: title, rows: query.data, columns, getRowId, rowLabel, rowActions, activeRowId, empty: <EmptyState icon={Plus} title={empty} action={<ActionButton action={{ ...add, kind: "standard" }} />} /> }}
+      table={{ label: title, rows: query.data, columns, getRowId, rowLabel, rowActions, activeRowId, empty: <EmptyState icon={Inbox} title={empty} action={<ActionButton action={{ ...add, kind: "standard" }} />} /> }}
     />
   )
 }
@@ -122,7 +121,7 @@ interface DialogProps<T> {
 export function telescopeColumns(m: Messages, users: ReadonlyMap<string, Rig[]>): Column<Telescope>[] {
   return [
     { id: "name", header: m.equipment_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (t) => t.name, cell: (t) => t.name },
-    { id: "focal", header: m.equipment_native_focal_length(), align: "right", sortValue: (t) => t.focalLengthMm, cell: (t) => dash(t.focalLengthMm) },
+    { id: "focal", header: m.equipment_native_focal_length(), align: "right", sortValue: (t) => t.focalLengthMm, cell: (t) => orEmpty(t.focalLengthMm, numberText) },
     { id: "used", header: m.calibration_used_by(), sortValue: (t) => users.get(t.id)?.length ?? 0, cell: (t) => <UsedBy rigs={users.get(t.id)} /> },
   ]
 }

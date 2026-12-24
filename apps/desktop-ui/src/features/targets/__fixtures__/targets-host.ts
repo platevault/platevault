@@ -3,12 +3,11 @@
  * command, every call recorded with its arguments, so a test states what
  * the user sees and what each write sends.
  */
-import type { PlanCriteria, TargetCandidate, TargetDetail_Serialize, TargetRow_Serialize, TargetsBasis_Serialize, TargetsPage_Serialize } from "@/api/ipc"
+import type { TargetCandidate, TargetDetail_Serialize, TargetRow_Serialize, TargetsBasis_Serialize, TargetsPage_Serialize } from "@/api/ipc"
 
-export const CRITERIA: PlanCriteria = { minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "none" }, minDurationMinutes: 60 }
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
-export { EFFECTIVE, VALUES }
+export { EFFECTIVE,  }
 export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0 }
 export const NIGHT = "2026-10-29"
 /** The night's bounds, local noon to local noon in Amsterdam (CET), and its astronomical darkness. */
@@ -16,7 +15,7 @@ export const NIGHT_START = "2026-10-29T11:00:00Z"
 export const NIGHT_END = "2026-10-30T11:00:00Z"
 export const DARKNESS = { startUtc: "2026-10-29T17:45:00Z", endUtc: "2026-10-30T04:20:00Z", startLocal: "2026-10-29T18:45:00+01:00", endLocal: "2026-10-30T05:20:00+01:00" }
 /** The library's 49 half-hourly samples over the night: the Target culminates at 71.4° at sample 22, 22:00 UTC. */
-export const SAMPLES = Array.from({ length: 49 }, (_, i) => 71.4 - 0.25 * (i - 22) ** 2)
+const SAMPLES = Array.from({ length: 49 }, (_, i) => 71.4 - 0.25 * (i - 22) ** 2)
 
 export function candidate(id: string, designation: string, over: Partial<TargetCandidate> = {}): TargetCandidate {
   return { id, designation, aliases: [], commonName: null, objectType: "Galaxy", coordinates: { raDeg: 10.68, decDeg: 41.27, frame: "icrs" }, provenance: { source: "seed", dataset: "messier" }, providerId: null, ...over }

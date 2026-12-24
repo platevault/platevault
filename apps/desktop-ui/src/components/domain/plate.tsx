@@ -107,12 +107,12 @@ export function plateWindow(image: Pick<PlateImage, "width" | "height">, width: 
   return { x0, y0, scale, width: w, height: h }
 }
 
-export function clampCentre(image: Pick<PlateImage, "width" | "height">, x: number, y: number) {
+function clampCentre(image: Pick<PlateImage, "width" | "height">, x: number, y: number) {
   return { x: Math.min(image.width, Math.max(0, x)), y: Math.min(image.height, Math.max(0, y)) }
 }
 
 /** The next zoom level in (`1`) or out (`-1`), staying at the ends. */
-export function zoomStep(zoom: Zoom, direction: 1 | -1): Zoom {
+function zoomStep(zoom: Zoom, direction: 1 | -1): Zoom {
   const index = ZOOMS.indexOf(zoom) + direction
   return ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, index))]!
 }

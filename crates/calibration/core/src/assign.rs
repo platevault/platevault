@@ -145,10 +145,6 @@ fn collect_hard_violations(session: &SessionInfo, master: &MasterInfo) -> Vec<Di
                 violations.push(Dimension::Gain);
             }
         }
-        CalibrationKind::DarkFlat => {
-            // DarkFlat is never matchable in v1.
-            violations.push(Dimension::Gain); // sentinel — always rejected
-        }
     }
     violations
 }
@@ -158,7 +154,6 @@ fn override_penalty_for(kind: CalibrationKind, config: &MatchingRuleConfig) -> f
         CalibrationKind::Dark => config.dark_override_penalty,
         CalibrationKind::Flat => config.flat_override_penalty,
         CalibrationKind::Bias => config.bias_override_penalty,
-        CalibrationKind::DarkFlat => 1.0,
     }
 }
 
@@ -178,7 +173,6 @@ fn compute_assign_confidence(
         CalibrationKind::Bias => {
             crate::rules::bias::evaluate(session, master, config).map_or(0.0, |m| m.confidence)
         }
-        CalibrationKind::DarkFlat => 0.0,
     }
 }
 

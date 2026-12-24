@@ -11,7 +11,7 @@
 
 import type { FieldApplicability } from '@/components';
 
-export type FrameKind = 'light' | 'dark' | 'flat' | 'bias';
+type FrameKind = 'light' | 'dark' | 'flat' | 'bias';
 
 export type MatrixField =
   | 'target'

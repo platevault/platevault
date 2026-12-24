@@ -32,7 +32,7 @@ import { KEYWORD, type Keyword, keywordText } from "@/lib/keywords"
 import { Read, readError } from "./parts"
 import { invalidateSettingsReads, namingQuery, settingsWrite, workflowQuery } from "./queries"
 
-export function frameTypeText(m: Messages, type: NamingFrameType): string {
+function frameTypeText(m: Messages, type: NamingFrameType): string {
   const words: Record<NamingFrameType, string> = {
     light: m.naming_type_lights(),
     flat: m.naming_type_flats(),
@@ -63,7 +63,7 @@ function namingTokens(m: Messages): TemplateToken[] {
 }
 
 /** Why the library refused a template: the refusal's stable `template.<reason>` field code, worded from the catalogue; any other failure reads as usual. */
-export function templateError(m: Messages, error: unknown): string {
+function templateError(m: Messages, error: unknown): string {
   const failure = failureOf(error)
   const field = failure?.source === "library" ? failure.error.field : null
   const reasons: Record<string, string> = {

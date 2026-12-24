@@ -55,14 +55,6 @@ export const cellValueMono = style({ fontFamily: vars.fontMono });
 export const cellSource = style({ justifySelf: 'start' });
 export const cellConfirm = style({ justifySelf: 'start' });
 
-export const headerCell = style({
-  fontSize: uvars.textXs,
-  fontWeight: uvars.weightSemibold,
-  letterSpacing: uvars.trackingNormal,
-  textTransform: 'uppercase',
-  color: vars.textMuted,
-});
-
 // Source badges
 const badgeBase = style({
   fontSize: uvars.textXs,

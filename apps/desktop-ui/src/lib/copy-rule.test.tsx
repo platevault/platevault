@@ -1,6 +1,7 @@
 /**
  * House rule (docs/design/copy.md): a UI needs no description. These owner-named
- * strings were removed; none may render and none may return to a message file.
+ * strings were removed and none may render or return to a message file. Tour steps
+ * are exempt and must explain their page, so the six walk_stop_* bodies are not listed.
  */
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
@@ -41,12 +42,6 @@ const REMOVED = [
   "Opening the library window",
   "Loading the interface",
   "Drawing the first page",
-  "Activity lists the scans, measurements and adoptions PlateVault ran.",
-  "Calibration keeps your darks, flats, bias and masters.",
-  "Home shows what needs you, tonight's plan and what came in.",
-  "Sessions lists every night's frames by filter, exposure and rig.",
-  "Settings holds locations, equipment, sites, naming and appearance.",
-  "Targets lists what you shoot and what is good tonight from your site.",
   "The executable this profile launches",
   "Half width in days from full Moon",
   "Masters older than this are flagged as old",

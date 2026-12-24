@@ -82,9 +82,6 @@ export interface ProjectDetailContentProps {
   projectId: string;
 }
 
-/** Alias export for backward compatibility (smoke tests, index.ts). */
-export { ProjectDetailContent as ProjectDetail };
-
 // ── Component ────────────────────────────────────────────────────────────────
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: detail render branching over project health, sources, and artifact sections

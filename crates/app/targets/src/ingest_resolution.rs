@@ -194,16 +194,9 @@ async fn write_resolved_row(
 
 // ── Background drain (T025) ─────────────────────────────────────────────────────
 
-/// Summary of one [`resolve_pending`] drain pass.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DrainSummary {
-    pub considered: usize,
-    pub resolved: usize,
-    pub unresolved: usize,
-    /// Rows left `pending` due to a transient/offline condition (no `attempts`
-    /// increment) — retried on the next drain pass (FIX-4).
-    pub pending: usize,
-}
+/// Summary of one [`resolve_pending`] drain pass. Defined in `platevault_core`
+/// so the library shell's services need no `app_core` dependency.
+pub use platevault_core::ingest_drain::DrainSummary;
 
 /// Drain the pending ingest-resolution queue, resolving each row via the
 /// cache-first → injected [`Resolver`] flow (T020 semantics).
@@ -485,6 +478,10 @@ mod tests {
             primary_designation: "M 31".to_owned(),
             common_name: Some("Andromeda Galaxy".to_owned()),
             object_type: ObjectType::Galaxy,
+            otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: 10.684_708,
             dec_deg: 41.268_75,
             v_mag: None,

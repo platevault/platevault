@@ -1,7 +1,7 @@
 ---
 id: J15
 title: Register rigs with their filter lists and observing sites in Settings
-version: 7
+version: 8
 status: draft
 last_reviewed: 2026-07-14
 actors: [primary-user]
@@ -156,6 +156,13 @@ added and removed with the Default pill moving as stated, and Backyard and
 - **Expect (negative):** Saving Backyard does not make it the default. Latitude outside ±90°, longitude outside ±180°, or a non-numeric elevation is each rejected inline, and no site is saved.
 - **Trace:** baseline J15 v1/S6 · PLAN-FR-01 · PLAN-AC-04 · D-W16 · HARNESS-V5-IA.md S16 · HARNESS-V5-FEEDBACK-R1.md Round 9 C5
 
+### S6a — Set Backyard's sky darkness {#S6a}
+
+- **Do:** Open Backyard's site editor. Read the **Sky darkness** field. Open its dropdown and read the options. Pick `Bortle 4`, leave the override empty and save. Reopen the editor. Type 15.9 in **SQM override**, then replace it with 21.3 and save. Reopen the editor, clear the override and save.
+- **Expect:** Before the pick, the field reads "Not set (assumed Bortle 5)". The dropdown has nine options, each `Bortle <n> · <name> · SQM <range>` with one hint line, and class 4 reads `Bortle 4 · Rural/suburban transition · SQM 20.3 to 21.3`. After the first save, the editor reads Bortle 4 and the override placeholder reads 20.8. 15.9 is marked invalid and Save sends nothing. After the second save the override reads 21.3. After clearing, the editor reads Bortle 4 and the empty override again.
+- **Expect (negative):** First run and the other site fields never asked for sky darkness. Saving the darkness changes none of Backyard's coordinates, time zone, criteria or Default state. The editor shows no explanation paragraph.
+- **Trace:** PLAN-FR-01a · PLAN-AC-16a · spec 063 FR-044a, FR-044a-AC-02 · D-W182
+
 ### S7 — Add a second site {#S7}
 
 - **Do:** Add `Remote site` with its P3 coordinates and time zone.
@@ -211,3 +218,6 @@ added and removed with the Default pill moving as stated, and Backyard and
 - **Δ7** 2026-10-19 · S3b, S4b, SC8 · behavior-change
   A session captured before its rig's first version records that first version; an unknown FILTER value on a confirmed rig offers **Add {value} to {rig}** in the session and asks which bands it passes. The prototype still lacks the session control.
   Evidence: owner's answers of 2026-10-19 in astro-plan-rzbzu.1 · by: OwnerAnswersDocsFix (intent-gated)
+- **Δ8** 2026-12-23 · +S6a · behavior-change
+  The site editor has a Sky darkness field: a Bortle class dropdown (nine classes, name and SQM range) and an optional SQM override. Unset reads "assumed Bortle 5".
+  Evidence: owner's ruling of 2026-12-23 (epic astro_plan-x39a3), D-W182, 072 PLAN-FR-01a, 063 FR-044a · by: SpecSiteDarkness (intent-gated)

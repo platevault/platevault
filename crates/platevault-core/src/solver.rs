@@ -271,12 +271,8 @@ pub enum RowOrder {
 /// the displayed image.
 #[must_use]
 pub fn orientation_from_cd(cd: [[f64; 2]; 2], rows: RowOrder) -> (f64, Parity) {
-    // Position angle (North through East) of the stored +y axis.
-    let pa_y = cd[0][1].atan2(cd[1][1]).to_degrees();
-    let pa_top = match rows {
-        RowOrder::BottomUp => pa_y,
-        RowOrder::TopDown => pa_y + 180.0,
-    };
+    // One convention for header and solver: `metadata_core` owns the formula.
+    let pa_top = metadata_core::top_edge_position_angle_deg(cd, rows == RowOrder::TopDown);
     let det = cd[0][0] * cd[1][1] - cd[0][1] * cd[1][0];
     // With +y up, a normal sky (East left, North up) has det < 0.
     // A top-down store has +y down, which flips the sign.

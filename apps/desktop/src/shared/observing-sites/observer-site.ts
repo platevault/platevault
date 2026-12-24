@@ -65,7 +65,7 @@ function clampNum(
  * when it lacks the required identity/name (unusable). Out-of-range coordinates
  * are clamped; unknown twilight falls back to `astronomical`.
  */
-export function coerceSite(value: unknown): ObserverSite | null {
+function coerceSite(value: unknown): ObserverSite | null {
   if (!value || typeof value !== 'object') return null;
   const src = value as Record<string, unknown>;
   const id = typeof src['id'] === 'string' ? (src['id'] as string) : '';

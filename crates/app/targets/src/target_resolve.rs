@@ -294,7 +294,7 @@ pub async fn promote_by_id(
     let Some(cached) = redb_cache.get_by_id(target_id).await.map_err(|e| redb_err(&e))? else {
         return Ok(false);
     };
-    let identity = targeting_resolver::simbad::from_crate_identity(cached.to_identity());
+    let identity = cached.to_identity();
 
     let (id, outcome) = cache::upsert_resolved(pool, &identity).await.map_err(|e| db_err(&e))?;
     if outcome != cache::UpsertOutcome::SkippedUserOverride {
@@ -384,6 +384,10 @@ async fn apply_override(
             .find(|a| a.kind == AliasKind::CommonName)
             .map(|a| a.alias.clone()),
         object_type: existing.object_type,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: existing.ra_deg,
         dec_deg: existing.dec_deg,
         v_mag: None,
@@ -441,6 +445,10 @@ mod tests {
             primary_designation: "M 31".to_owned(),
             common_name: Some("Andromeda Galaxy".to_owned()),
             object_type: ObjectType::Galaxy,
+            otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: 10.684_708,
             dec_deg: 41.268_75,
             v_mag: None,
@@ -637,6 +645,10 @@ mod tests {
             primary_designation: "M 101".to_owned(),
             common_name: Some("Pinwheel Galaxy".to_owned()),
             object_type: ObjectType::Galaxy,
+            otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: 210.802_42,
             dec_deg: 54.348_95,
             v_mag: None,

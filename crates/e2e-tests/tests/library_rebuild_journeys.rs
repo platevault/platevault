@@ -23,8 +23,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 #[cfg(unix)]
-use common::library::register_calibration;
-use common::library::{ipc, write_flat};
+use common::library::{ipc, register_calibration, write_flat};
 use common::E2eApp;
 use serde_json::{json, Value};
 use thirtyfour::By;

@@ -154,7 +154,7 @@ pub async fn session_measurements(
             }
         }
     }
-    let column = |slot: u8| values.get(&slot).map(|found| column_of(found)).unwrap_or_default();
+    let column = |slot: u8| values.get(&slot).map_or_default(|found| column_of(found));
     Ok(SessionMeasurements {
         stars: column(0),
         fwhm: column(1),

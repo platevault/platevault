@@ -28,8 +28,8 @@ with exact spherical footprint, overlap, residual-rotation, and mosaic-union
 semantics.
 
 Calibration sessions use distinct camera-library and optical-train policies;
-native master construction stays outside this feature and DarkFlat remains
-detected but unreachable in product workflows.
+native master construction stays outside this feature and there is no dark-flat
+kind (spec 068 CAL-FR-29; such values read Unknown).
 
 ## Technical Context
 
@@ -63,7 +63,7 @@ acceptance at or below 1 s; Spec 062 startup delta p95 at or below 250 ms
 no automatic mutation of projects or accepted group revisions; no folder path
 or display name in identity; no graph database or in-memory graph mirror; no
 native stacking; every mutation is reviewed, auditable, idempotent, and
-collision-safe; DarkFlat stays unreachable
+collision-safe; there is no dark-flat kind (spec 068 CAL-FR-29)
 
 **Scale/Scope**: 100,000 sessions, 10 million frame memberships, 500,000
 immutable group/mosaic revisions, and 2 million normalized topology and lineage
@@ -143,7 +143,7 @@ target-match capabilities identified in Dependencies.
    and flat sessions keyed by optical train, filter, physical rotation, and
    observing night. Apply exact gain/set-temperature rules, missing-field
    blocking, actual-temperature drift warnings, freshness tiers, and the
-   DarkFlat exclusion boundary.
+   rule that dark-flat values read Unknown (spec 068 CAL-FR-29).
 5. Persist immutable external-processing handoff snapshots, requirements,
    selections, reviews, and exact frame identities. Evaluate age from the
    trusted clock, serialize reviewed successor creation by CAS, and require all
@@ -232,7 +232,7 @@ story acceptance gates.
 | US1: immutable Inbox materialization | Mixed input is reviewed, resolved, and materialized into immutable sessions through the accessible real Inbox surface | `.1`, `.2`, `.4`-`.11`, `.23` |
 | US2: panel and mosaic relationships | Users review same-panel and mosaic evidence, manual relations, stable revisions, and matching settings | `.1`, `.2`, `.4`, `.6`, `.7`, `.8`, `.11`-`.13` |
 | US3: explicit project membership | Related sessions remain suggestions until explicit pinning and additive Update View approval | `.6`-`.9`, `.12`, `.14`-`.16` |
-| US4: calibration organization | Dark, bias, and flat sessions expose reviewed family, freshness, warning, and handoff behavior while DarkFlat remains unreachable | `.4`-`.10`, `.17`, `.18` |
+| US4: calibration organization | Dark, bias, and flat sessions expose reviewed family, freshness, warning, and handoff behavior while there is no dark-flat kind | `.4`-`.10`, `.17`, `.18` |
 | US5: immutable correction | Metadata correction creates replacements, successor topology, project consequences, and immutable overlays | `.5`-`.10`, `.12`, `.14`-`.16`, `.19` |
 
 Shared `.20`-`.22` integration, scale, journey, and exact-head gates serve all

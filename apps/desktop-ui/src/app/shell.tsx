@@ -35,6 +35,7 @@ import { ActionButton, MenuItems, useAction } from "@/components/app/actions"
 import type { Action } from "@/components/app/contracts"
 import { EmptyState, LiveAnnouncer } from "@/components/app/feedback"
 import { type NavBadge, type NavListGroup, type NavListItem, NavList } from "@/components/app/nav-list"
+import { HelpMenu } from "@/components/app/help-menu"
 import { useDocumentTitle } from "@/components/app/page"
 import { PaletteTrigger } from "@/components/app/palette"
 import { ThemeMenuItems } from "@/components/app/theme-picker"
@@ -242,7 +243,12 @@ function AppWindow({ children }: { children: ReactNode }) {
       announcement={announcement}
       sidebar={{
         nav: ({ collapsed, onNavigate }) => <NavList label={m.shell_nav_main()} groups={list.main} current={list.current} collapsed={collapsed} onNavigate={onNavigate} />,
-        footer: footers.length > 0 ? ({ collapsed }) => footers.map((shell, index) => (shell.SidebarFooter ? <shell.SidebarFooter key={index} collapsed={collapsed} /> : null)) : undefined,
+        footer: ({ collapsed }) => (
+          <>
+            {footers.map((shell, index) => (shell.SidebarFooter ? <shell.SidebarFooter key={index} collapsed={collapsed} /> : null))}
+            <HelpMenu collapsed={collapsed} />
+          </>
+        ),
         utilities: ({ collapsed, onNavigate }) =>
           list.utilities.length > 0 ? <NavList label={m.shell_nav_utilities()} groups={list.utilities} current={list.current} collapsed={collapsed} onNavigate={onNavigate} /> : null,
       }}

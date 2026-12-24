@@ -25,7 +25,7 @@ export interface FilterOption {
   label: string;
 }
 
-export interface FilterField {
+interface FilterField {
   /** Stable key (used for React key + ids). */
   key: string;
   /** Visible label rendered before the select. */
@@ -45,7 +45,7 @@ export interface FilterField {
  * Distinct from `FilterField` (single-select). Selecting zero options means
  * "none" — the host decides what an empty selection shows.
  */
-export interface MultiFilterField {
+interface MultiFilterField {
   /** Stable key (used for React key + ids). */
   key: string;
   /** Visible label rendered before the control. */
@@ -57,7 +57,7 @@ export interface MultiFilterField {
   onChange: (value: string[]) => void;
 }
 
-export interface GroupByControl {
+interface GroupByControl {
   value: string;
   options: FilterOption[];
   onChange: (value: string) => void;
@@ -72,7 +72,7 @@ export interface GroupByControl {
  * page table's `groupByDimensions`. `dimensions` is the page-specific set of
  * selectable grouping dimensions.
  */
-export interface GroupingControl {
+interface GroupingControl {
   /** Selectable grouping dimensions for this page. */
   dimensions: FilterOption[];
   /** Active ordered dimension ids. */
@@ -83,7 +83,7 @@ export interface GroupingControl {
   maxLevels?: number;
 }
 
-export interface SortControl {
+interface SortControl {
   value: string;
   options: FilterOption[];
   onChange: (value: string) => void;
@@ -93,7 +93,7 @@ export interface SortControl {
   label?: string;
 }
 
-export interface SearchControl {
+interface SearchControl {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;

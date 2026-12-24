@@ -7,13 +7,11 @@ import { type CSSProperties, useId } from "react"
 import { libraryQuery } from "@/api/query"
 import type { HomeProject, ProjectWait } from "@/api/ipc"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { formatCount, formatHours, formatList } from "@/lib/format"
+import { EMPTY, formatCount, formatHours, formatList } from "@/lib/format"
 import { useMessages } from "@/app/preferences"
 import type { Messages } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { barSplit, type GoalAmount, PIP_STATE_CLASS, pipStates, STAGE_COLOR, STAGES, type Stage, stageOf, summariseGoals } from "./open-work"
-
-const EMPTY = "–"
 
 /**
  * The stored name of each of a Project's panel groups, read from its
@@ -42,7 +40,7 @@ function goalLabels(m: Messages, project: HomeProject, groups: Map<string, { nam
   )
 }
 
-export function stageName(m: Messages, stage: Stage): string {
+function stageName(m: Messages, stage: Stage): string {
   const names: Record<Stage, () => string> = { goals: m.home_stage_goals, review: m.home_stage_review, calibrate: m.home_stage_calibrate, apply: m.home_stage_apply, process: m.home_stage_process }
   return names[stage]()
 }

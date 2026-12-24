@@ -475,7 +475,9 @@ fn each_band_has_its_own_moon_avoidance_curve() {
     assert_eq!(curves.curve(Band::Ha), MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 });
     assert_eq!(curves.curve(Band::Oiii).min_separation_deg(0.0), 110.0);
     assert!((curves.curve(Band::L).min_separation_deg(14.0) - 60.0).abs() < 1e-9);
-    assert_eq!(curves.curve(Band::Sii).min_separation_deg(-1.0), 60.0, "age clamps at full");
+    // skymath keeps angles in radians, so the degrees round-trip is exact only to rounding.
+    let clamped = curves.curve(Band::Sii).min_separation_deg(-1.0);
+    assert!((clamped - 60.0).abs() < 1e-9, "age clamps at full");
 
     curves.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 2.0 });
     curves.validate().unwrap();

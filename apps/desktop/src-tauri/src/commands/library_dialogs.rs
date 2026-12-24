@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use app_core::native::{reveal_path, RevealOpener};
 use contracts_core::error_code::ErrorCode;
 use contracts_core::native::RevealSelection;
+use desktop_services::native::{reveal_path, RevealOpener};
 use platevault_core::library::Library;
 use platevault_core::{ErrorResponse, FolderListing, FolderRoot, LibraryError, NativePath};
 use tauri::{AppHandle, State};
@@ -379,7 +379,47 @@ pub async fn activity_export(
     Ok(true)
 }
 
-/// Pick a folder.
+/// At most one folder picker is open at a time. A native picker is modal to the
+/// window: a second request made while one is open (a double click, or a click
+/// behind a sheet) used to wait on the first with no error and no log line
+/// (rc.4 F-9, astro_plan-0ghsd).
+#[derive(Default)]
+struct PickerGate(std::sync::atomic::AtomicBool);
+
+/// Held while a picker is open; dropping it, also when the request is
+/// dropped mid-flight, opens the gate again.
+struct PickerOpen<'a>(&'a PickerGate);
+
+impl PickerGate {
+    fn enter(&self) -> Option<PickerOpen<'_>> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        self.0.compare_exchange(false, true, Acquire, Relaxed).is_ok().then_some(PickerOpen(self))
+    }
+}
+
+impl Drop for PickerOpen<'_> {
+    fn drop(&mut self) {
+        self.0 .0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+static FOLDER_PICKER: PickerGate = PickerGate(std::sync::atomic::AtomicBool::new(false));
+
+/// Run `picker` only when no other picker holds `gate`; `None` when one does.
+/// Logs the open and close.
+async fn pick_folder_gated<F: std::future::Future>(
+    gate: &PickerGate,
+    picker: F,
+) -> Option<F::Output> {
+    let _open = gate.enter()?;
+    tracing::info!("folder picker opened");
+    let answer = picker.await;
+    tracing::info!("folder picker closed");
+    Some(answer)
+}
+
+/// Pick a folder. A request made while another picker is open returns
+/// `Ok(None)`, as a cancelled picker does: the first one is already visible.
 ///
 /// # Errors
 /// `SourceUnavailable` when the picker could not run; `InvalidInput` when it
@@ -387,6 +427,13 @@ pub async fn activity_export(
 #[tauri::command]
 #[specta::specta]
 pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
+    pick_folder_gated(&FOLDER_PICKER, pick_folder_native(app)).await.unwrap_or_else(|| {
+        tracing::warn!("folder picker refused: another folder picker is already open");
+        Ok(None)
+    })
+}
+
+async fn pick_folder_native(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
     #[cfg(target_os = "linux")]
     return picked(
         gtk_picker::pick(
@@ -846,6 +893,36 @@ fn native(chosen: tauri::Result<Option<FilePath>>) -> Result<Option<NativePath>,
 
 #[cfg(test)]
 mod tests {
+    /// F-9 (astro_plan-0ghsd): a second folder picker while one is open is
+    /// refused, never queued behind it in silence; finishing the first or
+    /// dropping its request opens the gate again.
+    #[tokio::test]
+    async fn a_second_folder_picker_is_refused_while_one_is_open() {
+        use futures_util::FutureExt;
+        let gate = super::PickerGate::default();
+        let (tx, rx) = tokio::sync::oneshot::channel::<u8>();
+        let mut first = Box::pin(super::pick_folder_gated(&gate, async move { rx.await.unwrap() }));
+        assert!(first.as_mut().now_or_never().is_none(), "the first picker is pending");
+
+        let second = super::pick_folder_gated(&gate, async { unreachable!("refused picker ran") });
+        assert!(second.await.is_none(), "a second picker is refused while one is open");
+
+        tx.send(7).unwrap();
+        assert_eq!(first.await, Some(7));
+        assert_eq!(super::pick_folder_gated(&gate, async { 1 }).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_pending_folder_picker_reopens_the_gate() {
+        use futures_util::FutureExt;
+        let gate = super::PickerGate::default();
+        let mut first = Box::pin(super::pick_folder_gated(&gate, std::future::pending::<u8>()));
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(super::pick_folder_gated(&gate, async { 2 }).await.is_none());
+        drop(first);
+        assert_eq!(super::pick_folder_gated(&gate, async { 3 }).await, Some(3));
+    }
+
     #[test]
     fn output_picker_offers_images_first_then_all_files() {
         assert_eq!(super::OUTPUT_PICKER_FILTERS[0].0, "Images");

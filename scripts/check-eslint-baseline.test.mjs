@@ -24,7 +24,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { baselineKey, lintedFileFloorError } from './check-eslint-baseline.mjs';
+import { baselineKey, lintedFileFloorError, parseArgs } from './check-eslint-baseline.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = path.join(here, 'check-eslint-baseline.mjs');
@@ -77,15 +77,47 @@ assertEqual(
   'a lint run covering at least one file must pass the floor',
 );
 
+// The production target is fixed to src/. An inherited ESLINT_BASELINE_TARGET
+// must not narrow it, and --only must not be able to rewrite the baseline.
+process.env.ESLINT_BASELINE_TARGET = 'src/main.tsx';
+assertEqual(
+  parseArgs([]).target,
+  'src/',
+  'the no-argument gate lints src/ whatever the environment says',
+);
+assertEqual(
+  parseArgs(['--generate']).target,
+  'src/',
+  '--generate lints src/ whatever the environment says',
+);
+assertEqual(parseArgs(['--only', 'src/main.tsx']).target, 'src/main.tsx', '--only selects its path');
+assertEqual(
+  parseArgs(['--only', 'src/main.tsx', '--generate']).error === undefined,
+  false,
+  '--only with --generate must be refused',
+);
+assertEqual(parseArgs(['--only']).error === undefined, false, '--only without a path must be refused');
+delete process.env.ESLINT_BASELINE_TARGET;
+
 // Entry-point execution proof: spawn the script exactly as `pnpm lint` /
 // CI does (`node <path>`, no extra args) and assert it actually produced
 // output. This is the assertion that would have caught the
 // `import.meta.main` bug — that version exited 0 with EMPTY stdout, which
 // every other check in this repo's lint pipeline would have read as "step
 // passed."
-const run = spawnSync(process.execPath, [SCRIPT_PATH], { encoding: 'utf8' });
+// One small file is enough to prove main() fired; linting the whole of src/ took ~30 s.
+// PR-justified: ~5.6 s on macOS. It loads the real type-aware ESLint config and
+// lints one file, and that spawn is the only check that main() runs at all; the
+// import.meta.main no-op it guards against passed every in-process assertion.
+const run = spawnSync(process.execPath, [SCRIPT_PATH, '--only', 'src/main.tsx'], {
+  encoding: 'utf8',
+});
 const stdout = run.stdout ?? '';
-if (stdout.trim().length === 0) {
+if (run.status !== 0) {
+  failures.push(
+    `check-eslint-baseline.mjs --only src/main.tsx exited ${run.status}\nstdout=${stdout}\nstderr=${run.stderr}`,
+  );
+} else if (stdout.trim().length === 0) {
   failures.push(
     `check-eslint-baseline.mjs produced NO stdout when run directly (node ${SCRIPT_PATH}) — the entry-point guard did not fire, so main() never ran. status=${run.status} stderr=${run.stderr}`,
   );
@@ -99,5 +131,5 @@ if (failures.length > 0) {
   console.error(`check-eslint-baseline.test.mjs FAILED:\n\n${failures.join('\n\n')}`);
   process.exitCode = 1;
 } else {
-  console.log('check-eslint-baseline.test.mjs: OK (6 assertions).');
+  console.log('check-eslint-baseline.test.mjs: OK.');
 }
