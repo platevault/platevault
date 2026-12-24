@@ -4,7 +4,7 @@
 
 The production rebuild lives in the frontend-only workspace `apps/desktop-ui`, package `@platevault/desktop-ui`. It keeps the approved v5 React, Tailwind v4, base-nova/Base UI, and DTCG stack separate from `apps/desktop`. The legacy app's Vite config, scripts, runtime default, and test gates stay unchanged. This is a temporary location, not a finished product shell.
 
-[ADR 0013](../adr/0013-drop-legacy-app.md) fixes the drop order and the layout. It is proposed until the owner confirms the layout. The promotion below is its proposed layout.
+[ADR 0013](../adr/0013-drop-legacy-app.md) fixes the drop order and the layout. It is proposed until the owner confirms the layout. The ADR's default keeps `apps/desktop-ui` and deletes `apps/desktop/src` only. The promotion below applies only if the owner picks the alternative layout, and then it happens after the release candidate, not at the switch.
 
 At the `astro-plan-qnv6v` cutover, promote the replacement from `apps/desktop-ui/src` to `apps/desktop/src`. The cutover changes the default runtime, build, and validation selection. It also removes the temporary package. Until that change lands, legacy desktop commands and runtime remain unchanged. The initial `src/` entry exists only to compile and exercise the configuration; it is not an accepted product shell.
 

@@ -8,7 +8,7 @@ date: 2026-12-24
 
 ## Status
 
-Proposed. The owner confirms the layout and the Rust scope in the pull request that adds this ADR. The no-upgrade ruling below is the owner's, given on 2026-12-24.
+Proposed. The owner confirms the layout and the Rust scope in the pull request that adds this ADR. The text below states a default for each and marks it. The no-upgrade ruling below is the owner's, given on 2026-12-24.
 
 ## Context
 
@@ -30,11 +30,12 @@ No install base exists, so the drop has no upgrade story. No installer, migratio
 ### Order: switch, one release candidate, then delete
 
 1. Move the library bindings output under `apps/desktop-ui/src/api/generated` (astro_plan-jpak2.2).
-2. Re-home the legacy journeys on the rebuilt shell (astro_plan-jpak2.4 to astro_plan-jpak2.7).
-3. Cut the tag below (astro_plan-jpak2.10).
-4. Switch the default application to the rebuilt shell (`astro-plan-qnv6v`).
-5. Ship at least one release candidate with the switch. Delete nothing before that release candidate has been published. The owner ruled on 2026-12-23 that nothing is deleted until the switch has shipped in a release candidate.
-6. Delete the legacy frontend, its ratchets and CI jobs (astro_plan-jpak2.12), then the legacy Rust (astro_plan-jpak2.14), then clean up the docs (astro_plan-jpak2.15).
+2. Move the release gate and the dev-route check onto `apps/desktop-ui/dist` (astro_plan-jpak2.3). This lands before the switch.
+3. Re-home the legacy journeys on the rebuilt shell (astro_plan-jpak2.4 to astro_plan-jpak2.7).
+4. Cut the tag below (astro_plan-jpak2.10). Pushing the tag is the owner's step: a tag push is hard to undo, and jpak2.10 says to confirm it with the owner.
+5. Switch the default application to the rebuilt shell (`astro-plan-qnv6v`). The switch changes the default runtime, build and validation selection. It deletes and replaces no legacy file, so reverting it restores the legacy default.
+6. Ship at least one release candidate with the switch. Delete nothing before that release candidate has been published. The owner ruled on 2026-12-23 that nothing is deleted until the switch has shipped in a release candidate.
+7. Delete the legacy frontend, its ratchets and CI jobs (astro_plan-jpak2.12), then the legacy Rust (astro_plan-jpak2.14), then clean up the docs (astro_plan-jpak2.15).
 
 Release candidates follow `docs/release/release-candidates.md`: a tag `rc/vX.Y.Z-rc.N` on a commit of main.
 
@@ -44,13 +45,13 @@ An annotated tag `legacy-app-before-drop` is cut on main before the switch and i
 
 ### Layout (needs owner confirmation)
 
-Proposed: follow `frontend-transition.md`. The rebuilt frontend moves from `apps/desktop-ui` to `apps/desktop`, replacing the legacy frontend, and `apps/desktop-ui` is removed. The Tauri config and the `desktop_shell` package stay where they are.
+Default (pending owner confirmation): keep `apps/desktop-ui` and delete `apps/desktop/src` only (step 7, astro_plan-jpak2.12), leaving `apps/desktop` as the Tauri host. No bead moves the frontend directory. This matches astro_plan-jpak2.2 (bindings in `apps/desktop-ui/src/api/generated`) and astro_plan-jpak2.12 (deletes `apps/desktop/src` and keeps `@astro-plan/desktop` as a minimal shell). The package that holds the frontend keeps a different name from the directory that holds the Tauri config.
 
-Alternative: keep `apps/desktop-ui` and delete `apps/desktop/src` only, leaving `apps/desktop` as the Tauri host. This avoids moving the frontend, but the package that holds the frontend then has a different name from the directory that holds the Tauri config.
+Alternative: follow `frontend-transition.md`. The rebuilt frontend moves from `apps/desktop-ui` to `apps/desktop`, replacing the legacy frontend, and `apps/desktop-ui` is removed. The move replaces the legacy frontend, so it would be the delete. It therefore happens after the release candidate, in step 7 and not at the switch, and the switch only repoints the default. The `astro-plan-qnv6v` bead text ("final apps/desktop-ui to apps/desktop promotion") would then have to change, and no bead owns the move yet: one would be added to astro_plan-jpak2.
 
 ### Rust scope (needs owner confirmation)
 
-The legacy Rust layer is in scope for deletion, after the frontend delete. The candidate list is the Delete rows of `docs/development/legacy-rust-audit.md`. That audit decides each crate and module, and astro_plan-jpak2.14 re-checks each with a build before removal. Crates that the rebuilt shell uses stay.
+Default (pending owner confirmation): every Delete row of the audit, deleted in astro_plan-jpak2.14 after the frontend delete. The legacy Rust layer is in scope for deletion, after the frontend delete. The candidate list is the Delete rows of `docs/development/legacy-rust-audit.md`. That audit decides each crate and module, and astro_plan-jpak2.14 re-checks each with a build before removal. Crates that the rebuilt shell uses stay.
 
 Two open points sit in the audit and are not decided here: whether `crates/tools/perf-bench` is retired with `app_core`, and whether `targeting_resolver` stays for `crates/tools/seed-builder`.
 
@@ -60,7 +61,7 @@ The merge queue's required check names keep their names. A job's content may cha
 
 ## Consequences
 
-- Reverting the switch before the delete restores the legacy app as the default, because nothing is deleted yet. After the delete, recovery is `git revert` of the deleting commit, or a checkout of `legacy-app-before-drop`.
+- Reverting the switch before the delete restores the legacy app as the default, because the switch deletes and replaces nothing (steps 5 and 6) under either layout. After the delete, recovery is `git revert` of the deleting commit, or a checkout of `legacy-app-before-drop`.
 - The catalogue is separate from the source tree, so a source revert does not touch it. The legacy app and the rebuilt app use separate catalogues (`frontend-transition.md`). The legacy runtime never opens the rebuilt catalogue.
 - Threat model: ADR 0010 applies. The risk of this change is an honest mistake, such as deleting something the rebuilt shell still uses or removing a required CI check name. Both are caught by the audit, the build after each removal and the unchanged check names. Nothing here adds protection against a deliberate local actor.
 - Specs and docs that name `apps/desktop/src` change in astro_plan-jpak2.15.

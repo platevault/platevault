@@ -4,7 +4,7 @@ Bead: astro_plan-jpak2.9, the deliverable of acceptance criterion 2 of astro-pla
 
 ## How the table was built
 
-The table is generated, not hand-judged. A script took every `FR-nnn`, `<PREFIX>-FR-nn` and `SC-nn` id at the start of a line in those ten `spec.md` files (285 ids), then searched these roots for the same id as a whole word:
+The table is generated, not hand-judged. A script took every `FR-nnn`, `<PREFIX>-FR-nn` and `SC-nn` id at the start of a line in those ten `spec.md` files (269 distinct ids), then searched these roots for the same id as a whole word:
 
 - `apps/desktop-ui/src`, `apps/desktop-ui/e2e` and `apps/desktop-ui/scripts`
 - `crates/e2e-tests`
@@ -32,6 +32,7 @@ The surface route comes from the cited file's path, through a prefix table (for 
 - The map does not decide which requirements are UI-bearing. UNCITED and JOURNEY-ONLY rows stay open until astro_plan-jpak2.16 reads each requirement.
 - Only the first two files per cell are listed, and the surface column lists up to three routes.
 - A journey id lists the journeys whose files contain the requirement id. Journey results are not read here.
+- One row per distinct base id. Acceptance-criterion ids (`FR-044-AC-01`) and lettered ids (`FR-044a`, `FR-044b`, `FR-042a`) are not rows of their own: the first version of this map cut them down to the base id and listed 16 duplicate rows in spec 063 (`FR-044` 12 times, `FR-042` 3, `FR-032`, `FR-043` and `FR-045` 2 each), which are now merged. The whole-word search treats `-` as a word break, so a file that cites `FR-044-AC-01` counts as citing `FR-044`, while a file that cites only `FR-044a` does not. AC ids and lettered ids are out of scope of this map.
 - The ids in a row are the first token of a requirement line. A requirement defined inside a table cell, or a line that starts differently, is not in the map.
 - Feature parity beyond route names is not assessed here. The legacy-only feature list was a separate owner decision (astro_plan-jpak2.8).
 
@@ -42,19 +43,19 @@ An earlier, separate review of journey traces is `docs/reviews/2026-12-10-spec-c
 | Status | Rows |
 | --- | --- |
 | covered | 89 |
-| TOKEN-covered | 19 |
+| TOKEN-covered | 16 |
 | GAP-V | 40 |
 | TOKEN-GAP-V | 4 |
 | JOURNEY-ONLY | 68 |
-| UNCITED | 40 |
+| UNCITED | 27 |
 | WITHDRAWN | 25 |
-| Total | 285 |
+| Total | 269 |
 
 ## Rows
 
 ## 063 clean rebuild contract
 
-JOURNEY-ONLY 30, TOKEN-GAP-V 4, TOKEN-covered 19, UNCITED 23.
+JOURNEY-ONLY 30, TOKEN-GAP-V 4, TOKEN-covered 16, UNCITED 10.
 
 | Requirement | Surface route | Code that cites it | Validator that cites it | Journeys citing it | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -83,18 +84,6 @@ JOURNEY-ONLY 30, TOKEN-GAP-V 4, TOKEN-covered 19, UNCITED 23.
 | FR-023 | none | none | none | J02, J05, J14, J18, J20, J21, J29 | JOURNEY-ONLY |
 | FR-024 | /projects, /projects/$projectId | `src/features/projects/wrap-up-flow.tsx` | none | J06, J11, J27, J28, J34, J39, J42 | TOKEN-GAP-V |
 | FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-044 | none | none | none | none | UNCITED |
-| FR-045 | none | none | none | none | UNCITED |
 | FR-045 | none | none | none | none | UNCITED |
 | FR-025 | none | none | none | J02, J42 | JOURNEY-ONLY |
 | FR-026 | /activity | `src/features/settings/activity-page.tsx` | none | J11, J13, J42 | TOKEN-GAP-V |
@@ -104,16 +93,12 @@ JOURNEY-ONLY 30, TOKEN-GAP-V 4, TOKEN-covered 19, UNCITED 23.
 | FR-030 | none | none | none | J17, J40 | JOURNEY-ONLY |
 | FR-031 | none | none | `e2e-tests/onboarding_journey.rs` | J16, J17, J42 | JOURNEY-ONLY |
 | FR-032 | /settings/* | `src/features/settings/software-update-page.tsx` | `src/features/library/library.test.tsx`<br>`src/features/library/sessions-equipment.test.tsx`<br>+1 more | J01, J17, J19, J32, J37, J38, J39, J43 | TOKEN-covered |
-| FR-032 | /settings/* | `src/features/settings/software-update-page.tsx` | `src/features/library/library.test.tsx`<br>`src/features/library/sessions-equipment.test.tsx`<br>+1 more | J01, J17, J19, J32, J37, J38, J39, J43 | TOKEN-covered |
 | FR-037 | app shell<br>/sessions/$sessionId (review) | `src/app/shortcuts.tsx`<br>`src/features/review/keys.ts` | `src/features/review/keys.test.ts`<br>`src/features/review/review-workspace.test.tsx` | J38, J42 | TOKEN-covered |
 | FR-038 | shared component | `src/components/app/notification-history.ts` | `src/app/status-bar.test.tsx` | J13, J38, J40, J43 | TOKEN-covered |
 | FR-039 | /import<br>/activity | `src/features/library/ingestions.tsx`<br>`src/features/settings/activity-page.tsx` | `src/features/library/library.test.tsx`<br>`src/features/settings/reminders-activity.test.tsx` | J38 | TOKEN-covered |
 | FR-040 | none | none | none | J38, J40 | JOURNEY-ONLY |
 | FR-041 | none | none | none | J40 | JOURNEY-ONLY |
 | FR-042 | app shell<br>/sessions/$sessionId (review)<br>no route (lib, api or script) | `src/app/command-palette.tsx`<br>`src/app/navigation.ts`<br>+3 more | `src/app/shell.test.tsx`<br>`src/features/review/review-workspace.test.tsx`<br>+1 more | J16, J32, J40, J42 | TOKEN-covered |
-| FR-042 | app shell<br>/sessions/$sessionId (review)<br>no route (lib, api or script) | `src/app/command-palette.tsx`<br>`src/app/navigation.ts`<br>+3 more | `src/app/shell.test.tsx`<br>`src/features/review/review-workspace.test.tsx`<br>+1 more | J16, J32, J40, J42 | TOKEN-covered |
-| FR-042 | app shell<br>/sessions/$sessionId (review)<br>no route (lib, api or script) | `src/app/command-palette.tsx`<br>`src/app/navigation.ts`<br>+3 more | `src/app/shell.test.tsx`<br>`src/features/review/review-workspace.test.tsx`<br>+1 more | J16, J32, J40, J42 | TOKEN-covered |
-| FR-043 | none | none | none | none | UNCITED |
 | FR-043 | none | none | none | none | UNCITED |
 | FR-033 | none | none | none | J14, J20, J21 | JOURNEY-ONLY |
 | FR-034 | none | none | none | J14, J20, J21 | JOURNEY-ONLY |
