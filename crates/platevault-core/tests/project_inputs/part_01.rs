@@ -901,16 +901,19 @@ async fn a_dot_dot_path_or_a_link_into_a_registered_location_is_refused() {
     let world = world().await;
     let before = desired(&world).await;
     let captures = world.captures.path.to_path_buf().unwrap();
-    let mut tries = vec![
+    let tries = vec![
         captures.join("Projects").join("..").join("Deeper"),
         captures.parent().unwrap().join("nowhere").join("..").join(captures.file_name().unwrap()),
     ];
+    // Only unix adds the link, so the vec is `mut` only there.
     #[cfg(unix)]
-    {
+    let tries = {
+        let mut tries = tries;
         let link = world.temp.path().join("link-to-captures");
         std::os::unix::fs::symlink(&captures, &link).unwrap();
         tries.push(link);
-    }
+        tries
+    };
     for parent in tries {
         let mut settings = before.settings.clone();
         settings.parent = Some(NativePath::from_path(&parent));

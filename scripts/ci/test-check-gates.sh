@@ -12,7 +12,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 GATES=scripts/ci/check-gates.sh
 fail=0
 
-INTEGRATION_JOBS="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy"
+INTEGRATION_JOBS="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy os-macos os-windows"
 UI_JOBS="heavy release-scripts"
 SUPPLY_JOBS="supply-chain-audit"
 VERDICT_GATE="integration,ui,supply-chain"
@@ -37,7 +37,8 @@ needs_json() {
 # related when the Rust or frontend lane is active, else none.
 # LANES is "rust frontend scripts spec_contracts" as true/false (or any other word,
 # to model a missing output). EVENT defaults to merge_group, HEAVY_TIER to false. A job result of
-# __nokey__ drops the result field of that job in NEEDS.
+# __nokey__ drops the result field of that job in NEEDS. The OS lanes come from
+# CASE_OS_MACOS and CASE_OS_WINDOWS, false unless a case sets them.
 case_() {
   local name="$1" expect="$2" gate="$3" lanes="$4" jobs="$5" default="$6" overrides="$7"
   local draft="${8:-false}" all_files="${9:-}" event="${10-merge_group}" queue_covered="${11-}" heavy_tier="${12-false}" drift_cargo="${13-}" ui_vitest="${14-auto}" desktop_vitest="${15-auto}"
@@ -49,7 +50,8 @@ case_() {
   [ "$desktop_vitest" = auto ] && desktop_vitest=$scope
   needs=$(needs_json "$jobs" "$default" "$overrides")
   out=$(GATE="$gate" NEEDS="$needs" DRAFT="$draft" RUST="$rust" FRONTEND="$frontend" EVENT="$event" QUEUE_COVERED="$queue_covered" HEAVY_TIER="$heavy_tier" DRIFT_CARGO="$drift_cargo" UI_VITEST="$ui_vitest" DESKTOP_VITEST="$desktop_vitest" \
-    SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" ALL_FILES="$all_files" bash "$GATES" 2>&1) || rc=$?
+    SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" ALL_FILES="$all_files" \
+    OS_MACOS="${CASE_OS_MACOS-false}" OS_WINDOWS="${CASE_OS_WINDOWS-false}" bash "$GATES" 2>&1) || rc=$?
   if { [ "$expect" = pass ] && [ "$rc" -ne 0 ]; } || { [ "$expect" = fail ] && [ "$rc" -eq 0 ]; }; then
     echo "FAIL: $name (expected $expect, exit $rc)"
     printf '%s\n' "$out" | sed 's/^/    /'
@@ -90,6 +92,21 @@ case_ "integration: Rust lane active, rust-tests failed" fail integration "true 
 case_ "integration: Rust lane active, rust-tests cancelled" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE rust-tests=cancelled"
 case_ "integration: Rust lane active, clippy failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE clippy=failure"
 case_ "integration: Rust lane only, the rest idle" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE"
+# The macOS and Windows jobs. The queue and main need both whatever the lanes; a
+# pull request needs each on its own lane, and a skip there is a pass.
+for event in merge_group push; do
+  for job in os-macos os-windows; do
+    case_ "integration: $event, $job skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE $job=skipped" false "" "$event"
+    case_ "integration: $event, $job failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE $job=failure" false "" "$event"
+  done
+done
+case_ "integration: PR outside both OS surfaces, OS jobs skipped" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE os-macos=skipped os-windows=skipped" false "" pull_request
+CASE_OS_MACOS=true case_ "integration: PR on the macOS lane, os-macos skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE os-macos=skipped os-windows=skipped" false "" pull_request
+CASE_OS_MACOS=true case_ "integration: PR on the macOS lane, os-macos ran" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE os-windows=skipped" false "" pull_request
+CASE_OS_WINDOWS=true case_ "integration: PR on the Windows lane, os-windows failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE os-macos=skipped os-windows=failure" false "" pull_request
+CASE_OS_WINDOWS=true case_ "integration: PR on the Windows lane, os-windows ran" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE os-macos=skipped" false "" pull_request
+CASE_OS_MACOS='' case_ "integration: empty os_macos output" fail integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE" false "" pull_request
+case_ "integration: os-windows missing from needs" fail integration "true false false false" "${INTEGRATION_JOBS% os-windows}" success "$RUST_ONLY_IDLE"
 # A Rust change confined to test files (drift_cargo=false): the cargo drift job is
 # idle, and an empty or unreadable drift_cargo still needs it.
 TEST_ONLY_IDLE="$RUST_ONLY_IDLE generated-drift=skipped"
@@ -216,7 +233,7 @@ case_ "gate list: unknown group is refused" fail "integration,nonsense" "false t
 case_ "gate list: empty list is refused" fail "," "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE" false "" pull_request
 
 # --- verdict: every group in one call, as ci.yml's `verdict` job runs it ---
-VERDICT_PR_IDLE="$PR_FRONTEND_IDLE heavy=skipped release-scripts=skipped"
+VERDICT_PR_IDLE="$PR_FRONTEND_IDLE heavy=skipped release-scripts=skipped os-macos=skipped os-windows=skipped"
 case_ "verdict: PR, frontend lane, every group correct" pass "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE" false "" pull_request
 case_ "verdict: PR, a frontend job failed" fail "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE frontend-lint=failure" false "" pull_request
 case_ "verdict: PR, the heavy tier failed" fail "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE heavy=failure" false "" pull_request
@@ -225,6 +242,23 @@ case_ "verdict: PR, the supply-chain audit skipped" fail "$VERDICT_GATE" "false 
 case_ "verdict: PR, release-scripts left out of needs" fail "$VERDICT_GATE" "false true false false" "${ALL_JOBS/release-scripts /}" success "${VERDICT_PR_IDLE/release-scripts=skipped/}" false "" pull_request
 case_ "verdict: PR, docs-only, every job idle but the audit" pass "$VERDICT_GATE" "false false false false" "$ALL_JOBS" success "$IDLE heavy=skipped release-scripts=skipped" false "" pull_request
 case_ "verdict: push, docs-only, audit skipped, test lanes ran" pass "$VERDICT_GATE" "false false false false" "$ALL_JOBS" success "$QUEUE_IDLE heavy=skipped release-scripts=skipped supply-chain-audit=skipped" false "" push
+# The OS lanes through the verdict job: a selected OS job that did not succeed refuses,
+# an unselected one may be skipped.
+VERDICT_RUST_IDLE="$RUST_ONLY_IDLE heavy=skipped release-scripts=skipped os-macos=skipped os-windows=skipped"
+case_ "verdict: PR, no OS lane selected, both OS jobs skipped" pass "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$VERDICT_RUST_IDLE" false "" pull_request
+CASE_OS_MACOS=true case_ "verdict: PR, macOS lane selected, os-macos skipped" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$VERDICT_RUST_IDLE" false "" pull_request
+CASE_OS_MACOS=true case_ "verdict: PR, macOS lane selected, os-macos failed" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$VERDICT_RUST_IDLE os-macos=failure" false "" pull_request
+CASE_OS_MACOS=true case_ "verdict: PR, macOS lane selected, os-macos cancelled" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$VERDICT_RUST_IDLE os-macos=cancelled" false "" pull_request
+CASE_OS_MACOS=true case_ "verdict: PR, macOS lane selected, os-macos ran" pass "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "${VERDICT_RUST_IDLE/os-macos=skipped/}" false "" pull_request
+CASE_OS_WINDOWS=true case_ "verdict: PR, Windows lane selected, os-windows skipped" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$VERDICT_RUST_IDLE" false "" pull_request
+CASE_OS_WINDOWS=true case_ "verdict: PR, Windows lane selected, os-windows failed" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$VERDICT_RUST_IDLE os-windows=failure" false "" pull_request
+CASE_OS_WINDOWS=true case_ "verdict: PR, Windows lane selected, os-windows ran" pass "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "${VERDICT_RUST_IDLE/os-windows=skipped/}" false "" pull_request
+CASE_OS_MACOS=true CASE_OS_WINDOWS=true case_ "verdict: PR, both lanes selected, both ran" pass "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "${VERDICT_RUST_IDLE/os-macos=skipped os-windows=skipped/}" false "" pull_request
+case_ "verdict: merge_group, os-macos skipped" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$RUST_ONLY_IDLE heavy=skipped release-scripts=skipped os-macos=skipped" false "" merge_group
+case_ "verdict: merge_group, os-windows failed" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$RUST_ONLY_IDLE heavy=skipped release-scripts=skipped os-windows=failure" false "" merge_group
+case_ "verdict: os-macos left out of needs" fail "$VERDICT_GATE" "true false false false" "${ALL_JOBS/os-macos /}" success "${VERDICT_RUST_IDLE/os-macos=skipped/}" false "" pull_request
+case_ "verdict: os-windows left out of needs" fail "$VERDICT_GATE" "true false false false" "${ALL_JOBS/os-windows /}" success "${VERDICT_RUST_IDLE/os-windows=skipped/}" false "" pull_request
+CASE_OS_MACOS='' case_ "verdict: empty os_macos output" fail "$VERDICT_GATE" "true false false false" "$ALL_JOBS" success "$VERDICT_RUST_IDLE" false "" pull_request
 
 # --- fail-closed cases that the lane outputs alone cannot express ---
 case_ "integration: catalog-xvfb left out of needs" fail integration "true false false false" "${INTEGRATION_JOBS/catalog-xvfb /}" success "$RUST_ONLY_IDLE"
@@ -300,6 +334,9 @@ baseline() { # gate event rust frontend -> "job=result ..." for every job but `c
       contracts-drift) [ "$rust" != true ] && [ "$frontend" = true ] && res=success ;;
       frontend-lint | catalog-copy) [ "$frontend" = true ] && [ "$event" = pull_request ] && res=success ;;
       frontend-typecheck) [ "$frontend" = true ] && res=success ;;
+      # The OS lanes are off throughout this matrix (CASE_OS_* unset), so only
+      # the queue and main need these; the os cases above cover the lanes.
+      os-macos | os-windows) [ "$event" != pull_request ] && res=success ;;
     esac
     out="$out $job=$res"
   done
@@ -377,8 +414,11 @@ while IFS=$'\t' read -r index job cond; do
   case " $ALL_JOBS " in *" $job "*) ;; *) continue ;; esac
   read -r rust frontend scripts spec heavy covered dcargo ui_vitest desktop_vitest event all_files <<<"${grid_lanes[$index]}"
   want=false
+  # OS_MACOS and OS_WINDOWS are pinned empty, as gate-if-eval.py reads them here:
+  # ci.yml's `changes` step runs this file with the real paths-filter values in
+  # its environment, and expected() would read those instead.
   if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" UI_VITEST="$ui_vitest" DESKTOP_VITEST="$desktop_vitest" ALL_FILES="$all_files" EVENT="$event" \
-    expected "$job"; then
+    OS_MACOS='' OS_WINDOWS='' expected "$job"; then
     want=true
   fi
   if [ "$cond" != "$want" ]; then
@@ -386,6 +426,23 @@ while IFS=$'\t' read -r index job cond; do
     drift=1
   fi
 done <<<"$evaluated"
+# The OS jobs read their own lane on a pull request; the grid above leaves both
+# lanes empty, so each value is checked here, on each event.
+for event in pull_request merge_group push; do for mac_lane in true false; do for win_lane in true false; do
+  heavy=true
+  [ "$event" = pull_request ] && heavy=false
+  evaluated=$(python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true frontend=false scripts=false spec_contracts=false \
+    "event=$event" "heavy=$heavy" "os_macos=$mac_lane" "os_windows=$win_lane" all_files=crates/a.rs)
+  for job in os-macos os-windows; do
+    cond=$(awk -F'\t' -v j="$job" '$1 == j {print $2}' <<<"$evaluated")
+    want=false
+    if HEAVY="$heavy" OS_MACOS="$mac_lane" OS_WINDOWS="$win_lane" expected "$job"; then want=true; fi
+    if [ "$cond" != "$want" ]; then
+      echo "FAIL: $job: its if: is '$cond', check-gates.sh expects $want (event=$event os_macos=$mac_lane os_windows=$win_lane)"
+      drift=1
+    fi
+  done
+done; done; done
 # The `heavy` job reads only heavy_tier, so two evaluations cover it; the grid above
 # runs with heavy_tier false.
 for heavy_tier in $bools; do
@@ -612,5 +669,33 @@ for job in $ALL_JOBS; do
     fail=1
   fi
 done
+
+# Every ci.yml step that runs check-gates.sh wires each lane it validates to the
+# `changes` output of the same name: OS_MACOS to outputs.os_macos, OS_WINDOWS to
+# outputs.os_windows, and so on. A lane left unset reads as '' and fails the gate on
+# every change; a lane wired to another lane's output (OS_MACOS to os_windows) passes
+# the gate but decides with the wrong lane. The step's env is read with the standard
+# library only: the `changes` job runs this file on a plain runner.
+gate_lanes=$(sed -n 's/^for lane in \(.*\); do$/\1/p' scripts/ci/check-gates.sh)
+miswired_lanes=$(LANES="$gate_lanes" python3 -c '
+import os, re
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+steps = re.findall(r"\n      - name: [^\n]*\n(?:        [^\n]*\n)*?        run: bash scripts/ci/check-gates\.sh\n", s)
+if not steps:
+    print("no-check-gates-step")
+for step in steps:
+    gate = re.search(r"GATE: (\S+)", step)
+    for lane in os.environ["LANES"].split():
+        want = "${{ needs.changes.outputs." + lane.lower() + " }}"
+        got = re.search(r"\n          " + lane + r": (.*)\n", step)
+        if not got or got.group(1).strip() != want:
+            print((gate.group(1) if gate else "?") + ":" + lane + "=" + (got.group(1).strip() if got else "unset"))
+')
+if [ -n "$gate_lanes" ] && [ -z "$miswired_lanes" ]; then
+  echo "ok   every check-gates.sh step wires each lane to its own changes output ($gate_lanes)"
+else
+  echo "FAIL: a check-gates.sh step leaves a lane unset or wired to another lane's output: ${miswired_lanes:-no lanes read}"
+  fail=1
+fi
 
 exit "$fail"

@@ -155,7 +155,7 @@ def needs_succeeded(outputs, declared):
 DEFAULT_OUTPUTS = {"rust": "", "frontend": "", "scripts": "", "spec_contracts": "", "all_files": "",
                    "heavy": "true", "heavy_tier": "false", "draft": "false", "changes_result": "success",
                    "queue_covered": "false", "drift_cargo": "true", "event": "merge_group",
-                   "ui_vitest": "related", "desktop_vitest": "related"}
+                   "ui_vitest": "related", "desktop_vitest": "related", "os_macos": "", "os_windows": ""}
 
 
 def evaluate_all(conditions, declared, args):

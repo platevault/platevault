@@ -15,9 +15,11 @@ name: CI
 # Feature 037 — automated real-stack verification on every change.
 # - Unit + integration (L1+L2): real-backend integration + lint + bindings-drift
 #   gates, split into parallel Linux jobs behind the one required context of this
-#   workflow, "ci-gate / verdict" (the `verdict` job). Pull requests, the merge queue and main run on
-#   ubuntu-latest only; Windows and macOS run before a release, in
-#   platform-tests.yml (called by release-candidate.yml).
+#   workflow, "ci-gate / verdict" (the `verdict` job). Pull requests, the merge queue
+#   and main run the whole set on ubuntu-latest, plus the crates with OS-specific code
+#   on macos-latest and windows-latest (os-macos, os-windows). The whole suite on
+#   Windows and macOS runs nightly and before a release, in platform-tests.yml
+#   (called by nightly.yml and release-candidate.yml).
 # - Heavy tier (heavy.yml): mock-mode Playwright, the perf baseline, the MCP
 #   bridge tests, the release desktop_shell check and the Real-UI smoke subset.
 #   This workflow calls it only for a PR with the `ci:heavy` label (the `heavy`
@@ -148,6 +150,10 @@ jobs:
       desktop_vitest: ${{ steps.decide.outputs.desktop_vitest }}
       ui_vitest: ${{ steps.decide.outputs.ui_vitest }}
       all_files: ${{ steps.filter.outputs.all_files }}
+      # Whether a pull request runs os-macos and os-windows (decide-lanes.sh). The
+      # merge queue and main run both and never read these.
+      os_macos: ${{ steps.decide.outputs.os_macos }}
+      os_windows: ${{ steps.decide.outputs.os_windows }}
       # True in the merge queue and on main. Lint (clippy, frontend-lint,
       # catalog-copy) runs only when it is false, on the pull request. The test
       # lanes do not read it: their guards read `github.event_name` directly, so
@@ -282,6 +288,57 @@ jobs:
               - '!**/*.md'
             desktop_ui_setup:
               - 'apps/desktop-ui/src/test/**'
+            # The crates with code that builds or behaves differently on macOS
+            # and on Windows: cfg(target_os)/cfg(unix)/cfg(windows) code, an
+            # OS-gated dependency, or file-system calls whose behaviour differs
+            # there (rename over an open file, locks, symlinks, canonical paths).
+            # They only narrow `rust` and run the os-macos and os-windows jobs on
+            # a pull request (decide-lanes.sh). The queue and main run both
+            # whatever changed. A path outside every filter is unclassified and
+            # runs both too. crates/fs is listed crate by crate: a crate gated to
+            # one OS (`#![cfg(windows)]`, an OS-gated dependency edge) sits in that
+            # OS's filter only, the shared ones in both. A new crate there must be
+            # added here (test-decide-lanes.sh checks every one is listed).
+            os_macos:
+              - 'apps/desktop/src-tauri/**'
+              - 'crates/app/core/**'
+              - 'crates/app/inbox/**'
+              - 'crates/app/projects/**'
+              - 'crates/desktop/**'
+              - 'crates/e2e-tests/**'
+              - 'crates/fs/executor/**'
+              - 'crates/fs/file-handle-linux/**'
+              - 'crates/fs/inventory/**'
+              - 'crates/fs/pathsafe/**'
+              - 'crates/fs/volume-macos/**'
+              - 'crates/persistence/core/**'
+              - 'crates/persistence/library/**'
+              - 'crates/platevault-core/**'
+              - 'crates/platevault-model/**'
+              - 'crates/platevault-notify-macos/**'
+              - 'crates/workflow/profiles/**'
+            os_windows:
+              - 'apps/desktop/src-tauri/**'
+              - 'crates/app/core/**'
+              - 'crates/app/inbox/**'
+              - 'crates/app/projects/**'
+              - 'crates/app/settings/**'
+              - 'crates/desktop/**'
+              - 'crates/e2e-tests/**'
+              - 'crates/fs/dir-handle-windows/**'
+              - 'crates/fs/executor/**'
+              - 'crates/fs/holders-windows/**'
+              - 'crates/fs/inventory/**'
+              - 'crates/fs/noreplace-windows/**'
+              - 'crates/fs/pathsafe/**'
+              - 'crates/fs/volume-windows/**'
+              - 'crates/persistence/core/**'
+              - 'crates/persistence/library/**'
+              - 'crates/platevault-core/**'
+              - 'crates/platevault-eject-windows/**'
+              - 'crates/platevault-model/**'
+              - 'crates/platevault-picker-windows/**'
+              - 'crates/workflow/profiles/**'
             scripts:
               - 'scripts/**'
             # Feeds the TypeScript declaration generator, so it has to trigger
@@ -363,6 +420,8 @@ jobs:
           DESKTOP_OTHER: ${{ steps.filter.outputs.desktop_other }}
           DESKTOP_UI_OTHER: ${{ steps.filter.outputs.desktop_ui_other }}
           DESKTOP_UI_SETUP: ${{ steps.filter.outputs.desktop_ui_setup }}
+          OS_MACOS: ${{ steps.filter.outputs.os_macos }}
+          OS_WINDOWS: ${{ steps.filter.outputs.os_windows }}
         run: |
           set -euo pipefail
           # These test the CI scripts and ci.yml's own `if:` expressions, not the
@@ -393,9 +452,10 @@ jobs:
   # Linux-only CI, split into parallel jobs.
   #
   # Pull requests, the merge queue and pushes to main run on ubuntu-latest.
-  # Windows and macOS run before a release, in platform-tests.yml, which
-  # release-candidate.yml calls for every candidate (owner ruling 2026-12-17: the
-  # queue was waiting on a 33 min Windows leg and a 61 min macOS leg).
+  # The whole suite on Windows and macOS runs nightly and before a release, in
+  # platform-tests.yml (owner ruling 2026-12-17: the queue was waiting on a 33
+  # min Windows leg and a 61 min macOS leg). Only the crates with OS-specific
+  # code run on those OSes here, in os-macos and os-windows.
   #
   # The old single `integration` job ran every Linux gate in sequence (38 min).
   # Each gate is its own job now, so wall time is the slowest job, not the sum:
@@ -507,7 +567,8 @@ jobs:
       - name: Dev surface absent from a default-feature build
         run: bash scripts/check-dev-surface-absent.sh
 
-  # Compilation warnings and lints are OS-agnostic.
+  # Compilation warnings and lints of the Linux build. cfg-gated macOS and
+  # Windows code is linted by os-macos and os-windows.
   clippy:
     name: Clippy (workspace + dev-tools)
     needs: changes
@@ -680,6 +741,175 @@ jobs:
           name: rust-count-${{ matrix.shard }}
           path: rust-count.txt
           retention-days: 1
+
+  # The macOS and Windows legs of the Rust checks, for the crates whose code
+  # builds or behaves differently there: the `os_macos` and `os_windows` filters of
+  # `changes` list them. Each runs clippy for that OS (cfg-gated code is invisible
+  # to the Linux clippy above) and the tests of those crates. A pull request runs
+  # each only on its lane (a crate of that OS, a crate manifest, a shared driver
+  # or an unknown path); the merge queue and main always run both, whatever
+  # `changes` decided. The whole suite on both OSes runs nightly and for every
+  # release candidate (platform-tests.yml).
+  #
+  # One rust-cache per OS (`ci-os-v1`; the key carries the runner OS), saved only
+  # by the push to main (rust-setup's save-if) and restored on every event. The
+  # repository's 10 GB cache quota is shared with the Linux jobs.
+  os-macos:
+    name: OS surface — macos-latest (clippy + tests)
+    needs: changes
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request'
+      || (needs.changes.result == 'success' && needs.changes.outputs.os_macos == 'true')) }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      # The crates with macOS code: the os_macos filter, as packages.
+      PACKAGES: >-
+        -p desktop_shell -p app_core -p app_core_inbox -p app_core_projects
+        -p desktop_services -p e2e_tests -p fs_executor -p fs_inventory
+        -p fs_pathsafe -p fs_volume_macos -p persistence_core -p persistence_library
+        -p platevault_core -p platevault_model -p platevault_notify_macos
+        -p workflow_profiles
+      # Known macOS failures, kept out of this queue-blocking set: only tests
+      # that pass on macOS today run here. The nightly and release candidate
+      # macOS legs still run them all (platform-tests.yml). Taken from dispatch
+      # run 51314757310 (284 failures, the same groups as a local macOS run):
+      # 23 modules of the platevault_core `it` binary, six platevault_core lib
+      # modules and ten single tests, most of them non-UTF-8 file names, which
+      # APFS refuses. Drop an entry once its tests pass on macOS.
+      MACOS_KNOWN_FAILURES: >-
+        (binary_id(platevault_core::it) & (
+        test(/^wrap_up::/) | test(/^project_apply::/) | test(/^view_open::/)
+        | test(/^wrap_up_trash::/) | test(/^project_discard_change::/)
+        | test(/^project_acceptance::/) | test(/^apply_final_gate::/)
+        | test(/^project_inputs::/) | test(/^retire_views::/) | test(/^home::/)
+        | test(/^source_paths::/) | test(/^apply_held_ready::/) | test(/^library_cleanup::/)
+        | test(/^apply_acceptance_069::/) | test(/^close_without_result::/)
+        | test(/^calibration_process_library::/) | test(/^apply_wait::/)
+        | test(/^session_calibration::/) | test(/^project_no_criteria::/) | test(/^issues::/)
+        | test(/^import::/) | test(/^apply_unresolved::/) | test(/^apply_noreplace::/)))
+        | (binary_id(platevault_core) & (
+        test(/^new_captures::tests::/) | test(/^inventory::held_file_volume::/)
+        | test(/^testing::volumes::/) | test(/^inventory::save_by_rename_probe::/)
+        | test(/^handoff::tests::/) | test(/^apply::files::/)))
+        | (binary_id(app_core) & test(=tool_launch::tests::launch_refuses_a_working_dir_that_is_not_utf8))
+        | (binary_id(desktop_shell::library_controls) & (
+        test(=a_frame_written_where_the_trash_step_took_one_counts_without_a_scan)
+        | test(=a_held_apply_reports_its_wait_and_continues_once_released)
+        | test(=an_archive_announces_the_locations_its_records_leave_and_reach)
+        | test(=cancel_by_the_started_id_settles_a_held_apply_canceled)
+        | test(=close_stop_leaves_a_resumable_closing_project)))
+        | (binary_id(desktop_shell::library_restart)
+        & test(=an_applied_project_survives_a_restart_and_apply_has_nothing_to_change))
+        | (binary_id(workflow_profiles) & (
+        test(=discover::tests::a_candidate_that_is_not_text_is_probed_unaltered)
+        | test(=discover::tests::spotlight_skips_a_non_text_first_hit_and_keeps_the_second)))
+        | (binary_id(workflow_profiles::real_spawn_stub)
+        & test(=real_spawn_passes_non_utf8_executable_cwd_and_folder_unchanged))
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-os-v1
+          components: clippy
+          tools: nextest
+      # $PACKAGES is a word list of `-p <crate>` flags and has to split, so the
+      # SC2086 quote would collapse it into one bad argument.
+      # --keep-going lints every crate, so one run reports every OS-only finding.
+      - name: Clippy (macOS surface crates, all targets, deny warnings)
+        run: |
+          # shellcheck disable=SC2086
+          cargo clippy $PACKAGES --all-targets --keep-going -- -D warnings
+      - name: Tests (macOS surface crates, known failures excluded)
+        run: |
+          # shellcheck disable=SC2086
+          cargo nextest run $PACKAGES --profile ci --no-tests=fail -E "not ($MACOS_KNOWN_FAILURES)"
+
+  os-windows:
+    name: OS surface — windows-latest (clippy + tests)
+    needs: changes
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request'
+      || (needs.changes.result == 'success' && needs.changes.outputs.os_windows == 'true')) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The crates with Windows code: the os_windows filter, as packages.
+      PACKAGES: >-
+        -p desktop_shell -p app_core -p app_core_inbox -p app_core_projects
+        -p app_core_settings -p desktop_services -p e2e_tests
+        -p fs_dir_handle_windows -p fs_executor -p fs_holders_windows -p fs_inventory
+        -p fs_noreplace_windows -p fs_pathsafe -p fs_volume_windows
+        -p persistence_core -p persistence_library -p platevault_core
+        -p platevault_eject_windows -p platevault_model -p platevault_picker_windows
+        -p workflow_profiles
+      # Known Windows failures (grp-tmu.44), kept out of this queue-blocking set:
+      # only tests that pass on Windows today run here. The nightly and release
+      # candidate Windows legs still run them all (platform-tests.yml). Taken
+      # from nightly run 51030812962 (849 failures): the whole platevault_core
+      # `it` binary (714 of 1044 fail), the platevault_core lib modules with a
+      # failure, five desktop_shell binaries, desktop_services::job_feeds and one
+      # app_core test. Drop an entry once grp-tmu.44 fixes its tests.
+      WINDOWS_KNOWN_FAILURES: >-
+        binary_id(platevault_core::it)
+        | (binary_id(platevault_core) & (
+        test(/^new_captures::tests::/) | test(/^calibration_process::library::/)
+        | test(/^library::tests::/) | test(/^wrap_up::archive::/)
+        | test(/^project_output::single_read_tests::/) | test(/^frame_review::tests::/)
+        | test(/^apply::files::/) | test(/^apply::tests::/) | test(/^patched_copy::tests::/)
+        | test(/^inventory::held_file_volume::/) | test(/^inventory::save_by_rename_probe::/)
+        | test(/^testing::volumes::/)))
+        | binary_id(desktop_shell::import_commands) | binary_id(desktop_shell::library_commands)
+        | binary_id(desktop_shell::library_restart) | binary_id(desktop_shell::library_reregister)
+        | binary_id(desktop_shell::library_content_verify)
+        | binary_id(desktop_services::job_feeds)
+        | (binary_id(app_core) & test(=tool_launch::tests::launch_uses_active_source_view_folder_when_present))
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # No install-action tools on Windows: install-action starts Bash and needs
+      # unzip, which the windows-latest image lacks (platform-tests.yml).
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-os-v1
+          components: clippy
+      # The same pinned nextest as platform-tests.yml; bump both together.
+      - name: Install nextest (Windows, no Bash)
+        shell: pwsh
+        env:
+          NEXTEST_VERSION: 0.9.152
+          # From the release's cargo-nextest-0.9.152-x86_64-pc-windows-msvc.sha256.
+          NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "cargo-nextest-$env:NEXTEST_VERSION-x86_64-pc-windows-msvc.zip"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$env:NEXTEST_VERSION/$name" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NEXTEST_SHA256) { throw "nextest checksum mismatch: got $hash, want $env:NEXTEST_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'nextest-bin'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & (Join-Path $dir 'cargo-nextest.exe') nextest --version
+      # $PACKAGES is a word list of `-p <crate>` flags and has to split, so the
+      # SC2086 quote would collapse it into one bad argument.
+      # --keep-going lints every crate, so one run reports every OS-only finding.
+      - name: Clippy (Windows surface crates, all targets, deny warnings)
+        run: |
+          # shellcheck disable=SC2086
+          cargo clippy $PACKAGES --all-targets --keep-going -- -D warnings
+      - name: Tests (Windows surface crates, known failures excluded)
+        run: |
+          # shellcheck disable=SC2086
+          cargo nextest run $PACKAGES --profile ci --no-tests=fail -E "not ($WINDOWS_KNOWN_FAILURES)"
 
   # nextest does not run doctests; keep them in a dedicated job. The merge queue
   # and main only, whatever the change and whatever `changes` decided.
@@ -1103,7 +1333,9 @@ jobs:
   # vitest tests, doctests, catalog Xvfb) are needed on every merge_group and
   # push, whatever the lanes, read from `github.event_name` and never from a
   # `changes` output; on a pull request the Rust and vitest tests follow their
-  # lane. A missing,
+  # lane, and os-macos and os-windows follow theirs (`os_macos`, `os_windows`): a
+  # selected OS job that did not succeed fails, an unselected one is skipped by
+  # design. A missing,
   # empty, skipped, failed or cancelled needed job fails, and so does a lane
   # output that is not exactly true or false. A docs-only pull request has no
   # needed job and passes; a draft fails with its own message. This also
@@ -1130,6 +1362,8 @@ jobs:
       - supply-chain-audit
       - heavy
       - release-scripts
+      - os-macos
+      - os-windows
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1156,6 +1390,8 @@ jobs:
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
           SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
           DRIFT_CARGO: ${{ needs.changes.outputs.drift_cargo }}
+          OS_MACOS: ${{ needs.changes.outputs.os_macos }}
+          OS_WINDOWS: ${{ needs.changes.outputs.os_windows }}
           ALL_FILES: ${{ needs.changes.outputs.all_files }}
         run: bash scripts/ci/check-gates.sh
       # Whether the whole Rust selection was empty, decided once from the shard
