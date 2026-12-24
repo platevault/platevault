@@ -27,6 +27,7 @@ import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { getLocale } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import type { Column } from "./contracts"
 import { KeyValueList, PathText } from "./data"
@@ -241,9 +242,57 @@ export interface DateFieldProps extends FieldChrome {
   disabled?: boolean
 }
 
-/** One calendar date (Activity's date range): the TextField chrome around the platform date input. */
+const DATE_PARTS: Intl.DateTimeFormatOptions = { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }
+
+/** `YYYY-MM-DD` as the app language writes it (22/12/2026 for English (UK)); the platform date input follows the OS locale instead. */
+export function formatDateInput(iso: string, locale: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Intl.DateTimeFormat(locale, DATE_PARTS).format(new Date(`${iso}T12:00:00Z`)) : ""
+}
+
+/** The reverse of `formatDateInput`: digits in the locale's day/month/year order to `YYYY-MM-DD`, or null when they are not a real date. */
+export function parseDateInput(text: string, locale: string): string | null {
+  const order = new Intl.DateTimeFormat(locale, DATE_PARTS)
+    .formatToParts(0)
+    .map((part) => part.type)
+    .filter((type) => type === "day" || type === "month" || type === "year")
+  const numbers = text.match(/\d+/g)
+  if (!numbers || numbers.length !== 3) return null
+  const at = (type: "day" | "month" | "year") => Number(numbers[order.indexOf(type)])
+  const [year, month, day] = [at("year"), at("month"), at("day")]
+  const iso = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+  const date = new Date(`${iso}T12:00:00Z`)
+  return year >= 1000 && !Number.isNaN(date.getTime()) && date.toISOString().startsWith(iso) ? iso : null
+}
+
+/** One calendar date (Activity's date range): the TextField chrome around a text input written in the app language's date order. */
 export function DateField({ value, onChange, disabled, ...chrome }: DateFieldProps) {
-  return <Field {...chrome}>{(control) => <Input {...control} type="date" value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} className="tabular-nums" />}</Field>
+  const locale = getLocale()
+  // Text typed but not yet committed; null shows the committed value.
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <Field {...chrome}>
+      {(control) => (
+        <Input
+          {...control}
+          type="text"
+          inputMode="numeric"
+          value={draft ?? formatDateInput(value, locale)}
+          onChange={(event) => {
+            const text = event.target.value
+            setDraft(text)
+            if (text.trim() === "") onChange("")
+            else {
+              const parsed = parseDateInput(text, locale)
+              if (parsed !== null) onChange(parsed)
+            }
+          }}
+          onBlur={() => setDraft(null)}
+          disabled={disabled}
+          className="tabular-nums"
+        />
+      )}
+    </Field>
+  )
 }
 
 export interface TextAreaFieldProps extends FieldChrome {

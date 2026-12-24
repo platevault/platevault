@@ -220,6 +220,10 @@ struct Os {
     symlinks: fn(&Path) -> std::io::Result<SymlinkCapability>,
     /// Whether a copy of an original made in a folder becomes a clone.
     clones: fn(&Path, &Path) -> bool,
+    /// Why the processing location is refused as a Project's parent: the
+    /// registered location it overlaps (by name), a system folder or a
+    /// folder that can't be written (PREP-FR-22).
+    parent_guard: fn(&NativePath, Option<&str>) -> Option<crate::ProjectFolderRefusal>,
 }
 
 impl Os {
@@ -231,6 +235,7 @@ impl Os {
         poll: RELEASE_POLL,
         symlinks: files::probe_symlinks,
         clones: files::probe_clone,
+        parent_guard: crate::project_folder::here,
     };
 }
 

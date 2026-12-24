@@ -2900,7 +2900,8 @@ export const commands = {
 	 */
 	libraryBrowseFolder: (path: NativePathWire) => typedError<FolderListing, ErrorResponse>(__TAURI_INVOKE("library_browse_folder", { path })),
 	/**
-	 *  Pick a folder.
+	 *  Pick a folder. A request made while another picker is open returns
+	 *  `Ok(None)`, as a cancelled picker does: the first one is already visible.
 	 * 
 	 *  # Errors
 	 *  `SourceUnavailable` when the picker could not run; `InvalidInput` when it
@@ -3430,8 +3431,10 @@ export type ApplyBlocker =
 /**  No processing location chosen yet; there is no assumed root. */
 { blocker: "no_processing_location" } | 
 /**
- *  The chosen processing location is missing, not a real folder or not
- *  writable; another must be chosen, never substituted (PREP-AC-09).
+ *  The chosen processing location is missing, not a real folder, not
+ *  writable, or refused by the Project folder guard (it overlaps a
+ *  registered location or is a system folder, PREP-FR-22); another must be
+ *  chosen, never substituted (PREP-AC-09).
  */
 { blocker: "processing_location_unavailable"; path: NativePathWire; detail: string } | 
 /**

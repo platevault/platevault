@@ -118,7 +118,7 @@ Only `build-installers.yml` sets the flag, for releases and candidates alike. A 
 |---|---|---|---|---|
 |L1+L2 tests (ci.yml)|yes (Rust and vitest tests in the queue only)|yes|no (already ran on main)|no|
 |Heavy tier (`heavy.yml`): mock-mode Playwright, perf baseline, MCP bridge tests, release `desktop_shell` check|only on a PR with the `ci:heavy` label|no|yes, required by the verdict|`nightly.yml`, nightly when main moved, and on any dispatch|
-|Supply-chain audit (ci.yml `supply-chain-audit`: cargo-deny, dependency review, osv-scanner and zizmor)|yes, required as `Supply chain (cargo-deny)`|no|no|`nightly.yml` runs the full audit nightly|
+|Supply-chain audit (ci.yml `supply-chain-audit`: cargo-deny, dependency review, osv-scanner and zizmor)|yes, required through `ci-gate / verdict`|no|no|`nightly.yml` runs the full audit nightly|
 |CodeQL|no|no|no|`nightly.yml`, nightly|
 |Real-UI smoke subset (3 journeys, Ubuntu)|only on a PR with the `ci:heavy` label; the required gate passes without it|builds only, to keep caches warm|no (the full matrix covers it)|`nightly.yml`, or `e2e.yml` with `suite: smoke`|
 |Full journey matrix, Ubuntu + Windows (nextest profile `e2e-rc`: every journey except the five nightly variants)|no|no|yes|`e2e.yml`, `suite: release`|
