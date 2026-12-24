@@ -462,7 +462,7 @@ interface AddDraft {
 }
 
 /** Add location…: the role (fixed when `role` is given), a folder from the native picker and its display name. */
-export function AddLocationDialog({ role, open, onOpenChange }: { role: LocationRole | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddLocationDialog({ role, open, onOpenChange, onSaved }: { role: LocationRole | null; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown } = useDialogForm<AddDraft>(open, () => ({ role: role ?? "captures", path: null, name: "" }))
@@ -487,7 +487,7 @@ export function AddLocationDialog({ role, open, onOpenChange }: { role: Location
         run: () => {
           const path = values.path
           if (!path) return
-          return settingsWrite(client, () => library.libraryRegisterLocation(path, values.name.trim(), values.role))
+          return settingsWrite(client, () => library.libraryRegisterLocation(path, values.name.trim(), values.role)).then((r) => (r.ok && onSaved?.(), r))
         },
       }}
     >

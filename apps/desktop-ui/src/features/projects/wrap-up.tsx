@@ -56,6 +56,7 @@ import {
 } from "@/api/ipc"
 import { useLibraryEvent } from "@/api/events"
 import { libraryKey, libraryQuery } from "@/api/query"
+import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
@@ -649,6 +650,7 @@ export function resetArchiveChoices() {
 
 function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: boolean): WrapUpActionView {
   const m = useMessages()
+  const AddLocation = useAddPrerequisite("location")
   const durable = useQuery({
     ...closeStatusQuery(header.id),
     enabled: status.lifecycle === "closing",
@@ -778,9 +780,13 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
         onChange={(value) => setOriginals(value === "keep" ? "keep" : "trash")}
       />
       {destinations.length === 0 && locations.data ? (
-        <Link to="/settings/locations" className="text-sm underline underline-offset-2">
-          {m.wrapup_add_location()}
-        </Link>
+        AddLocation ? (
+          <AddLocation />
+        ) : (
+          <Link to="/settings/locations" className="text-sm underline underline-offset-2">
+            {m.wrapup_add_location()}
+          </Link>
+        )
       ) : null}
       {review && !offline && review.destinationCheck.identityMatches !== null ? <KeyValueList items={destinationFacts(m, review.destinationCheck, moves.reduce((t, f) => t + f.sizeBytes, 0))} /> : null}
       {refusal ? <Notice tone="warning" title={refusal} /> : null}
