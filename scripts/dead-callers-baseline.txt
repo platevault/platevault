@@ -252,10 +252,3 @@ deep_classify
 # staged public helper for solver backends; its first production caller lands
 # in bead astro-plan-lfi1y.1 (alias astro_plan-lfi1y.1), so only tests reach it until then.
 normalize_rotation_deg
-
-
-# astro-plan-eapw0 (PIX-FR-24, PIX-FR-25): the colour tile library API. Its production
-# caller is the tile IPC of astro-plan-cg9iq (PIX-FR-30, PIX-AC-41), a separate bead
-# of epic astro-plan-h69qs, so only tests reach it until then.
-colour_grid
-render_colour_tile

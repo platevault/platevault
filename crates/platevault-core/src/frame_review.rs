@@ -469,7 +469,10 @@ impl FrameReview {
         let (plane, size, stretch) = (request.plane, request.size, pixel_stretch(request.stretch));
         blocking(move || {
             let (samples, _) = decoded.plane(plane)?;
-            display::comparison_regions(samples.width, samples.height, size)
+            // A colour tile's coordinates are the colour grid's.
+            let (width, height) =
+                display::colour_grid(samples, 0).unwrap_or((samples.width, samples.height));
+            display::comparison_regions(width, height, size)
                 .into_iter()
                 .map(|region| decoded.render(plane, region, 0, &stretch))
                 .collect()
@@ -894,6 +897,24 @@ impl Decoded {
         stretch: &display::Stretch,
     ) -> Result<PreviewTile, LibraryError> {
         let (samples, statistics) = self.plane(plane)?;
+        // A CFA mosaic with a recorded pattern renders as the display-only
+        // colour tile (PIX-FR-24); every other plane stays gray.
+        if display::colour_grid(samples, 0).is_some() {
+            let tile = display::render_colour_tile(samples, statistics, region, level, stretch)
+                .map_err(pixel_error)?;
+            return Ok(PreviewTile {
+                plane,
+                level: tile.level,
+                x: tile.region.x,
+                y: tile.region.y,
+                width: tile.region.width,
+                height: tile.region.height,
+                applied_stretch: applied_stretch(tile.applied),
+                channels: tile.channels,
+                data: BASE64.encode(&tile.data),
+                masks: tile.masks.map(|masks| BASE64.encode(masks)),
+            });
+        }
         let tile = display::render_tile(samples, statistics, region, level, stretch)
             .map_err(pixel_error)?;
         Ok(PreviewTile {
@@ -904,8 +925,9 @@ impl Decoded {
             width: tile.region.width,
             height: tile.region.height,
             applied_stretch: applied_stretch(tile.applied),
-            gray: BASE64.encode(&tile.gray),
-            mask: tile.mask.map(|mask| BASE64.encode(mask)),
+            channels: 1,
+            data: BASE64.encode(&tile.gray),
+            masks: tile.mask.map(|mask| BASE64.encode(mask)),
         })
     }
 

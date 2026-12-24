@@ -216,9 +216,14 @@ pub struct CutoutRequest {
     pub sha256: String,
 }
 
-/// A rendered display tile: base64 8-bit gray values and, when any sample is
-/// masked, base64 category codes (0 valid, 1 NaN, 2 +Inf, 3 -Inf, 4 BLANK,
-/// 5 saturated). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
+/// A rendered display tile (PIX-FR-30): base64 8-bit `data` and, when any
+/// output pixel is masked, base64 category codes `masks` (0 valid, 1 NaN,
+/// 2 +Inf, 3 -Inf, 4 BLANK, 5 saturated), one per output pixel, not per
+/// channel. `channels` is 1 for a gray tile and 3 for the display-only colour
+/// tile of a CFA frame, whose `data` is interleaved R, G, B, so `data` holds
+/// `width * height * channels` bytes. For a colour tile `level`, `x`, `y`,
+/// `width` and `height` are in the colour grid (half the plane size per axis
+/// before binning). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
 /// image is cached.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,8 +236,9 @@ pub struct PreviewTile {
     pub width: u32,
     pub height: u32,
     pub applied_stretch: AppliedStretch,
-    pub gray: String,
-    pub mask: Option<String>,
+    pub channels: u8,
+    pub data: String,
+    pub masks: Option<String>,
 }
 
 /// Valid-sample statistics of one plane in plane units.
