@@ -10,6 +10,7 @@ import { type LinkChip, type LinkRecommendation, type NativePathWire, type Proje
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Messages } from "@/lib/i18n"
+import { pathText } from "@/lib/path-text"
 import { Pill } from "@/components/app/pill"
 import { TipText } from "@/components/app/tips"
 
@@ -97,7 +98,7 @@ export function useProjectFolder({ projectId, profileId, saved, picked, onPick }
     changed: picked !== undefined || available !== null,
     pick: onPick,
     error: refusal ? refusalText(m, refusal) : undefined,
-    defaultNote: unavailable ? m.project_folder_default_unavailable({ path: unavailable.display }) : undefined,
+    defaultNote: unavailable ? m.project_folder_default_unavailable({ path: pathText(unavailable) }) : undefined,
     recommendation: passes ? probe.data : undefined,
     blocked: parent !== null && !passes,
   }
