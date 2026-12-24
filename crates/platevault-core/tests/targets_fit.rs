@@ -241,6 +241,8 @@ async fn union_of_bands_across_project_rigs() {
             None,
             None,
             &SiteInput {
+                bortle_class: None,
+                sqm_override: None,
                 name: "Backyard".into(),
                 latitude_deg: BACKYARD.0,
                 longitude_deg: BACKYARD.1,

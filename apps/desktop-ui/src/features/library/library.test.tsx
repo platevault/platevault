@@ -1395,7 +1395,7 @@ function tonight(): Tonight_Serialize {
     peakAltitudeDeg: 70,
   }
   return {
-    site: { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 },
+    site: { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const },
     timeZone: "Europe/Amsterdam",
     night: "2026-10-29",
     criteria: EFFECTIVE,

@@ -139,6 +139,9 @@ mod settings_activity;
 #[path = "settings_audit.rs"]
 mod settings_audit;
 
+#[path = "site_darkness.rs"]
+mod site_darkness;
+
 #[path = "setup_state.rs"]
 mod setup_state;
 

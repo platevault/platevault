@@ -8,7 +8,7 @@ import type { TargetCandidate, TargetDetail_Serialize, TargetRow_Serialize, Targ
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 export { EFFECTIVE,  }
-export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0 }
+export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const }
 export const NIGHT = "2026-10-29"
 /** The night's bounds, local noon to local noon in Amsterdam (CET), and its astronomical darkness. */
 export const NIGHT_START = "2026-10-29T11:00:00Z"

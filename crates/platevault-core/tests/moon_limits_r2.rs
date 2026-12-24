@@ -36,6 +36,8 @@ async fn open(temp: &tempfile::TempDir) -> Arc<Library> {
 /// A saved site at Backyard with the obstruction `floor`; not the default.
 async fn site_with_floor(library: &Library, name: &str, floor: Option<f64>) -> Uuid {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: name.into(),
         latitude_deg: BACKYARD.0,
         longitude_deg: BACKYARD.1,

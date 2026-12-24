@@ -39,6 +39,8 @@ async fn open(database: &Path) -> Arc<Library> {
 /// Backyard as the default site, without Home's criteria.
 async fn default_site(library: &Library) -> ObservingSite {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Backyard".into(),
         latitude_deg: BACKYARD.0,
         longitude_deg: BACKYARD.1,
