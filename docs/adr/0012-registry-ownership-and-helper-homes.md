@@ -111,7 +111,7 @@ No check is added only to check. These are rejected: a hotkey lint script with a
 | Go-to leader key | `Ctrl+G`, `Cmd+G` on Mac, so `G` stays free as "good" on rows and in Review. Ruled by the owner on 2026-12-23 in the conductor chat ("cmd-g is good", answering the go-to leader proposal) |
 | Registry home | A `registry` module in `platevault-model`. No new crate: a crate adds about 8 dependency edges and `metadata_core` has no specta |
 | Helper home | Modules per concern in the existing homes plus the one-table `lib/README.md`. No package, no barrel |
-| Moon defaults | One typed registry entry, never a spec-only table. Owner ruling 2026-12-23: ship what the physics and we support, with researched defaults per band (distance at full Moon and width in days). The ADR states no values: they are "values per spec 047/063 Moon table", fixed in the Moon spec PR. Bandwidth is not a parameter: a narrowband or broadband class on the filter selects the profile |
+| Moon defaults | One typed registry entry, never a spec-only table. Owner ruling 2026-12-23: ship what the physics and we support, with researched defaults per band (distance at full Moon and width in days). The ADR states no values: they are "values per spec 047/063 Moon table", fixed in the Moon spec PR. A filter's passbands (centre and FWHM) are the only filter input of the Moon model; no class selects a profile (spec 047 FR-010a, D-W183). Standard passbands, standard filters and the Moon penalty thresholds are registry constants too (spec 047 data-model) |
 
 Pending, not decided here: exported band order (recommended default: Rust `Band` order); `routeLink` (no caller; recommended delete); the fate of `packages/contracts` and the bindings path at cutover.
 

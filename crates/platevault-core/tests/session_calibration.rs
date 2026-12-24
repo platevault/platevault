@@ -456,7 +456,7 @@ async fn adopt_masters(world: &World, masters: &[(&str, &str, CaptureMetadata)])
     let stacks = std::fs::canonicalize(stacks).unwrap();
     let results = world
         .library
-        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Results)
+        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Captures)
         .await
         .unwrap();
     let mut source_frames = Vec::new();

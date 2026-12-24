@@ -100,6 +100,9 @@ mod projects;
 #[path = "reader_load.rs"]
 mod reader_load;
 
+#[path = "results_retired.rs"]
+mod results_retired;
+
 #[path = "rig_versions.rs"]
 mod rig_versions;
 

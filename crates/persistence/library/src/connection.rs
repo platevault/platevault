@@ -77,6 +77,9 @@ pub async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *txn).await?;
+    if !fresh {
+        retire_results_locations(&mut txn).await?;
+    }
     if fresh {
         plan_criteria::seed_library(&mut txn, None).await?;
     }
@@ -90,6 +93,21 @@ pub async fn install_schema(conn: &mut SqliteConnection) -> Result<()> {
         )));
     }
     txn.commit().await?;
+    Ok(())
+}
+
+/// LIB-FR-32: the Results role is dropped, so a location stored with role
+/// `results` is retired once, at open. Catalog-only: no file is read or
+/// changed, and the stored role text stays for [`location_from_row`] to decode.
+/// Idempotent: a retired row no longer matches.
+async fn retire_results_locations(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "UPDATE locations SET lifecycle = 'retired', decision_revision = decision_revision + 1 \
+         WHERE role = ?1 AND lifecycle = 'active'",
+    )
+    .bind(LEGACY_RESULTS_ROLE)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
