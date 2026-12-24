@@ -186,6 +186,56 @@ pub async fn load_session_row(conn: &mut SqliteConnection, id: Uuid) -> Result<S
     .await?;
     let mut asset_ids = members.iter().map(|id| parse_uuid(id)).collect::<Result<Vec<_>>>()?;
     asset_ids.sort_unstable();
+    session_row(id, &row, asset_ids)
+}
+
+/// [`load_session_row`] for each of `ids`, in order, in two queries.
+///
+/// # Errors
+/// `NotFound` for an unknown session.
+pub async fn load_session_rows(
+    conn: &mut SqliteConnection,
+    ids: &[Uuid],
+) -> Result<Vec<SessionRow>> {
+    let wanted = to_json(&ids.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    let rows = sqlx::query(
+        "SELECT id, capture_key, grouping_revision, decision_revision, provisional, date_basis, \
+         framing, name, notes, superseded_by FROM sessions \
+         WHERE id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(&wanted)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut by_id = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        by_id.insert(parse_uuid(&row.try_get::<String, _>("id")?)?, row);
+    }
+    let members = sqlx::query(
+        "SELECT session_id, asset_id FROM session_members \
+         WHERE session_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(&wanted)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut assets_of: HashMap<Uuid, Vec<Uuid>> = HashMap::with_capacity(rows.len());
+    for member in &members {
+        assets_of
+            .entry(parse_uuid(&member.try_get::<String, _>("session_id")?)?)
+            .or_default()
+            .push(parse_uuid(&member.try_get::<String, _>("asset_id")?)?);
+    }
+    ids.iter()
+        .map(|id| {
+            let row =
+                by_id.get(id).ok_or_else(|| LibraryError::NotFound(format!("session {id}")))?;
+            let mut asset_ids = assets_of.get(id).cloned().unwrap_or_default();
+            asset_ids.sort_unstable();
+            session_row(*id, row, asset_ids)
+        })
+        .collect()
+}
+
+fn session_row(id: Uuid, row: &SqliteRow, asset_ids: Vec<Uuid>) -> Result<SessionRow> {
     Ok(SessionRow {
         session: Session {
             id,
@@ -281,9 +331,19 @@ pub async fn summarize_rows(
 ) -> Result<Vec<SessionSummary>> {
     let mut spans = Vec::with_capacity(rows.len());
     let mut all: Vec<CopyBrief> = Vec::new();
+    // One read of every row's copies, then each row's share, as `scoped_members`
+    // narrows them: its recorded members within `members`.
+    let wanted: BTreeSet<Uuid> =
+        rows.iter().flat_map(|row| row.session.asset_ids.iter().copied()).collect();
+    let copies: HashMap<Uuid, CopyBrief> = load_copies::<CopyBrief>(conn, &wanted)
+        .await?
+        .into_iter()
+        .map(|copy| (copy.id, copy))
+        .collect();
     for row in &mut rows {
         let start = all.len();
-        all.extend(scoped_members::<CopyBrief>(conn, row, members).await?);
+        row.session.asset_ids.retain(|id| copies.get(id).is_some_and(|copy| members.holds(copy)));
+        all.extend(row.session.asset_ids.iter().filter_map(|id| copies.get(id)).cloned());
         spans.push(start..all.len());
     }
     let sessions: Vec<Uuid> = rows.iter().map(|row| row.session.id).collect();
@@ -293,6 +353,7 @@ pub async fn summarize_rows(
         Members::Trashed => HashMap::new(),
     };
     let mut summaries = Vec::with_capacity(rows.len());
+    let mut rigs = sessions_browse::session_rigs(conn, &sessions).await?;
     // Quality and measurements read the copies' decisions and fingerprints, so
     // only captures that can differ from Unreviewed are read in full.
     let needed = view.copy_ids_needing_quality(conn).await?;
@@ -304,7 +365,7 @@ pub async fn summarize_rows(
     for (row, span) in rows.into_iter().zip(spans) {
         let successors = successors_of(conn, &row).await?;
         let mut summary = view.summary(row, &all[span.clone()], successors, members);
-        summary.rig = sessions_browse::session_rig(conn, summary.session.id).await?;
+        summary.rig = rigs.remove(&summary.session.id);
         summary.duplicates = duplicates.remove(&summary.session.id);
         view.fill_quality(conn, &mut summary, &all[span], members, &full).await?;
         summaries.push(summary);
