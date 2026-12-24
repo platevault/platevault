@@ -28,7 +28,9 @@ pub mod level;
 pub mod measure;
 pub mod plane;
 mod psf;
+mod samples;
 mod stars;
 mod stats;
 
 pub use plane::*;
+pub use samples::{Canceled, Layout, Params, Samples};
