@@ -95,12 +95,12 @@ session's Review finished so Add to Project admits it).
 across a quit; `relaunch` keeps only webview storage.
 
 **Volume identity.** The library refuses a location whose volume it cannot
-identify (`identity_conflict`, "volume identity is unqualified"). The
-`fleet-desktop-test` container has no `/dev/disk/by-uuid`, so mount
-`/dev/disk` and the root's block node read-only (`-v /dev/disk:/dev/disk:ro
--v /dev/nvme0n1p1:/dev/nvme0n1p1:ro`, as the `s9d3t` run script does). A
-tempdir on the container overlay can never register, so point
-`PV_E2E_FIXTURE_DIR` (read by `library_shell_harness`) at a bind-mounted directory.
+identify (`identity_conflict`, "volume identity is unqualified"). On Linux the
+identity is the filesystem UUID under `/dev/disk/by-uuid`, which the
+`fleet-desktop-test` container does not have. `common::library::fixture_dir`
+returns a scratch folder for a journey's fixtures and, where that directory is
+missing, names the folder a volume in the table below, so no bind mount of
+`/dev/disk` is needed. `PV_E2E_FIXTURE_DIR` still picks the parent folder.
 
 **Named volumes and eject.** The `e2e` build also reads a volume table from the
 file `PV_E2E_VOLUMES`, which the harness points at its instance directory.
