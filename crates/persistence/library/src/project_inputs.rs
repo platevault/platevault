@@ -648,23 +648,27 @@ async fn remember_project_folder(conn: &mut SqliteConnection, parent: &NativePat
     Ok(())
 }
 
-/// A session [`Catalog::project_confirmable_sessions`] found: its suggested
-/// rig and its Target.
+/// A session [`Catalog::project_confirmable_sessions`] found: the Target it
+/// joins on and what is left to confirm.
 #[derive(Clone, Debug)]
 pub struct ConfirmableCandidate {
     pub session_id: Uuid,
     pub target_id: Uuid,
-    pub rig_id: Uuid,
+    /// The Target is only suggested: confirm it first.
+    pub confirms_target: bool,
+    /// The suggested rig to confirm; `None` when the session's rig is confirmed already.
+    pub rig_id: Option<Uuid>,
     pub date_basis: Option<String>,
 }
 
 impl Catalog {
     /// The sessions one step from the Add sessions… picker of Project `id`
     /// (F-26): current sessions with live frames that the Project doesn't
-    /// hold, whose Target counts as confirmed and is a subject, whose review
-    /// is finished, and whose rig is not confirmed but suggested, the
-    /// suggested rig being on the Project's list. Confirming that rig makes
-    /// them Ready. An open Project only. Read-only.
+    /// hold, whose review is finished and that lack only a Target, a rig or
+    /// both: a Target that counts as confirmed and is a subject, or a
+    /// suggested one that is, and a rig that is confirmed, or suggested and on
+    /// the Project's list. Confirming those makes them Ready. An open Project
+    /// only. Read-only.
     ///
     /// # Errors
     /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
@@ -689,13 +693,17 @@ async fn confirmable_candidates(
         return Ok(Vec::new());
     }
     let rows = sqlx::query(
-        "SELECT s.id AS session_id, s.date_basis, ea.equipment_id AS rig_id \
+        "SELECT s.id AS session_id, s.date_basis, \
+         (SELECT ea.equipment_id FROM associations ea WHERE ea.session_id = s.id \
+          AND ea.kind = 'equipment' AND ea.state = 'suggested' AND ea.equipment_id IS NOT NULL \
+          AND EXISTS (SELECT 1 FROM project_rigs pr WHERE pr.project_id = ?1 \
+          AND pr.equipment_id = ea.equipment_id) ORDER BY ea.equipment_id LIMIT 1) AS rig_id, \
+         (SELECT ta.target_id FROM associations ta WHERE ta.session_id = s.id \
+          AND ta.kind = 'target' AND ta.state = 'suggested' AND ta.target_id IS NOT NULL \
+          AND EXISTS (SELECT 1 FROM project_subjects ps WHERE ps.project_id = ?1 \
+          AND ps.target_id = ta.target_id) ORDER BY ta.target_id LIMIT 1) AS suggested_target \
          FROM sessions s \
-         JOIN associations ea ON ea.session_id = s.id AND ea.kind = 'equipment' \
-         AND ea.state = 'suggested' AND ea.equipment_id IS NOT NULL \
          WHERE s.superseded_by IS NULL \
-         AND EXISTS (SELECT 1 FROM project_rigs pr WHERE pr.project_id = ?1 \
-         AND pr.equipment_id = ea.equipment_id) \
          AND EXISTS (SELECT 1 FROM live_assets a WHERE a.session_id = s.id) \
          AND NOT EXISTS (SELECT 1 FROM project_sessions held WHERE held.project_id = ?1 \
          AND held.session_id = s.id) \
@@ -716,21 +724,41 @@ async fn confirmable_candidates(
     let mut found = Vec::new();
     for row in &rows {
         let session_id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let suggested_rig =
+            row.try_get::<Option<String>, _>("rig_id")?.map(|rig| parse_uuid(&rig)).transpose()?;
+        let suggested_target = row
+            .try_get::<Option<String>, _>("suggested_target")?
+            .map(|target| parse_uuid(&target))
+            .transpose()?;
         let admission = admission::read_admission(conn, session_id).await?;
-        // Only the rig is missing: the Target counts as confirmed and review is done.
+        // Review is finished; what the session lacks is its Target, its rig, or both.
         let intake = &admission.intake;
         if intake.superseded
-            || intake.readiness() != SessionReadiness::NeedsRig
             || !intake.review_finished
             || intake.unreviewed_frames > 0
             || intake.changed_frames > 0
         {
             continue;
         }
-        let Some(target_id) =
-            crate::admission::session_target(conn, session_id, &targets).await?.target()
-        else {
-            continue;
+        let (target_id, confirms_target, rig_id) = match intake.readiness() {
+            SessionReadiness::NeedsRig => {
+                let Some(rig_id) = suggested_rig else { continue };
+                let Some(target_id) =
+                    crate::admission::session_target(conn, session_id, &targets).await?.target()
+                else {
+                    continue;
+                };
+                (target_id, false, Some(rig_id))
+            }
+            SessionReadiness::NeedsTarget => {
+                let Some(target_id) = suggested_target else { continue };
+                // A confirmed rig stands; without one the suggested rig must be on the list.
+                if intake.rig_id.is_none() && suggested_rig.is_none() {
+                    continue;
+                }
+                (target_id, true, if intake.rig_id.is_some() { None } else { suggested_rig })
+            }
+            _ => continue,
         };
         if !subjects.contains(&target_id) {
             continue;
@@ -738,7 +766,8 @@ async fn confirmable_candidates(
         found.push(ConfirmableCandidate {
             session_id,
             target_id,
-            rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
+            confirms_target,
+            rig_id,
             date_basis: row.try_get("date_basis")?,
         });
     }

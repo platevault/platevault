@@ -20,7 +20,7 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
-const item = (sessionId: string): ConfirmableSession => ({ sessionId, targetId: "t-m1", rigId: "rig-1", rigName: "RedCat 51", dateBasis: "2026-09-18" })
+const item = (sessionId: string, over: Partial<ConfirmableSession> = {}): ConfirmableSession => ({ sessionId, targetId: "t-m1", confirmsTarget: false, rigId: "rig-1", rigName: "RedCat 51", dateBasis: "2026-09-18", ...over })
 const added = (leftOut: string[]): ActionResult<ConfirmAndAdded> => ({ ok: true, data: { desired: {} as ConfirmAndAdded["desired"], added: [], leftOut: leftOut.map((sessionId) => ({ sessionId, blockers: [] })) } })
 
 function mount(confirmAndAdd: (sessions: string[]) => Promise<ActionResult<ConfirmAndAdded>>, unavailable: string | null = null) {
@@ -39,6 +39,22 @@ it("sends every listed session in one call and names the one left out", async ()
   await userEvent.setup().click(screen.getByRole("button", { name: m.project_add_confirmable_action() }))
   await waitFor(() => expect(send).toHaveBeenCalledWith(["s-1", "s-2"]))
   expect(await screen.findByText(m.project_add_left_out({ sessions: "s-2" }))).toBeVisible()
+})
+
+it("says what each row confirms: the rig, the Target, or both", () => {
+  mockIPC(() => null)
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <ConfirmableSessions
+        items={[item("s-1"), item("s-2", { confirmsTarget: true, rigId: null, rigName: null }), item("s-3", { confirmsTarget: true })]}
+        confirmAndAdd={async () => added([])}
+        unavailable={null}
+      />
+    </QueryClientProvider>,
+  )
+  expect(screen.getByText(m.project_add_confirmable_row({ session: "s-1", rig: "RedCat 51" }))).toBeVisible()
+  expect(screen.getByText(m.project_add_confirmable_row_target({ session: "s-2" }))).toBeVisible()
+  expect(screen.getByText(m.project_add_confirmable_row_both({ session: "s-3", rig: "RedCat 51" }))).toBeVisible()
 })
 
 it("does not send while the Project cannot take sessions", async () => {
