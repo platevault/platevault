@@ -75,3 +75,22 @@ async function waitForSection(id: string): Promise<HTMLElement> {
     return section
   })
 }
+
+describe("Setup page refresh", () => {
+  it("F-43: a location registered outside the page appears without a reload", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    try {
+      const host = settingsHost(catalog({ locations: [location("loc-cap", "Astro-T7 captures", "captures")], setup: "not_started", scans: [] }))
+      mockIPC(host.handler)
+      render(<AppRoot router={createAppRouter(createMemoryHistory({ initialEntries: ["/setup"] }))} client={createQueryClient()} />)
+      expect(await screen.findByText("Astro-T7 captures")).toBeTruthy()
+      await host.handler("library_register_location", { path: { encoding: "utf8", components: ["x", "elsewhere"] }, displayName: "Registered elsewhere", role: "calibration" })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100)
+      })
+      expect(await screen.findByText("Registered elsewhere")).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

@@ -4,12 +4,15 @@
 //! Decoders from catalog rows to model values: locations, assets and associations.
 
 use platevault_model::{
-    Asset, Association, AssociationKind, Availability, Location, LocationLifecycle,
+    Asset, Association, AssociationKind, Availability, Location, LocationLifecycle, LocationRole,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
 use super::{from_json, from_text, parse_uuid, path_from_key, revision, LocationFailure, Result};
+
+/// The stored text of the dropped Results role (LIB-FR-32), decoded for a Retired row only.
+pub const LEGACY_RESULTS_ROLE: &str = "results";
 
 pub fn location_failure_from_row(row: &SqliteRow) -> Result<Option<LocationFailure>> {
     let availability: Availability = from_text(&row.try_get::<String, _>("availability")?)?;
@@ -24,11 +27,21 @@ pub fn location_failure_from_row(row: &SqliteRow) -> Result<Option<LocationFailu
 }
 
 pub fn location_from_row(row: &SqliteRow) -> Result<Location> {
+    let lifecycle: LocationLifecycle = from_text(&row.try_get::<String, _>("lifecycle")?)?;
+    let role_text: String = row.try_get("role")?;
+    let role = if role_text == LEGACY_RESULTS_ROLE && lifecycle == LocationLifecycle::Retired {
+        // shortcut: the dropped Results role has no variant, so its retired history
+        // row reads as Captures. Every consumer of a role also requires an Active
+        // location; remove this with the last catalog that stored `results`.
+        LocationRole::Captures
+    } else {
+        from_text(&role_text)?
+    };
     Ok(Location {
         id: parse_uuid(&row.try_get::<String, _>("id")?)?,
         name: row.try_get("name")?,
         path: path_from_key(&row.try_get::<Vec<u8>, _>("path_key")?)?,
-        role: from_text(&row.try_get::<String, _>("role")?)?,
+        role,
         identity: from_json(&row.try_get::<String, _>("identity")?)?,
         decision_revision: revision(row.try_get("decision_revision")?)?,
         availability: from_text(&row.try_get::<String, _>("availability")?)?,
@@ -36,7 +49,7 @@ pub fn location_from_row(row: &SqliteRow) -> Result<Location> {
         used_bytes: None,
         low_space: None,
         last_observed_at: row.try_get("last_observed_at")?,
-        lifecycle: from_text(&row.try_get::<String, _>("lifecycle")?)?,
+        lifecycle,
         volume_kind: from_text(&row.try_get::<String, _>("volume_kind")?)?,
     })
 }
