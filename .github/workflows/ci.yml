@@ -777,11 +777,7 @@ jobs:
       # run 51314757310 (284 failures, the same groups as a local macOS run):
       # 23 modules of the platevault_core `it` binary, six platevault_core lib
       # modules and ten single tests, most of them non-UTF-8 file names, which
-      # APFS refuses. Drop an entry once its tests pass on macOS. Five more
-      # were added from PR run 51539494165: four `apply::tests::` tests of the
-      # platevault_core lib and one of desktop_shell::library_commands, all
-      # because macOS temp dirs sit under the `/var` system folder that
-      # PREP-FR-22's parent guard refuses; see grp-tmu.55.8.
+      # APFS refuses. Drop an entry once its tests pass on macOS.
       MACOS_KNOWN_FAILURES: >-
         (binary_id(platevault_core::it) & (
         test(/^wrap_up::/) | test(/^project_apply::/) | test(/^view_open::/)
@@ -796,11 +792,7 @@ jobs:
         | (binary_id(platevault_core) & (
         test(/^new_captures::tests::/) | test(/^inventory::held_file_volume::/)
         | test(/^testing::volumes::/) | test(/^inventory::save_by_rename_probe::/)
-        | test(/^handoff::tests::/) | test(/^apply::files::/)
-        | test(=apply::tests::a_siril_project_in_copies_mode_needs_symlinks)
-        | test(=apply::tests::any_profile_takes_either_mode)
-        | test(=apply::tests::symlinks_mode_on_a_volume_without_links_refuses_naming_the_folder)
-        | test(=apply::tests::symlinks_mode_without_developer_mode_refuses_with_its_own_error)))
+        | test(/^handoff::tests::/) | test(/^apply::files::/)))
         | (binary_id(app_core) & test(=tool_launch::tests::launch_refuses_a_working_dir_that_is_not_utf8))
         | (binary_id(desktop_shell::library_controls) & (
         test(=a_frame_written_where_the_trash_step_took_one_counts_without_a_scan)
@@ -808,8 +800,6 @@ jobs:
         | test(=an_archive_announces_the_locations_its_records_leave_and_reach)
         | test(=cancel_by_the_started_id_settles_a_held_apply_canceled)
         | test(=close_stop_leaves_a_resumable_closing_project)))
-        | (binary_id(desktop_shell::library_commands)
-        & test(=project_group_removal_and_view_settings_take_their_arguments))
         | (binary_id(desktop_shell::library_restart)
         & test(=an_applied_project_survives_a_restart_and_apply_has_nothing_to_change))
         | (binary_id(workflow_profiles) & (
