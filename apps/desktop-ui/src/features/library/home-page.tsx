@@ -30,6 +30,7 @@ import {
   type SessionSummary,
 } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
+import { ISSUES_QUERY, issueBadgeCounts } from "@/app/status-bar"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem, StepLink } from "@/components/app/contracts"
@@ -84,6 +85,9 @@ export function HomePage() {
     dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
   const calibration = useQuery({ ...allSessionsBrowseQuery({ status: "needs_calibration" }), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
   const work = data ? pendingWork(data) : []
+  // The one count the status bar and the source list read: the Sessions holding any issue, each once (F-35).
+  const issues = useQuery(ISSUES_QUERY)
+  const sessionsWithIssues = issues.data ? issueBadgeCounts(issues.data).sessions : undefined
   const pendingRows = pendingWithCalibration(work, calibration.data?.rows ?? [])
   const jobs = data ? data.runningWork.filter((w) => w.kind !== "import") : []
   const activeLocations = (locations.data ?? []).filter((s) => s.location.lifecycle === "active")
@@ -101,9 +105,9 @@ export function HomePage() {
     {
       id: "home-pending",
       title: m.home_pending_work(),
-      count: data ? work.length + data.topLine.needsCalibration : undefined,
+      count: sessionsWithIssues,
       flush: data !== null,
-      actions: data ? allAction(m, follow, "home-pending", work.length + data.topLine.needsCalibration, { to: "/sessions", search: { pending: "1" } }) : [],
+      actions: sessionsWithIssues !== undefined ? allAction(m, follow, "home-pending", sessionsWithIssues, { to: "/sessions", search: { issues: "with-issues", library: "1" } }) : [],
       content: dashboardBody((d) => <PendingTable dashboard={d} rows={pendingRows} calibration={calibration} follow={follow} />),
     },
     {

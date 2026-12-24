@@ -126,6 +126,13 @@ function pageName(m: Messages, page: IssuePage, issues: readonly LibraryIssue[])
   }
 }
 
+/** How many rows hold an issue on the Sessions page and on Projects' pages, every severity together: the rows the status-bar counters count, each once. */
+export function issueBadgeCounts(view: IssueView | undefined): { sessions: number; projects: number } {
+  const pages = view?.pageRows ?? []
+  const sum = (kind: "sessions" | "project") => pages.filter((entry) => entry.page.kind === kind).reduce((total, entry) => total + entry.rows, 0)
+  return { sessions: sum("sessions"), projects: sum("project") }
+}
+
 /** A counter's words: "2 errors", "1 warning", "3 info". */
 function counterLabel(m: Messages, severity: IssueSeverity, count: number): string {
   if (severity === "danger") return m.status_bar_errors({ count })
