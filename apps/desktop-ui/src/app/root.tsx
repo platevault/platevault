@@ -6,6 +6,8 @@
  */
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider } from "@tanstack/react-router"
+import { AddRigProvider } from "./add-rig"
+import { AddRigOverlay } from "@/features/settings/add-rig-overlay"
 import { AddToLibraryDialog } from "@/features/library/calibration-adopt"
 import { useRefreshOnLibraryChange } from "@/api/changes"
 import type { AppRouter } from "@/routes"
@@ -23,7 +25,9 @@ export function AppRoot({ router, client }: { router: AppRouter; client: QueryCl
     <QueryClientProvider client={client}>
       <LibraryChanges />
       <AdoptOfferDialogProvider dialog={AdoptOffer}>
-        <RouterProvider router={router} />
+        <AddRigProvider control={AddRigOverlay}>
+          <RouterProvider router={router} />
+        </AddRigProvider>
       </AdoptOfferDialogProvider>
     </QueryClientProvider>
   )
