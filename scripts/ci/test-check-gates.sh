@@ -2,9 +2,10 @@
 # Copyright (C) 2024-2026 Sjors Robroek
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Scripted cases for scripts/ci/check-gates.sh, the verdict of the `integration`
-# and `ui-e2e-gate` aggregates, plus a drift check against ci.yml's own job `if:`
-# conditions. Offline. Needs bash, jq and python3.
+# Scripted cases for scripts/ci/check-gates.sh, the logic of the `verdict` job
+# ("ci-gate / verdict"): the integration, ui and supply-chain groups, alone and
+# together, plus a drift check against ci.yml's own job `if:` conditions.
+# Offline. Needs bash, jq and python3.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -13,6 +14,9 @@ fail=0
 
 INTEGRATION_JOBS="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy"
 UI_JOBS="heavy release-scripts"
+SUPPLY_JOBS="supply-chain-audit"
+VERDICT_GATE="integration,ui,supply-chain"
+ALL_JOBS="$INTEGRATION_JOBS $UI_JOBS $SUPPLY_JOBS"
 UI_IDLE="heavy=skipped release-scripts=skipped"
 
 # needs_json "<jobs>" "<default result>" "job=result ..." -> NEEDS JSON
@@ -194,6 +198,34 @@ case_ "ui: PR, HEAVY_TIER empty is refused" fail ui "false false false false" "$
 case_ "integration: PR, HEAVY_TIER garbage is refused" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE" false "" pull_request false yes
 case_ "ui: PR, scripts lane, release-scripts skipped" fail ui "false false true false" "$UI_JOBS" success "$UI_IDLE" false "" pull_request
 
+# --- supply-chain: the shared audit must succeed on a pull request and in the queue ---
+for event in pull_request merge_group; do
+  case_ "supply-chain: $event, audit succeeded" pass supply-chain "false true false false" "$SUPPLY_JOBS" success "" false "" "$event"
+  case_ "supply-chain: $event, audit failed" fail supply-chain "false true false false" "$SUPPLY_JOBS" success "supply-chain-audit=failure" false "" "$event"
+  case_ "supply-chain: $event, audit cancelled" fail supply-chain "false true false false" "$SUPPLY_JOBS" success "supply-chain-audit=cancelled" false "" "$event"
+  case_ "supply-chain: $event, audit skipped" fail supply-chain "false true false false" "$SUPPLY_JOBS" success "supply-chain-audit=skipped" false "" "$event"
+  case_ "supply-chain: $event, audit result missing" fail supply-chain "false true false false" "$SUPPLY_JOBS" success "supply-chain-audit=__nokey__" false "" "$event"
+done
+case_ "supply-chain: push, audit skipped by design" pass supply-chain "false true false false" "$SUPPLY_JOBS" success "supply-chain-audit=skipped" false "" push
+case_ "supply-chain: push, audit ran and succeeded" pass supply-chain "false true false false" "$SUPPLY_JOBS" success "" false "" push
+case_ "supply-chain: push, audit failed" fail supply-chain "false true false false" "$SUPPLY_JOBS" success "supply-chain-audit=failure" false "" push
+case_ "supply-chain: audit left out of needs" fail supply-chain "false true false false" "heavy" success "" false "" pull_request
+case_ "supply-chain: change detection failed" fail supply-chain "" "$SUPPLY_JOBS" success "changes=failure" false "" pull_request
+case_ "supply-chain: draft" fail supply-chain "" "$SUPPLY_JOBS" skipped "changes=skipped" true
+case_ "gate list: unknown group is refused" fail "integration,nonsense" "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE" false "" pull_request
+case_ "gate list: empty list is refused" fail "," "false true false false" "$INTEGRATION_JOBS" success "$FRONTEND_ONLY_IDLE" false "" pull_request
+
+# --- verdict: every group in one call, as ci.yml's `verdict` job runs it ---
+VERDICT_PR_IDLE="$PR_FRONTEND_IDLE heavy=skipped release-scripts=skipped"
+case_ "verdict: PR, frontend lane, every group correct" pass "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE" false "" pull_request
+case_ "verdict: PR, a frontend job failed" fail "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE frontend-lint=failure" false "" pull_request
+case_ "verdict: PR, the heavy tier failed" fail "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE heavy=failure" false "" pull_request
+case_ "verdict: PR, the supply-chain audit failed" fail "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE supply-chain-audit=failure" false "" pull_request
+case_ "verdict: PR, the supply-chain audit skipped" fail "$VERDICT_GATE" "false true false false" "$ALL_JOBS" success "$VERDICT_PR_IDLE supply-chain-audit=skipped" false "" pull_request
+case_ "verdict: PR, release-scripts left out of needs" fail "$VERDICT_GATE" "false true false false" "${ALL_JOBS/release-scripts /}" success "${VERDICT_PR_IDLE/release-scripts=skipped/}" false "" pull_request
+case_ "verdict: PR, docs-only, every job idle but the audit" pass "$VERDICT_GATE" "false false false false" "$ALL_JOBS" success "$IDLE heavy=skipped release-scripts=skipped" false "" pull_request
+case_ "verdict: push, docs-only, audit skipped, test lanes ran" pass "$VERDICT_GATE" "false false false false" "$ALL_JOBS" success "$QUEUE_IDLE heavy=skipped release-scripts=skipped supply-chain-audit=skipped" false "" push
+
 # --- fail-closed cases that the lane outputs alone cannot express ---
 case_ "integration: catalog-xvfb left out of needs" fail integration "true false false false" "${INTEGRATION_JOBS/catalog-xvfb /}" success "$RUST_ONLY_IDLE"
 # A missing lane decision must not read as an idle lane (review of 1190c2f1c).
@@ -335,17 +367,17 @@ for rust in $bools; do for frontend in $bools; do for scripts in $bools; do for 
   desktop_vitest=${pair%%:*} ui_vitest=${pair#*:}
   for all_files in "docs/a.md" "docs/a.md,.github/workflows/signed-build-check.yml" "docs/a.md,.GitHub/Workflows/BUILD-Installers.yml"; do
     grid_args+=("rust=$rust frontend=$frontend scripts=$scripts spec_contracts=$spec event=$event heavy=$heavy queue_covered=$covered drift_cargo=$dcargo ui_vitest=$ui_vitest desktop_vitest=$desktop_vitest all_files=$all_files")
-    grid_lanes+=("$rust $frontend $scripts $spec $heavy $covered $dcargo $ui_vitest $desktop_vitest $all_files")
+    grid_lanes+=("$rust $frontend $scripts $spec $heavy $covered $dcargo $ui_vitest $desktop_vitest $event $all_files")
   done
   done
 done; done; done; done; done; done; done
 combos=${#grid_args[@]}
 evaluated=$(printf '%s\n' "${grid_args[@]}" | python3 scripts/ci/gate-if-eval.py --batch .github/workflows/ci.yml)
 while IFS=$'\t' read -r index job cond; do
-  case " $INTEGRATION_JOBS $UI_JOBS " in *" $job "*) ;; *) continue ;; esac
-  read -r rust frontend scripts spec heavy covered dcargo ui_vitest desktop_vitest all_files <<<"${grid_lanes[$index]}"
+  case " $ALL_JOBS " in *" $job "*) ;; *) continue ;; esac
+  read -r rust frontend scripts spec heavy covered dcargo ui_vitest desktop_vitest event all_files <<<"${grid_lanes[$index]}"
   want=false
-  if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" UI_VITEST="$ui_vitest" DESKTOP_VITEST="$desktop_vitest" ALL_FILES="$all_files" \
+  if RUST="$rust" FRONTEND="$frontend" SCRIPTS="$scripts" SPEC_CONTRACTS="$spec" HEAVY="$heavy" HEAVY_TIER=false QUEUE_COVERED="$covered" DRIFT_CARGO="$dcargo" UI_VITEST="$ui_vitest" DESKTOP_VITEST="$desktop_vitest" ALL_FILES="$all_files" EVENT="$event" \
     expected "$job"; then
     want=true
   fi
@@ -574,7 +606,7 @@ else
 fi
 
 # Every job named in a gate's needs: list must be one the drift check evaluated.
-for job in $INTEGRATION_JOBS $UI_JOBS; do
+for job in $ALL_JOBS; do
   if ! python3 scripts/ci/gate-if-eval.py .github/workflows/ci.yml rust=true | cut -f1 | grep -qx "$job"; then
     echo "FAIL: $job has no readable if: in ci.yml, so the drift check did not cover it"
     fail=1

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # One decision for the whole Rust test selection, from the per-shard counts that
-# the `rust-tests` shards upload (ci.yml `integration`).
+# the `rust-tests` shards upload (ci.yml `verdict`).
 #
 # An empty partition is legal, so a shard with 0 tests is fine. What is not fine
 # is a shard whose count was not READ: a missing file, a count that is not a
