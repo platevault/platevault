@@ -316,7 +316,9 @@ fn the_rendered_text_claims_only_astronomy() {
 /// one decimal, rounded up so "at least" never understates the limit.
 #[test]
 fn a_curve_limit_is_stated_to_one_decimal_rounded_up() {
-    for (limit, text) in [(26.953_127_f64, "27.0"), (12.3, "12.3"), (6.241, "6.3")] {
+    for (limit, text) in
+        [(26.953_127_f64, "27.0"), (12.3, "12.3"), (6.241, "6.3"), (0.1 + 0.2, "0.3"), (0.0, "0.0")]
+    {
         let snapshot = CalendarSnapshot {
             moon_limits: vec![NightMoonLimit {
                 night: date!(2026 - 10 - 24),
