@@ -16,6 +16,7 @@
  */
 import type { BuiltinPreset } from "@/api/ipc"
 import { defaultStringifySearch } from "@tanstack/react-router"
+import { ISSUE_SEVERITIES } from "@/components/app/issue-copy"
 import { BANDS, CATALOGUES, parseSort } from "@/features/targets/targets-model"
 
 /** Reads one search value: the typed value, or undefined to drop it. */
@@ -118,12 +119,12 @@ export const INTAKE_STEP_VALUES = ["target", "rig", "review"] as const
 /** A Project's tabs (features/projects/project-page.tsx `PROJECT_TABS`), and the old `wrap-up` link it redirects. */
 export const PROJECT_STAGE_VALUES = ["sessions", "calibrate", "view", "output", "wrap-up"] as const
 /** The Sessions filters (features/library/sessions-page.tsx `FILTERS`), Needs review and All. */
-export const SESSION_FILTER_VALUES = ["all", "needs-review", "needs-target", "not-in-project", "needs-calibration", "duplicates", "trashed"] as const
+const SESSION_FILTER_VALUES = ["all", "needs-review", "needs-target", "not-in-project", "needs-calibration", "duplicates", "trashed"] as const
 /** The Import sheet's steps (features/library/import-dialog.tsx `STEPS`). */
 export const IMPORT_STEP_VALUES = ["source", "review", "run"] as const
 
 /** The Import sheet's keys, on every route (the root's search). */
-export const OVERLAY_SEARCH = {
+const OVERLAY_SEARCH = {
   sheet: oneOf(["import"]),
   importId: text,
   importStep: oneOf(IMPORT_STEP_VALUES),
@@ -152,7 +153,7 @@ const TARGETS_SEARCH = {
 export const ROUTE_SEARCH = {
   "/": {},
   "/design-system": { review: text, reviewStep: text },
-  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, severity: oneOf(["danger", "warning", "info"]), library: oneOf(["1"]), q: text, group: oneOf(["night", "rig"]), rig: repeated, pending: oneOf(["1"]), open: text },
+  "/sessions": { filter: oneOf(SESSION_FILTER_VALUES), issues, severity: oneOf(ISSUE_SEVERITIES), library: oneOf(["1"]), q: text, group: oneOf(["night", "rig"]), rig: repeated, pending: oneOf(["1"]), open: text },
   "/sessions/$sessionId": { step: oneOf(INTAKE_STEP_VALUES) },
   "/sessions/$sessionId/duplicates": {},
   "/import": { import: text, step: oneOf(IMPORT_STEP_VALUES), location: text },

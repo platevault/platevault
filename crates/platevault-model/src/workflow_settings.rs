@@ -12,6 +12,7 @@
 //! criteria hold the curves (D-W175).
 
 use serde::{Deserialize, Serialize};
+use skymath::{moon_avoidance_lorentzian_at_age, Angle};
 
 use crate::{Band, GroupKeywords, LibraryError, Revision, ViewMode};
 
@@ -335,8 +336,14 @@ impl MoonAvoidanceCurve {
     /// at `moon_age_days` from full Moon; a negative age reads as full.
     #[must_use]
     pub fn min_separation_deg(&self, moon_age_days: f64) -> f64 {
-        let ratio = moon_age_days.max(0.0) / self.width_days;
-        self.distance_deg / ratio.mul_add(ratio, 1.0)
+        // skymath reads a negative age as its absolute value; a negative age
+        // here is "full", so it is clamped first.
+        moon_avoidance_lorentzian_at_age(
+            Angle::from_degrees(self.distance_deg),
+            self.width_days,
+            moon_age_days.max(0.0),
+        )
+        .degrees()
     }
 
     /// Check this curve as `band`'s.

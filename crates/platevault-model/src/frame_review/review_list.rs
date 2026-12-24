@@ -179,6 +179,10 @@ pub struct ReviewFrame {
     /// The capture's other copies outside the Trash.
     pub other_copies: Vec<Uuid>,
     pub state: FrameState,
+    /// Arcseconds per pixel from the copy's focal length, pixel size and frame
+    /// size; `None` when any is unknown. Rust owns the conversion, so a client
+    /// converts a pixel measurement to arcseconds through this and no port.
+    pub pixel_scale_arcsec: Option<f64>,
 }
 
 /// Frames per label over the whole context, whatever the label filter. A

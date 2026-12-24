@@ -7,6 +7,14 @@
  */
 import { getLocale, type Locale } from "@/paraglide/runtime"
 
+/** The placeholder for a value that is absent. */
+export const EMPTY = "–"
+
+/** `fmt(value)`, or the placeholder when the value is null or undefined. */
+export function orEmpty<T>(value: T | null | undefined, fmt: (value: T) => string = String): string {
+  return value === null || value === undefined ? EMPTY : fmt(value)
+}
+
 const numberFormats = new Map<string, Intl.NumberFormat>()
 
 function numberFormat(minDigits: number, maxDigits = minDigits): Intl.NumberFormat {
@@ -171,10 +179,6 @@ export function formatDegrees(deg: number, digits = 1): string {
   return `${formatDecimal(deg, digits)}°`
 }
 
-/** The last segment of a path: "/Volumes/T7/NGC7000/Light_0001.fit" reads "Light_0001.fit". */
-export function fileName(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1)
-}
 
 /** A duration as hours and minutes: "2h", "1h05", "45m". */
 export function formatHours(seconds: number): string {

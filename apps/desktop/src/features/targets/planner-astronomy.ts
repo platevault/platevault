@@ -67,7 +67,7 @@ function twilightDepressionDeg(site: ObserverSite): number {
 }
 
 /** One sampled point of the target's altitude/azimuth over the night. */
-export interface AltAzSample {
+interface AltAzSample {
   /** Epoch ms (UTC) of the sample. */
   tMs: number;
   /** Apparent altitude in degrees (refraction applied). */

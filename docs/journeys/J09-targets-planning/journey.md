@@ -104,7 +104,7 @@ configured) real per-site astronomy for tonight.
   #912 fixes #574, where it previously showed the size of the entire
   ~13073-entry bundled/resolved catalog.
   Trace: `apps/desktop/src/app/Sidebar.tsx`,
-  `apps/desktop/src/features/targets/TargetList.tsx`.
+  `apps/desktop/src/features/targets/useTargetsPageFilters.ts` (`tabTargets`).
 
 ### S2 — Add a target from a search result {#S2}
 - **Do:** On Targets, type a designation of at least two characters that is not in My targets, choose **Search catalogues and online**, then click a result. Typing alone only filters the current table.

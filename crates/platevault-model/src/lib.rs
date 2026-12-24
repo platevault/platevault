@@ -112,6 +112,8 @@ mod project_view;
 pub use project_view::*;
 mod project_folder;
 pub use project_folder::*;
+mod link_probe;
+pub use link_probe::*;
 mod project_lifecycle;
 pub use project_lifecycle::*;
 mod project_output;

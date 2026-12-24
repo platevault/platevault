@@ -405,7 +405,7 @@ export function SelectField<V extends string>({ value, options, onChange, disabl
   )
 }
 
-export interface ComboboxGroupOptions<V extends string> {
+interface ComboboxGroupOptions<V extends string> {
   /** Group heading in the list, e.g. "Recommended". */
   label: string
   items: readonly FieldOption<V>[]
@@ -717,7 +717,7 @@ export function FilesField({ value, onChange, source, filters, pickerTitle, choo
 const TOKEN = /\{([^{}]*)\}/g
 
 /** Problems with the `{token}`s in a template: names outside `allowed` (with braces, in order) and an unmatched brace. */
-export function templateTokenProblems(template: string, allowed: readonly string[]): { unknown: string[]; unmatched: boolean } {
+function templateTokenProblems(template: string, allowed: readonly string[]): { unknown: string[]; unmatched: boolean } {
   const known = new Set(allowed)
   const unknown = new Set<string>()
   for (const match of template.matchAll(TOKEN)) if (!known.has(match[1]!)) unknown.add(match[0])
@@ -748,7 +748,7 @@ export type TemplateValues = Readonly<Record<string, string | null | undefined>>
  * nothing for a token in `omit`. Folders a removed token leaves empty
  * collapse. Unknown tokens stay as typed, so the preview shows them.
  */
-export function resolveTokenTemplate(template: string, tokens: readonly TemplateToken[], values: TemplateValues, omit: readonly string[] = []): string {
+function resolveTokenTemplate(template: string, tokens: readonly TemplateToken[], values: TemplateValues, omit: readonly string[] = []): string {
   const resolved = template.replace(TOKEN, (whole, name: string) => {
     const token = tokens.find((t) => t.token === name)
     if (!token) return whole
@@ -759,7 +759,7 @@ export function resolveTokenTemplate(template: string, tokens: readonly Template
   return resolved.replace(/\/{2,}/g, "/").replace(/^\//, "")
 }
 
-export interface TokenTableOptions {
+interface TokenTableOptions {
   /** Tokens left out when their value is missing, instead of writing the fallback. */
   omitWhenMissing?: readonly string[]
   /** Adds an Omit checkbox per token to the table. */
@@ -777,7 +777,7 @@ export interface TokenTableProps extends TokenTableOptions {
  * once omitted). A page with several templates over one token set shows the
  * table once, as a ListSection, beside fields that pass `showTokens={false}`.
  */
-export function useTokenColumns({ omitWhenMissing = [], onOmitWhenMissingChange }: TokenTableOptions): Column<TemplateToken>[] {
+function useTokenColumns({ omitWhenMissing = [], onOmitWhenMissingChange }: TokenTableOptions): Column<TemplateToken>[] {
   const m = useMessages()
   return [
     { id: "token", header: m.fields_token_col_token(), rowHeader: true, cell: (t) => <span className="font-mono text-xs">{`{${t.token}}`}</span>, sortValue: (t) => t.token },

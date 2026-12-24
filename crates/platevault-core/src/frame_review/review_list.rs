@@ -9,7 +9,7 @@
 
 use std::cmp::Ordering;
 
-use persistence_library::{ReviewCapture, SessionReviewBasis};
+use persistence_library::{pixel_scale_arcsec, ReviewCapture, SessionReviewBasis};
 use uuid::Uuid;
 
 use super::FrameReview;
@@ -172,6 +172,7 @@ async fn listed(
         }
         let ReviewCapture { asset, path, session_id, target, quality, other_copies } = capture;
         let display = display_name(&asset, path, target.as_deref(), names)?;
+        let pixel_scale_arcsec = pixel_scale_arcsec(&asset.effective);
         frames.push(ReviewFrame {
             asset,
             session_id,
@@ -180,6 +181,7 @@ async fn listed(
             quality,
             other_copies,
             state,
+            pixel_scale_arcsec,
         });
     }
     sort_frames(&mut frames, *sort);

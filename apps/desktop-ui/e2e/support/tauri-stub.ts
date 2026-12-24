@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test"
 
 /** Answers one Tauri command. Return `undefined` to fall through to the stub's defaults; throw to reject the call. */
-export type CommandHandler = (command: string, args?: any) => unknown
+type CommandHandler = (command: string, args?: any) => unknown
 
 export interface TauriStubOptions<Data = undefined> {
   /** Theme id the preferences pin. Default `platevault-dark`. */

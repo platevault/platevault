@@ -65,7 +65,7 @@ import {
 export const USABLE_ALT_DEG = DEFAULT_USABLE_ALTITUDE_DEG;
 
 /** One sampled point of the night's altitude curve. */
-export interface AltPoint {
+interface AltPoint {
   /** Hours into the night (0 = night start … night end). */
   tHour: number;
   /** Altitude in degrees (−90…+90), refraction-corrected. */

@@ -6,7 +6,6 @@ import type {
   ErrorResponseEnvelope,
   OkResponseEnvelope,
   OperationEvent,
-  OperationHandle,
   OperationId,
   OperationName,
   RequestEnvelope,
@@ -84,4 +83,4 @@ export class AlmContractError extends Error {
   }
 }
 
-export type { ContractError, OperationEvent, OperationHandle, OperationId, OperationName };
+export type { ContractError };

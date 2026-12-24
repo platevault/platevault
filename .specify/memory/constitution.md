@@ -61,6 +61,10 @@ or edit images. It MUST help users prepare PixInsight-friendly inputs, document
 source usage, track outputs, and identify reviewable cleanup candidates after
 final verification. Any feature that appears to replace PixInsight processing
 MUST be rejected or moved to a future integration note outside v1 scope.
+A display-only colour view of a CFA frame (a debayer for preview, thumbnails
+and histogram display) is not image processing under this principle, provided
+that measurement keeps reading the recorded mosaic and no RGB-derived metric is
+claimed.
 
 Rationale: keeping PixInsight/WBPP responsible for image processing preserves a
 clear product boundary and prevents unsafe partial reimplementation of expert
@@ -173,4 +177,11 @@ Versioning follows semantic versioning:
   mode; custody guarantees concentrated on Tier-1 records that cannot be
   reconstructed without user input.
 
-**Version**: 1.1.0 | **Ratified**: 2026-05-02 | **Last Amended**: 2026-07-24
+- **1.2.0** (2026-12-23): Amended Principle III to allow a display-only colour
+  view of a CFA frame. Reason: owner ruling of 2026-12-23 (epic astro_plan-h69qs)
+  that PlateVault owns its debayer, stretch, bin and fast statistics for the
+  preview. Measurement stays the recorded mosaic and no RGB-derived metric is
+  claimed. Dependent templates reviewed: the only `.specify` file naming
+  debayering is this constitution, so no template changes.
+
+**Version**: 1.2.0 | **Ratified**: 2026-05-02 | **Last Amended**: 2026-12-23

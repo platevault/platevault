@@ -33,7 +33,6 @@ import { unwrap } from '@/api/ipc';
 
 const IS_MOCK = import.meta.env.VITE_USE_MOCKS === 'true';
 
-let unlisten: (() => void) | null = null;
 let subscribed = false;
 
 // ── Recent entries pull ───────────────────────────────────────────────────────
@@ -86,10 +85,9 @@ async function startLiveListener(): Promise<void> {
 
   try {
     const { listen } = await import('@tauri-apps/api/event');
-    const unlistenFn = await listen<LogEntry>('log:entry', (event) => {
+    await listen<LogEntry>('log:entry', (event) => {
       appendLog([event.payload]);
     });
-    unlisten = unlistenFn;
   } catch (err) {
     console.warn('[logSubscription] listen failed:', err);
   }
@@ -120,18 +118,4 @@ export async function startLogSubscription(): Promise<void> {
 
   await startLiveListener();
   await fetchRecentEntries(cursor);
-}
-
-/**
- * Stop the live listener and reset subscription state.
- *
- * Does NOT clear the ring buffer — entries remain visible after reconnect
- * until they are naturally evicted.
- */
-export function stopLogSubscription(): void {
-  if (unlisten) {
-    unlisten();
-    unlisten = null;
-  }
-  subscribed = false;
 }
