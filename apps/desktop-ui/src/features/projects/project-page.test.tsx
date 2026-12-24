@@ -1331,13 +1331,13 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     host({ project_inputs: () => ({ ...INPUTS, suggestions: [current] }) })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
-    // Two kinds are unsettled; the row names the first only.
-    expect(await screen.findByText(m.domain_join_choose_flats())).toBeInTheDocument()
-    expect(screen.queryByText(m.domain_join_choose_darks())).toBeNull()
+    // Two kinds are unsettled; the row names both at once (F-40).
+    const both = m.domain_join_choose_kinds({ kinds: "flats and darks" })
+    expect(await screen.findByText(both)).toBeInTheDocument()
     await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
     const add = await screen.findByRole("menuitem", { name: m.verb_add() })
     expect(add).toHaveAttribute("aria-disabled", "true")
-    expect(add).toHaveAccessibleDescription(expect.stringContaining(m.domain_join_choose_flats()))
+    expect(add).toHaveAccessibleDescription(expect.stringContaining(both))
     cleanup()
     current = { ...suggestion }
     renderAt(`/projects/${P}`)
