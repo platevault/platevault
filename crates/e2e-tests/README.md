@@ -72,6 +72,20 @@ D10 and `quickstart.md`).
   - `VITE_USE_MOCKS=false` — real backend.
   - `VITE_E2E=1` — exposes the `window.__PV_E2E__` invoke bridge.
 
+## Running journeys on demand (CI)
+
+`.github/workflows/journeys.yml` is dispatch-only (no required check). Give it
+journey ids (`J23,J38`) or `auto`, which maps the diff against `main` to the
+journeys whose `journey.md` names a changed path. It runs the rebuilt-frontend
+tests below on Linux, and on macOS best effort when `macos` is ticked. The
+report is a PASS/FAIL row per test in the job summary, plus the JUnit file.
+
+A journey is runnable there when a test names it: put `J<nn>` in the file's
+`//!` header to map the whole binary, or in a test's `///` doc comment to map
+that test. Only files that read `PV_E2E_WINDOW_LABEL` count (the rebuilt
+shell). Selection logic: `scripts/ci/select-journeys.py`, tests:
+`bash scripts/ci/test-select-journeys.sh`.
+
 ## The rebuilt library shell
 
 `platevault-library` (frontend `apps/desktop-ui`) opens a window labelled
