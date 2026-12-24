@@ -984,4 +984,32 @@ mod tests {
         approx(parse_f64(" -15.0055 ").unwrap(), -15.0055);
         assert!(parse_f64("").is_none());
     }
+
+    /// The wire strings are a contract with the stored DB values and the
+    /// generated TS union: a serde rename must turn this red.
+    #[test]
+    fn calibration_kind_and_frame_type_wire_strings_are_pinned() {
+        for (kind, wire) in [
+            (CalibrationKind::Dark, "\"dark\""),
+            (CalibrationKind::Flat, "\"flat\""),
+            (CalibrationKind::Bias, "\"bias\""),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<CalibrationKind>(wire).unwrap(), kind);
+        }
+        for (ft, wire) in [
+            (FrameType::Light, "\"light\""),
+            (FrameType::Dark, "\"dark\""),
+            (FrameType::Bias, "\"bias\""),
+            (FrameType::Flat, "\"flat\""),
+        ] {
+            assert_eq!(serde_json::to_string(&ft).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<FrameType>(wire).unwrap(), ft);
+        }
+        // Unknown, differently cased and legacy spellings are refused.
+        for bad in ["\"Dark\"", "\"DARK\"", "\"bad_pixel_map\"", "\"dark_flat\"", "\"\""] {
+            assert!(serde_json::from_str::<CalibrationKind>(bad).is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<FrameType>("\"science\"").is_err());
+    }
 }
