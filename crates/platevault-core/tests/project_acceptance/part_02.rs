@@ -30,7 +30,7 @@ async fn duplicate_copies_are_offered_but_one_an_open_view_links_is_not_selectab
         .await;
     let (b, b_root) =
         copy_location(&world, "Captures-B", LocationRole::Captures, &[f2, f3, f4]).await;
-    let (_, results_root) = copy_location(&world, "Results", LocationRole::Results, &[f1]).await;
+    let (_, results_root) = copy_location(&world, "Results", LocationRole::Captures, &[f1]).await;
     world.hold(HA[0]).await;
     world.hold(OIII[0]).await;
     world.hold(HA_GAIN_0).await;

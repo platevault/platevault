@@ -63,7 +63,7 @@ async fn library() -> Lib {
         location_at(&catalog, &fx, "Astro-T7/Calibration", LocationRole::Calibration).await;
     scan_frames(&catalog, &calibration, calibration_files(&calibration_root, false)).await;
     let (results, results_root) =
-        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Captures).await;
     scan_frames(&catalog, &results, vec![frame(&results_root, SOURCE, master_flat())]).await;
     Lib { fx, catalog, calibration, calibration_root, results }
 }

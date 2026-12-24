@@ -13,8 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::psf::{Gaussian, Shape};
 use crate::stars::{detect, measure_star};
+use crate::stats::mask_counts;
 use crate::stats::{clipped_background, median, valid_values};
-use crate::{Category, DecodedImage, MaskCounts, PixelError, Plane, PlaneKind};
+use crate::{
+    Canceled, Category, DecodedImage, Layout, MaskCounts, Params, PixelError, PlaneKind, Samples,
+};
 
 /// A measurement method and version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,9 +94,9 @@ pub const REASON_CFA_UNQUALIFIED: &str = "cfa_star_metrics_unqualified";
 pub const REASON_MULTICHANNEL_UNQUALIFIED: &str = "multichannel_unqualified";
 pub const REASON_NO_VALID_SAMPLES: &str = "no_valid_samples";
 
-pub(crate) fn check_canceled(canceled: &AtomicBool) -> Result<(), PixelError> {
+pub(crate) fn check_canceled(canceled: &AtomicBool) -> Result<(), Canceled> {
     if canceled.load(Ordering::Acquire) {
-        Err(PixelError::Canceled)
+        Err(Canceled)
     } else {
         Ok(())
     }
@@ -265,13 +268,38 @@ pub fn measure(image: &DecodedImage, canceled: &AtomicBool) -> Result<Measuremen
             message: format!("{} channels; no metric is qualified per channel", image.planes.len()),
         });
     };
-    let masks = plane.mask_counts();
+    let mut measurement = measure_samples(plane, &Params::default(), canceled)?;
+    measurement.units = units(image);
+    if matches!(plane.kind, PlaneKind::Channel { .. }) {
+        // A lone channel plane keeps background and masks but no star metrics.
+        measurement.star_metrics =
+            StarMetrics::Unavailable { reason: REASON_MULTICHANNEL_UNQUALIFIED };
+        measurement.stars.clear();
+        measurement.truncated = false;
+    }
+    Ok(Measurement::Measured(measurement))
+}
+
+/// Measures one grid of samples with `params`. Checks `canceled` between
+/// stages and returns no partial result. `plane` is 0 and `units` is
+/// `DataUnit`; the caller that knows the image overwrites both.
+///
+/// # Errors
+///
+/// `Canceled` once `canceled` is set.
+pub fn measure_samples<S: Samples>(
+    plane: &S,
+    params: &Params,
+    canceled: &AtomicBool,
+) -> Result<FrameMeasurement, Canceled> {
     check_canceled(canceled)?;
-    let background = clipped_background(valid_values(plane));
+    let masks = mask_counts(plane);
+    check_canceled(canceled)?;
+    let background = clipped_background(valid_values(plane), params);
     check_canceled(canceled)?;
     let mut measurement = FrameMeasurement {
         plane: 0,
-        units: units(image),
+        units: PlaneUnits::DataUnit,
         background_median: background.map(|background| background.median),
         background_noise: background.map(|background| background.noise),
         masks,
@@ -279,23 +307,26 @@ pub fn measure(image: &DecodedImage, canceled: &AtomicBool) -> Result<Measuremen
         stars: Vec::new(),
         truncated: false,
     };
-    match (&plane.kind, background) {
-        (PlaneKind::CfaMosaic(_), _) => {
+    match (plane.layout(), background) {
+        (Layout::Mosaic2x2, _) => {
             measurement.star_metrics = StarMetrics::Unavailable { reason: REASON_CFA_UNQUALIFIED };
         }
-        (PlaneKind::Channel { .. }, _) => {
-            measurement.star_metrics =
-                StarMetrics::Unavailable { reason: REASON_MULTICHANNEL_UNQUALIFIED };
-        }
-        (PlaneKind::Mono, None) => {}
-        (PlaneKind::Mono, Some(background)) => {
-            let (candidates, truncated) = detect(plane, background, canceled)?;
+        (Layout::Mono, None) => {}
+        (Layout::Mono, Some(background)) => {
+            let (candidates, truncated) = detect(plane, background, params, canceled)?;
             let mut stars = Vec::with_capacity(candidates.len());
             for (index, candidate) in candidates.iter().enumerate() {
                 if index % 64 == 0 {
                     check_canceled(canceled)?;
                 }
-                stars.push(measure_star(plane, index as u32, *candidate, &candidates, background));
+                stars.push(measure_star(
+                    plane,
+                    index as u32,
+                    *candidate,
+                    &candidates,
+                    background,
+                    params,
+                ));
             }
             let shapes: Vec<StarShape> = stars.iter().filter_map(|star| star.shape).collect();
             let medians = |value: fn(&StarShape) -> f64| {
@@ -313,7 +344,7 @@ pub fn measure(image: &DecodedImage, canceled: &AtomicBool) -> Result<Measuremen
         }
     }
     check_canceled(canceled)?;
-    Ok(Measurement::Measured(measurement))
+    Ok(measurement)
 }
 
 /// Observed, fitted and residual arrays of a star's box, row-major. Masked
@@ -331,7 +362,7 @@ pub struct Cutouts {
 
 /// The cutouts of `star` on `plane`: observed only for a star without a fit.
 #[must_use]
-pub fn cutouts(plane: &Plane, star: &Star) -> Cutouts {
+pub fn cutouts<S: Samples>(plane: &S, star: &Star) -> Cutouts {
     let radius = i64::from(star.box_radius);
     let clamp = |center: f64, size: u32| {
         let center = center.round() as i64;
@@ -339,8 +370,8 @@ pub fn cutouts(plane: &Plane, star: &Star) -> Cutouts {
         let high = (center + radius).clamp(0, i64::from(size) - 1) as u32;
         (low, high)
     };
-    let (x0, x1) = clamp(star.x, plane.width);
-    let (y0, y1) = clamp(star.y, plane.height);
+    let (x0, x1) = clamp(star.x, plane.width());
+    let (y0, y1) = clamp(star.y, plane.height());
     let model = star.shape.map(|shape| {
         Gaussian::from_shape(
             star.peak,
@@ -359,7 +390,8 @@ pub fn cutouts(plane: &Plane, star: &Star) -> Cutouts {
     let mut residual = Vec::new();
     for y in y0..=y1 {
         for x in x0..=x1 {
-            let (value, category) = plane.value_at(y as usize * plane.width as usize + x as usize);
+            let (value, category) =
+                plane.value_at(y as usize * plane.width() as usize + x as usize);
             observed.push(value);
             if let Some(model) = &model {
                 let expected = model.evaluate(f64::from(x), f64::from(y));

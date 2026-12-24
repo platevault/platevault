@@ -25,7 +25,7 @@
  * step stays editable through its own Change action while it is shown.
  */
 import { useNavigate } from "@tanstack/react-router"
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type UseQueryResult, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useState } from "react"
 import { equipmentQuery } from "@/api/equipment"
 import { type Equipment, type EvidenceItem, type ExpectedSession, type LibrarySession_Serialize, library, type SessionAdmission_Serialize, type TargetCandidate } from "@/api/ipc"
@@ -37,7 +37,7 @@ import { BoxTable } from "@/components/app/box"
 import type { Action, Column, FlowStep, StepFlow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, Notice, toast } from "@/components/app/feedback"
-import { ComboboxField } from "@/components/app/fields"
+import { ChoiceListField, ComboboxField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { type TargetOption, TargetPicker } from "@/components/app/pickers"
@@ -47,11 +47,11 @@ import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { StepPage } from "@/components/templates/step-page"
 import type { Messages } from "@/lib/i18n"
 import { readError } from "./parts"
-import { homeWrite, invalidateLibraryReads } from "./queries"
+import { allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { nextInQueue, readReviewQueueSessions } from "./review-queue"
 import { admissionReadiness } from "./words"
 import { FrameTypeSuggestions } from "./frame-type-suggestions"
-import { sessionLabel } from "@/components/domain/session-label"
+import { keyParts, sessionLabel } from "@/components/domain/session-label"
 
 export const INTAKE_STEPS = ["target", "rig", "review"] as const
 export type IntakeStep = (typeof INTAKE_STEPS)[number]
@@ -139,12 +139,33 @@ function evidenceRigs(session: LibrarySession_Serialize): string[] {
   return [...new Set(rigs.map((a) => a.subjectId!))]
 }
 
+/** The one OBJECT every frame of the session names, lower-cased with spaces folded; null when frames disagree or none names one. */
+function objectOf(session: LibrarySession_Serialize): string | null {
+  const names = new Set(session.detail.assets.map((asset) => (asset.effective.object ?? "").trim().toLowerCase().replace(/\s+/g, " ")))
+  return names.size === 1 && !names.has("") ? [...names][0]! : null
+}
+
+/** The other sessions still needing a Target that name the same OBJECT on the same night: one confirmation can settle them all. */
+function useSameObjectSessions(session: LibrarySession_Serialize): LibrarySession_Serialize[] {
+  const self = session.detail.summary.session
+  const night = keyParts(self.key).night
+  const object = objectOf(session)
+  const waiting = useQuery({ ...allSessionsQuery("needs_target"), enabled: night !== null && object !== null })
+  const ids = (waiting.data ?? []).filter((row) => row.session.id !== self.id && keyParts(row.session.key).night === night).map((row) => row.session.id)
+  const reads = useQueries({ queries: ids.map((id) => libraryQuery("librarySession", id)) })
+  return reads.flatMap((read) => (read.data && objectOf(read.data) === object ? [read.data] : []))
+}
+
 export function SessionIntake({ session, admission, viewing, review: Review, refreshError }: { session: LibrarySession_Serialize; admission: SessionAdmission_Serialize; viewing: IntakeStep; refreshError: ReactNode } & SessionIntakeProps) {
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
   const sessionId = session.detail.summary.session.id
   const [target, setTarget] = useState<ChosenTarget | null>(() => initialTarget(session))
+  const siblings = useSameObjectSessions(session)
+  // Every sibling is ticked until the user unticks it.
+  const [unticked, setUnticked] = useState<string[]>([])
+  const alsoConfirmed = siblings.filter((sibling) => !unticked.includes(sibling.detail.summary.session.id))
   const rigIds = evidenceRigs(session)
   const [rigId, setRigId] = useState<string | null>(() => admission.intake.rigId ?? rigIds[0] ?? null)
   const equipment = useQuery(equipmentQuery())
@@ -160,7 +181,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     unavailable: target ? undefined : { action: m.actions_blocked({ action: m.session_confirm_target() }), reason: m.session_choose_a_target(), blockers: [] },
     run: async () => {
       if (!target) return
-      const expected = [expectedSession(session)]
+      const expected = [expectedSession(session), ...alsoConfirmed.map(expectedSession)]
       const associate = () => homeWrite(client, () => library.libraryAssociateTarget(expected, target.id))
       if (!target.seed) return associate()
       // A catalogue Target is confirmed once it is saved; one saved before keeps its record.
@@ -223,7 +244,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
   const reviewReadOnly = current === null ? { reason: m.session_reopen_review_first() } : current === "target" || current === "rig" ? { reason: m.stepflow_finish_first({ step: stepLabel(m, current) }) } : null
   const body =
     viewing === "target" ? (
-      <TargetStep session={session} target={target} onTarget={setTarget} change={current !== "target" ? confirmTarget : null} />
+      <TargetStep session={session} target={target} onTarget={setTarget} change={current !== "target" ? confirmTarget : null} siblings={current === "target" ? siblings : []} unticked={unticked} onUnticked={setUnticked} />
     ) : viewing === "rig" ? (
       <RigStep session={session} equipment={equipment} suggested={rigIds} rigId={chosenRig?.id ?? null} onRig={setRigId} locked={current === "target"} change={current !== "rig" && current !== "target" ? confirmRig : null} />
     ) : (
@@ -256,9 +277,39 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
 
 // Target -----------------------------------------------------------------------
 
-function TargetStep({ session, target, onTarget, change }: { session: LibrarySession_Serialize; target: ChosenTarget | null; onTarget: (target: ChosenTarget) => void; change: Action | null }) {
+/** The mean header or plate-solved pointing of the session's frames, null when none has one. */
+function sessionPointing(session: LibrarySession_Serialize): { raDeg: number; decDeg: number } | null {
+  const points = session.detail.assets.flatMap((asset) => {
+    const f = asset.effective
+    const ra = f.wcsRaDeg ?? f.raDeg
+    const dec = f.wcsDecDeg ?? f.decDeg
+    return ra !== null && dec !== null ? [{ ra, dec }] : []
+  })
+  if (points.length === 0) return null
+  // Circular mean of the right ascension, so frames either side of 0° average to the middle.
+  const x = points.reduce((sum, p) => sum + Math.cos((p.ra * Math.PI) / 180), 0)
+  const y = points.reduce((sum, p) => sum + Math.sin((p.ra * Math.PI) / 180), 0)
+  return { raDeg: ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360, decDeg: points.reduce((sum, p) => sum + p.dec, 0) / points.length }
+}
+
+function TargetStep({ session, target, onTarget, change, siblings, unticked, onUnticked }: { session: LibrarySession_Serialize; target: ChosenTarget | null; onTarget: (target: ChosenTarget) => void; change: Action | null; siblings: LibrarySession_Serialize[]; unticked: string[]; onUnticked: (ids: string[]) => void }) {
   const m = useMessages()
   const [query, setQuery] = useState("")
+  const client = useQueryClient()
+  const pointing = sessionPointing(session)
+  // A custom Target at the frames' own coordinates: never forced onto a wrong catalogue object.
+  const custom: Action = {
+    id: "custom-target",
+    label: m.session_custom_target(),
+    unavailable: pointing ? undefined : { action: m.actions_blocked({ action: m.session_custom_target() }), reason: m.session_no_object(), blockers: [] },
+    run: async () => {
+      if (!pointing) return
+      const designation = m.session_custom_target_name({ ra: pointing.raDeg.toFixed(3), dec: pointing.decDeg.toFixed(3) })
+      const saved = await homeWrite(client, () => library.librarySaveTarget({ source: "user", designation, objectType: "other", coordinates: { raDeg: pointing.raDeg, decDeg: pointing.decDeg, frame: "icrs" } }, null))
+      if (saved.ok) onTarget({ id: saved.data.candidate.id, designation: saved.data.candidate.designation, seed: false })
+      return saved
+    },
+  }
   const needle = query.trim()
   const results = useQuery({ ...searchTargetsQuery(needle), enabled: needle !== "" })
   const hits = results.data ?? []
@@ -291,6 +342,14 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
           <Notice tone="warning" title={m.session_pointing_mismatch()} />
         ) : null}
       </Section>
+      {siblings.length > 0 ? (
+        <ChoiceListField
+          label={m.session_confirm_also()}
+          value={siblings.map((s) => s.detail.summary.session.id).filter((id) => !unticked.includes(id))}
+          options={siblings.map((s) => ({ value: s.detail.summary.session.id, label: sessionLabel(m, s.detail.summary.session) }))}
+          onChange={(picked) => onUnticked(siblings.map((s) => s.detail.summary.session.id).filter((id) => !picked.includes(id)))}
+        />
+      ) : null}
       <TargetPicker
         label={m.session_choose_a_target()}
         query={query}
@@ -301,6 +360,8 @@ function TargetStep({ session, target, onTarget, change }: { session: LibrarySes
           if (hit) onTarget(chosenFrom(hit.candidate))
         }}
       />
+      {session.targetAssessments.length === 0 ? <Notice tone="info" title={m.session_custom_target_none()} /> : null}
+      <ActionBar actions={[custom]} />
       <CorrectionsTable field={m.sessions_column_target()} change={correction(session, "target", designation)} />
       <Section title={m.session_target_sources({ name: sessionLabel(m, session.detail.summary.session) })}>
         <BoxTable
@@ -331,6 +392,8 @@ function evidenceText(m: Messages, evidence: EvidenceItem[]): string {
         return e.qualified ? m.session_evidence_centre_in_field() : m.session_evidence_centre_outside_field()
       case "footprint":
         return e.qualified ? m.session_evidence_pointing() : m.session_evidence_pointing_unqualified()
+      case "coverage":
+        return e.part ? m.session_evidence_coverage_part({ cover: `${Math.round((e.cover ?? 0) * 100)}%` }) : m.session_evidence_coverage_whole({ fill: `${Math.round((e.fill ?? 0) * 100)}%` })
       case "header":
         return `${e.field}: ${e.value}`
       case "unknown":
@@ -375,7 +438,7 @@ function RigStep({ session, equipment, suggested, rigId, onRig, locked, change }
         ) : equipment.isPending ? (
           field(true, m.common_loading())
         ) : saved.length === 0 ? (
-          <NoSavedRigs />
+          <NoSavedRigs onCreated={onRig} />
         ) : (
           field(locked)
         )}

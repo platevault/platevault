@@ -35,7 +35,7 @@ export type DeveloperModeRefusal = { recheck: () => Promise<unknown> }
 /** The row for the active locations `rows`. */
 export function DeveloperModeCheck({ rows, refusal }: { rows: { state: LocationState }[]; refusal?: DeveloperModeRefusal }) {
   const m = useMessages()
-  const target = rows.find((r) => r.state.location.role === "results") ?? rows.find((r) => r.state.location.role === "captures")
+  const target = rows.find((r) => r.state.location.role === "captures")
   const path = target?.state.location.path ?? null
   const name = target?.state.location.name ?? ""
   // The read-only status: no folder involved, so it runs on open and may refetch freely.

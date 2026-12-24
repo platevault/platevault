@@ -309,7 +309,7 @@ function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId
   }, [checkedAt, readFor, onChecked])
   // Open Windows settings has one owner: the check row when it is mounted, else the notice.
   const openSettings: Action | null = Check ? null : { id: "open-windows-settings", label: m.settings_open_windows_settings(), run: () => library.libraryOpenDeveloperSettings() }
-  const rows = parent === null ? [] : [{ state: { location: { role: "results", path: parent, name: pathText(parent) } } as LocationState }]
+  const rows = parent === null ? [] : [{ state: { location: { role: "captures", path: parent, name: pathText(parent) } } as LocationState }]
   return (
     <Notice
       tone="warning"
