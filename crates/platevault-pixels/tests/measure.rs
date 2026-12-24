@@ -224,5 +224,5 @@ fn the_wrapper_is_deterministic_cancelable_and_reports_units() {
     assert_eq!(first, measure(&image, &AtomicBool::new(false)).unwrap());
     assert!(matches!(measure(&image, &AtomicBool::new(true)), Err(PixelError::Canceled)));
     assert_eq!(measured(&image).units, PlaneUnits::Dn);
-    assert_eq!((METHOD.name, METHOD.version), ("platevault.stars", 1));
+    assert_eq!((METHOD.name, METHOD.version), ("platevault.stars", 2));
 }
