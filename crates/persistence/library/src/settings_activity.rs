@@ -252,3 +252,33 @@ pub async fn insert_settings_edit(
         recorded_at,
     ))
 }
+
+/// Write the row of a record a user decision created (FR-130), in the
+/// decision's own transaction. The caller announces it after the commit
+/// ([`Catalog::announce_edit`]).
+///
+/// # Errors
+/// `PersistenceFailure` when the row cannot be written.
+pub async fn insert_created(
+    conn: &mut SqliteConnection,
+    action: &str,
+    subject: ActivitySubject,
+) -> Result<ActivityOperation> {
+    let id = Uuid::new_v4();
+    let recorded_at = now()?;
+    sqlx::query(
+        "INSERT INTO activity_records (id, kind, action, subject_kind, subject_id, \
+         subject_label, reason, recorded_at, actor) \
+         VALUES (?1, 'created', ?2, ?3, ?4, ?5, 'created', ?6, ?7)",
+    )
+    .bind(id.to_string())
+    .bind(action)
+    .bind(&subject.kind)
+    .bind(subject.id.map(|id| id.to_string()))
+    .bind(&subject.label)
+    .bind(&recorded_at)
+    .bind(RECORD_ACTOR.as_str())
+    .execute(&mut *conn)
+    .await?;
+    Ok(ActivityOperation::from_created(id, action.into(), subject, RECORD_ACTOR, recorded_at))
+}

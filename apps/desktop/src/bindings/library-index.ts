@@ -3048,6 +3048,11 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
 "settings_edit" | 
+/**
+ *  A record the user made: a Project created, a Target or rig confirmed
+ *  for sessions (FR-130). It has no before and after value.
+ */
+"created" | 
 /**  The library-wide duplicate scan after an index or an Import (LIB-AC-43). */
 "duplicate_scan";
 

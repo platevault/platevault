@@ -113,6 +113,9 @@ pub enum ActivityKind {
     ViewRepoint,
     /// A settings save that committed a changed value.
     SettingsEdit,
+    /// A record the user made: a Project created, a Target or rig confirmed
+    /// for sessions (FR-130). It has no before and after value.
+    Created,
     /// The library-wide duplicate scan after an index or an Import (LIB-AC-43).
     DuplicateScan,
 }
@@ -604,6 +607,31 @@ impl ActivityOperation {
             change: None,
             actor: Some(actor),
             duplicates: None,
+        }
+    }
+
+    /// A user decision that made a record, recorded in its own transaction: it
+    /// ended where it began, Succeeded.
+    #[must_use]
+    pub fn from_created(
+        id: Uuid,
+        action: String,
+        subject: ActivitySubject,
+        actor: ActivityActor,
+        recorded_at: String,
+    ) -> Self {
+        Self {
+            action: Some(action),
+            subject: Some(subject),
+            actor: Some(actor),
+            ..Self::settled_row(
+                id,
+                ActivityKind::Created,
+                OperationStatus::Succeeded,
+                recorded_at.clone(),
+                Some(recorded_at),
+                Vec::new(),
+            )
         }
     }
 

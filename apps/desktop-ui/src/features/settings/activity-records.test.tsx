@@ -110,6 +110,25 @@ describe("Activity audit records", () => {
   )
 
   it(
+    "lists a created Project, a confirmed Target and a confirmed rig as Applied, named by their action",
+    async () => {
+      const created = [
+        row({ id: "c1", kind: "created", action: "project_create", subject: { kind: "project", id: "p9", label: "Crab LRGB" }, startedAt: "2026-12-11T10:00:00Z" }),
+        row({ id: "c2", kind: "created", action: "target_confirm", subject: { kind: "target", id: "t1", label: "M 1" }, startedAt: "2026-12-11T10:01:00Z" }),
+        row({ id: "c3", kind: "created", action: "rig_confirm", subject: { kind: "equipment", id: "q1", label: "RedCat 51" }, startedAt: "2026-12-11T10:02:00Z" }),
+      ]
+      serve([...created, ...feed])
+      renderAt("/activity")
+      await listed()
+      expect(screen.getByText("Project created · Crab LRGB")).toBeInTheDocument()
+      expect(screen.getByText("Target confirmed · M 1")).toBeInTheDocument()
+      expect(screen.getByText("Rig confirmed · RedCat 51")).toBeInTheDocument()
+      expect(screen.getAllByText("Applied")).toHaveLength(4)
+    },
+    TEST_MS,
+  )
+
+  it(
     "lists only one Project's rows with ?project= and clears the scope",
     async () => {
       serve(feed)
