@@ -170,6 +170,22 @@ fn f32_sampled_median_and_mad_stay_in_the_bound() {
     assert!((fast.mad.unwrap() - mad).abs() <= 0.02 * mad, "{fast:?} vs {exact:?}");
 }
 
+/// A planted frame: the strided sample reads only 1.0, every other sample is
+/// 2.0. The exact median is 2.0 (the sample is under half the frame), the
+/// sampled median is 1.0, so a result of 1.0 proves the sampled path ran. With
+/// the sampling branch disabled the median is 2.0 and this test is red.
+#[test]
+fn f32_large_planes_take_the_sampled_path() {
+    let (width, height) = (2000_u32, 2000_u32);
+    let len = width as usize * height as usize;
+    let step = stats_sample_step(width, len);
+    assert!(step >= 3, "the sample must be a minority for the planting to hold");
+    let values = (0..len).map(|index| if index % step == 0 { 1.0_f32 } else { 2.0 }).collect();
+    let stats = statistics(&plane(width, height, StoredSamples::F32(values)));
+    assert_eq!((stats.valid, stats.min, stats.max), (len as u64, Some(1.0), Some(2.0)));
+    assert_eq!((stats.median, stats.mad), (Some(1.0), Some(0.0)));
+}
+
 #[test]
 fn a_heavily_masked_f32_plane_falls_back_to_every_sample() {
     // One valid sample in 3 leaves under STATS_SAMPLE_MIN in the sample.
