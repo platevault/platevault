@@ -50,7 +50,14 @@ fn image(plane: Plane) -> DecodedImage {
     }
 }
 
-fn star(x: f64, y: f64, amplitude: f64, sigma_major: f64, sigma_minor: f64, angle: f64) -> SyntheticStar {
+fn star(
+    x: f64,
+    y: f64,
+    amplitude: f64,
+    sigma_major: f64,
+    sigma_minor: f64,
+    angle: f64,
+) -> SyntheticStar {
     SyntheticStar { x, y, amplitude, sigma_major, sigma_minor, angle_deg: angle }
 }
 
@@ -73,8 +80,7 @@ fn star_field(count: usize) -> Vec<SyntheticStar> {
 }
 
 fn frames() -> Vec<(&'static str, DecodedImage)> {
-    let u16_saturation =
-        Saturation { level: Some(65535.0), source: SaturationSource::TypeMaximum };
+    let u16_saturation = Saturation { level: Some(65535.0), source: SaturationSource::TypeMaximum };
     let unknown = Saturation { level: None, source: SaturationSource::TypeMaximum };
     let mut out = Vec::new();
 
@@ -86,7 +92,10 @@ fn frames() -> Vec<(&'static str, DecodedImage)> {
     out.push(("u16-star-field", image(plane(&stars, SampleFormat::U16, u16_saturation))));
 
     let clipped = SyntheticFrame {
-        stars: vec![star(40.0, 40.0, 70000.0, 2.0, 2.0, 0.0), star(100.0, 60.0, 5000.0, 2.0, 1.8, 30.0)],
+        stars: vec![
+            star(40.0, 40.0, 70000.0, 2.0, 2.0, 0.0),
+            star(100.0, 60.0, 5000.0, 2.0, 1.8, 30.0),
+        ],
         clip: Some(65535.0),
         ..SyntheticFrame::new(160, 128, 22, 1000.0, 10.0)
     };
@@ -101,13 +110,15 @@ fn frames() -> Vec<(&'static str, DecodedImage)> {
     let mut overrides = vec![(5, 5, f64::NAN), (6, 5, f64::INFINITY), (7, 5, f64::NEG_INFINITY)];
     overrides.extend([(101, 99, f64::NAN), (99, 102, f64::INFINITY)]);
     let masked = SyntheticFrame {
-        stars: vec![star(100.0, 100.0, 0.05, 2.0, 1.8, 0.0), star(199.0, 199.0, 0.05, 2.0, 1.8, 0.0)],
+        stars: vec![
+            star(100.0, 100.0, 0.05, 2.0, 1.8, 0.0),
+            star(199.0, 199.0, 0.05, 2.0, 1.8, 0.0),
+        ],
         plateaus: vec![Plateau { x: 250, y: 40, width: 6, height: 6, value: 0.9 }],
         overrides,
         ..SyntheticFrame::new(300, 300, 71, 0.1, 0.001)
     };
-    let f32_saturation =
-        Saturation { level: Some(0.8), source: SaturationSource::SaturateKeyword };
+    let f32_saturation = Saturation { level: Some(0.8), source: SaturationSource::SaturateKeyword };
     out.push(("f32-masked", image(plane(&masked, SampleFormat::F32, f32_saturation))));
 
     let cfa = SyntheticFrame {
