@@ -5480,14 +5480,18 @@ export type ConfirmAndAdded_Serialize = {
 };
 
 /**
- *  A session whose suggested rig is on the Project's list and whose Target is
- *  a subject; confirming that rig makes it Ready (F-26).
+ *  A session whose suggested Target is a subject of the Project, or whose
+ *  suggested rig is on its list, and that lacks nothing else; confirming
+ *  what is suggested makes it Ready (F-26).
  */
 export type ConfirmableSession = {
 	sessionId: string,
 	targetId: string,
-	rigId: string,
-	rigName: string,
+	/**  The Target is only suggested, and confirming it is part of the action. */
+	confirmsTarget: boolean,
+	/**  The suggested rig the action confirms, with its name; `None` when the session's rig is confirmed already. */
+	rigId: string | null,
+	rigName: string | null,
 	dateBasis: string | null,
 };
 

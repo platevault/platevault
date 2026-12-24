@@ -7195,10 +7195,12 @@
       }
     }
   ],
-  "project_add_confirmable_hint": "Cada uma tem um alvo deste projeto e um equipamento sugerido da sua lista. Confirmar o equipamento reagrupa a sessão no campo desse equipamento, então uma que volte a precisar de revisão fica confirmada, mas não é adicionada.",
+  "project_add_confirmable_hint": "Cada uma tem um alvo sugerido deste projeto, um equipamento sugerido da sua lista, ou ambos. Confirmar um equipamento reagrupa a sessão no campo desse equipamento, então uma que volte a precisar de revisão fica confirmada, mas não é adicionada.",
   "project_add_confirmable_row": "{session} · {rig}",
+  "project_add_confirmable_row_target": "{session} · Alvo",
+  "project_add_confirmable_row_both": "{session} · Alvo e {rig}",
   "project_add_confirmable_action": "Confirmar e adicionar",
-  "project_add_left_out": "Equipamento confirmado, não adicionadas: {sessions}. Termine antes a revisão delas na página Sessões.",
+  "project_add_left_out": "Confirmadas, não adicionadas: {sessions}. Termine antes a revisão delas na página Sessões.",
   "project_add_pending": "Adicionando sessões",
   "project_add_no_match": "Nenhuma sessão corresponde aos filtros",
   "project_duplicate_part_count": "{part} ({count})",

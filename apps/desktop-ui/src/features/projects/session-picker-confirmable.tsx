@@ -16,6 +16,14 @@ import type { Action } from "@/components/app/contracts"
 import { Notice } from "@/components/app/feedback"
 import { sessionLabel } from "@/components/domain/session-label"
 import { formatCount, formatList } from "@/lib/format"
+import type { Messages } from "@/lib/i18n"
+
+/** What the action confirms for a session: its rig, its Target, or both. */
+function rowText(m: Messages, session: string, item: ConfirmableSession): string {
+  const rig = item.rigName ?? ""
+  if (!item.confirmsTarget) return m.project_add_confirmable_row({ session, rig })
+  return item.rigName === null ? m.project_add_confirmable_row_target({ session }) : m.project_add_confirmable_row_both({ session, rig })
+}
 
 export function ConfirmableSessions({ items, confirmAndAdd, unavailable }: { items: readonly ConfirmableSession[]; confirmAndAdd: (sessions: string[]) => Promise<ActionResult<ConfirmAndAdded>>; unavailable: string | null }) {
   const m = useMessages()
@@ -41,7 +49,7 @@ export function ConfirmableSessions({ items, confirmAndAdd, unavailable }: { ite
         <Notice tone="info" title={m.project_add_confirmable_title({ count: items.length, n: formatCount(items.length) })} actions={<ActionButton action={action} />}>
           <ul>
             {items.map((item, i) => (
-              <li key={item.sessionId}>{m.project_add_confirmable_row({ session: name(item.sessionId, details[i]), rig: item.rigName })}</li>
+              <li key={item.sessionId}>{rowText(m, name(item.sessionId, details[i]), item)}</li>
             ))}
           </ul>
           {m.project_add_confirmable_hint()}

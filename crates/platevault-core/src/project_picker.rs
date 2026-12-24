@@ -270,7 +270,11 @@ impl Library {
                 session_id: found.session_id,
                 target_id: found.target_id,
                 rig_id: found.rig_id,
-                rig_name: catalog.equipment(found.rig_id).await?.name,
+                confirms_target: found.confirms_target,
+                rig_name: match found.rig_id {
+                    Some(rig) => Some(catalog.equipment(rig).await?.name),
+                    None => None,
+                },
                 date_basis: found.date_basis,
             });
         }

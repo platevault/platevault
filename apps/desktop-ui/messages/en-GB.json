@@ -6735,10 +6735,12 @@
       }
     }
   ],
-  "project_add_confirmable_hint": "Each has a Target of this Project and a suggested rig on its list. Confirming the rig regroups a session on that rig's field, so one that then needs its review again is confirmed but not added.",
+  "project_add_confirmable_hint": "Each has a suggested Target of this Project, a suggested rig on its list, or both. Confirming a rig regroups a session on that rig's field, so one that then needs its review again is confirmed but not added.",
   "project_add_confirmable_row": "{session} · {rig}",
+  "project_add_confirmable_row_target": "{session} · Target",
+  "project_add_confirmable_row_both": "{session} · Target and {rig}",
   "project_add_confirmable_action": "Confirm and add",
-  "project_add_left_out": "Rig confirmed, not added: {sessions}. Finish their review on the Sessions page first.",
+  "project_add_left_out": "Confirmed, not added: {sessions}. Finish their review on the Sessions page first.",
   "project_add_pending": "Adding sessions",
   "project_add_no_match": "No sessions match the filters",
   "project_duplicate_part_count": "{part} ({count})",

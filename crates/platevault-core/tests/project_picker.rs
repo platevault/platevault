@@ -289,9 +289,13 @@ async fn a_session_with_only_a_suggested_rig_is_confirmed_and_added_in_one_step(
 
     let picker = world.library.project_session_picker(world.project).await.unwrap();
     assert!(picker.rows.iter().all(|row| row.session_id != ha.id), "no rig confirmed: not a row");
-    let found: Vec<(Uuid, Uuid)> =
-        picker.confirmable.iter().map(|c| (c.session_id, c.rig_id)).collect();
-    assert_eq!(found, vec![(ha.id, world.rig)], "one step away, with the suggested rig");
+    let found: Vec<(Uuid, Option<Uuid>, bool)> =
+        picker.confirmable.iter().map(|c| (c.session_id, c.rig_id, c.confirms_target)).collect();
+    assert_eq!(
+        found,
+        vec![(ha.id, Some(world.rig), false)],
+        "one step away, with the suggested rig"
+    );
 
     let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
     let stale =
@@ -347,4 +351,41 @@ async fn a_session_whose_rig_regroups_nothing_joins_in_the_same_command() {
     assert_eq!(done.added, vec![ha.id]);
     assert_eq!(done.left_out, Vec::new());
     assert_eq!(done.desired.sessions.len(), 1);
+}
+
+/// F-26: a session whose Target is only suggested (a subject of the Project)
+/// and whose rig is suggested too is offered with both, and one command
+/// confirms the Target and the rig and adds it.
+#[tokio::test]
+async fn a_session_with_a_suggested_target_and_rig_is_confirmed_and_added_in_one_step() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let ha = world.admissible(HA[0]).await;
+    world
+        .sql(
+            "UPDATE associations SET state = 'suggested' WHERE session_id = ?1 AND kind IN ('equipment', 'target')",
+            &[&ha.id.to_string()],
+        )
+        .await;
+    world
+        .sql("UPDATE equipment SET pixel_size_um = NULL WHERE id = ?1", &[&world.rig.to_string()])
+        .await;
+
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+    assert!(picker.rows.iter().all(|row| row.session_id != ha.id), "nothing confirmed: not a row");
+    let found: Vec<(Uuid, Option<Uuid>, bool)> =
+        picker.confirmable.iter().map(|c| (c.session_id, c.rig_id, c.confirms_target)).collect();
+    assert_eq!(found, vec![(ha.id, Some(world.rig), true)], "the Target and the rig are suggested");
+
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    let done = world
+        .library
+        .confirm_and_add_project_sessions(world.project, revision, &[ha.id])
+        .await
+        .unwrap();
+    assert_eq!(done.added, vec![ha.id]);
+    assert_eq!(done.left_out, Vec::new());
+    let after = world.library.project_session_picker(world.project).await.unwrap();
+    assert!(after.confirmable.is_empty(), "both are confirmed now");
 }
