@@ -47,6 +47,10 @@ const CARD_SIZE: usize = 80;
 /// A typical FITS primary header is 1-4 blocks; 32 is extremely generous.
 const MAX_HEADER_BLOCKS: usize = 32;
 
+/// Keywords that carry the filter name, in reading order: `FILTER` first, then
+/// the aliases `patched_copy` writes beside it for other readers.
+const FILTER_KEYWORDS: [&str; 5] = ["FILTER", "INSFLNAM", "FILT-1", "FILTNAM", "FILTNAME"];
+
 // ── FitsExtractor ─────────────────────────────────────────────────────────────
 
 /// Adapter that reads standard FITS header keywords using a pure-Rust parser.
@@ -210,7 +214,9 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     let mut meta = RawFileMetadata::default();
 
     meta.image_typ = get_str(header, "IMAGETYP");
-    meta.filter = get_str(header, "FILTER");
+    meta.filter = FILTER_KEYWORDS
+        .iter()
+        .find_map(|key| get_str(header, key).filter(|v| !v.trim().is_empty()));
     meta.object = get_str(header, "OBJECT");
     // EXPTIME takes priority; EXPOSURE is the fallback.
     meta.exposure = get::<String>(header, "EXPTIME").or_else(|| get::<String>(header, "EXPOSURE"));
@@ -369,6 +375,18 @@ mod tests {
     fn parses_filter() {
         let meta = parse(&[pad80("FILTER  = 'Ha      '")]);
         assert_eq!(meta.filter, Some("Ha".to_owned()));
+    }
+
+    #[test]
+    fn reads_filter_from_filt_1_alone() {
+        let meta = parse(&[pad80("FILT-1  = 'Ha      '")]);
+        assert_eq!(meta.filter, Some("Ha".to_owned()));
+    }
+
+    #[test]
+    fn filter_wins_over_its_aliases() {
+        let meta = parse(&[pad80("FILT-1  = 'L       '"), pad80("FILTER  = 'OIII    '")]);
+        assert_eq!(meta.filter, Some("OIII".to_owned()));
     }
 
     #[test]

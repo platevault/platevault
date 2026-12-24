@@ -12,7 +12,7 @@
  *   `PageNotice` in the template's notice slot, rendered by `NoticeSlot`.
  * Nothing is inserted above a list.
  */
-import { CircleAlert, CircleHelp, Info, type LucideIcon, RotateCw, TriangleAlert, Unplug } from "lucide-react"
+import { CircleAlert, CircleHelp, type LucideIcon, RotateCw, Unplug } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useMessages, usePreferences } from "@/app/preferences"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { showToast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
 import type { Action } from "./contracts"
+import { SEVERITY } from "./issue-copy"
 import { failureMessage, failureRoute, isPromise, type RunOutcome, type Settled, settled, settlePending } from "./run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "./status"
 import { recordNotification } from "./notification-history"
@@ -101,13 +102,13 @@ export function EmptyState({ icon: Icon, title, description, action, className, 
 }
 
 /** A notice is standing state only: a refused action shows a `Refusal` beside its control, never a notice. */
-export type NoticeTone = "info" | "offline" | "warning"
+type NoticeTone = "info" | "offline" | "warning"
 
 // Harness v4: an inline info bar (as in Xcode or Mail), tinted by tone, hairline edge, 5 px radius.
 const NOTICE: Record<NoticeTone, { icon: LucideIcon; className: string }> = {
-  info: { icon: Info, className: "border-border bg-foreground/[0.035] [&>svg]:text-info" },
+  info: { icon: SEVERITY.info.icon, className: "border-border bg-foreground/[0.035] [&>svg]:text-info" },
   offline: { icon: Unplug, className: "border-warning/30 bg-warning/[0.07] [&>svg]:text-warning" },
-  warning: { icon: TriangleAlert, className: "border-warning/30 bg-warning/[0.07] [&>svg]:text-warning" },
+  warning: { icon: SEVERITY.warning.icon, className: "border-warning/30 bg-warning/[0.07] [&>svg]:text-warning" },
 }
 
 export interface NoticeProps {

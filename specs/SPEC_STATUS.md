@@ -1,5 +1,7 @@
 # Spec Status & Plan
 
+> **Stale. Do not use this file as a source of truth.** Its rows were last reconciled between 2026-06-23 and 2026-10-26 (see the dates below), and specs have changed since. It is kept because other documents cite its rows by number. For a spec's current state, read its `spec.md` and `tasks.md` and the merged PRs (`gh pr list --state merged`).
+
 **Living index of SpecKit feature status, dependencies, and the actionable frontier.**
 
 Last reconciled: **2026-06-23** (full sweep). **2026-07-03**: 043 list-page

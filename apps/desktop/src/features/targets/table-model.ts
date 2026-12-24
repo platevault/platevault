@@ -47,7 +47,7 @@ export type TargetSortCol =
   | 'lunarDist'
   | 'imagingTime'
   | 'sessions';
-export type SortDir = 'asc' | 'desc';
+type SortDir = 'asc' | 'desc';
 
 export interface TargetSort {
   col: TargetSortCol;
@@ -63,7 +63,6 @@ export const DEFAULT_TARGET_SORT: TargetSort = {
 
 /** What the table groups rows by (Planner top-bar Group-by control). */
 export type TargetGroupBy = 'catalogue' | 'type';
-export const DEFAULT_TARGET_GROUP_BY: TargetGroupBy = 'catalogue';
 
 /** Formats the objectType string into a readable, localized label. */
 export function formatType(objectType: string): string {

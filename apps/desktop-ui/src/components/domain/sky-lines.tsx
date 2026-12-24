@@ -104,7 +104,7 @@ export interface SparkSky {
 }
 
 /** "Max 81° at 22:40 · window 20:10-02:30 CEST": the sparkline's tooltip and accessible name, one string. */
-export function altitudeFacts(m: Messages, sky: SparkSky, timeZone: string): string {
+function altitudeFacts(m: Messages, sky: SparkSky, timeZone: string): string {
   if (sky.peakDeg === null || sky.peakAt === null) return m.tonight_no_darkness()
   const altitude = degrees(sky.peakDeg)
   if (sky.best === undefined) return m.tonight_spark_peak({ altitude, time: siteTime(sky.peakAt, timeZone) })

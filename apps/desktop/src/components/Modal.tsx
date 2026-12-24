@@ -43,7 +43,7 @@ import {
   footer as footerCls,
 } from './modal.css';
 
-export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | 'auto';
+type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | 'auto';
 
 export interface ModalProps {
   /** Controlled open state. */

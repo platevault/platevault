@@ -18,7 +18,6 @@ import * as ipc from './inventoryIpc';
 import type {
   InventoryFrameListResponse,
   InventoryFrameListScope,
-  InventoryReconcileRunResponse,
   InventoryFrameRelinkResponse,
   RootInventoryConfig,
   ReconcileMode,
@@ -38,14 +37,6 @@ export function useFrameListScan() {
   >({
     mutationFn: (scope) =>
       ipc.inventoryFrameList({ scope, includeMissing: true }),
-  });
-}
-
-/** On-demand `inventory.reconcile.run` pass for one root (T022). */
-export function useReconcileRoot() {
-  return useMutation<InventoryReconcileRunResponse, Error, { rootId: string }>({
-    mutationFn: ({ rootId }) =>
-      ipc.inventoryReconcileRun({ rootId, reason: 'on_demand' }),
   });
 }
 

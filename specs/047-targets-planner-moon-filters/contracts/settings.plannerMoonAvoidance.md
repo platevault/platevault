@@ -3,8 +3,8 @@
 > **Superseded 2026-12-10 (D-W175)**: the curves are the `moon` field of the library planning
 > criteria (`planning_library_criteria`, `planning_save_library_criteria`) and a Project's
 > per-band override (`project_save_plan_criteria`). `settings_update` with this key answers
-> `InvalidInput`. Contract: [`plan-criteria-ipc.md`](../../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4). The value schema and defaults below still hold
-> for each band's curve.
+> `InvalidInput`. Contract: [`plan-criteria-ipc.md`](../../063-clean-rebuild-contract/contracts/plan-criteria-ipc.md) (FROZEN v4). The value schema below still holds for each band's
+> curve. Defaults are in [`data-model.md`](../data-model.md) "Default table" (updated 2026-12-23, D-W181).
 
 **No new IPC commands.** Track A compute is frontend-only (ADR-0001);
 `target.list` already carries `raDeg`/`decDeg`/`magnitude`/`constellation`.
@@ -53,17 +53,8 @@ needed (expected: reuse `value.invalid`).
 
 ## Default value
 
-```json
-{
-  "L":    { "distanceDeg": 120, "widthDays": 14 },
-  "R":    { "distanceDeg": 120, "widthDays": 14 },
-  "G":    { "distanceDeg": 120, "widthDays": 14 },
-  "B":    { "distanceDeg": 120, "widthDays": 14 },
-  "Ha":   { "distanceDeg": 60,  "widthDays": 7 },
-  "SII":  { "distanceDeg": 60,  "widthDays": 7 },
-  "OIII": { "distanceDeg": 110, "widthDays": 10 }
-}
-```
+The defaults are the "Default table" in [`data-model.md`](../data-model.md). This
+contract states no numbers.
 
 ## Cross-track note
 

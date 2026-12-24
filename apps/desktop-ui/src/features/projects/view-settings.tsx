@@ -34,7 +34,7 @@ interface EvidenceRow {
  * A capability with no proof reads Not verified, never supported; a generic
  * application's configuration reads Not verified, with its source (PREP-FR-02). Nothing is claimed without a proof (D04).
  */
-export function evidenceRows(m: Messages, profile: Profile): EvidenceRow[] {
+function evidenceRows(m: Messages, profile: Profile): EvidenceRow[] {
   const proofs = profile.capabilityEvidence.proofs ?? []
   return EVIDENCE.flatMap(({ capability, label }) => {
     const covers = label(m)

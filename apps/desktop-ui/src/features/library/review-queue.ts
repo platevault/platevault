@@ -10,7 +10,7 @@ import { admissionQuery, walkSessionsBrowse } from "./queries"
 import { admissionReadiness } from "./words"
 
 /** Ids in the queue, from the sessions listed and the readiness each one reads; unread ones are not in it. */
-export function queueIds(sessions: readonly SessionSummary[], readiness: readonly (string | undefined)[]): string[] {
+function queueIds(sessions: readonly SessionSummary[], readiness: readonly (string | undefined)[]): string[] {
   return sessions.flatMap((s, i) => (readiness[i] === "needs_review" ? [s.session.id] : []))
 }
 

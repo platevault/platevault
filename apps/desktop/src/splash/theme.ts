@@ -8,8 +8,8 @@
 // theme.test.ts asserts this stays in step with resolveTheme().
 
 const THEME_KEY = 'pv.theme';
-export const SPLASH_LIGHT_DEFAULT = 'warm-slate';
-export const SPLASH_DARK_DEFAULT = 'observatory-cool';
+const SPLASH_LIGHT_DEFAULT = 'warm-slate';
+const SPLASH_DARK_DEFAULT = 'observatory-cool';
 
 const CONCRETE_THEMES = new Set([
   'warm-clay',
