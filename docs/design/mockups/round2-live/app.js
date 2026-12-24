@@ -12,6 +12,8 @@ import './newproject9.js';
 import * as SH from './shared-core.js'; /* 9A: hooks for the shared menu, Target selector and filter bar */
 import * as PK from './pick9.js'; /* 9E: folder picker */
 import * as L9 from './lib9.js'; /* 9E: Library, Settings, Activity */
+import * as M12 from './moon12.js'; /* 12: Moon penalty, sites, filter editor */
+import './goto12.js'; /* 12: Ctrl+G go-to leader and keyboard help */
 
 /* ---------- registry: screens and variations ---------- */
 const SCREENS = {
@@ -30,7 +32,8 @@ const SCREENS = {
   editproject: { label: 'Edit Project', vars: { form: 'Form', draft: 'Draft restored', errors: 'Errors' } },
   picker: { label: 'Folder picker', vars: { compare: 'Compare alternatives', gallery: 'All states' } },
   library: { label: 'Library', vars: { folders: 'Folders' } },
-  settings: { label: 'Settings', vars: { library: 'Library folders', naming: 'Naming', planning: 'Planning', appearance: 'Appearance', updates: 'Updates' } },
+  settings: { label: 'Settings', vars: { library: 'Library folders', naming: 'Naming', planning: 'Planning', appearance: 'Appearance', updates: 'Updates', sites: 'Sites', sitenew: 'Site editor · nothing set', sitedd: 'Site editor · dropdown open', siteset: 'Site editor · Bortle set', sitefilled: 'Site editor · SQM override', siteerr: 'Site editor · error', moon: 'Moon', moonerr: 'Moon · error', equipment: 'Equipment', fempty: 'Filter · empty', fstd: 'Filter · standard', fcustom: 'Filter · custom row', fedges: 'Filter · min and max', ferr: 'Filter · errors', ferredge: 'Filter · edge errors', foverlap: 'Filter · overlap' } },
+  moon: { label: 'Moon penalty', vars: { strip: 'Strip, two nights', assumed: 'Assumed and set', notpossible: 'Not possible', loading: 'Loading', empty: 'Empty', error: 'Error', where: 'Targets, Planner, Home' } },
   activity: { label: 'Activity', vars: { log: 'Log' } },
 };
 const QS = new URLSearchParams(location.search);
@@ -205,6 +208,7 @@ function screenHtml(P) {
     case 'picker': return P.v === 'compare' ? PK.pickerCompare(P, shell) : pickerGallery(P);
     case 'library': return L9.library(P);
     case 'settings': return L9.settings(P);
+    case 'moon': return M12.moonScreen(P);
     case 'activity': return L9.activity(P);
   }
 }
@@ -215,6 +219,7 @@ function paint(el) {
   const label = panes.length > 1 ? `<div class="pane-label">${SCREENS[P.screen].vars[P.v]}</div>` : '';
   let ov = '';
   ov += X.overlays(P);
+  ov += M12.overlays(P);
   ov += menuHtml(P);
   if (P.native) ov += nativePicker(P);
   if (P.toast) ov += `<div class="toastbox"><div class="toast">${sm('check')}${esc(P.toast)}${P.toastUndo ? '<button class="btn btn-sm btn-quiet toast-undo" data-a="undo5">Undo</button>' : ''}</div></div>`;

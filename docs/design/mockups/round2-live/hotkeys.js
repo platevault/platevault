@@ -16,7 +16,7 @@ export const HK = [
   /* frames: Session detail, any tab */
   { id: 'frame.next', scope: 'session', keys: ['ArrowRight', 'ArrowDown', 'j'], label: 'Frame', show: '← → ↑ ↓' },
   { id: 'frame.prev', scope: 'session', keys: ['ArrowLeft', 'ArrowUp', 'k'], label: 'Frame' },
-  { id: 'mark.good', scope: 'session', keys: ['p'], label: 'Usable', show: 'P' },
+  { id: 'mark.good', scope: 'session', keys: ['p', 'g'], label: 'Usable', show: 'P or G' }, /* 067 PIX-FR-13: G marks good, the quality P sets */
   { id: 'mark.bad', scope: 'session', keys: ['x'], label: 'Unusable', show: 'X' },
   { id: 'mark.un', scope: 'session', keys: ['u'], label: 'Unreviewed', show: 'U' },
   { id: 'sel.toggle', scope: 'session', keys: [' '], label: 'Select', show: 'Space' },
@@ -53,12 +53,16 @@ export const HK = [
   { id: 'ses.toggle', scope: 'sessions', keys: [' '], label: 'Select' },
   { id: 'ses.all', scope: 'sessions', keys: ['Mod+a'], label: 'All' },
   { id: 'ses.open', scope: 'sessions', keys: ['Enter'], label: 'Open', show: 'Enter' },
+  /* go-to leader (063 FR-042, FR-042a): Ctrl+G, Cmd+G on macOS, then one letter. G alone is never the leader. goto12.js reads these. */
+  { id: 'go.leader', scope: 'global', keys: ['Mod+g'], label: 'Go to', show: '{mac}G then a letter' },
+  { id: 'go.home', scope: 'goto', keys: ['h'], label: 'Home' }, { id: 'go.projects', scope: 'goto', keys: ['p'], label: 'Projects' }, { id: 'go.targets', scope: 'goto', keys: ['t'], label: 'Targets' },
+  { id: 'go.sessions', scope: 'goto', keys: ['s'], label: 'Sessions' }, { id: 'go.calibration', scope: 'goto', keys: ['c'], label: 'Calibration' }, { id: 'go.activity', scope: 'goto', keys: ['a'], label: 'Activity' }, { id: 'go.settings', scope: 'goto', keys: [','], label: 'Settings' },
   /* Sessions Details pane */
   { id: 'prev.next', scope: 'preview', keys: ['ArrowRight', 'j'], label: 'Frame', show: '← →' },
   { id: 'prev.prev', scope: 'preview', keys: ['ArrowLeft', 'k'], label: 'Frame' },
 ];
 /* scopes that are live together: a chord may repeat only across scopes that never overlap */
-export const OVERLAP = { session: ['session', 'review'], review: ['session', 'review'], sessions: ['sessions', 'preview'], preview: ['sessions', 'preview'] };
+export const OVERLAP = { global: ['global'], goto: ['goto'], session: ['session', 'review'], review: ['session', 'review'], sessions: ['sessions', 'preview'], preview: ['sessions', 'preview'] };
 
 export const chordOf = (e) => {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key, named = e.key.length > 1;

@@ -162,7 +162,8 @@ regChg('e9name', ({ P, arg, t }) => { const v = t.value.trim(); if (v) S.names[a
 document.addEventListener('keydown', (e) => { const i = e.target.closest && e.target.closest('.lf-edit'); if (!i || !['Enter', 'Escape'].includes(e.key)) return; const el = i.closest('.pane'); if (e.key === 'Enter') { const v = i.value.trim(), p = el._p.e9.edit, l = locOf(el._p, p); if (v && v !== l.name) { logAdd({ kind: 'Change', what: 'Library folder renamed', detail: `${l.name} to ${v}`, folder: v }); S.names[p] = v; } } el._p.e9.edit = null; paint(el); }, true);
 
 /* ====================== Settings ====================== */
-const SECTIONS = { library: ['Library folders', 'folder'], naming: ['Naming', 'files'], planning: ['Planning', 'targets'], appearance: ['Appearance', 'sun'], updates: ['Updates', 'refresh'] };
+import * as M12 from './moon12.js'; /* 12 */
+const SECTIONS = { library: ['Library folders', 'folder'], naming: ['Naming', 'files'], planning: ['Planning', 'targets'], sites: ['Sites', 'map'], moon: ['Moon', 'moon'], equipment: ['Equipment', 'telescope'], appearance: ['Appearance', 'sun'], updates: ['Updates', 'refresh'] };
 const TOKENS = [['target', 'M31'], ['filter', 'Ha'], ['date', '2026-10-04'], ['frame_type', 'light'], ['camera', 'ASI2600MM'], ['exposure', '300s'], ['gain', '100'], ['binning', '1x1'], ['set_temp', '-10']];
 const TPL0 = { Light: '{target}/{filter}/{date}/light/', Flat: 'flats/{filter}/{date}/', Dark: 'darks/{exposure}/', Bias: 'bias/', 'Master flat': 'masters/flats/{filter}/', 'Master dark': 'masters/darks/{exposure}/', 'Master bias': 'masters/bias/' };
 function resolve(tpl, sample) {
@@ -205,21 +206,20 @@ function setPlanning() {
   const nin = (k, v, sfx, w = 70) => `<label class="input" style="width:${w}px"><input type="number" data-chg="e9pl" data-arg="${k}" value="${v}" aria-label="${k}"><span class="t-3">${sfx}</span></label>`;
   return `<div class="section-head"><h2>Planning</h2>${hlp('Defaults for every Project. A Project can override each field.')}<span class="sp"></span><button class="btn btn-sm" data-a="e9plall">Restore defaults</button></div>
   ${field('Min altitude', nin('alt', p.alt, '°') + rst('alt'))}${field('Darkness', seg('e9dark', p.dark, ['Civil', 'Nautical', 'Astronomical']) + rst('dark'), 'Sun below 6°, 12° or 18°.')}${field('Min time', nin('min', p.min, 'min', 90) + rst('min'))}
-  <div class="section-head" style="margin-top:12px"><h2>Moon</h2>${hlp('Separation at full Moon, falling off with a width in days from full Moon.')}${rst('moon')}</div>
-  <table class="tbl dense set-tbl" style="max-width:420px"><thead><tr><th>Band</th><th>Separation</th><th>Width</th></tr></thead><tbody>${Object.entries(p.moon).map(([b, [s, w]]) => `<tr><td><span class="fl fl-${b === 'OIII' ? 'oiii' : b === 'SII' ? 'sii' : b.toLowerCase()}">${b}</span></td><td>${nin('moon:' + b + ':0', s, '°')}</td><td>${nin('moon:' + b + ':1', w, 'd', 60)}</td></tr>`).join('')}</tbody></table>`;
+  <div class="section-head" style="margin-top:12px"><h2>Moon</h2></div>${field('Moon', `<span>The Moon cost, its limits and any per-band curve are in</span> <a class="mp-link" href="#/settings/moon">Settings › Moon</a>`)}`;
 }
 function setAppearance() {
   const dark = document.documentElement.dataset.theme === 'dark' || localStorage.getItem('pv-theme') === 'dark';
-  return `<div class="section-head"><h2>Appearance</h2></div>${field('Theme', seg('e9theme', dark ? 'Dark' : 'Light', ['Light', 'Dark']))}${field('Language', `<select class="input" data-chg="e9lang" aria-label="Language" style="width:220px">${['English (UK)', 'Português (Brasil)'].map((l) => `<option ${S.lang === l ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}${field('Time', seg('e9clock', S.clock, ['24 h', '12 h']))}`;
+  return `<div class="section-head"><h2>Appearance</h2></div>${field('Theme', seg('e9theme', dark ? 'Dark' : 'Light', ['Light', 'Dark']))}${field('Language', `<select class="input" data-chg="e9lang" aria-label="Language" style="width:220px">${['English (UK)', 'Português (Brasil)'].map((l) => `<option ${S.lang === l ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}${field('Time', seg('e9clock', S.clock, ['24 h', '12 h']))}${field('Single-key shortcuts', `<label class="switch-row"><input type="checkbox" class="switch" data-chg="m12keys" aria-label="Single-key shortcuts" ${localStorage.getItem('pv-single-keys') === 'off' ? '' : 'checked'}><span>${localStorage.getItem('pv-single-keys') === 'off' ? 'Off' : 'On'}</span></label><span class="t-meta">Includes the go-to sequence, Ctrl+G then a letter.</span>`)}`;
 }
 function setUpdates() {
   const u = S.upd;
   return `<div class="section-head"><h2>Updates</h2></div>${field('Version', `<span class="t-data">PlateVault 0.31.2</span> ${u.found ? `<span class="status status-act">${sm('arrow')}0.32.0 available</span>` : `<span class="status">${sm('check')}Up to date</span>`}`)}${field('Channel', seg('e9chan', u.channel, ['Stable', 'Beta']))}${field('Check automatically', `<label class="switch-row"><input type="checkbox" class="switch" data-chg="e9auto" ${u.auto ? 'checked' : ''} aria-label="Check automatically"></label>`)}${field('Last checked', `${esc(u.checked)} <button class="btn btn-sm" data-a="e9check">${sm('refresh')}Check now</button>${u.found ? ` <button class="btn btn-sm btn-primary" data-a="e9install">${sm('arrow')}Install and restart</button>` : ''}`)}`;
 }
 export function settings(P) {
-  const sec = SECTIONS[P.v] ? P.v : 'library';
+  const key = M12.sectionOf(P.v) || P.v, sec = SECTIONS[key] ? key : 'library';
   const nav = `<nav class="set-nav" aria-label="Settings sections">${Object.entries(SECTIONS).map(([k, [l, i]]) => `<a class="nav-item" href="#/settings/${k}" ${k === sec ? 'aria-current="page"' : ''}>${sm(i)}${l}</a>`).join('')}</nav>`;
-  const page = { library: setLibrary, naming: setNaming, planning: setPlanning, appearance: setAppearance, updates: setUpdates }[sec](P);
+  const page = { library: setLibrary, naming: setNaming, planning: setPlanning, sites: M12.settingsSites, moon: M12.settingsMoon, equipment: M12.settingsEquipment, appearance: setAppearance, updates: setUpdates }[sec](P);
   return shell(P, 'settings', 'Settings', '', `<div class="set9">${nav}<div class="set-body">${page}</div></div>`);
 }
 regChg('e9type', ({ P, arg, t }) => { const l = locOf(P, arg), old = roleOf(l); S.types[arg] = t.value; l.role = t.value; logAdd({ kind: 'Change', what: 'Library folder type changed', detail: `${nameOf(l)}: ${old} to ${t.value}`, folder: nameOf(l), undo: true, onUndo: (P2) => { S.types[arg] = old; const x = P2.locs.find((q) => q.path === arg); if (x) x.role = old; } }); return true; });
