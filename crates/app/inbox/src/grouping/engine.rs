@@ -79,7 +79,7 @@ fn render_dimension(
         Dimension::Pointing => pointing(meta, config.pointing_tolerance_deg),
         Dimension::Rotation => rotation(meta, config, warnings),
         Dimension::Readout => normalize_text(meta.readout_mode.as_deref()),
-        Dimension::ObservingNight => observing_night(meta),
+        Dimension::ObservingNight => observing_night(meta, config),
     }
 }
 
@@ -173,26 +173,56 @@ fn binning(meta: &FrameMetadata) -> Option<String> {
     }
 }
 
-/// Observing-night = local calendar date under a noon boundary (R-18). Source
-/// priority `DATE-LOC → DATE-OBS`. We take the local date directly: NINA writes
-/// `DATE-LOC` already in local civil time, so the calendar date *is* the
-/// observing night for evening sessions. (A future enhancement may shift the
-/// pre-noon hours back a day; the current rule keys on the rendered date so it
-/// is deterministic.)
-fn observing_night(meta: &FrameMetadata) -> Option<String> {
-    let raw = meta
-        .date_loc
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or(meta.date_obs.as_deref())
-        .filter(|s| !s.trim().is_empty())?;
-    // Take the date portion before any 'T' (ISO-8601) or space separator.
-    let date = raw.trim().split(['T', ' ']).next().unwrap_or(raw).trim();
-    if date.is_empty() {
-        None
-    } else {
-        Some(date.to_owned())
+/// Observing-night = the evening date of the local-noon-to-local-noon night
+/// (R-18; the one rule in [`sessions::observing_night_in_zone`]). Source
+/// priority `DATE-LOC → DATE-OBS`.
+///
+/// `DATE-LOC` is already site-local civil time, so the noon boundary applies to
+/// it directly: 23:30 and 00:30 share one night. `DATE-OBS` is UTC and goes
+/// through the Site's zone; with no zone it is read on the UTC clock (legacy
+/// basis, until the Site has a zone). A date with no time of day is kept as is.
+fn observing_night(meta: &FrameMetadata, config: &GroupingConfig) -> Option<String> {
+    let loc = meta.date_loc.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let obs = meta.date_obs.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(local) = loc.and_then(parse_header_datetime) {
+        // Local civil time: reading it as UTC with the UTC zone applies the
+        // same noon boundary without any offset.
+        let date = sessions::observing_night_in_zone(local.assume_utc(), "UTC").ok()?;
+        return Some(date.to_string());
     }
+    if let Some(utc) = obs.and_then(parse_header_datetime) {
+        let zone = config.site_time_zone.as_deref().unwrap_or("UTC");
+        let date = sessions::observing_night_in_zone(utc.assume_utc(), zone).ok()?;
+        return Some(date.to_string());
+    }
+    // No time of day: the date text is the only evidence, so keep it.
+    let raw = loc.or(obs)?;
+    let date = raw.split(['T', ' ']).next().unwrap_or(raw).trim();
+    (!date.is_empty()).then(|| date.to_owned())
+}
+
+/// Parse `YYYY-MM-DD[T| ]HH:MM[:SS[.f]]` (any trailing zone designator is
+/// ignored: NINA writes `DATE-LOC` zone-less and `DATE-OBS` in UTC).
+fn parse_header_datetime(raw: &str) -> Option<time::PrimitiveDateTime> {
+    let (date, rest) = raw.split_once(['T', ' '])?;
+    let mut parts = date.splitn(3, '-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    let date = time::Date::from_calendar_date(
+        year.parse().ok()?,
+        time::Month::try_from(month.parse::<u8>().ok()?).ok()?,
+        day.parse().ok()?,
+    )
+    .ok()?;
+    let clock = rest.trim_end_matches(['Z', 'z']);
+    let mut clock_parts = clock.splitn(3, ':');
+    let hour = clock_parts.next()?.parse().ok()?;
+    let minute = clock_parts.next()?.parse().ok()?;
+    let second = match clock_parts.next() {
+        Some(s) => s.split('.').next()?.parse().ok()?,
+        None => 0,
+    };
+    let time = time::Time::from_hms(hour, minute, second).ok()?;
+    Some(time::PrimitiveDateTime::new(date, time))
 }
 
 // ── Value helpers ────────────────────────────────────────────────────────────────

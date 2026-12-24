@@ -41,6 +41,10 @@ pub struct GroupingConfig {
     /// When `ROTATANG` is absent on a flat, whether rotation is required
     /// (FR-040, default OFF — missing rotation does not exclude).
     pub flat_rotation_required: bool,
+    /// IANA zone of the Site selected for the frames, used to name the night
+    /// of a `DATE-OBS` (UTC) instant. `None` while the Site has no zone yet:
+    /// the night is then named on the UTC clock, which is the legacy basis.
+    pub site_time_zone: Option<String>,
 }
 
 /// Which header drives the temperature grouping dimension (R-9 / FR-037).
@@ -97,6 +101,7 @@ impl GroupingConfig {
             pointing_tolerance_deg: 0.5,
             rotation_tolerance_deg: 1.0,
             flat_rotation_required: false,
+            site_time_zone: None,
         }
     }
 

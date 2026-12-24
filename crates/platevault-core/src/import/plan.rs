@@ -319,7 +319,7 @@ pub fn naming_metadata(metadata: &CaptureMetadata, frame_type: NamingFrameType) 
     NamingMetadata {
         target: trimmed(metadata.object.as_deref()),
         filter: trimmed(metadata.filter.as_deref()),
-        date: observing_night(metadata).map(|night| night.to_string()),
+        date: observing_night(metadata, None).map(|night| night.to_string()),
         frame_type: Some(frame_type.as_str().to_owned()),
         camera: trimmed(metadata.camera.as_deref()),
         exposure: number(metadata.exposure_seconds),

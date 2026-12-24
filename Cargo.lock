@@ -6725,6 +6725,7 @@ version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
  "domain_core",
+ "jiff",
  "skymath 0.8.0",
  "thiserror 2.0.19",
  "time",
