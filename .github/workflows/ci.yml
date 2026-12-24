@@ -295,7 +295,10 @@ jobs:
             # They only narrow `rust` and run the os-macos and os-windows jobs on
             # a pull request (decide-lanes.sh). The queue and main run both
             # whatever changed. A path outside every filter is unclassified and
-            # runs both too. crates/fs/** is listed whole on purpose.
+            # runs both too. crates/fs is listed crate by crate: a crate gated to
+            # one OS (`#![cfg(windows)]`, an OS-gated dependency edge) sits in that
+            # OS's filter only, the shared ones in both. A new crate there must be
+            # added here (test-decide-lanes.sh checks every one is listed).
             os_macos:
               - 'apps/desktop/src-tauri/**'
               - 'crates/app/core/**'
@@ -303,7 +306,11 @@ jobs:
               - 'crates/app/projects/**'
               - 'crates/desktop/**'
               - 'crates/e2e-tests/**'
-              - 'crates/fs/**'
+              - 'crates/fs/executor/**'
+              - 'crates/fs/file-handle-linux/**'
+              - 'crates/fs/inventory/**'
+              - 'crates/fs/pathsafe/**'
+              - 'crates/fs/volume-macos/**'
               - 'crates/persistence/core/**'
               - 'crates/persistence/library/**'
               - 'crates/platevault-core/**'
@@ -318,7 +325,13 @@ jobs:
               - 'crates/app/settings/**'
               - 'crates/desktop/**'
               - 'crates/e2e-tests/**'
-              - 'crates/fs/**'
+              - 'crates/fs/dir-handle-windows/**'
+              - 'crates/fs/executor/**'
+              - 'crates/fs/holders-windows/**'
+              - 'crates/fs/inventory/**'
+              - 'crates/fs/noreplace-windows/**'
+              - 'crates/fs/pathsafe/**'
+              - 'crates/fs/volume-windows/**'
               - 'crates/persistence/core/**'
               - 'crates/persistence/library/**'
               - 'crates/platevault-core/**'

@@ -288,4 +288,50 @@ if [ "$mode" != --against-main ]; then
   os_guard_check os-guards-pull_request-macos-lane 'os-macos=true os-windows=false' pull_request success 'os_macos=true os_windows=false'
   os_guard_check os-guards-pull_request-windows-lane 'os-macos=false os-windows=true' pull_request success 'os_macos=false os_windows=true'
 fi
+# Which OS lanes a pull request selects for a change to one file, with the os_*
+# filters read from ci.yml: a crate gated to one OS selects only that OS. Bash `*`
+# crosses `/`, so a `dir/**` pattern matches every path below dir, as the filter does.
+if [ "$mode" != --against-main ]; then
+  os_ci="$here/../../.github/workflows/ci.yml"
+  path_hits() { # filter path -> true|false
+    local key pat
+    while IFS=$'\t' read -r key pat; do
+      [ "$key" = "$1" ] || continue
+      # shellcheck disable=SC2053
+      if [[ $2 == $pat ]]; then echo true; return; fi
+    done < <(filter_patterns "$os_ci")
+    echo false
+  }
+  path_check() { # name path want
+    local got v
+    for v in "${inputs[@]}"; do unset "$v"; done
+    [ "$(path_hits os_macos "$2")" = true ] && export OS_MACOS=true
+    [ "$(path_hits os_windows "$2")" = true ] && export OS_WINDOWS=true
+    got=$(os_lanes false | tr '\n' ' ')
+    got=${got% }
+    if [ "$got" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$got] want [$3]"; fail=1; fi
+  }
+  path_check path-fs-volume-windows-selects-windows-only crates/fs/volume-windows/src/lib.rs 'os_macos=false os_windows=true'
+  path_check path-fs-dir-handle-windows-selects-windows-only crates/fs/dir-handle-windows/src/lib.rs 'os_macos=false os_windows=true'
+  path_check path-fs-holders-windows-selects-windows-only crates/fs/holders-windows/src/lib.rs 'os_macos=false os_windows=true'
+  path_check path-fs-noreplace-windows-selects-windows-only crates/fs/noreplace-windows/src/lib.rs 'os_macos=false os_windows=true'
+  path_check path-fs-volume-macos-selects-macos-only crates/fs/volume-macos/src/lib.rs 'os_macos=true os_windows=false'
+  path_check path-fs-file-handle-linux-selects-macos-only crates/fs/file-handle-linux/src/lib.rs 'os_macos=true os_windows=false'
+  path_check path-fs-pathsafe-selects-both crates/fs/pathsafe/src/lib.rs 'os_macos=true os_windows=true'
+  path_check path-fs-executor-selects-both crates/fs/executor/src/lib.rs 'os_macos=true os_windows=true'
+  path_check path-fs-inventory-selects-both crates/fs/inventory/src/lib.rs 'os_macos=true os_windows=true'
+  path_check path-notify-macos-selects-macos-only crates/platevault-notify-macos/src/lib.rs 'os_macos=true os_windows=false'
+  path_check path-eject-windows-selects-windows-only crates/platevault-eject-windows/src/lib.rs 'os_macos=false os_windows=true'
+  path_check path-picker-windows-selects-windows-only crates/platevault-picker-windows/src/lib.rs 'os_macos=false os_windows=true'
+  path_check path-docs-select-neither docs/readme.md 'os_macos=false os_windows=false'
+  # A crate under crates/fs that neither filter names would never select an OS job.
+  unlisted=""
+  for d in "$here"/../../crates/fs/*/; do
+    name=$(basename "$d")
+    if [ "$(path_hits os_macos "crates/fs/$name/src/lib.rs")" = false ] && [ "$(path_hits os_windows "crates/fs/$name/src/lib.rs")" = false ]; then
+      unlisted="$unlisted $name"
+    fi
+  done
+  if [ -z "$unlisted" ]; then echo "ok   every crates/fs crate is in an OS filter"; else echo "FAIL every crates/fs crate is in an OS filter: not listed:$unlisted"; fail=1; fi
+fi
 exit $fail
