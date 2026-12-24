@@ -336,6 +336,21 @@ describe("New Project", () => {
     expect(screen.queryByText(m.targets_source_simbad())).toBeNull()
   })
 
+  it("lists an exact catalogue match first even when its class sorts after galaxies", async () => {
+    const hit = (id: string, designation: string, objectType: string): TargetsSearchResult => ({
+      target: { ...NGC7000, id, designation, commonName: null, objectType } as TargetsSearchResult["target"],
+      source: "catalogue",
+      favourite: false,
+      inMyTargets: false,
+      matchedAlias: null,
+    })
+    host(undefined, undefined, { search: { results: [hit("t-m100", "M 100", "galaxy"), hit("t-m1", "M 1", "emission_nebula")], simbad: { state: "searched" } } })
+    const { user } = renderDialog()
+    await user.type(await screen.findByRole("combobox", { name: m.project_subjects() }), "M 1")
+    await screen.findByRole("option", { name: /M 1$/ })
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent(/^M 1$/)
+  })
+
   describe("a failed subject search", () => {
     const tri = { ...NGC7000, id: "t-tri", designation: "Triangulum", commonName: null }
     const hit: TargetsSearchResults = { results: [{ target: tri as TargetsSearchResult["target"], source: "my_targets", favourite: false, inMyTargets: true, matchedAlias: null }], simbad: { state: "searched" } }

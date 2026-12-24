@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 afterEach(() => {
@@ -54,5 +56,23 @@ describe("walk stops", () => {
     expect(steps.map((s) => s.id)).toEqual(visited)
     // Only the Import stop lifts its card over a layer; the click tests are in e2e/walk-layers.spec.ts.
     expect(steps.filter((s) => s.raised).map((s) => s.id)).toEqual(["/import"])
+  })
+  it("gives every stop body text in every shipped locale", async () => {
+    const { walkStops } = await import("./walk")
+    const { m } = await import("@/lib/i18n")
+    const steps = walkStops(m, () => true, () => {})
+    expect(steps.length).toBeGreaterThan(0)
+    for (const step of steps) expect(step.body?.trim(), `stop ${step.id}`).toBeTruthy()
+    const dir = join(import.meta.dirname, "../../../messages")
+    const locales = readdirSync(dir).filter((f) => f.endsWith(".json"))
+    expect(locales.length).toBeGreaterThan(1)
+    for (const file of locales) {
+      const catalogue = JSON.parse(readFileSync(join(dir, file), "utf8")) as Record<string, unknown>
+      for (const step of steps) {
+        const key = `walk_stop_${step.id === "/" ? "home" : step.id.slice(1)}`
+        const text = catalogue[key]
+        expect(typeof text === "string" && text.trim() !== "", `${file} ${key}`).toBe(true)
+      }
+    }
   })
 })

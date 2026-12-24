@@ -52,10 +52,10 @@ import type {
 import { unwrap } from '@/api/ipc';
 
 /** localStorage key the harness sets to `'true'` to suppress all onboarding. */
-export const ONBOARDING_SUPPRESSED_STORE_ID = 'alm-onboarding-suppressed';
+const ONBOARDING_SUPPRESSED_STORE_ID = 'alm-onboarding-suppressed';
 
 /** URL query param the Layer-2 harness sets to `off` to suppress onboarding. */
-export const ONBOARDING_SUPPRESSED_QUERY = 'e2eOnboarding';
+const ONBOARDING_SUPPRESSED_QUERY = 'e2eOnboarding';
 
 /** Tauri notification name the backend emits after any persisted tick. */
 const EVENT_STATE_CHANGED = 'onboarding:state-changed';
@@ -116,7 +116,7 @@ function snapshot(): OnboardingStateDto | null {
  * mount; falls back to `null` (surfaces render nothing) when the backend is
  * unavailable.
  */
-export async function loadOnboardingState(): Promise<OnboardingStateDto | null> {
+async function loadOnboardingState(): Promise<OnboardingStateDto | null> {
   try {
     current = unwrap(await commands.onboardingStateGet()).state;
   } catch (err) {
@@ -217,15 +217,8 @@ export async function restoreOnboarding(): Promise<OnboardingStateDto> {
 
 // ── Non-hook reads (comparators, tests) ───────────────────────────────────────
 
-/** Non-hook read of the current cached projection. */
-export function getOnboardingState(): OnboardingStateDto | null {
-  return current;
-}
-
 /** Test-only: set the cache directly. */
-export function __setOnboardingStateForTest(
-  state: OnboardingStateDto | null,
-): void {
+function __setOnboardingStateForTest(state: OnboardingStateDto | null): void {
   current = state;
   emit();
 }

@@ -44,10 +44,3 @@ export const variantStyles = styleVariants({
     },
   ],
 });
-
-export const actionLink = style({
-  color: 'inherit',
-  fontWeight: uvars.weightMedium,
-  textDecoration: 'underline',
-  whiteSpace: 'nowrap',
-});

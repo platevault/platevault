@@ -12,11 +12,9 @@ import type { Asset_Serialize, CaptureMetadata, LibrarySession_Serialize } from 
 import type { KeyValueItem } from "@/components/app/data"
 import { UnknownValue } from "@/components/app/feedback"
 import { keyParts } from "@/components/domain/session-label"
-import { formatCount, formatDecimal, formatDuration, formatExposure, formatNight } from "@/lib/format"
+import { EMPTY, formatCount, formatDecimal, formatDuration, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { confirmedTarget } from "./session-intake"
-
-const DASH = "–"
 
 /** The distinct effective values `pick` reads from the frames, and whether a correction changed any. */
 function framesValue<T extends string | number>(assets: Asset_Serialize[], pick: (meta: CaptureMetadata) => T | null | undefined): { values: T[]; corrected: boolean } | null {
@@ -47,13 +45,13 @@ export function sessionFacts(m: Messages, session: LibrarySession_Serialize): Ke
     { label: m.session_filter(), value: filter ?? unresolved },
     { label: m.sessions_column_frames(), value: formatCount(summary.captureCount) },
     { label: m.session_column_exposure(), value: exposure !== null ? formatExposure(exposure) : unresolved },
-    { label: m.run_col_integration(), value: exposure !== null ? formatDuration(exposure * summary.captureCount) : DASH },
+    { label: m.run_col_integration(), value: exposure !== null ? formatDuration(exposure * summary.captureCount) : EMPTY },
     { label: m.session_observing_night(), value: night ? formatNight(night, true) : unresolved },
     fromFrames(m.session_camera(), (meta) => meta.camera, (camera) => camera),
     fromFrames(m.session_field_gain(), (meta) => meta.gain, (gain) => String(gain)),
     fromFrames(m.domain_criterion_binning(), (meta) => (meta.binningX !== null && meta.binningY !== null ? `${meta.binningX}×${meta.binningY}` : null), (binning) => binning),
     fromFrames(m.fields_label_unit({ label: m.session_sensor_temperature(), unit: "°C" }), (meta) => meta.measuredTemperatureC, (celsius) => formatDecimal(celsius, 1)),
-    { label: m.session_confirmed_by(), value: confirmation ? provenanceWord(m, confirmation.provenance) : DASH },
+    { label: m.session_confirmed_by(), value: confirmation ? provenanceWord(m, confirmation.provenance) : EMPTY },
   ]
 }
 

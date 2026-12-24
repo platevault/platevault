@@ -49,7 +49,7 @@ import type { CleanupCandidate } from '@/bindings/index';
  * STUB: ProjectDetailDto carries no `outputs` field yet, so the live list is
  * always empty. Shape kept here so wiring is a one-line map() once it lands.
  */
-export interface ProjectOutputView {
+interface ProjectOutputView {
   /** Stable id (file record / output id). */
   id: string;
   /** Display name (filename or label). */

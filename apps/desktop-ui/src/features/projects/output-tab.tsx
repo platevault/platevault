@@ -28,7 +28,7 @@ import { kindText, pathText } from "./words"
 import { nameText } from "@/lib/path-text"
 import { pathKey, pathName, textWire } from "@/lib/native-path"
 
-export function outputKindText(m: Messages, kind: OutputKind | null): string {
+function outputKindText(m: Messages, kind: OutputKind | null): string {
   if (!kind) return "–"
   switch (kind.kind) {
     case "final_image":

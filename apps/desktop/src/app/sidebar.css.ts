@@ -27,24 +27,6 @@ export const header = style({
   minHeight: '44px',
 });
 
-export const brand = style({
-  display: 'flex',
-  flexDirection: 'column',
-  minWidth: 0,
-  flex: 1,
-});
-
-export const brandLabel = style({
-  fontSize: 'var(--pv-text-xs)',
-  color: vars.textMuted,
-  letterSpacing: 'var(--pv-tracking-wide)',
-  textTransform: 'uppercase',
-  fontWeight: 'var(--pv-weight-medium)',
-  whiteSpace: 'nowrap',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-});
-
 export const brandName = style({
   fontSize: 'var(--pv-text-md)',
   fontWeight: 'var(--pv-weight-semibold)',

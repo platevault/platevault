@@ -23,7 +23,6 @@ import { updateSettings } from '@/data/settingsWrite';
 import {
   BANDS,
   DEFAULT_MOON_AVOIDANCE,
-  type Band,
   type BandParams,
   type MoonAvoidanceParams,
 } from './moon-avoidance';
@@ -189,4 +188,4 @@ export function useGuidanceParams(): MoonAvoidanceParams {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-export type { MoonAvoidanceParams, Band, BandParams };
+export type { MoonAvoidanceParams };

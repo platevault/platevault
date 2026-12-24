@@ -108,6 +108,14 @@ async function openNewProject(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("Add selected Sessions to a Project", () => {
+  it("says in the dialog why Add is blocked when a selected session has no Target", async () => {
+    host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
+    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: 5 }])
+    const reason = await screen.findByTestId("add-blocked-reason")
+    expect(reason).toHaveTextContent(m.sessions_add_needs_target({ count: 1 }))
+    expect(reason).toHaveTextContent(m.actions_blocked({ action: m.newproject_title() }))
+  })
+
   it("adds both sessions to an existing Project at its revision in one call", async () => {
     const calls = host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
     const user = userEvent.setup()

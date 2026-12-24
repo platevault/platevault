@@ -15,12 +15,12 @@
 export type {
   // ── Inbox (spec 041) ──────────────────────────────────────────────────────
   InboxClassifyResponse_Serialize as InboxClassifyResponse,
-  InboxConfirmRequest_Deserialize as InboxConfirmRequest,
-  InboxReclassifyResponse_Serialize as InboxReclassifyResponse,
+  
+  
 
   // ── Calibration masters (spec 040) ────────────────────────────────────────
-  CalibrationMaster_Serialize as CalibrationMaster,
-  MasterDetail_Serialize as MasterDetail,
+  
+  
 
   // ── Targets gen-3 (spec 036) ──────────────────────────────────────────────
   TargetDetailV3_Deserialize as TargetDetailV3,
@@ -29,16 +29,16 @@ export type {
   // Request params → _Deserialize (what the backend deserializes from us);
   // response payloads → _Serialize (what the backend serializes back to us).
   // These 6 were inverted (spec 037 fix): see command signatures in ./index.
-  TargetSearchRequest_Deserialize as TargetSearchRequest,
-  TargetSearchResponse_Serialize as TargetSearchResponse,
+  
+  
   TargetSuggestion_Serialize as TargetSuggestion,
-  TargetResolveSimbadRequest_Deserialize as TargetResolveSimbadRequest,
-  TargetResolveSimbadResponse_Serialize as TargetResolveSimbadResponse,
+  
+  
   ResolvedTarget_Serialize as ResolvedTarget,
 
   // ── Manifests (spec 026 / 008) ─────────────────────────────────────────────
   ManifestListRequest_Deserialize as ManifestListRequest,
   ManifestListResponse_Serialize as ManifestListResponse,
   ManifestGetResponse_Serialize as ManifestGetResponse,
-  ManifestOpError_Serialize as ManifestOpError,
+  
 } from './index';

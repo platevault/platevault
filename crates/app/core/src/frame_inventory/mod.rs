@@ -143,14 +143,12 @@ pub(crate) struct FrameRow {
     pub(crate) state: String,
 }
 
-/// `calibration_session.kind` → [`RawFrameType`]. `flat_dark` frames are a
-/// dark exposure taken at flat settings; they are classified as `Dark` here
-/// since there is no dedicated wire variant (documented simplification).
+/// `calibration_session.kind` → [`RawFrameType`].
 fn raw_frame_type_from_calibration_kind(kind: &str) -> RawFrameType {
     match kind {
         "flat" => RawFrameType::Flat,
         "bias" => RawFrameType::Bias,
-        _ => RawFrameType::Dark, // "dark" | "flat_dark"
+        _ => RawFrameType::Dark, // "dark"
     }
 }
 

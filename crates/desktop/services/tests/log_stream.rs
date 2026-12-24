@@ -96,11 +96,11 @@ async fn a_seed_failure_ends_the_feed_instead_of_replaying_everything() {
 async fn a_skipped_history_replay_yields_only_the_window_rows() {
     let (pool, bus) = setup().await;
     // One row beyond the window, so `rewound_cursor` must skip history.
-    let seeded = app_core::log_stream::LOG_BUFFER_SIZE + 1;
+    let seeded = desktop_services::log_export::LOG_BUFFER_SIZE + 1;
     seed_rows(&pool, seeded).await;
 
     let mut feed = LogFeed::subscribe(&bus, pool, LogLevel::Debug);
-    let ids = next_ids(&mut feed, app_core::log_stream::LOG_BUFFER_SIZE).await;
+    let ids = next_ids(&mut feed, desktop_services::log_export::LOG_BUFFER_SIZE).await;
 
     // The newest `window` rows, oldest-first: ids 2..=seeded. Row 1 is outside
     // the window and is reachable through `log.export`.

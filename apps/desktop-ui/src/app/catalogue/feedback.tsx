@@ -8,7 +8,7 @@
  */
 import { Archive, Inbox, Trash2 } from "lucide-react"
 import { useMessages } from "@/app/preferences"
-import { ActionError, DetailSkeleton, EmptyState, Notice, NoticeSlot, SaveState, TableSkeleton, toast, UnknownValue, useSaveState } from "@/components/app/feedback"
+import { ActionError, DetailSkeleton, EmptyState, Notice, NoticeSlot, Placeholder, SaveState, TableSkeleton, toast, UnknownValue, useSaveState } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
 import { Refusal } from "@/components/app/refusal"
 import { Button } from "@/components/ui/button"
@@ -169,6 +169,7 @@ export function FeedbackCatalogue() {
             <p className="text-sm">
               {m.run_col_distance()}: <UnknownValue label={m.project_search_position_unknown()} reason={m.indexing_pointing_none()} /> · {m.measure_metric_fwhm()}: <UnknownValue label={m.status_not_measured()} />
             </p>
+            <Placeholder className="h-12">{m.status_not_measured()}</Placeholder>
           </div>
           <div className="grid gap-3">
             <TableSkeleton label={d.ds_loading_sessions()} rows={4} />

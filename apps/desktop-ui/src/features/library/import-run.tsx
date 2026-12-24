@@ -56,7 +56,7 @@ interface RefusedAnswer {
 }
 
 /** Each refused answer once per session it was refused on (LIB-FR-24, ruling 3 of #2407 r12). */
-export function refusedAnswers(op: ImportOperation_Serialize): RefusedAnswer[] {
+function refusedAnswers(op: ImportOperation_Serialize): RefusedAnswer[] {
   const rows = new Map<string, RefusedAnswer>()
   for (const item of op.items)
     for (const refusal of item.answerRefusals) {

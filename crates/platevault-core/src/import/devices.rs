@@ -106,6 +106,9 @@ pub struct OsMounts {
 
 impl MountTable for OsMounts {
     fn mounts(&self) -> std::io::Result<Vec<Mount>> {
+        #[cfg(windows)]
+        return Ok(self.read());
+        #[cfg(not(windows))]
         self.read()
     }
 }
@@ -403,7 +406,6 @@ fn folder_marker(name: &str, parent: &str, depth: usize) -> Option<LayoutMarker>
         "FLAT" => Some(LayoutMarker::FlatFolder),
         "DARK" => Some(LayoutMarker::DarkFolder),
         "BIAS" => Some(LayoutMarker::BiasFolder),
-        "DARKFLAT" => Some(LayoutMarker::DarkflatFolder),
         _ => None,
     }
 }
@@ -623,7 +625,9 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 
 #[cfg(all(test, not(unix)))]
 fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+    PathBuf::from(text)
 }
 
 #[cfg(windows)]
@@ -632,9 +636,9 @@ impl OsMounts {
     /// volume's GUID name and serial. Neither call opens the volume; the
     /// poll runs with the no-disk dialog off ([`quiet`]).
     #[allow(clippy::unused_self)] // macOS keeps its last listing here
-    fn read(&self) -> std::io::Result<Vec<Mount>> {
+    fn read(&self) -> Vec<Mount> {
         const DRIVE_REMOVABLE: u32 = 2;
-        Ok((b'A'..=b'Z')
+        (b'A'..=b'Z')
             .filter_map(|letter| {
                 let root = PathBuf::from(format!(r"{}:\", char::from(letter)));
                 if fs_volume_windows::drive_type(&root).ok()? != DRIVE_REMOVABLE {
@@ -649,7 +653,7 @@ impl OsMounts {
                     instance: format!("{} {:08X}", guid.to_string_lossy(), volume.serial),
                 })
             })
-            .collect())
+            .collect()
     }
 }
 

@@ -149,6 +149,7 @@ const TEXT = {
   catalogue_shell_goal: "{target} · {channel} {hours} h",
   catalogue_shell_nav_desc: "The sidebar and Settings share one source list. A current row uses a selected fill and aria-current. A held row uses a leading bar and semibold text. Menu rows open a named menu beside the list. The collapsed rail shows tooltips and badge dots.",
   catalogue_shell_checklist_desc: "The checklist sits in the sidebar footer, above Activity and Settings. It opens as a non-modal checklist at the named trigger. The page stays usable. Escape or an outside click closes it. An unavailable step shows its reason under the label.",
+  catalogue_shell_help_desc: "The sidebar Help row opens a menu of the website, the GitHub repository and a bug report. Each opens in the system browser.",
   catalogue_shell_theme_desc: "Choose Light, Dark or Match system first. Then choose a theme for that mode. The choice applies to the whole app at once. The menu version is in the toolbar menu’s Theme submenu.",
   catalogue_shell_sidebar_current: "sidebar · current Sessions",
   catalogue_shell_sidebar_recent: "sidebar · recent Project open (Recent › Projects holds)",

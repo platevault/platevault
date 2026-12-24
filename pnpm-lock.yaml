@@ -361,9 +361,6 @@ importers:
       ajv:
         specifier: ^8.17.1
         version: 8.20.0
-      zod:
-        specifier: ^4.4.3
-        version: 4.4.3
     devDependencies:
       json-schema-to-typescript:
         specifier: ^15.0.4

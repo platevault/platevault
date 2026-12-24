@@ -17,7 +17,7 @@
 import { m } from '@/lib/i18n';
 import { Pill, Box, Btn } from '@/ui';
 
-export interface StepReviewState {
+interface StepReviewState {
   name: string;
   path: string;
   profileLabel: string;
@@ -32,7 +32,7 @@ export interface StepReviewState {
  * Spec 024 FR-006: `notes/manifest-*.md` files already in the project folder,
  * and the user's answer on how to treat them.
  */
-export interface StepReviewExistingManifests {
+interface StepReviewExistingManifests {
   files: string[];
   /**
    * Display names of matching files that have no exact text name; never used

@@ -17,7 +17,7 @@ interface Section {
 }
 
 /** The sections by group, in the order the list shows them; every path is a child of `/settings` in src/routes.tsx. */
-export function settingsSections(m: Messages): { group: string; items: Section[] }[] {
+function settingsSections(m: Messages): { group: string; items: Section[] }[] {
   return [
     {
       group: m.settings_group_general(),

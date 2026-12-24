@@ -11,6 +11,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { createQueryClient } from "@/api/query"
+import { formatNight } from "@/lib/format"
 import { m } from "@/lib/i18n"
 import { routeSearch } from "@/lib/route-contract"
 import { CalibrationPage } from "./calibration-page"
@@ -36,11 +37,20 @@ afterEach(() => {
   clearMocks()
 })
 
+/** The raw set the process reads its camera, filter and night from (CAL-FR-27, astro_plan-8zmy6). */
+const rawSetInput = {
+  input: { form: "raw_set", sessionId: "s", groupingRevision: 1 },
+  kind: "dark",
+  form: "raw_set",
+  group: { kind: "dark", camera: "ASI294MC", gain: "120", offset: "30", channel: "Ha", dimensions: null, binning: null },
+  evidence: { values: { night: { value: "2026-09-18", source: "header" }, filter: { value: "Ha", source: "header" } }, confirmedEquipment: null },
+}
+
 function open(calls: Record<string, unknown>[], raws: string | null, blockers: unknown[], report?: unknown) {
   mockIPC((command, args) => {
     const fields = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return fields.handler
-    if (command === "calibration_list_inputs") return []
+    if (command === "calibration_list_inputs") return fields.form === "raw_set" ? [rawSetInput] : []
     if (command === "calibration_processes") return [process(raws)]
     if (command === "calibration_raws_retirement") return retirement(blockers)
     if (command === "calibration_trash_raws") {
@@ -99,5 +109,13 @@ describe("Raw sets", () => {
     await rawSets()
     await screen.findByText(m.calibration_raws_kept())
     expect(screen.queryByRole("button", { name: m.calibration_trash_raws() })).toBeNull()
+  })
+
+  it("tells the sets apart by camera, filter and night", async () => {
+    open([], "kept", [])
+    await rawSets()
+    const row = (await screen.findByText("ASI294MC")).closest("tr")!
+    expect(row.textContent).toContain("Ha")
+    expect(row.textContent).toContain(formatNight("2026-09-18"))
   })
 })

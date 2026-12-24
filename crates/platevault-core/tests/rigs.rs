@@ -172,7 +172,7 @@ fn write_halpha(root: &Path, name: &str, start: &str) {
     .unwrap();
 }
 
-/// The J15 `Halpha-test` session, the `RedCat` rig listing Ha and OIII and the
+/// The J15 `Halpha-test` session, the `RedCat` rig listing SII and OIII (Halpha is an alias of Ha, F-33) and the
 /// OSC `Esprit` rig with an empty list.
 struct HalphaTest {
     _temp: tempfile::TempDir,
@@ -208,7 +208,8 @@ impl HalphaTest {
         let session = sessions[0].session.clone();
         let redcat = saved(&library, &redcat()).await;
         let esprit = saved(&library, &esprit()).await;
-        let listed = [filter("Ha", &["Ha"], &[Band::Ha]), filter("OIII", &["OIII"], &[Band::Oiii])];
+        let listed =
+            [filter("SII", &["SII"], &[Band::Sii]), filter("OIII", &["OIII"], &[Band::Oiii])];
         library.save_rig_filters(redcat.id, &listed, 0).await.unwrap();
         Self { _temp: temp, root, library, session, redcat, esprit }
     }
@@ -269,8 +270,8 @@ async fn unmatched_filter_reads_unknown_and_add_changes_only_rig() {
     filters.push(filter("Halpha", &["Halpha"], &[Band::Ha]));
     let added =
         fx.library.save_rig_filters(fx.redcat.id, &filters, rig.filters.revision).await.unwrap();
-    assert_eq!(added.filters.filters.len(), 3, "Ha, OIII and Halpha");
-    assert_eq!(added.bands, vec![Band::Ha, Band::Oiii]);
+    assert_eq!(added.filters.filters.len(), 3, "SII, OIII and Halpha");
+    assert_eq!(added.bands, vec![Band::Ha, Band::Sii, Band::Oiii]);
     assert!(
         fx.library.rig_unknown_filters(None).await.unwrap().is_empty(),
         "Halpha leaves the unknown values listed for RedCat"
@@ -301,7 +302,7 @@ async fn declined_prompt_keeps_unknown() {
     let after = fx.library.rig(fx.redcat.id).await.unwrap();
     assert_eq!(after.filters, before.filters);
     let names: Vec<&str> = after.filters.filters.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["Ha", "OIII"]);
+    assert_eq!(names, ["SII", "OIII"]);
     assert_eq!(fx.library.rig_unknown_filters(None).await.unwrap(), fx.halpha_unknown_on_redcat());
     assert_eq!(
         fx.library.rig_unknown_filters(Some(fx.redcat.id)).await.unwrap(),

@@ -11,7 +11,7 @@ clarity, consistency, measurability, and exceptional-path coverage.
 - [x] CHK002 Are the session, same-panel sibling, and mosaic predicates defined as distinct and mutually non-overlapping concepts? [Completeness, Spec §FR-017–FR-041, §FR-085–FR-087]
 - [x] CHK003 Are singleton PanelGroup creation, successor revisions, stable identities, retirement, lineage, and rejection memory all specified? [Completeness, Spec §FR-016, §FR-042–FR-049]
 - [x] CHK004 Are exact project pins, related-session suggestions, lifecycle guards, staleness, preview, approval, additive apply, and correction overlays all covered? [Completeness, Spec §FR-050–FR-059, §FR-092–FR-100]
-- [x] CHK005 Are dark, bias, and flat identity, family, aging, temperature, orientation, and external-handoff requirements complete while DarkFlat remains unreachable? [Completeness, Spec §FR-060–FR-075, §FR-088–FR-091]
+- [x] CHK005 Are dark, bias, and flat identity, family, aging, temperature, orientation, and external-handoff requirements complete while there is no dark-flat kind (spec 068 CAL-FR-29)? [Completeness, Spec §FR-060–FR-075, §FR-088–FR-091]
 - [x] CHK006 Are metadata correction, replacement sessions, supersession, affected project consequences, and mosaic-edge invalidation specified without in-place historical mutation? [Completeness, Spec §FR-042–FR-050, §FR-058]
 - [x] CHK007 Are command idempotency, trusted actor derivation, leases, fencing, audit, outbox, and atomic terminal-result requirements documented for every mutation? [Completeness, Contracts README §Mutation envelope and concurrency]
 
@@ -30,7 +30,7 @@ clarity, consistency, measurability, and exceptional-path coverage.
 - [x] CHK015 Do exact project-session pins remain authoritative despite group, panel, mosaic, family, and related-session display context? [Consistency, Spec §FR-050–FR-052, §FR-058]
 - [x] CHK016 Do additive Update View requirements consistently prohibit rewriting, removing, renaming, or relocating existing materialized content? [Consistency, Spec §FR-054–FR-059, §FR-092–FR-100]
 - [x] CHK017 Do calibration-family relations preserve observing-night session identity while allowing separately reviewed cross-night reuse? [Consistency, Spec §FR-011, §FR-061–FR-062, §FR-070–FR-074]
-- [x] CHK018 Do DarkFlat exclusion requirements supersede older product documents without deleting dormant internal detection code or exposing a supported enum path? [Consistency, Spec §FR-060; Dependencies and boundaries]
+- [x] CHK018 Do the dark-flat removal requirements (spec 068 CAL-FR-29) supersede older product documents, with no dark-flat kind in any enum, parser or contract? [Consistency, Spec §FR-060; Dependencies and boundaries]
 - [x] CHK019 Are global command IDs, actor-bound payload digests, lease fencing, and replay behavior consistent across database-only and filesystem mutations? [Consistency, Contracts README §Mutation envelope and concurrency]
 
 ## Acceptance Criteria Quality

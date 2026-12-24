@@ -1689,6 +1689,20 @@ describe("First-run setup", () => {
   )
 
   it(
+    "offers Open library before any scan and finishes setup without scanning (J18 S3a)",
+    async () => {
+      const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
+      const { user, history } = renderAt("/setup")
+      await screen.findByRole("button", { name: m.setup_start_scan() })
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_start_scan")).toEqual([])
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
+    },
+    TEST_MS,
+  )
+
+  it(
     "keeps Start scan unavailable without a Captures location",
     async () => {
       serve(catalog({ locations: [location("loc-1", "Darks", "calibration")] }))

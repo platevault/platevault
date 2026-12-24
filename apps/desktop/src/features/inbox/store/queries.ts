@@ -16,19 +16,16 @@ import type {
   InboxListItem,
   InboxSourceGroupListItem,
   InboxListResponse,
-  InboxScanFolderResponse,
   InboxFileMetadata_Serialize as InboxFileMetadata,
   ConeSearchReason,
 } from '@/bindings/index';
 import type { InboxClassifyResponse } from '@/bindings/aliases';
 
 export type {
-  InboxFileMetadata,
   InboxClassifyResponse,
   InboxListItem,
   InboxSourceGroupListItem,
   InboxListResponse,
-  InboxScanFolderResponse,
 };
 
 // ── Query hooks ───────────────────────────────────────────────────────────────
@@ -175,27 +172,6 @@ export function useInboxPlanBreakdowns(
   }, [targetSignature, resultsSignature]);
 }
 
-/** Load and cache an inbox scan for a root folder. */
-export function useInboxScan(rootId: string, rootAbsolutePath: string) {
-  const { data, isFetching, error } = useQuery<InboxScanFolderResponse>({
-    queryKey: [
-      queryKeys.inbox.list('all')[0],
-      'scan',
-      rootId,
-      rootAbsolutePath,
-    ],
-    queryFn: async () =>
-      unwrap(
-        await commands.inboxScanFolder({
-          rootId,
-          rootAbsolutePath,
-        }),
-      ),
-    enabled: !!rootId && !!rootAbsolutePath,
-  });
-  return { data, loading: isFetching, error: error ?? undefined };
-}
-
 /**
  * Load and cache the cross-root unacknowledged inbox list.
  *
@@ -258,12 +234,10 @@ export function useInboxItemMetadata(
 // ── Cone-search suggestion (spec 052 P3, US3) ────────────────────────────────
 
 export type {
-  ConeSearchSuggestResponse_Serialize as ConeSearchSuggestResponse,
   ConeSearchSuggestion_Serialize as ConeSearchSuggestion,
   ConeSearchCandidateTarget_Serialize as ConeSearchCandidateTarget,
   ConeSearchConfidence,
   ConeSearchReason,
-  PointingSource,
 } from '@/bindings/index';
 
 /**
