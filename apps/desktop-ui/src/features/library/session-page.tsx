@@ -14,16 +14,16 @@
  * write, since every write names the revision it read.
  */
 import { useParams, useSearch } from "@tanstack/react-router"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Layers, ListChecks, PencilLine } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { type ApplicableQuality, type Asset_Serialize, failureOf, library, type LibrarySession_Serialize, type SessionAdmission_Serialize, type SessionMember } from "@/api/ipc"
 import type { SessionIntakeProps } from "@/app/shell-contract"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
-import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
+import { DataTable } from "@/components/app/data-table"
 import { ActionError, DetailSkeleton, EmptyState, Notice, type PageNotice } from "@/components/app/feedback"
 import { useFollowLink, CurrentLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
@@ -36,7 +36,7 @@ import { createProjectLink } from "./create-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
 import { readError } from "./parts"
-import { admissionQuery, holdingProjectsQuery, locationsQuery, rigQuery, sessionQuery } from "./queries"
+import { admissionQuery, holdingProjectsQuery, homeWrite, locationsQuery, rigQuery, sessionQuery } from "./queries"
 import { sessionRevealTarget } from "./session-folders"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
 import { SessionCalibration } from "./session-calibration"
@@ -67,14 +67,16 @@ export function SessionPage({ review, unknownFilters }: SessionIntakeProps) {
   }
   const error = session.error ?? admission.error
   const refreshError = error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null
-  const step = stepOf(search.step)
+  // A replaced session takes no write and its review reads fail as invalid input, so it stays on the detail, whose notice links the successors.
+  const replaced = admission.data.intake.superseded || session.data.detail.summary.successors.length > 0
+  const step = replaced ? null : stepOf(search.step)
   // Keyed by session, so the pickers start from this session's own values.
   if (step) return <SessionIntake key={sessionId} session={session.data} admission={admission.data} viewing={step} review={review} refreshError={refreshError} />
   return <SessionDetail session={session.data} admission={admission.data} refreshError={refreshError} unknownFilters={unknownFilters} />
 }
 
 /** The successors of a session a regroup replaced: it reads as history, and each write names a current one. */
-export function supersededNotice(m: Messages, session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, follow: (link: { to: string; params?: Record<string, string> }) => void): PageNotice | null {
+function supersededNotice(m: Messages, session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, follow: (link: { to: string; params?: Record<string, string> }) => void): PageNotice | null {
   const successors = session.detail.summary.successors
   if (!admission.intake.superseded && successors.length === 0) return null
   return {
@@ -166,7 +168,7 @@ function SessionDetail({ session, admission, refreshError, unknownFilters: Unkno
           { id: "facts", title: m.session_details(), content: <KeyValueList items={sessionFacts(m, session)} columns={2} /> },
           { id: "intake", title: m.session_intake(), actions: intakeActions, content: (
               <>
-                {observedOnly ? <Notice tone="warning" title={m.session_observed_notice_title()}>{m.session_observed_notice_detail()}</Notice> : null}
+                {observedOnly ? <Notice tone="warning" title={m.session_observed_notice_title()} /> : null}
                 <KeyValueList items={intakeItems} columns={2} />
                 {UnknownFilters && intake.rigId && !superseded && !trashed ? <UnknownFilters rigId={intake.rigId} sessionId={summary.session.id} /> : null}
               </>
@@ -174,7 +176,7 @@ function SessionDetail({ session, admission, refreshError, unknownFilters: Unkno
           },
           { id: "notes", title: m.newproject_notes(), content: summary.session.notes ?? "–" },
           { id: "calibration", title: m.nav_calibration(), flush: true, content: <SessionCalibration session={session} admission={admission} label={label} /> },
-          { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} members={session.detail.members} /> },
+          { id: "frames", title: m.sessions_column_frames(), count: assets.length, flush: true, content: <FramesTable assets={assets} members={session.detail.members} canSolve={!superseded && !trashed} /> },
         ]}
       />
       {editing ? <EditSessionDialog session={session} onClose={() => setEditing(false)} /> : null}
@@ -197,8 +199,21 @@ function frameQuality(asset: Asset_Serialize, applicable: ApplicableQuality | un
   return { value: QUALITY[asset.quality], previous: null }
 }
 
-function FramesTable({ assets, members }: { assets: Asset_Serialize[]; members: SessionMember[] }) {
+function FramesTable({ assets, members, canSolve }: { assets: Asset_Serialize[]; members: SessionMember[]; canSolve: boolean }) {
   const m = useMessages()
+  const client = useQueryClient()
+  const [selected, setSelected] = useState<string[]>([])
+  const [note, setNote] = useState<string | null>(null)
+  // Plate solve: frames that cannot be solved stay unknown; the page says how many were.
+  const solve = async (ids: string[]) => {
+    const result = await homeWrite(client, () => library.plateSolveFrames(ids))
+    if (result.ok) {
+      const { solved, refused } = result.data
+      setNote(solved.length > 0 ? m.plate_solve_result({ solved: solved.length, total: ids.length }) : refused !== null ? m.plate_solve_refused() : m.plate_solve_none())
+      setSelected([])
+    }
+    return result
+  }
   const applicable = new Map<string, ApplicableQuality>()
   for (const member of members) for (const [id, quality] of Object.entries(member.copyQualities)) applicable.set(id, quality)
   const qualityWord = (q: Asset_Serialize["quality"]) => (q === "usable" ? m.status_usable() : q === "unusable" ? m.status_unusable() : m.status_unreviewed())
@@ -227,5 +242,21 @@ function FramesTable({ assets, members }: { assets: Asset_Serialize[]; members: 
       cell: (a) => <StatusBadge kind="availability" value={a.availability === "available" ? "online" : a.availability === "missing" ? "absent" : a.availability === "offline" ? "offline" : a.availability === "retired" ? "retired" : "unreadable"} />,
     },
   ]
-  return <BoxTable label={m.sessions_column_frames()} rows={assets} columns={columns} getRowId={(a) => a.id} empty={m.session_none()} />
+  return (
+    <>
+      {note ? <Notice tone="info" title={note} /> : null}
+      <DataTable
+        label={m.sessions_column_frames()}
+        rows={assets}
+        columns={columns}
+        getRowId={(a) => a.id}
+        rowLabel={(a) => nameText(a.relativePath)}
+        scroll="none"
+        empty={m.session_none()}
+        selection={canSolve ? { selected, onChange: setSelected, rowLabel: (a) => nameText(a.relativePath) } : undefined}
+        rowActions={canSolve ? (a) => [{ id: `plate-solve-${a.id}`, label: m.plate_solve_action(), run: () => solve([a.id]) }] : undefined}
+        batchActions={canSolve ? (ids) => [{ id: "plate-solve", label: m.plate_solve_action(), run: () => solve(ids) }] : undefined}
+      />
+    </>
+  )
 }

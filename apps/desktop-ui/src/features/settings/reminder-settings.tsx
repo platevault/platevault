@@ -19,7 +19,6 @@ import { KeyValueList } from "@/components/app/data"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
-import { TipText } from "@/components/app/tips"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
@@ -35,13 +34,13 @@ const LEAD_MIN = 30
 const LEAD_MAX = 7 * 1440
 
 /** The lead time in minutes, or null when it is not a whole amount over 30 minutes and at most 7 days. */
-export function leadMinutesOf(amount: number | null, unit: Unit): number | null {
+function leadMinutesOf(amount: number | null, unit: Unit): number | null {
   if (amount === null || !Number.isInteger(amount)) return null
   const minutes = amount * UNIT_MINUTES[unit]
   return minutes > LEAD_MIN && minutes <= LEAD_MAX ? minutes : null
 }
 
-export function leadText(m: Messages, minutes: number): string {
+function leadText(m: Messages, minutes: number): string {
   if (minutes % 1440 === 0) return m.plan_lead_days({ count: minutes / 1440 })
   if (minutes % 60 === 0) return m.plan_lead_hours({ count: minutes / 60 })
   return m.plan_lead_minutes({ count: minutes })
@@ -86,14 +85,13 @@ function LeadTimeDialog({ minutes, revision, open, onOpenChange }: { minutes: nu
     >
       <SelectField
         label={m.plan_reminder_lead()}
-        tip={m.plan_reminder_lead_tip()}
         value={values.choice}
         options={[...PRESETS.map((p) => ({ value: String(p), label: leadText(m, p) })), { value: CUSTOM, label: m.plan_lead_custom() }]}
         onChange={(choice) => set({ choice })}
       />
       {custom ? (
         <>
-          <NumberField label={m.plan_lead_amount()} tip={m.plan_reminder_lead_tip()} min={1} step={1} value={values.amount} onChange={(amount) => set({ amount })} error={lead === null ? m.plan_reason_lead_out_of_range() : undefined} />
+          <NumberField label={m.plan_lead_amount()} min={1} step={1} value={values.amount} onChange={(amount) => set({ amount })} error={lead === null ? m.plan_reason_lead_out_of_range() : undefined} />
           <SelectField
             label={m.plan_lead_unit()}
             value={values.unit}
@@ -123,7 +121,7 @@ export function ReminderSettings({ editing, onEditing }: { editing: boolean; onE
       <Read query={lead} label={m.plan_reminder_lead()}>
         {(stored) => (
           <>
-            <KeyValueList items={[{ label: m.plan_reminder_lead(), value: <TipText text={leadText(m, stored.leadMinutes)} label={m.plan_reminder_lead()} tip={m.plan_reminder_lead_tip()} /> }]} />
+            <KeyValueList items={[{ label: m.plan_reminder_lead(), value: leadText(m, stored.leadMinutes) }]} />
             <LeadTimeDialog minutes={stored.leadMinutes} revision={stored.revision} open={editing} onOpenChange={onEditing} />
           </>
         )}

@@ -289,7 +289,7 @@ fn issue_id(kind: IssueKind, about: Option<Uuid>) -> String {
 }
 
 fn bytes_text(bytes: Option<u64>) -> String {
-    bytes.map(|bytes| bytes.to_string()).unwrap_or_default()
+    bytes.map_or_default(|bytes| bytes.to_string())
 }
 
 /// The issues of one severity whose action opens one page.
@@ -305,7 +305,8 @@ pub struct IssuePageCount {
     pub rows: u64,
 }
 
-/// The status-bar counters: issues not dismissed, by severity.
+/// The status-bar counters: the rows holding issues not dismissed, by
+/// severity (a session with two issues is one row).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -342,11 +343,6 @@ impl IssueView {
                 view.dismissed.push(issue);
                 continue;
             }
-            match issue.severity {
-                IssueSeverity::Danger => view.counts.danger += 1,
-                IssueSeverity::Warning => view.counts.warning += 1,
-                IssueSeverity::Info => view.counts.info += 1,
-            }
             let at = view
                 .pages
                 .iter()
@@ -369,11 +365,21 @@ impl IssueView {
             view.issues.push(issue);
         }
         for (page, seen) in view.pages.iter_mut().zip(&sessions) {
-            page.rows = if page.page == IssuePage::Sessions {
+            page.rows = if page.page == IssuePage::Sessions && !seen.is_empty() {
                 u64::try_from(seen.len()).unwrap_or(u64::MAX)
             } else {
                 page.count
             };
+        }
+        // A counter reads the rows its menu opens (J38 S2), so a session with
+        // two issues counts once, as the Sessions entry does.
+        view.counts = IssueCounts::default();
+        for page in &view.pages {
+            match page.severity {
+                IssueSeverity::Danger => view.counts.danger += page.rows,
+                IssueSeverity::Warning => view.counts.warning += page.rows,
+                IssueSeverity::Info => view.counts.info += page.rows,
+            }
         }
         view
     }
@@ -445,7 +451,7 @@ mod tests {
                 severity: IssueSeverity::Warning,
                 page: IssuePage::Sessions,
                 count: 1,
-                rows: 0
+                rows: 1
             }]
         );
     }
@@ -465,6 +471,10 @@ mod tests {
         );
         let sessions = view.pages.iter().find(|page| page.page == IssuePage::Sessions).unwrap();
         assert_eq!((sessions.count, sessions.rows), (3, 2), "{view:#?}");
+        assert_eq!(
+            view.counts.warning, 2,
+            "the counter counts rows, as the Sessions entry does: {view:#?}"
+        );
     }
 
     #[test]

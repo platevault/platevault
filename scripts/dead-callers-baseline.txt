@@ -247,3 +247,9 @@ list_active_flags
 # astro-plan-4fouj: deep_classify is the session-level frame-type pass; the
 # IPC command that calls it lands in a later bead, so only tests reach it now.
 deep_classify
+
+# Solver trait (solver.rs). normalize_rotation_deg is the
+# staged public helper for solver backends; its first production caller lands
+# in bead astro-plan-lfi1y.1 (alias astro_plan-lfi1y.1), so only tests reach it until then.
+normalize_rotation_deg
+

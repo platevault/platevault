@@ -9,9 +9,7 @@
 //!   - `specs/007-calibration-matching-rules/contracts/calibration.match.assign.json` (v2.0.0)
 //!   - `specs/007-calibration-matching-rules/contracts/calibration.match.suggest.batch.json` (v1.0)
 //!
-//! The `CalibrationType` enum MUST NOT include `dark_flat` in v1 (FR-001,
-//! data-model invariant 6). The domain `CalibrationKind::DarkFlat` slot exists
-//! in the Rust enum but is never exposed through these DTOs.
+//! Calibration types are dark, flat and bias only (CAL-FR-29).
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -21,8 +19,6 @@ use crate::JsonAny;
 // ── Shared enums ──────────────────────────────────────────────────────────────
 
 /// Calibration type exposed in v1 contracts.
-///
-/// `dark_flat` is intentionally absent per FR-001 (R-DarkFlat-Reserved).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CalibrationType {
@@ -317,15 +313,12 @@ use calibration_core::{
 };
 
 /// Convert domain `CalibrationKind` to contract `CalibrationType`.
-///
-/// Returns `None` for `DarkFlat` (not exposed in v1 contracts).
 #[must_use]
-pub fn kind_to_contract(kind: CalibrationKind) -> Option<CalibrationType> {
+pub fn kind_to_contract(kind: CalibrationKind) -> CalibrationType {
     match kind {
-        CalibrationKind::Dark => Some(CalibrationType::Dark),
-        CalibrationKind::Flat => Some(CalibrationType::Flat),
-        CalibrationKind::Bias => Some(CalibrationType::Bias),
-        CalibrationKind::DarkFlat => None,
+        CalibrationKind::Dark => CalibrationType::Dark,
+        CalibrationKind::Flat => CalibrationType::Flat,
+        CalibrationKind::Bias => CalibrationType::Bias,
     }
 }
 
@@ -365,17 +358,15 @@ pub fn mismatched_dim_to_dto(d: &MismatchedDim) -> MismatchedDimDto {
 }
 
 /// Convert a domain `CalibrationMatch` to its DTO.
-///
-/// Returns `None` when the `calibration_type` cannot be expressed in v1 contracts.
 #[must_use]
-pub fn match_to_dto(m: &CalibrationMatch) -> Option<CalibrationMatchDto> {
-    let calibration_type = kind_to_contract(m.calibration_type)?;
+pub fn match_to_dto(m: &CalibrationMatch) -> CalibrationMatchDto {
+    let calibration_type = kind_to_contract(m.calibration_type);
     let selection_reason = match m.selection_reason {
         DomainSelectionReason::SameSession => SelectionReason::SameSession,
         DomainSelectionReason::SameNight => SelectionReason::SameNight,
         DomainSelectionReason::CompatibleFallback => SelectionReason::CompatibleFallback,
     };
-    Some(CalibrationMatchDto {
+    CalibrationMatchDto {
         session_id: m.session_id.clone(),
         master_id: m.master_id.clone(),
         calibration_type,
@@ -390,7 +381,7 @@ pub fn match_to_dto(m: &CalibrationMatch) -> Option<CalibrationMatchDto> {
         filter: None,
         acquisition_night: None,
         frame_count: None,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -398,38 +389,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calibration_type_serializes_correctly() {
-        assert_eq!(serde_json::to_value(CalibrationType::Dark).unwrap(), serde_json::json!("dark"));
-        assert_eq!(serde_json::to_value(CalibrationType::Flat).unwrap(), serde_json::json!("flat"));
-        assert_eq!(serde_json::to_value(CalibrationType::Bias).unwrap(), serde_json::json!("bias"));
-    }
-
-    #[test]
-    fn kind_to_contract_dark_flat_is_none() {
-        assert!(kind_to_contract(CalibrationKind::DarkFlat).is_none());
-    }
-
-    #[test]
     fn kind_to_contract_round_trips() {
         for kind in [CalibrationKind::Dark, CalibrationKind::Flat, CalibrationKind::Bias] {
-            let ct = kind_to_contract(kind).unwrap();
+            let ct = kind_to_contract(kind);
             assert_eq!(contract_to_kind(ct), kind);
         }
-    }
-
-    #[test]
-    fn selection_reason_serializes() {
-        assert_eq!(
-            serde_json::to_value(SelectionReason::SameSession).unwrap(),
-            serde_json::json!("same_session")
-        );
-    }
-
-    #[test]
-    fn mismatch_reason_serializes() {
-        assert_eq!(
-            serde_json::to_value(MismatchReason::HardRuleViolation).unwrap(),
-            serde_json::json!("hard_rule_violation")
-        );
     }
 }

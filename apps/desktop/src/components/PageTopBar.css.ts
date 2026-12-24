@@ -33,13 +33,6 @@ export const title = style({
   alignItems: 'baseline',
 });
 
-export const heading = style({
-  margin: 0,
-  fontSize: uvars.textLg,
-  fontWeight: uvars.weightSemibold,
-  color: vars.text,
-});
-
 export const summary = style({
   fontSize: uvars.textXs,
   color: vars.textMuted,

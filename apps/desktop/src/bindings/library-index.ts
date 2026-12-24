@@ -362,6 +362,8 @@ export const commands = {
 	 *  This read has no runtime failure after the library shell starts.
 	 */
 	libraryDataLocation: () => typedError<NativePathWire, ErrorResponse>(__TAURI_INVOKE("library_data_location")),
+	/**  The git sha and dev marker this binary was built with. */
+	libraryBuildIdentity: () => __TAURI_INVOKE<BuildIdentity>("library_build_identity"),
 	/**
 	 *  Open Windows' Developer Mode settings page from Setup (J18 S1).
 	 * 
@@ -2145,6 +2147,21 @@ export const commands = {
 	 *  recognised has no `layout`: a generic device.
 	 */
 	importDevicesList: () => __TAURI_INVOKE<RemovableDevice[]>("import_devices_list"),
+	/**  The backend's status. The UI reads it again while it downloads. */
+	plateSolveStatus: () => __TAURI_INVOKE<PlateSolveStatus>("plate_solve_status"),
+	/**  Start (or after a failure, restart) the catalogue download. */
+	plateSolvePrepare: () => __TAURI_INVOKE<void>("plate_solve_prepare"),
+	/**  Stop the catalogue download. */
+	plateSolveCancel: () => __TAURI_INVOKE<void>("plate_solve_cancel"),
+	/**
+	 *  Plate-solve the lights among `asset_ids` that have no sky angle. A frame
+	 *  that cannot be solved stays unknown.
+	 * 
+	 *  # Errors
+	 *  `Unavailable`-style `InvalidInput` while the catalogue is not ready (the
+	 *  download starts); `PersistenceFailure` for an unreadable catalog.
+	 */
+	plateSolveFrames: (assetIds: string[]) => typedError<SolveReport, ErrorResponse>(__TAURI_INVOKE("plate_solve_frames", { assetIds })),
 	/**
 	 *  A rig with its filter list, the bands it captures and its field of view.
 	 * 
@@ -2847,7 +2864,8 @@ export const commands = {
 	 */
 	libraryBrowseFolder: (path: NativePathWire) => typedError<FolderListing, ErrorResponse>(__TAURI_INVOKE("library_browse_folder", { path })),
 	/**
-	 *  Pick a folder.
+	 *  Pick a folder. A request made while another picker is open returns
+	 *  `Ok(None)`, as a cancelled picker does: the first one is already visible.
 	 * 
 	 *  # Errors
 	 *  `SourceUnavailable` when the picker could not run; `InvalidInput` when it
@@ -3377,8 +3395,10 @@ export type ApplyBlocker =
 /**  No processing location chosen yet; there is no assumed root. */
 { blocker: "no_processing_location" } | 
 /**
- *  The chosen processing location is missing, not a real folder or not
- *  writable; another must be chosen, never substituted (PREP-AC-09).
+ *  The chosen processing location is missing, not a real folder, not
+ *  writable, or refused by the Project folder guard (it overlaps a
+ *  registered location or is a system folder, PREP-FR-22); another must be
+ *  chosen, never substituted (PREP-AC-09).
  */
 { blocker: "processing_location_unavailable"; path: NativePathWire; detail: string } | 
 /**
@@ -4542,6 +4562,12 @@ export type BetterMatch_Serialize = {
 /**  Why a subscription is blocked. */
 export type BlockReason = "permission_denied" | "permission_not_determined" | "unbundled_process" | "platform_not_qualified" | "limited_authorization" | "notifier_not_attached";
 
+/**  What Settings › About shows besides the version. */
+export type BuildIdentity = {
+	gitSha: string,
+	devBuild: boolean,
+};
+
 /**
  *  The built-in presets (PLAN-TGT-FR-09, PLAN-TGT-FR-12). The app offers no
  *  "Avoid tonight".
@@ -5048,7 +5074,7 @@ export type CaptureLayout =
 "asiair" | 
 /**
  *  N.I.N.A.: frame-type folders in capitals (`LIGHT/`, `FLAT/`, `DARK/`,
- *  `BIAS/`, `DARKFLAT/`), as its default `$$IMAGETYPE$$` path writes them.
+ *  `BIAS/`), as its default `$$IMAGETYPE$$` path writes them.
  */
 "nina" | 
 /**
@@ -6134,7 +6160,13 @@ export type EvidenceField = "image_type" | "camera" | "camera_id" | "width" | "h
 
 export type EvidenceId = "measured_temperature" | "readout_mode" | "night_distance" | "availability" | "quality";
 
-export type EvidenceItem = { kind: "alias"; normalized: string; agrees: boolean } | { kind: "coordinates"; ra_deg: number | null; dec_deg: number | null; qualified: boolean } | { kind: "footprint"; overlap: number | null; qualified: boolean } | { kind: "header"; field: string; value: string } | { kind: "unknown"; field: string } | { kind: "conflict"; field: string; values: string[] };
+export type EvidenceItem = { kind: "alias"; normalized: string; agrees: boolean } | { kind: "coordinates"; ra_deg: number | null; dec_deg: number | null; qualified: boolean } | { kind: "footprint"; overlap: number | null; qualified: boolean } | 
+/**
+ *  The frames' field(s) against the object's extent: `cover` is the share of
+ *  the object inside the field(s), `fill` the share of the field(s) the object
+ *  occupies, `part` that the frames show only a part of the object.
+ */
+{ kind: "coverage"; cover: number | null; fill: number | null; part: boolean } | { kind: "header"; field: string; value: string } | { kind: "unknown"; field: string } | { kind: "conflict"; field: string; values: string[] };
 
 /**  Evidence shown beside the criteria without a verdict. */
 export type EvidenceRow = {
@@ -8189,10 +8221,8 @@ export type InputGroup = {
 };
 
 /**
- *  The calibration kinds CAL matches (R2). Dark flats stay outside matching:
- *  the shared v1 IMAGETYP table reserves them and D13 names no criterion that
- *  pairs a dark flat with a flat set. 065's `missing_calibration` item keeps its
- *  own kind set and reads unknown for dark flats.
+ *  The calibration kinds CAL matches (R2): dark, flat and bias
+ *  only (CAL-FR-29). A flat is calibrated with a master bias only.
  */
 export type InputKind = "bias" | "dark" | "flat";
 
@@ -8266,7 +8296,10 @@ export type Issue = {
 	dismissable: boolean,
 };
 
-/**  The status-bar counters: issues not dismissed, by severity. */
+/**
+ *  The status-bar counters: the rows holding issues not dismissed, by
+ *  severity (a session with two issues is one row).
+ */
 export type IssueCounts = {
 	danger: number,
 	warning: number,
@@ -8438,8 +8471,6 @@ export type LayoutMarker =
 "dark_folder" | 
 /**  N.I.N.A.'s `BIAS/` folder. */
 "bias_folder" | 
-/**  N.I.N.A.'s `DARKFLAT/` folder. */
-"darkflat_folder" | 
 /**  The `SharpCap Captures/` folder. */
 "sharpcap_captures_folder" | 
 /**  `SharpCap`'s `*.CameraSettings.txt` sidecars. */
@@ -8644,7 +8675,7 @@ export type LocationFootprint = {
  */
 export type LocationLifecycle = "active" | "retired";
 
-export type LocationRole = "captures" | "calibration" | "results";
+export type LocationRole = "captures" | "calibration";
 
 /**  A registered location with its last recorded access failure, if any. */
 export type LocationState = {
@@ -8725,6 +8756,8 @@ export type MasterImportPick = {
 export type MasterImportResult = {
 	path: NativePathWire,
 	outcome: MasterImportOutcome,
+	/**  The imported master's revision, for the Reassign of a ticked session. */
+	masterRevision?: number | null,
 };
 
 /**  One preview row: the headers read from the file and its match. */
@@ -8743,6 +8776,11 @@ export type MasterImportRow = {
 	 *  none is chosen (LIB-FR-26); empty otherwise.
 	 */
 	chooseCamera: CameraChoice[],
+	/**
+	 *  The library sessions the file would serve (LIB-AC-41); empty for a
+	 *  file that is not imported or still needs its camera.
+	 */
+	receiving: MasterReceiving,
 };
 
 /**  How one picked file stands. */
@@ -8821,6 +8859,37 @@ export type MasterProvenance_Serialize = {
 	 *  file it was copied from (J36 S11), apart from the installed copy.
 	 */
 	toolOutput?: ToolOutput_Serialize | null,
+};
+
+/**
+ *  A library session a picked master is offered to, with the calibration
+ *  generation a Reassign checks.
+ */
+export type MasterReceiver = {
+	sessionId: string,
+	generation: number,
+	filter: string | null,
+	/**  The session's night, `YYYY-MM-DD`. */
+	night: string | null,
+};
+
+/**
+ *  What importing one master does to the library's sessions: nothing changes
+ *  silently, so only the waiting sessions are pinned by matching, and the
+ *  other two lists are opt-ins the user ticks (LIB-FR-25, LIB-FR-29).
+ */
+export type MasterReceiving = {
+	/**  "Used for: …": waiting sessions it will pin. */
+	usedFor: MasterReceiver[],
+	/**
+	 *  Waiting sessions it becomes the suggestion of (outside the window or
+	 *  with a caution): shown with Used for, never pinned.
+	 */
+	suggestedFor: MasterReceiver[],
+	/**  "Also use for these sessions": sessions set to No it matches. */
+	alsoUseFor: MasterReceiver[],
+	/**  "Better for: …": pinned sessions it ranks strictly above. */
+	betterFor: MasterReceiver[],
 };
 
 /**
@@ -10353,6 +10422,26 @@ export type PlanningUnknownReason =
 "no_site" | 
 /**  "This target has no catalogued coordinates, so visibility can't be computed." */
 "target_coordinates_unknown" | "unsupported_coordinate_frame";
+
+/**  Plate solving (bead astro_plan-z463y). */
+export type PlateSolveSettings = {
+	/**
+	 *  Import plate-solves lights that have no sky angle. On by default
+	 *  (owner ruling 2026-12-21); the Plate solve action works either way.
+	 */
+	auto: boolean,
+};
+
+/**  Where the plate-solver backend stands. */
+export type PlateSolveStatus = 
+/**  Not prepared, or the download was cancelled. */
+{ state: "idle" } | 
+/**  The catalogue is downloading; `total` is unknown until the server says. */
+{ state: "downloading"; received: number; total: number | null } | 
+/**  Ready to solve. */
+{ state: "ready" } | 
+/**  The catalogue could not be fetched or opened. */
+{ state: "failed"; message: string };
 
 /**  One preamble row as recorded. */
 export type PreambleEntry = {
@@ -12074,6 +12163,12 @@ export type ReviewFrame_Deserialize = {
 	/**  The capture's other copies outside the Trash. */
 	otherCopies: string[],
 	state: FrameState_Deserialize,
+	/**
+	 *  Arcseconds per pixel from the copy's focal length, pixel size and frame
+	 *  size; `None` when any is unknown. Rust owns the conversion, so a client
+	 *  converts a pixel measurement to arcseconds through this and no port.
+	 */
+	pixelScaleArcsec: number | null,
 };
 
 /**
@@ -12091,6 +12186,12 @@ export type ReviewFrame_Serialize = {
 	/**  The capture's other copies outside the Trash. */
 	otherCopies: string[],
 	state: FrameState_Serialize,
+	/**
+	 *  Arcseconds per pixel from the copy's focal length, pixel size and frame
+	 *  size; `None` when any is unknown. Rust owns the conversion, so a client
+	 *  converts a pixel measurement to arcseconds through this and no port.
+	 */
+	pixelScaleArcsec: number | null,
 };
 
 /**  `pix_review_list`: the context's frames the filter admits, sorted. */
@@ -13186,6 +13287,18 @@ export type SkyCoordinates = {
 	frame: string,
 };
 
+/**  The outcome of [`Library::plate_solve_frames`]. */
+export type SolveReport = {
+	/**  Frames whose sky angle is now recorded. */
+	solved: string[],
+	/**  Frames that were tried and stay unknown. */
+	failed: string[],
+	/**  Frames that needed no solve or cannot hint one. */
+	skipped: string[],
+	/**  The first reason a session's result was refused, when one was. */
+	refused: string | null,
+};
+
 export type SortDirection = "asc" | "desc";
 
 /**
@@ -13464,7 +13577,7 @@ export type SubscriptionState =
 /**  Explicitly disabled. */
 "disabled";
 
-/**  A type the heuristic may suggest. No `dark_flat` (FR-013). */
+/**  A type the heuristic may suggest. */
 export type SuggestedFrameType = "light" | "dark" | "flat" | "bias";
 
 /**
@@ -14950,6 +15063,8 @@ export type WorkflowSettings_Deserialize = {
 	 *  they existed reads them as the defaults rather than being refused.
 	 */
 	storage?: StorageSettings,
+	/**  A catalog row saved before plate solving existed reads the defaults. */
+	plateSolve?: PlateSolveSettings,
 };
 
 /**  The library's F4 workflow settings: one document under one revision. */
@@ -14967,6 +15082,8 @@ export type WorkflowSettings_Serialize = {
 	 *  they existed reads them as the defaults rather than being refused.
 	 */
 	storage: StorageSettings,
+	/**  A catalog row saved before plate solving existed reads the defaults. */
+	plateSolve: PlateSolveSettings,
 };
 
 /**  Why Wrap up doesn't open, or one of its steps can't run now. */

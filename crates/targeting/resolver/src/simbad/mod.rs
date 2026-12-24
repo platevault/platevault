@@ -53,7 +53,7 @@ mod resolver;
 mod tests;
 
 pub use cache::ResolveCache;
-pub use convert::{from_crate_cached_target, from_crate_identity, from_crate_search_hit};
+pub use convert::{from_crate_cached_target, from_crate_search_hit};
 pub use resolver::{OfflineResolver, SimbadResolver};
 
 /// Shared SIMBAD `basic`-row TSV tokenizer, re-exported from the upstream

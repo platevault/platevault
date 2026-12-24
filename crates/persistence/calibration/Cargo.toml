@@ -11,16 +11,12 @@ path = "src/lib.rs"
 domain_core = { path = "../../domain/core" }
 persistence_core = { path = "../core" }
 sessions = { path = "../../sessions" }
-serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
-thiserror.workspace = true
-time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-persistence_core = { path = "../core", features = [] }
-tempfile.workspace = true
+persistence_core = { path = "../core", features = ["test-fixture"] }
 tokio.workspace = true
 
 [lints]

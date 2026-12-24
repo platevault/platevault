@@ -50,9 +50,11 @@ persistence_targets = { path = "../../persistence/targets" }
 simbad-resolver = "0.5.1"
 # IAU constellation-from-coordinates, for `canonical_target.constellation`
 # enrichment at the in-use write (spec 052 P1 D8).
-skymath = "0.7.2"
+skymath = "0.8.0"
 
 [dev-dependencies]
+# `test_support::setup_db`: a migrated database copied from a shared template.
+persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
 # `#[tokio::test]` only — no production `tokio` usage in this crate (the
 # `simbad-resolver` dependency brings its own async runtime requirement for
 # `TapResolver`).

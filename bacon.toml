@@ -1,6 +1,6 @@
 # bacon.toml — background Rust checker for interactive development.
 #
-# Run via: just watch
+# Run via: task watch
 #
 # bacon watches source files and re-runs the configured job on every save.
 # Install: cargo install bacon
@@ -32,5 +32,5 @@ need_stdout = true
 command = ["cargo", "doc", "--workspace", "--no-deps"]
 need_stdout = false
 
-# Default job on `just watch` / bare `bacon`.
+# Default job on `task watch` / bare `bacon`.
 default_job = "clippy"

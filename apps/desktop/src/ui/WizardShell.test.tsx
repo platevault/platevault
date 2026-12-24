@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /// <reference types="@testing-library/jest-dom" />
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { WizardShell, type WizardStep } from './WizardShell';
@@ -135,16 +141,11 @@ describe('WizardShell accessible step navigation', () => {
     await waitFor(() => expect(languageHeading).toHaveFocus());
   });
 
-  it('does not steal focus on initial render', () => {
-    render(
-      <>
-        <button type="button">Before wizard</button>
-        <Harness />
-      </>,
-    );
-    const before = screen.getByRole('button', { name: 'Before wizard' });
-    before.focus();
-    expect(before).toHaveFocus();
+  it('does not steal focus on initial render', async () => {
+    render(<Harness />);
+    // Let the step-change effect run; nothing may have taken focus from <body>.
+    await act(async () => {});
+    expect(document.body).toHaveFocus();
   });
 
   it('focuses the labelled step body when consumer content has no heading', async () => {

@@ -47,6 +47,10 @@ const CARD_SIZE: usize = 80;
 /// A typical FITS primary header is 1-4 blocks; 32 is extremely generous.
 const MAX_HEADER_BLOCKS: usize = 32;
 
+/// Keywords that carry the filter name, in reading order: `FILTER` first, then
+/// the aliases `patched_copy` writes beside it for other readers.
+const FILTER_KEYWORDS: [&str; 5] = ["FILTER", "INSFLNAM", "FILT-1", "FILTNAM", "FILTNAME"];
+
 // ── FitsExtractor ─────────────────────────────────────────────────────────────
 
 /// Adapter that reads standard FITS header keywords using a pure-Rust parser.
@@ -56,11 +60,7 @@ pub struct FitsExtractor;
 
 impl MetadataExtractor for FitsExtractor {
     fn extract(&self, path: &Path) -> Result<Option<RawFileMetadata>, MetadataExtractError> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
+        let ext = path.extension().and_then(|e| e.to_str()).map_or_default(str::to_ascii_lowercase);
 
         if !self.supports_extension(&ext) {
             return Ok(None);
@@ -214,7 +214,9 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     let mut meta = RawFileMetadata::default();
 
     meta.image_typ = get_str(header, "IMAGETYP");
-    meta.filter = get_str(header, "FILTER");
+    meta.filter = FILTER_KEYWORDS
+        .iter()
+        .find_map(|key| get_str(header, key).filter(|v| !v.trim().is_empty()));
     meta.object = get_str(header, "OBJECT");
     // EXPTIME takes priority; EXPOSURE is the fallback.
     meta.exposure = get::<String>(header, "EXPTIME").or_else(|| get::<String>(header, "EXPOSURE"));
@@ -228,8 +230,10 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     meta.telescop = get_str(header, "TELESCOP");
     meta.date_obs = get_str(header, "DATE-OBS");
 
-    // Stack/integration count: STACKCNT (preferred) or NCOMBINE fallback.
-    meta.stack_count = get::<u32>(header, "STACKCNT").or_else(|| get::<u32>(header, "NCOMBINE"));
+    // Stack/integration count: STACKCNT (preferred), then NCOMBINE, then NIMAGES.
+    meta.stack_count = get::<u32>(header, "STACKCNT")
+        .or_else(|| get::<u32>(header, "NCOMBINE"))
+        .or_else(|| get::<u32>(header, "NIMAGES"));
 
     // ── Extended extracted metadata (spec 041 T062, R-9/R-18) ───────────────
     // Offset / pedestal: OFFSET preferred, BLKLEVEL fallback.
@@ -273,13 +277,22 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     // Plate-solved WCS pointing (spec 052 P3, FR-012): passthrough keyword
     // reads only — interpretation (the CTYPE solve-gate, CD/CROTA2 rotation)
     // lives once in `metadata_core::interpret_wcs_pointing`.
+    let cd_matrix = match (
+        get(header, "CD1_1"),
+        get(header, "CD1_2"),
+        get(header, "CD2_1"),
+        get(header, "CD2_2"),
+    ) {
+        (Some(a), Some(b), Some(c), Some(d)) => Some([[a, b], [c, d]]),
+        _ => None,
+    };
     if let Some(wcs) = interpret_wcs_pointing(
         get_str(header, "CTYPE1").as_deref(),
         get_str(header, "CTYPE2").as_deref(),
         get(header, "CRVAL1"),
         get(header, "CRVAL2"),
-        get(header, "CD1_1"),
-        get(header, "CD2_1"),
+        cd_matrix,
+        get_str(header, "ROWORDER").is_some_and(|o| o.trim().eq_ignore_ascii_case("TOP-DOWN")),
         get(header, "CROTA2"),
     ) {
         meta.wcs_ra_deg = Some(wcs.ra_deg);
@@ -362,6 +375,18 @@ mod tests {
     fn parses_filter() {
         let meta = parse(&[pad80("FILTER  = 'Ha      '")]);
         assert_eq!(meta.filter, Some("Ha".to_owned()));
+    }
+
+    #[test]
+    fn reads_filter_from_filt_1_alone() {
+        let meta = parse(&[pad80("FILT-1  = 'Ha      '")]);
+        assert_eq!(meta.filter, Some("Ha".to_owned()));
+    }
+
+    #[test]
+    fn filter_wins_over_its_aliases() {
+        let meta = parse(&[pad80("FILT-1  = 'L       '"), pad80("FILTER  = 'OIII    '")]);
+        assert_eq!(meta.filter, Some("OIII".to_owned()));
     }
 
     #[test]
@@ -466,12 +491,14 @@ mod tests {
     }
 
     #[test]
-    fn extractor_rejects_xisf_extension() {
+    fn extractor_supports_exactly_the_fits_extensions() {
         let extractor = FitsExtractor;
-        assert!(!extractor.supports_extension("xisf"));
-        assert!(extractor.supports_extension("fits"));
-        assert!(extractor.supports_extension("fit"));
-        assert!(extractor.supports_extension("fts"));
+        for accepted in ["fits", "fit", "fts"] {
+            assert!(extractor.supports_extension(accepted), "{accepted}");
+        }
+        for rejected in ["xisf", "ser", "png", ""] {
+            assert!(!extractor.supports_extension(rejected), "{rejected}");
+        }
     }
 
     #[test]
@@ -661,11 +688,30 @@ mod tests {
             pad80("CRVAL1  =            10.684708 / [deg] solved RA"),
             pad80("CRVAL2  =             41.26875 / [deg] solved Dec"),
             pad80("CD1_1   =        -0.0001935"),
-            pad80("CD2_1   =         0.0000501"),
+            pad80("CD1_2   =                 0.0"),
+            pad80("CD2_1   =                 0.0"),
+            pad80("CD2_2   =         0.0001935"),
         ]);
         approx(meta.wcs_ra_deg, 10.684_708);
         approx(meta.wcs_dec_deg, 41.268_75);
-        assert!(meta.wcs_rotation_deg.is_some());
+        // Classic FITS (bottom-up), north up, east left.
+        approx(meta.wcs_rotation_deg, 0.0);
+    }
+
+    #[test]
+    fn wcs_rotation_honours_roworder_top_down() {
+        let meta = parse(&[
+            pad80("CTYPE1  = 'RA---TAN'"),
+            pad80("CTYPE2  = 'DEC--TAN'"),
+            pad80("CRVAL1  =                 10.0"),
+            pad80("CRVAL2  =                 20.0"),
+            pad80("ROWORDER= 'TOP-DOWN'"),
+            pad80("CD1_1   =        -0.0001935"),
+            pad80("CD1_2   =                 0.0"),
+            pad80("CD2_1   =                 0.0"),
+            pad80("CD2_2   =        -0.0001935"),
+        ]);
+        approx(meta.wcs_rotation_deg, 0.0);
     }
 
     #[test]

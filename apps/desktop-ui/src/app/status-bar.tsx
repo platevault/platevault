@@ -27,15 +27,15 @@
  * invalidates `libraryKey("libraryIssues")` itself.
  */
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Bell, CircleAlert, CircleCheck, HardDrive } from "lucide-react"
+import { Bell, CircleCheck, HardDrive } from "lucide-react"
 import { type RefObject, useEffect, useRef, useState } from "react"
 import { useRefreshOnEvent } from "@/api/events"
-import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, library, ACTIVITY_CHANGED_EVENT, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
+import { type ActivityOperation, type IssuePage, type IssueSeverity, type IssueView, type Issue as LibraryIssue, type RunningWork as RunningJob, library, MEASUREMENT_PROGRESS_EVENT, SCAN_PROGRESS_EVENT, type ScanOperation, type ScanProgressEvent } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import type { StepLink } from "@/components/app/contracts"
 import { toast } from "@/components/app/feedback"
 import { markNotificationsRead, useNotificationHistory } from "@/components/app/notification-history"
-import { ISSUE_SEVERITY_ICON } from "@/components/app/issue-copy"
+import { ISSUE_SEVERITIES, SEVERITY } from "@/components/app/issue-copy"
 import { failureMessage } from "@/components/app/run-result"
 import {
   ListEmptyRow,
@@ -58,6 +58,8 @@ import { formatCount, formatList, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
+import { jobId, workTitle } from "@/components/domain/running-work"
+import { processState } from "@/features/library/calibration-process"
 import { useRoutable } from "./navigation"
 import { useMessages } from "./preferences"
 
@@ -68,16 +70,26 @@ const WIDE = "(min-width: 1440px)"
 const RECENT_SCANS = 20
 
 /** The status bar's library reads. */
-export const ISSUES_QUERY = libraryQuery("libraryIssues")
-const LOCATIONS_QUERY = libraryQuery("libraryListLocations")
+/**
+ * Locations and issues are read again every 30 s as well: the library's availability check (also every 30 s) marks
+ * an ejected root Offline without a scan, so no event announces it (F-32, J38 S5).
+ */
+const AVAILABILITY_POLL_MS = 30_000
+export const ISSUES_QUERY = { ...libraryQuery("libraryIssues"), refetchInterval: AVAILABILITY_POLL_MS }
+const LOCATIONS_QUERY = { ...libraryQuery("libraryListLocations"), refetchInterval: AVAILABILITY_POLL_MS }
 const SCANS_QUERY = libraryQuery("libraryListOperations", null, 0, RECENT_SCANS)
 /** The transfers and archives running now: a bounded read of running rows only, read again every 3 s while the bar shows it (no event announces them). */
 const RUNNING_QUERY = { ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 }
+/** Home's dashboard: its `runningWork` lists every running job (measurement, Apply and other Project steps, import, storage), which the two reads above do not (F-34). Read again on each event that changes work, and while any runs; idle, only slowly, since no event announces a job that starts. */
+const JOBS_QUERY = libraryQuery("homeDashboard", {})
+const JOBS_RUNNING_MS = 2000
+const JOBS_IDLE_MS = 10000
+/** The running jobs the bar names beyond the scans and archives it already shows: scans come from the scan list, archives and transfers from the activity read, so neither is counted twice. */
+export function otherJobs(work: readonly RunningJob[], archives: readonly ActivityOperation[]): RunningJob[] {
+  const listed = new Set(archives.map((op) => op.id))
+  return work.filter((w) => w.kind !== "scan" && !listed.has(jobId(w)))
+}
 const isArchive = (op: ActivityOperation) => op.status === "running" && (op.kind === "project_archive" || op.kind === "transfer" || op.kind === "duplicate_scan")
-
-const SEVERITY_ORDER: readonly IssueSeverity[] = ["danger", "warning", "info"]
-
-const SEVERITY_TEXT: Record<IssueSeverity, string> = { danger: "text-destructive", warning: "text-warning", info: "text-info" }
 
 /** The Issues facet value each owning page filters its rows by (issue-actions.ts). */
 const WITH_ISSUES = { issues: "with-issues" }
@@ -122,8 +134,8 @@ function counterLabel(m: Messages, severity: IssueSeverity, count: number): stri
 }
 
 /** All the counters in words, "1 error and 2 warnings", or "No issues". */
-function issuesWords(m: Messages, view: IssueView): string {
-  const counters = SEVERITY_ORDER.filter((severity) => view.counts[severity] > 0).map((severity) => counterLabel(m, severity, view.counts[severity]))
+export function issuesWords(m: Messages, counts: IssueView["counts"]): string {
+  const counters = ISSUE_SEVERITIES.filter((severity) => counts[severity] > 0).map((severity) => counterLabel(m, severity, counts[severity]))
   return counters.length > 0 ? formatList(counters) : m.issues_none()
 }
 
@@ -156,15 +168,19 @@ function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity, row
 }
 
 /** The pages one severity's issues are on, in the library's order, each with its count; a page whose route is not registered yet is left out. */
-export function counterPages(m: Messages, view: IssueView, severity: IssueSeverity, routable: (to: string) => boolean): StatusCounterPage[] {
-  return view.pages
+export function counterPages(m: Messages, view: IssueView, severity: IssueSeverity, routable: (to: string) => boolean, toStack = 0): StatusCounterPage[] {
+  // J19 S7a: the calibration processes waiting to stack are info, and open the Raw sets filtered to them.
+  const calibration: StatusCounterPage[] = severity === "info" && toStack > 0 ? [{ id: "info:calibration", link: { to: "/calibration", search: { view: "raws", filter: "to-stack" } }, label: m.status_bar_issue_page({ page: m.nav_calibration(), count: formatCount(toStack) }) }] : []
+  return [
+    ...calibration,
+    ...view.pages
     .filter((page) => page.severity === severity)
     .flatMap((page) =>
       page.page.kind === "sessions"
         ? sessionPages(m, view, severity, page.rows)
         : [{ id: `${severity}:${JSON.stringify(page.page)}`, link: issuePageLink(page.page), label: m.status_bar_issue_page({ page: pageName(m, page.page, view.issues), count: formatCount(page.count) }) }],
     )
-    .filter(({ link }) => routable(link.to))
+  ].filter(({ link }) => routable(link.to))
 }
 
 function settled(event: ScanProgressEvent): boolean {
@@ -179,11 +195,9 @@ function listedRunning(client: QueryClient, operationId: string): boolean {
 /** One refresher per status read, for the window's lifetime (see the module comment). */
 export function useStatusRefresh(): void {
   const client = useQueryClient()
-  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("activityRunningOperations"))
-  useRefreshOnEvent(ACTIVITY_CHANGED_EVENT, libraryKey("libraryIssues"))
-  useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryIssues"), settled)
-  useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListLocations"), settled)
-  useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryLocationFootprints"), settled)
+  // A settled scan, new captures and a saved Activity row refresh every library read in `useRefreshOnLibraryChange` (api/changes.ts).
+  // Measurement progress is not a library change event, so the dashboard counts keep their own refresher.
+  useRefreshOnEvent(MEASUREMENT_PROGRESS_EVENT, libraryKey("homeDashboard"))
   // A scan that starts or settles changes the list; progress within a listed scan does not.
   useRefreshOnEvent(SCAN_PROGRESS_EVENT, libraryKey("libraryListOperations"), (event) => settled(event) || !listedRunning(client, event.operationId))
 }
@@ -194,7 +208,7 @@ function FailedRead({ text, onRetry, ...data }: { text: string; onRetry: () => v
   return (
     <StatusGroup label={text} {...data}>
       <StatusText>
-        <CircleAlert aria-hidden="true" className="mr-1 inline size-3 text-destructive" />
+        <SEVERITY.danger.icon aria-hidden="true" className={cn("mr-1 inline size-3", SEVERITY.danger.text)} />
         {text}
       </StatusText>
       <Button variant="ghost" size="xs" aria-label={`${m.verb_retry()}: ${text}`} onClick={onRetry}>
@@ -289,10 +303,17 @@ function ArchiveItem({ op, expanded = false }: { op: ActivityOperation; expanded
   return <StatusOperation id={op.id} title={title} href="/activity" value={null} word="" expanded={expanded} />
 }
 
+/** One other running job (measurement, Apply, import, storage): its name and a pulse, opening Activity. */
+function JobItem({ job }: { job: RunningJob }) {
+  const m = useMessages()
+  return <StatusOperation id={jobId(job)} title={workTitle(m, job)} href="/activity" value={null} word="" />
+}
+
 /** The running scans; shown once Activity, where each opens, is registered. */
 export function RunningWork({
   running,
   archives,
+  jobs,
   nameOf,
   wide,
   failed,
@@ -302,6 +323,7 @@ export function RunningWork({
 }: {
   running: ScanOperation[]
   archives: ActivityOperation[]
+  jobs: RunningJob[]
   nameOf: (scan: ScanOperation) => string
   wide: boolean
   failed: boolean
@@ -324,8 +346,9 @@ export function RunningWork({
       />
     )
   }
-  if (running.length === 0 && archives.length === 0) return <StatusText data-status-idle="">{m.status_bar_idle()}</StatusText>
+  if (running.length === 0 && archives.length === 0 && jobs.length === 0) return <StatusText data-status-idle="">{m.status_bar_idle()}</StatusText>
   const shown = archives.slice(0, wide ? 2 : 1)
+  const shownJobs = jobs.slice(0, wide ? 2 : 1)
   return (
     <>
       {running.length > 0 ? <RunningScans running={running} inline={running.slice(0, wide ? 2 : 1)} nameOf={nameOf} group={group} /> : null}
@@ -335,6 +358,14 @@ export function RunningWork({
             <ArchiveItem key={op.id} op={op} />
           ))}
           {archives.length > shown.length ? <StatusText>{`+${archives.length - shown.length}`}</StatusText> : null}
+        </StatusGroup>
+      ) : null}
+      {jobs.length > 0 ? (
+        <StatusGroup label={m.status_running()} layout="work" data-status-work="jobs">
+          {shownJobs.map((job) => (
+            <JobItem key={jobId(job)} job={job} />
+          ))}
+          {jobs.length > shownJobs.length ? <StatusText>{`+${jobs.length - shownJobs.length}`}</StatusText> : null}
         </StatusGroup>
       ) : null}
     </>
@@ -347,23 +378,37 @@ export function RunningWork({
 
 /** A counter whose pages are not registered yet: its count, with no menu. */
 function CountOnly({ label, severity, count }: { label: string; severity: IssueSeverity; count: number }) {
-  const Icon = ISSUE_SEVERITY_ICON[severity]
+  const Icon = SEVERITY[severity].icon
   return (
     <StatusText data-status-counter={severity} data-count={count}>
-      <Icon role="img" aria-label={label} className={cn("mr-1 inline size-3", SEVERITY_TEXT[severity])} />
+      <Icon role="img" aria-label={label} className={cn("mr-1 inline size-3", SEVERITY[severity].text)} />
       <span aria-hidden="true">{count}</span>
     </StatusText>
   )
+}
+
+/** The calibration processes waiting to stack (J19 S7a): each counts once, as info, in the counters and in the words that read them (F-35). */
+function useToStack(): number {
+  const processes = useQuery(libraryQuery("calibrationProcesses"))
+  return (processes.data ?? []).filter((p) => processState(p) === "to_stack").length
+}
+
+/** The counters as shown: the library's counts plus the processes to stack. */
+export function shownCounts(counts: IssueView["counts"], toStack: number): IssueView["counts"] {
+  return { ...counts, info: counts.info + toStack }
 }
 
 function IssueCounters() {
   const m = useMessages()
   const routable = useRoutable()
   const read = useQuery(ISSUES_QUERY)
+  const toStack = useToStack()
   if (read.isPending) return null
   if (read.isError) return <FailedRead text={m.status_bar_issues_failed()} onRetry={() => void read.refetch()} data-status-issues="failed" />
   const view = read.data
-  const total = view.counts.danger + view.counts.warning + view.counts.info
+  // J19 S7a: each calibration process waiting to stack counts once, as info.
+  const counts = shownCounts(view.counts, toStack)
+  const total = counts.danger + counts.warning + counts.info
   return (
     <StatusGroup label={m.issues_title()} data-status-issues={total === 0 ? "none" : total}>
       {total === 0 ? (
@@ -371,13 +416,13 @@ function IssueCounters() {
           <CircleCheck role="img" aria-label={m.issues_none()} className="size-3" />
         </StatusText>
       ) : (
-        SEVERITY_ORDER.map((severity) => {
-          const count = view.counts[severity]
+        ISSUE_SEVERITIES.map((severity) => {
+          const count = counts[severity]
           if (count === 0) return null
           const label = counterLabel(m, severity, count)
-          const pages = counterPages(m, view, severity, routable)
+          const pages = counterPages(m, view, severity, routable, toStack)
           if (pages.length === 0) return <CountOnly key={severity} label={label} severity={severity} count={count} />
-          return <StatusCounter key={severity} label={label} icon={ISSUE_SEVERITY_ICON[severity]} tone={severity} count={count} pages={pages} data-status-counter={severity} data-count={count} />
+          return <StatusCounter key={severity} label={label} icon={SEVERITY[severity].icon} tone={severity} count={count} pages={pages} data-status-counter={severity} data-count={count} />
         })
       )}
     </StatusGroup>
@@ -463,6 +508,8 @@ export function StatusBar() {
   const narrow = useMediaQuery(NARROW)
   const wide = useMediaQuery(WIDE)
   const issues = useQuery(ISSUES_QUERY)
+  const toStack = useToStack()
+  const setup = useQuery(libraryQuery("librarySetupState"))
   const locations = useQuery(LOCATIONS_QUERY)
   // Running work opens Activity: until that page is registered the bar neither reads nor announces it.
   const activity = routable("/activity")
@@ -470,10 +517,12 @@ export function StatusBar() {
   const feed = useQuery({ ...RUNNING_QUERY, enabled: activity })
   const running = activity ? (scans.data ?? []).filter((scan) => scan.state === "running") : []
   const archives = activity ? (feed.data ?? []).filter(isArchive) : []
+  const dashboard = useQuery({ ...JOBS_QUERY, enabled: activity && setup.data === "finished", refetchInterval: (query) => ((query.state.data?.runningWork.length ?? 0) > 0 ? JOBS_RUNNING_MS : JOBS_IDLE_MS) })
+  const jobs = activity ? otherJobs(dashboard.data?.runningWork ?? [], archives) : []
   const names = new Map((locations.data ?? []).map(({ location }) => [location.id, location.name]))
   const nameOf = (scan: ScanOperation) => names.get(scan.locationId) ?? m.common_locations()
   const announcement = useStatusAnnouncement({
-    issues: issues.data ? issuesWords(m, issues.data) : null,
+    issues: issues.data ? issuesWords(m, shownCounts(issues.data.counts, toStack)) : null,
     failures: [
       ...(issues.isError ? [m.status_bar_issues_failed()] : []),
       ...(locations.isError ? [m.status_bar_locations_failed()] : []),
@@ -492,7 +541,7 @@ export function StatusBar() {
           <SelectionItem />
         </>
       }
-      middle={activity ? <RunningWork running={running} archives={archives} nameOf={nameOf} wide={wide} failed={scans.isError} onRetry={() => void scans.refetch()} archivesFailed={feed.isError} onRetryArchives={() => void feed.refetch()} /> : <StatusText data-status-idle="">{m.status_bar_idle()}</StatusText>}
+      middle={activity ? <RunningWork running={running} archives={archives} jobs={jobs} nameOf={nameOf} wide={wide} failed={scans.isError} onRetry={() => void scans.refetch()} archivesFailed={feed.isError} onRetryArchives={() => void feed.refetch()} /> : <StatusText data-status-idle="">{m.status_bar_idle()}</StatusText>}
       end={
         <>
           <IssueCounters />

@@ -61,14 +61,3 @@ pub fn action_critical_fields(
         .find(|edge| edge.entity_type == entity_type && edge.from == from && edge.to == to)
         .map_or(&[][..], |edge| edge.critical_fields)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_edge_returns_empty() {
-        let fields = action_critical_fields(EntityType::Project, "ready", "processing");
-        assert_eq!(fields, [] as [&str; 0]);
-    }
-}

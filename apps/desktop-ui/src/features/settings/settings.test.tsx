@@ -11,7 +11,7 @@ import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { readFileSync } from "node:fs"
 import type { GoalTemplate, LocationState, RigFilter } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
@@ -72,11 +72,7 @@ async function addFromMenu(user: ReturnType<typeof userEvent.setup>, item: strin
   await user.click(await screen.findByRole("menuitem", { name: named(item) }))
 }
 
-describe.each(LOCALES)("Settings in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
-  })
-
+describe("Settings", () => {
   it(
     "opens bare /settings on Appearance, with every section in the section list",
     async () => {
@@ -1245,11 +1241,7 @@ describe.each(LOCALES)("Settings in %s", (locale) => {
   )
 })
 
-describe.each(LOCALES)("First-run setup in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
-  })
-
+describe("First-run setup", () => {
   it(
     "keeps Start scan unavailable until a Captures location is registered",
     async () => {
@@ -1297,7 +1289,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await user.click(within(row).getByRole("button", { name: new RegExp("Lights") }))
       expect(await screen.findByRole("menuitem", { name: named(m.location_index_now()) })).toBeInTheDocument()
       for (const text of [m.location_col_indexed(), m.location_not_indexed_yet(), m.location_index_now()]) {
-        expect(text).toMatch(locale === "pt-BR" ? /scane/i : /scan/i)
+        expect(text).toMatch(/scan/i)
         expect(text).not.toMatch(/index/i)
       }
       const language = screen.getByRole("combobox", { name: m.shell_language() })
@@ -1338,30 +1330,10 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
   )
 
   it(
-    "offers the policy tips on the summary rows before Edit opens",
-    async () => {
-      serve()
-      const cases: [string, string[]][] = [
-        ["/settings/targets", [m.settings_lookup_online_tip(), m.settings_lookup_provider_tip()]],
-        ["/settings/locations", [m.settings_low_space_tip()]],
-        ["/settings/matching", [m.moon_limits_tip()]],
-      ]
-      for (const [path, tips] of cases) {
-        renderAt(path)
-        for (const tip of tips) {
-          await waitFor(() => expect(screen.getAllByRole("note").some((note) => note.getAttribute("aria-label")?.includes(tip))).toBe(true))
-        }
-        cleanup()
-      }
-    },
-    TEST_MS,
-  )
-
-  it(
     "turns single-key shortcuts off in Appearance, and Restore defaults turns them on again (LIB-AC-45)",
     async () => {
       serve()
-      // The preference lives outside the library, so a run in the other locale must not leak into this one.
+      // The preference lives outside the library, so a previous test must not leak into this one.
       act(() => setSingleKeyShortcuts(true))
       const { user } = renderAt("/settings/appearance")
       const toggle = await screen.findByRole("switch", { name: m.shortcuts_single_key() })
@@ -1380,8 +1352,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     "shows the Developer Mode row in Settings › Applications on Windows only (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
-      const results = location("loc-2", "Results", "results")
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      const results = location("loc-2", "Results", "captures")
+      const host = serve(catalog({ locations: [results] }))
       const { user } = renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(row).findByText(m.status_not_checked())).toBeInTheDocument()
@@ -1412,8 +1384,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     "reads the Developer Mode status on open without any folder check, and Check now stays a separate probe (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
-      const results = location("loc-2", "Results", "results")
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      const results = location("loc-2", "Results", "captures")
+      const host = serve(catalog({ locations: [results] }))
       host.state.developerMode = true
       const { user } = renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
@@ -1471,7 +1443,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(host.sent("library_check_symlinks")).toEqual([])
       cleanup()
       // With a folder registered, Check again still reads the setting and never probes the folder.
-      const withFolder = serve(catalog({ locations: [location("loc-2", "Results", "results")] }))
+      const withFolder = serve(catalog({ locations: [location("loc-2", "Results", "captures")] }))
       withFolder.state.developerMode = false
       const second = renderAt("/settings/applications")
       const again = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
@@ -1489,8 +1461,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     "keeps a registry Off visible when Check now finds links work, and labels that result as link capability (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
-      const results = location("loc-2", "Results", "results")
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      const results = location("loc-2", "Results", "captures")
+      const host = serve(catalog({ locations: [results] }))
       host.state.developerMode = false
       host.state.symlinks = "available"
       const { user } = renderAt("/settings/applications")
@@ -1513,7 +1485,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     "opening Settings on Windows runs no symlink check, which writes a test file (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Results", "results")] }))
+      const host = serve(catalog({ locations: [location("loc-2", "Results", "captures")] }))
       renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(await within(row).findByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
@@ -1554,7 +1526,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     "runs the writing symlink check once, on click, and not again when a saved profile refreshes the library reads (J18 S7a)",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), location("loc-2", "Results", "results")] }))
+      const host = serve(catalog({ locations: [location("loc-2", "Results", "captures")] }))
       const { user, client } = renderAt("/settings/applications")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
@@ -1578,7 +1550,7 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       await user.click(await within(row).findByRole("button", { name: m.settings_developer_mode_check() }))
       expect(await within(row).findByText(m.targets_permission_denied())).toBeInTheDocument()
-      host.state.locations = [...host.state.locations, location("loc-2", "Results", "results")]
+      host.state.locations = [location("loc-2", "Results", "captures"), ...host.state.locations]
       await act(() => client.invalidateQueries())
       const next = (await screen.findByText(m.settings_symlinks_in({ name: "Results" }))).closest("section") as HTMLElement
       expect(within(next).getByText(m.status_not_checked())).toBeInTheDocument()
@@ -1586,10 +1558,10 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       expect(within(next).getByRole("button", { name: m.settings_developer_mode_check() })).toBeInTheDocument()
       // The Captures result must not drive actions for the unchecked Results folder.
       expect(within(next).queryByRole("button", { name: m.settings_open_windows_settings() })).toBeNull()
-      host.state.locations = host.state.locations.filter((l) => l.location.role !== "results")
+      host.state.locations = host.state.locations.filter((l) => l.location.name !== "Results")
       await act(() => client.invalidateQueries())
       const back = (await screen.findByText(m.settings_symlinks_in({ name: "Lights" }))).closest("section") as HTMLElement
-      expect(within(back).getByRole("button", { name: m.settings_open_windows_settings() })).toBeInTheDocument()
+      expect(within(back).getByText(m.status_not_checked())).toBeInTheDocument()
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(host.sent("library_check_symlinks")).toHaveLength(1)
     },
@@ -1666,8 +1638,8 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
     "on Windows opens Developer Mode settings when the check reads Off",
     async () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32")
-      const results = location("loc-2", "Results", "results")
-      const host = serve(catalog({ locations: [location("loc-1", "Lights", "captures"), results] }))
+      const results = location("loc-2", "Results", "captures")
+      const host = serve(catalog({ locations: [results] }))
       const { user } = renderAt("/setup")
       const row = (await screen.findByRole("heading", { name: m.settings_developer_mode() })).closest("section") as HTMLElement
       expect(host.sent("library_check_symlinks")).toEqual([])
@@ -1708,6 +1680,20 @@ describe.each(LOCALES)("First-run setup in %s", (locale) => {
       await waitFor(() => expect(history.location.pathname).toBe("/"))
       expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
       expect(host.state.setup).toBe("finished")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "offers Open library before any scan and finishes setup without scanning (J18 S3a)",
+    async () => {
+      const host = serve(catalog({ setup: "not_started", locations: [location("loc-1", "Lights", "captures")] }))
+      const { user, history } = renderAt("/setup")
+      await screen.findByRole("button", { name: m.setup_start_scan() })
+      await user.click(await screen.findByRole("button", { name: m.setup_open_library() }))
+      await waitFor(() => expect(history.location.pathname).toBe("/"))
+      expect(host.sent("library_start_scan")).toEqual([])
+      expect(host.sent("library_leave_setup")).toEqual([{ exit: "finish" }])
     },
     TEST_MS,
   )

@@ -4,9 +4,10 @@
 # Invariant: every committed generated artifact matches what its generator
 # produces from the current sources. Run the generators first, then call this.
 #
-# Checks tracked modifications AND untracked additions. `git diff --exit-code`
-# alone reports 0 for a regeneration that only ADDS a file, so a new binding or
-# declaration could land uncommitted and the gate would pass.
+# Checks tracked modifications (`git diff --exit-code`) AND untracked or staged
+# changes (`git status --porcelain`). `git diff --exit-code` alone reports 0 for
+# a regeneration that only ADDS a file, so a new binding or declaration could
+# land uncommitted and the gate would pass.
 #
 # Usage:
 #   bash scripts/check-generated-drift.sh                 # every artifact path
@@ -23,15 +24,23 @@ else
     "specs/*/contracts/*.generated.json"
     "apps/desktop/src/bindings/"
     "packages/contracts/src/generated/"
+    "apps/desktop/src/styles/tokens.d.ts"
+    "apps/desktop/src/styles/tokens.scale.ts"
   )
 fi
 
 # Quoted, so git receives the wildcard as a pathspec and matches it itself. An
 # unquoted expansion would leave the shell's own glob unmatched-and-literal when
 # no spec has generated contracts yet, and git would reject the pathspec.
+#
+# Two checks, both needed: `git diff --exit-code` compares the working tree with
+# the index, so it misses an untracked file and a change already staged;
+# `git status --porcelain` reports those too.
+diff_status=0
+git --no-pager diff --exit-code --quiet -- "${PATHS[@]}" || diff_status=$?
 status="$(git status --porcelain --untracked-files=all -- "${PATHS[@]}")"
 
-if [[ -z "$status" ]]; then
+if [[ "$diff_status" -eq 0 && -z "$status" ]]; then
   echo "Generated artifacts are up to date."
   exit 0
 fi

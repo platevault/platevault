@@ -15,15 +15,9 @@
 //! Fix: both are now called in `apps/desktop/src-tauri/src/lib.rs:run_app`
 //! before the `EventBus`/`SqlitePool` are moved into `AppState`.
 //!
-//! This test suite pins that behaviour by:
-//!
-//! 1. Directly calling `start_inbox_plan_listener` with an in-memory SQLite
-//!    pool and an `EventBus`, proving the public API is callable and the spawn
-//!    does not panic.
-//!
-//! 2. Exercising the listener's core contract: publishing a
-//!    `plan.applying.completed` event → the inbox item transitions to
-//!    `"resolved"`.
+//! This test suite pins that behaviour by exercising the listener's core
+//! contract: publishing a `plan.applying.completed` event → the inbox item
+//! transitions to `"resolved"`.
 //!
 //! These tests do NOT cover the log stream: `start_log_forwarder` became
 //! `desktop_services::log_stream::LogFeed`, whose own tests
@@ -45,8 +39,7 @@ use crate::support;
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async fn setup_db() -> Database {
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     db
 }
 
@@ -132,31 +125,6 @@ async fn inbox_item_state(pool: &sqlx::SqlitePool, item_id: &str) -> String {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
-
-/// R-3.1 — `start_inbox_plan_listener` is callable and does not panic.
-///
-/// The public function must exist, accept the correct arguments, and not
-/// immediately crash. The spawned tokio task idles waiting for events; we
-/// verify the DB is in the expected state and no panic has propagated.
-#[tokio::test]
-async fn r3_1_start_inbox_plan_listener_callable() {
-    let db = setup_db().await;
-    let bus = EventBus::with_pool(db.pool().clone());
-
-    // Must not panic.
-    start_inbox_plan_listener(
-        db.pool().clone(),
-        &bus,
-        targeting_resolver::simbad::ResolveCache::in_memory().unwrap(),
-    );
-
-    // Pool is still usable after the call (pool.clone() was taken, not moved).
-    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM inbox_items")
-        .fetch_one(db.pool())
-        .await
-        .expect("query after listener start");
-    assert_eq!(count.0, 0);
-}
 
 /// R-3.2 — Listener transitions inbox item to `resolved` on `plan.applying.completed`.
 ///

@@ -32,6 +32,7 @@ use crate::custody::transfer;
 use crate::{
     inventory, CaptureMetadata, CorrectedField, EntryEvidence, FileIdentity, ImageFormat,
     ItemReason, PatchRefusal, ReasonCode, TransferDestination, WrittenCopy, FRAMING_LABEL_FIELD,
+    SKY_ROTATION_FIELD,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -233,17 +234,15 @@ pub fn corrections(observed: &CaptureMetadata, effective: &CaptureMetadata) -> V
     effective
         .iter()
         .filter(|(field, value)| {
-            !matches!(field.as_str(), "raw" | FRAMING_LABEL_FIELD)
+            !matches!(field.as_str(), "raw" | FRAMING_LABEL_FIELD | SKY_ROTATION_FIELD)
                 && observed.get(*field) != Some(*value)
         })
         .map(|(field, value)| CorrectedField {
             field: field.clone(),
-            keywords: mapping(field)
-                .map(|mapping| {
-                    let names = mapping.writes.iter().map(|(name, _)| *name);
-                    names.chain(mapping.hierarch.iter().copied()).map(str::to_owned).collect()
-                })
-                .unwrap_or_default(),
+            keywords: mapping(field).map_or_default(|mapping| {
+                let names = mapping.writes.iter().map(|(name, _)| *name);
+                names.chain(mapping.hierarch.iter().copied()).map(str::to_owned).collect()
+            }),
             header: observed.get(field).and_then(shown),
             catalog: shown(value),
         })
@@ -278,7 +277,8 @@ pub struct EntryFrame {
 /// equal to the header's own is never refused: it reverts a correction,
 /// and Apply writes nothing for it. Nor is clearing a field the header
 /// lacks, which undoes a correction, nor the framing label, a grouping
-/// decision rather than a header correction. What only the rest of the frame
+/// decision rather than a header correction, nor the solved sky angle, which no
+/// header keyword carries. What only the rest of the frame
 /// refuses, Apply refuses. A source that can't be read supplies no alias evidence,
 /// so base FITS card rules still apply; preview and confirm share captured evidence.
 pub fn entry_refusal(
@@ -286,7 +286,7 @@ pub fn entry_refusal(
     value: &serde_json::Value,
     frame: &EntryFrame,
 ) -> Option<PatchRefusal> {
-    if field == FRAMING_LABEL_FIELD {
+    if field == FRAMING_LABEL_FIELD || field == SKY_ROTATION_FIELD {
         return None;
     }
     let held = serde_json::to_value(&frame.observed)

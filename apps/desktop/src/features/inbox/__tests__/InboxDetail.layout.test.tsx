@@ -93,19 +93,7 @@ const fileMetadata = [
   },
 ] as unknown as InboxFileMetadata[];
 
-describe('InboxDetail — two-col layout (#813)', () => {
-  it('renders the shared .pv-session-detail2 structure', () => {
-    render(
-      <InboxDetail
-        item={item}
-        rootAbsolutePath="/astro/inbox"
-        classification={classification()}
-        fileMetadata={fileMetadata}
-      />,
-    );
-    expect(screen.getByTestId('two-col-detail')).toBeInTheDocument();
-  });
-
+describe('InboxDetail — column slots', () => {
   it('gives Files its own __col, never the narrow __linked slot', () => {
     render(
       <InboxDetail

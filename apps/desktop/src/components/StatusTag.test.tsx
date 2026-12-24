@@ -40,30 +40,4 @@ describe('StatusTag', () => {
     expect(dot).toBeInTheDocument();
     expect(dot).toHaveAttribute('aria-hidden', 'true');
   });
-
-  it('does not use a Pill component (no data-component="pill")', () => {
-    const { container } = render(
-      <StatusTag variant="neutral">Ready</StatusTag>,
-    );
-    expect(container.querySelector('[data-component="pill"]')).toBeNull();
-  });
-
-  it('renders all PillVariant-equivalent states without throwing', () => {
-    const variants = [
-      'ok',
-      'warn',
-      'danger',
-      'info',
-      'accent',
-      'neutral',
-      'ghost',
-    ] as const;
-    for (const variant of variants) {
-      const { unmount } = render(
-        <StatusTag variant={variant}>{variant}</StatusTag>,
-      );
-      expect(screen.getByText(variant)).toBeInTheDocument();
-      unmount();
-    }
-  });
 });

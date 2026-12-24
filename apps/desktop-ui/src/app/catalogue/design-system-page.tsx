@@ -21,65 +21,66 @@ import type { Messages } from "@/lib/i18n"
 import { FIXTURE_DISK } from "./fixtures/disk"
 import { SAMPLE_LIBRARY, type SampleSession as Session } from "./fixtures/sessions"
 import { CATALOGUE } from "./registry"
+import { d } from "./dev-copy"
 
 /** Each colour token with what it is for. */
-function colorTokens(m: Messages): Array<[token: string, use: string]> {
+function colorTokens(): Array<[token: string, use: string]> {
   return [
-    ["background", m.ds_color_background()],
-    ["card", m.ds_color_card()],
-    ["popover", m.ds_color_popover()],
-    ["muted", m.ds_color_muted()],
-    ["secondary", m.ds_color_secondary()],
-    ["accent", m.ds_color_accent()],
-    ["primary", m.ds_color_primary()],
-    ["success", m.ds_color_success()],
-    ["warning", m.ds_color_warning()],
-    ["destructive", m.ds_color_destructive()],
-    ["border", m.ds_color_border()],
+    ["background", d.ds_color_background()],
+    ["card", d.ds_color_card()],
+    ["popover", d.ds_color_popover()],
+    ["muted", d.ds_color_muted()],
+    ["secondary", d.ds_color_secondary()],
+    ["accent", d.ds_color_accent()],
+    ["primary", d.ds_color_primary()],
+    ["success", d.ds_color_success()],
+    ["warning", d.ds_color_warning()],
+    ["destructive", d.ds_color_destructive()],
+    ["border", d.ds_color_border()],
   ]
 }
 
 /** Each type style with a sample line that names its use. */
-function typeScale(m: Messages): Array<[className: string, sample: string]> {
+function typeScale(): Array<[className: string, sample: string]> {
   return [
-    ["text-lg font-semibold", m.ds_type_page_title()],
-    ["text-base font-semibold", m.ds_type_section_title()],
-    ["text-sm font-semibold", m.ds_type_sub_section()],
-    ["text-sm", m.ds_type_body()],
-    ["text-xs text-muted-foreground", m.ds_type_meta()],
-    ["font-mono text-xs", m.ds_type_mono({ path: "/Volumes/Astro-T7/Captures" })],
-    ["text-sm tabular-nums", m.ds_type_numerals()],
+    ["text-lg font-semibold", d.ds_type_page_title()],
+    ["text-base font-semibold", d.ds_type_section_title()],
+    ["text-sm font-semibold", d.ds_type_sub_section()],
+    ["text-sm", d.ds_type_body()],
+    ["text-xs text-muted-foreground", d.ds_type_meta()],
+    ["font-mono text-xs", d.ds_type_mono({ path: "/Volumes/Astro-T7/Captures" })],
+    ["text-sm tabular-nums", d.ds_type_numerals()],
   ]
 }
 
 /** Each z-index token with what sits on it; the utility is `z-<name>`. */
-function zScale(m: Messages): Array<[token: string, use: string]> {
+function zScale(): Array<[token: string, use: string]> {
   return [
-    ["--z-page", m.ds_z_page()],
-    ["--z-pinned", m.ds_z_pinned_column()],
-    ["--z-sticky", m.ds_z_sticky_headers()],
-    ["--z-shell", m.ds_z_shell()],
-    ["--z-flyout", m.ds_z_flyouts()],
-    ["--z-overlay", m.ds_z_portalled()],
+    ["--z-page", d.ds_z_page()],
+    ["--z-pinned", d.ds_z_pinned_column()],
+    ["--z-sticky", d.ds_z_sticky_headers()],
+    ["--z-shell", d.ds_z_shell()],
+    ["--z-flyout", d.ds_z_flyouts()],
+    ["--z-overlay", d.ds_z_portalled()],
   ]
 }
 
 /** Each elevation step with its utility (written out so Tailwind finds it) and what sits at it. */
-function elevationScale(m: Messages): Array<[token: string, className: string, use: string]> {
+function elevationScale(): Array<[token: string, className: string, use: string]> {
   return [
-    ["--elevation-0", "shadow-elevation-0", m.ds_elevation_0()],
-    ["--elevation-1", "shadow-elevation-1", m.ds_elevation_1()],
-    ["--elevation-2", "shadow-elevation-2", m.ds_elevation_2()],
-    ["--elevation-3", "shadow-elevation-3", m.ds_elevation_3()],
+    ["--elevation-0", "shadow-elevation-0", d.ds_elevation_0()],
+    ["--elevation-1", "shadow-elevation-1", d.ds_elevation_1()],
+    ["--elevation-2", "shadow-elevation-2", d.ds_elevation_2()],
+    ["--elevation-3", "shadow-elevation-3", d.ds_elevation_3()],
   ]
 }
 
 /** Each dialog width with its utility and what it is for. */
-function dialogWidths(m: Messages): Array<[token: string, className: string, use: string]> {
+function dialogWidths(): Array<[token: string, className: string, use: string]> {
   return [
-    ["--dialog-w-sm", "max-w-dialog-sm", m.ds_dialog_sm()],
-    ["--dialog-w-md", "max-w-dialog-md", m.ds_dialog_md()],
-    ["--dialog-w-lg", "max-w-dialog-lg", m.ds_dialog_lg()],
+    ["--dialog-w-sm", "max-w-dialog-sm", d.ds_dialog_sm()],
+    ["--dialog-w-md", "max-w-dialog-md", d.ds_dialog_md()],
+    ["--dialog-w-lg", "max-w-dialog-lg", d.ds_dialog_lg()],
   ]
 }
 
@@ -91,9 +92,9 @@ function rootToken(name: string): string {
 /** The z-index table: token, its resolved value, and what sits on it. */
 function zColumns(m: Messages): Column<[token: string, use: string]>[] {
   return [
-    { id: "token", header: m.ds_token_column(), rowHeader: true, sortValue: ([token]) => token, cell: ([token]) => <span className="font-mono">{token}</span> },
+    { id: "token", header: d.ds_token_column(), rowHeader: true, sortValue: ([token]) => token, cell: ([token]) => <span className="font-mono">{token}</span> },
     { id: "value", header: m.ds_value_column(), align: "right", sortValue: ([token]) => Number.parseFloat(rootToken(token)), cell: ([token]) => rootToken(token) },
-    { id: "use", header: m.ds_use_column(), truncate: true, sortValue: ([, use]) => use, cell: ([, use]) => use },
+    { id: "use", header: d.ds_use_column(), truncate: true, sortValue: ([, use]) => use, cell: ([, use]) => use },
   ]
 }
 
@@ -132,7 +133,7 @@ function SessionTable({ loading, empty, grouped, pinned, locked }: { loading: bo
   const toggle = (s: Session) => setSelected(selected.includes(s.id) ? selected.filter((id) => id !== s.id) : [...selected, s.id])
   return (
     <DataTable
-      label={m.ds_table_label()}
+      label={d.ds_table_label()}
       rows={empty ? [] : shown}
       columns={columns}
       getRowId={(s) => s.id}
@@ -142,7 +143,7 @@ function SessionTable({ loading, empty, grouped, pinned, locked }: { loading: bo
       selection={{
         selected,
         onChange: setSelected,
-        rowLabel: (s) => m.ds_row_label({ night: formatNight(s.night), channel: s.channel ?? "" }),
+        rowLabel: (s) => d.ds_row_label({ night: formatNight(s.night), channel: s.channel ?? "" }),
         countLabel: (count) => m.status_bar_selected({ count }),
         onShowHidden: () => setQuery(""),
       }}
@@ -150,8 +151,8 @@ function SessionTable({ loading, empty, grouped, pinned, locked }: { loading: bo
       empty={
         <EmptyState
           icon={Inbox}
-          title={m.ds_empty_title()}
-          description={m.ds_empty_description()}
+          title={d.ds_empty_title()}
+          description={d.ds_empty_description()}
           action={
             <Button size="sm" variant="outline">
               {m.filters_clear()}
@@ -160,17 +161,17 @@ function SessionTable({ loading, empty, grouped, pinned, locked }: { loading: bo
         />
       }
       stickyFirstColumn={pinned}
-      toolbar={{ search: { label: m.sessions_filter(), placeholder: m.ds_filter_placeholder(), value: query, onChange: setQuery } }}
+      toolbar={{ search: { label: m.sessions_filter(), placeholder: d.ds_filter_placeholder(), value: query, onChange: setQuery } }}
       batchActions={() => [
         {
           id: "deselect",
-          label: m.ds_deselect(),
+          label: d.ds_deselect(),
           run: () => setSelected([]),
-          unavailable: locked ? { action: m.actions_blocked({ action: m.ds_deselect() }), reason: m.ds_selection_locked(), blockers: [] } : undefined,
+          unavailable: locked ? { action: m.actions_blocked({ action: d.ds_deselect() }), reason: d.ds_selection_locked(), blockers: [] } : undefined,
         },
       ]}
-      rowLabel={(s) => m.ds_row_label({ night: formatNight(s.night), channel: s.channel ?? "" })}
-      rowActions={(s) => [{ id: "toggle", label: selected.includes(s.id) ? m.ds_deselect() : m.review_select(), run: () => toggle(s) }]}
+      rowLabel={(s) => d.ds_row_label({ night: formatNight(s.night), channel: s.channel ?? "" })}
+      rowActions={(s) => [{ id: "toggle", label: selected.includes(s.id) ? d.ds_deselect() : m.review_select(), run: () => toggle(s) }]}
     />
   )
 }
@@ -182,9 +183,9 @@ function SampleFolderPicker() {
   return (
     <div className="flex flex-wrap items-center gap-3">
       <Button variant="outline" onClick={() => setOpen(true)}>
-        {m.ds_choose_folder_ellipsis()}
+        {d.ds_choose_folder_ellipsis()}
       </Button>
-      {chosen ? <PathText path={chosen} className="text-muted-foreground" /> : <span className="text-sm text-muted-foreground">{m.ds_no_folder()}</span>}
+      {chosen ? <PathText path={chosen} className="text-muted-foreground" /> : <span className="text-sm text-muted-foreground">{d.ds_no_folder()}</span>}
       <FolderPicker open={open} onOpenChange={setOpen} title={m.location_role_captures_picker()} source={FIXTURE_DISK} initialPath="/Volumes/Astro-T7" onChoose={(path) => setChosen(path)} />
     </div>
   )
@@ -200,11 +201,11 @@ export function DesignSystemPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title={m.nav_design_system()} />
+      <PageHeader title={d.nav_design_system()} />
       <PageBody className="space-y-6">
-        <Section title={m.ds_colour_title()} description={m.ds_colour_description()}>
+        <Section title={d.ds_colour_title()} description={d.ds_colour_description()}>
           <ul className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-4">
-            {colorTokens(m).map(([token, use]) => (
+            {colorTokens().map(([token, use]) => (
               <li key={token} className="flex items-center gap-3 rounded-lg border p-2">
                 <span className="size-8 shrink-0 rounded-md border" style={{ background: `var(--${token})` }} aria-hidden="true" />
                 <span className="min-w-0">
@@ -216,17 +217,17 @@ export function DesignSystemPage() {
           </ul>
         </Section>
 
-        <Section title={m.ds_type_title()}>
+        <Section title={d.ds_type_title()}>
           <div className="grid gap-6 xl:grid-cols-2">
             <ul className="space-y-2">
-              {typeScale(m).map(([cls, sample]) => (
+              {typeScale().map(([cls, sample]) => (
                 <li key={cls} className={cls}>
                   {sample}
                 </li>
               ))}
             </ul>
             <div className="space-y-4 text-sm">
-              <p className="text-muted-foreground">{m.ds_spacing()}</p>
+              <p className="text-muted-foreground">{d.ds_spacing()}</p>
               <div className="flex items-end gap-3">
                 {["rounded-sm", "rounded-md", "rounded-lg", "rounded-xl"].map((r) => (
                   <div key={r} className="space-y-1 text-center text-xs text-muted-foreground">
@@ -235,16 +236,16 @@ export function DesignSystemPage() {
                   </div>
                 ))}
               </div>
-              <p className="text-muted-foreground">{m.ds_row_height()}</p>
+              <p className="text-muted-foreground">{d.ds_row_height()}</p>
             </div>
           </div>
         </Section>
 
-        <Section title={m.ds_layers_title()}>
+        <Section title={d.ds_layers_title()}>
           <div className="grid gap-6 xl:grid-cols-2">
-            <Section title={m.ds_elevation_caption()} level={3}>
+            <Section title={d.ds_elevation_caption()} level={3}>
               <ul className="grid grid-cols-2 gap-4 rounded-lg bg-muted p-4 lg:grid-cols-4">
-                {elevationScale(m).map(([token, cls, use]) => (
+                {elevationScale().map(([token, cls, use]) => (
                   <li key={token} className="space-y-2 text-xs">
                     <div className={`h-12 rounded-lg bg-popover ${cls}`} aria-hidden="true" />
                     <span className="block font-mono">{token}</span>
@@ -253,13 +254,13 @@ export function DesignSystemPage() {
                 ))}
               </ul>
             </Section>
-            <Section title={m.ds_z_caption()} level={3}>
-              <DataTable label={m.ds_z_caption()} rows={zScale(m)} columns={zColumns(m)} getRowId={([token]) => token} scroll="none" />
+            <Section title={d.ds_z_caption()} level={3}>
+              <DataTable label={d.ds_z_caption()} rows={zScale()} columns={zColumns(m)} getRowId={([token]) => token} scroll="none" />
             </Section>
           </div>
-          <Section title={m.ds_dialog_caption()} level={3}>
+          <Section title={d.ds_dialog_caption()} level={3}>
             <ul className="space-y-3 text-xs">
-              {dialogWidths(m).map(([token, cls, use]) => (
+              {dialogWidths().map(([token, cls, use]) => (
                 <li key={token} className="space-y-1">
                   <div className={`h-6 w-full rounded-md border bg-muted ${cls}`} aria-hidden="true" />
                   <span className="font-mono">{token}</span> <span className="tabular-nums">{rootToken(token)}</span> <span className="text-muted-foreground">{use}</span>
@@ -269,7 +270,7 @@ export function DesignSystemPage() {
           </Section>
         </Section>
 
-        <Section title={m.ds_status_title()} description={m.ds_status_description()}>
+        <Section title={d.ds_status_title()} description={d.ds_status_description()}>
           <div className="space-y-3">
             {(Object.keys(STATUS) as StatusKind[]).map((kind) => (
               <div key={kind} className="grid grid-cols-[9rem_1fr] items-start gap-3">
@@ -285,24 +286,24 @@ export function DesignSystemPage() {
         </Section>
 
         <Section
-          title={m.ds_table_title()}
-          description={m.ds_table_description()}
+          title={d.ds_table_title()}
+          description={d.ds_table_description()}
           actions={
             <>
               <Button size="sm" variant="outline" aria-pressed={tableLoading} onClick={() => setTableLoading((v) => !v)}>
-                {m.ds_table_loading()}
+                {d.ds_table_loading()}
               </Button>
               <Button size="sm" variant="outline" aria-pressed={tableEmpty} onClick={() => setTableEmpty((v) => !v)}>
-                {m.ds_table_empty()}
+                {d.ds_table_empty()}
               </Button>
               <Button size="sm" variant="outline" aria-pressed={tableGrouped} onClick={() => setTableGrouped((v) => !v)}>
-                {m.ds_table_grouped()}
+                {d.ds_table_grouped()}
               </Button>
               <Button size="sm" variant="outline" aria-pressed={tablePinned} onClick={() => setTablePinned((v) => !v)}>
-                {m.ds_table_pinned()}
+                {d.ds_table_pinned()}
               </Button>
               <Button size="sm" variant="outline" aria-pressed={selectionLocked} onClick={() => setSelectionLocked((v) => !v)}>
-                {m.ds_table_lock()}
+                {d.ds_table_lock()}
               </Button>
             </>
           }
@@ -310,17 +311,17 @@ export function DesignSystemPage() {
           <SessionTable loading={tableLoading} empty={tableEmpty} grouped={tableGrouped} pinned={tablePinned} locked={selectionLocked} />
         </Section>
 
-        <Section title={m.ds_confirm_title()} description={m.ds_confirm_description()}>
+        <Section title={d.ds_confirm_title()} description={d.ds_confirm_description()}>
           <ConfirmDialog
-            trigger={<Button variant="outline">{m.ds_confirm_trigger()}</Button>}
-            title={m.ds_confirm_dialog_title({ count: 208 })}
-            summary={m.ds_confirm_change_integration({ target: "NGC 7000", duration: formatDuration(62_400) })}
-            confirm={{ label: m.ds_confirm_label({ count: 208 }) }}
+            trigger={<Button variant="outline">{d.ds_confirm_trigger()}</Button>}
+            title={d.ds_confirm_dialog_title({ count: 208 })}
+            summary={d.ds_confirm_change_integration({ target: "NGC 7000", duration: formatDuration(62_400) })}
+            confirm={{ label: d.ds_confirm_label({ count: 208 }) }}
             onConfirm={() => undefined}
           />
         </Section>
 
-        <Section title={m.ds_folder_picker_title()} description={m.ds_folder_picker_description()}>
+        <Section title={d.ds_folder_picker_title()} description={d.ds_folder_picker_description()}>
           <SampleFolderPicker />
         </Section>
 

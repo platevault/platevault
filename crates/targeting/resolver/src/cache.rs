@@ -586,8 +586,7 @@ mod tests {
     use ::persistence_core::Database;
 
     async fn setup() -> Database {
-        let db = Database::in_memory().await.expect("in-memory DB");
-        db.migrate().await.expect("migrations");
+        let db = persistence_core::test_support::setup_db().await;
         db
     }
 
@@ -597,6 +596,10 @@ mod tests {
             primary_designation: "M 31".to_owned(),
             common_name: Some("Andromeda Galaxy".to_owned()),
             object_type: ObjectType::Galaxy,
+            otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: 10.684_708,
             dec_deg: 41.268_75,
             v_mag: None,
@@ -782,6 +785,10 @@ mod tests {
             primary_designation: "M 101".to_owned(),
             common_name: Some("Pinwheel Galaxy".to_owned()),
             object_type: ObjectType::Galaxy,
+            otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: 210.802_42,
             dec_deg: 54.348_95,
             v_mag: None,

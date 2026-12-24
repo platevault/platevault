@@ -73,7 +73,7 @@ pub async fn suggest(
                 load_session_contexts(pool, std::slice::from_ref(&req.session_id)).await;
             let dto_matches: Vec<_> = matches
                 .iter()
-                .filter_map(match_to_dto)
+                .map(match_to_dto)
                 .map(|dto| apply_session_context(dto, &session_ctx))
                 .collect();
             Ok(CalibrationMatchSuggestResponse {

@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn delete_missing_file_returns_error() {
-        let result = delete_file(Utf8Path::new("/nonexistent/file.fits"), true);
-        assert!(result.is_err());
+        let (failure, _) = delete_file(Utf8Path::new("/nonexistent/file.fits"), true).unwrap_err();
+        assert_eq!(failure.code, FailureCode::SourceMissing);
     }
 }

@@ -28,7 +28,7 @@ Windows or Linux machine, is tracked in `path-safety-matrix.md`.
 ### Layer 1 — integration (all OS)
 
 ```bash
-just test-integration      # cargo test --workspace (real SQLite, real migrations)
+task test-integration      # cargo test --workspace (real SQLite, real migrations)
 ```
 
 No special prerequisites beyond the Rust toolchain. The `app_core`
@@ -57,7 +57,7 @@ Tauri, no Rust build required.
 ### Layer 2 — full-stack real-UI E2E
 
 ```bash
-just test-e2e              # pnpm --filter @astro-plan/desktop test:e2e:real
+task test-e2e              # pnpm --filter @astro-plan/desktop test:e2e:real
 ```
 
 Builds the frontend (`VITE_E2E=1`), builds `desktop_shell --features e2e`,
@@ -80,9 +80,10 @@ install (`crates/e2e-tests/tests/common/mod.rs::preflight()`).
 
 - **Stage A (required)**: format, clippy (`-D warnings`), build, Layer-1
   tests, frontend unit tests, typecheck, and the generated contract/binding
-  drift gate (`just check-generated`). Each gate is its own parallel job, and
-  the `integration` job publishes the one required context
-  "Unit + integration (L1+L2) — ubuntu-latest" once all of them pass.
+  drift gate (`task check-generated`). Each gate is its own parallel job, and
+  the `verdict` job publishes the one required context "ci-gate / verdict"
+  once all of them pass. It also waits for change detection, the heavy tier,
+  the release scripts and the supply-chain audit.
 
 Windows and macOS run the Layer-1 suite and the release-script tests in
 `.github/workflows/platform-tests.yml`, before a release: `release-candidate.yml`
@@ -116,7 +117,7 @@ not lengthen its wall time, which the Rust test shards set. They run in full,
 with no path filter:
 
 - on a PR with the `ci:heavy` label. There the `heavy` job of `ci.yml` runs
-  every suite but the smoke subset. The required "UI mock-mode (Playwright)"
+  every suite but the smoke subset. The required "ci-gate / verdict"
   gate fails unless that job passes. The PR's own run of `e2e.yml` runs the
   smoke subset, and the required smoke gate fails unless it passes.
 - nightly, when `main` has a commit since the last green scheduled run, and on

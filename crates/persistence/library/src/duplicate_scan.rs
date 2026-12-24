@@ -21,7 +21,8 @@ use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
 
-use super::{bind_digests, from_text, now, parse_uuid, to_text, Catalog, Result, SourceProbe};
+use super::verification::bind_digests;
+use super::{from_text, now, parse_uuid, to_text, Catalog, Result, SourceProbe};
 
 /// The unhashed, Available frames of Active locations that share a size and a
 /// known capture start with another live copy in an Active location.

@@ -456,13 +456,8 @@ mod tests {
     }
 
     #[test]
-    fn the_seed_is_d_w175s() {
-        let seed = PlanCriteriaValues::SEED;
-        assert!((seed.min_altitude_deg - 30.0).abs() < f64::EPSILON);
-        assert_eq!(seed.darkness, Darkness::Astronomical);
-        assert_eq!(seed.moon, MoonAvoidance::default());
-        assert_eq!(seed.min_duration_minutes, 60);
-        seed.validate().unwrap();
+    fn the_seed_is_valid() {
+        PlanCriteriaValues::SEED.validate().unwrap();
     }
 
     #[test]

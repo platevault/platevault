@@ -48,7 +48,7 @@ function colorText(m: Messages, kind: ColorKind | null): string {
 
 
 /** The field of view the library returns for the rig; Unknown while any value it needs is unknown. */
-export function fovText(m: Messages, rig: Rig): string {
+function fovText(m: Messages, rig: Rig): string {
   const fov = rig.fieldOfView
   if (!fov || fov.widthDeg === null || fov.heightDeg === null) return m.status_unknown()
   return m.equipment_fov_value({ width: formatDegrees(fov.widthDeg), height: formatDegrees(fov.heightDeg) })
@@ -300,8 +300,8 @@ function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | n
       <NumberField label={m.equipment_pixel_size()} min={0.1} step={0.01} value={values.pixelSizeUm} onChange={(pixelSizeUm) => set({ pixelSizeUm })} error={shown(errors, "pixelSizeUm")} />
       <NumberField label={m.equipment_sensor_width()} min={1} step={1} value={values.sensorWidthPx} onChange={(sensorWidthPx) => set({ sensorWidthPx })} error={shown(errors, "sensorWidthPx")} />
       <NumberField label={m.equipment_sensor_height()} min={1} step={1} value={values.sensorHeightPx} onChange={(sensorHeightPx) => set({ sensorHeightPx })} error={shown(errors, "sensorHeightPx")} />
-      <SwitchField label={m.equipment_no_darks()} tip={m.equipment_no_darks_tip()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
-      <SwitchField label={m.equipment_no_bias()} tip={m.equipment_no_bias_tip()} checked={values.noBias} onChange={(noBias) => set({ noBias })} />
+      <SwitchField label={m.equipment_no_darks()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
+      <SwitchField label={m.equipment_no_bias()} checked={values.noBias} onChange={(noBias) => set({ noBias })} />
     </FormDialog>
   )
 }

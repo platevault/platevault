@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment node
 
 import { describe, it, expect } from 'vitest';
 import {
@@ -69,12 +70,6 @@ describe('bandViability', () => {
     // Just below the boundary is not viable.
     const v2 = bandViability(min - 1e-9, 3);
     expect(v2.Ha).toBe(false);
-  });
-
-  it('is deterministic (same inputs → same record)', () => {
-    const a = bandViability(75, 4);
-    const b = bandViability(75, 4);
-    expect(a).toEqual(b);
   });
 
   it('near-full Moon: narrowband viable while broadband is not for a mid target', () => {

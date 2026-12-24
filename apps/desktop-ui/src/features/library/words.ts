@@ -47,7 +47,6 @@ const MARKER_NAME: Record<LayoutMarker, (m: Messages) => string> = {
   flat_folder: (m) => m.import_marker_flat(),
   dark_folder: (m) => m.import_marker_dark(),
   bias_folder: (m) => m.import_marker_bias(),
-  darkflat_folder: (m) => m.import_marker_darkflat(),
   sharpcap_captures_folder: (m) => m.domain_device_evidence_sharpcap(),
   camera_settings_files: (m) => m.import_marker_camera_settings(),
   ekos_sequence_files: (m) => m.import_marker_ekos_sequence(),
@@ -124,7 +123,7 @@ export function phaseText(m: Messages, phase: ImportItemPhase): string {
 export function blockText(m: Messages, block: ImportBlock, locationName: (id: string) => string): string {
   switch (block.kind) {
     case "missing_role":
-      return block.role === "captures" ? m.import_no_captures_location() : block.role === "calibration" ? m.import_no_calibration_location() : m.import_no_results_location()
+      return block.role === "captures" ? m.import_no_captures_location() : m.import_no_calibration_location()
     case "location_not_chosen":
       return m.import_block_choose_location()
     case "destination_unwritable":
@@ -150,7 +149,7 @@ export function blockText(m: Messages, block: ImportBlock, locationName: (id: st
 export function reasonText(m: Messages, code: ReasonCode): string {
   const words: Record<ReasonCode, () => string> = {
     trash_unsupported: m.import_reason_trash_unsupported,
-    trash_failed: m.import_reason_trash_failed,
+    trash_failed: m.reason_trash_failed,
     source_drift: m.import_reason_source_drift,
     source_unavailable: m.import_reason_source_unavailable,
     kept_copy_unproven: m.import_reason_kept_copy_unproven,

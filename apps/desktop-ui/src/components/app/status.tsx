@@ -105,7 +105,6 @@ export const STATUS = {
   role: {
     captures: s(m.status_role_captures, "neutral", CircleDot),
     calibration: s(m.status_role_calibration, "neutral", CircleDot),
-    results: s(m.status_role_results, "neutral", CircleDot),
     archive: s(m.status_role_archive, "neutral", Archive),
     unset: s(m.status_not_set, "muted", CircleDashed),
   },
@@ -205,7 +204,7 @@ export const STATUS = {
   processing: {
     pending: s(m.status_pending, "muted", Clock),
     written: s(m.status_written, "neutral", Check),
-    unknown: s(m.status_state_unknown, "muted", CircleHelp),
+    unknown: s(m.status_unknown, "muted", CircleHelp),
   },
   content: {
     unchanged: s(m.status_unchanged, "muted", Check),

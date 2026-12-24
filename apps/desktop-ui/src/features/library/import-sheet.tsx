@@ -31,14 +31,14 @@ const OVER = "importSheetOver"
 const SHEET_KEYS: readonly string[] = ["sheet", ...Object.values(KEYS)]
 
 /** `search` without the sheet's keys. */
-export function withoutImportSheet(search: Search): Record<string, string> {
+function withoutImportSheet(search: Search): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(search)) if (value !== undefined && !SHEET_KEYS.includes(key)) out[key] = value
   return out
 }
 
 /** `search` with the Import sheet open at `flow`. */
-export function importSheetSearch(search: Search, flow: ImportSheetFlow): Record<string, string> {
+function importSheetSearch(search: Search, flow: ImportSheetFlow): Record<string, string> {
   const out: Record<string, string> = { ...withoutImportSheet(search), ...OPEN }
   if (flow.import !== undefined) out[KEYS.import] = flow.import
   if (flow.step !== undefined) out[KEYS.step] = flow.step

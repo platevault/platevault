@@ -8,13 +8,13 @@ import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Rig, RigVersion_Deserialize, Telescope, TelescopeSaveInput } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { formatDegrees, formatList, formatNight } from "@/lib/format"
-import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, refusal, settingsHost } from "./__fixtures__/settings-host"
 import { today } from "./rig-history"
@@ -155,11 +155,7 @@ afterEach(() => {
   act(() => setLocale(DEFAULT_LOCALE))
 })
 
-describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
-  })
-
+describe("Settings › Equipment sections", () => {
   it(
     "shows a section each for rigs, cameras, telescopes, reducers and filters; an empty one keeps its own Add",
     async () => {
@@ -177,6 +173,20 @@ describe.each(LOCALES)("Settings › Equipment sections in %s", (locale) => {
       const redcat = (await screen.findByRole("rowheader", { name: "William Optics RedCat 51" })).closest("tr") as HTMLElement
       expect(await within(redcat).findByRole("link", { name: m.equipment_used_by_rigs({ count: 1 }) })).toBeInTheDocument()
       expect(within(esprit).getByRole("cell", { name: "–" })).toBeInTheDocument()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "an empty section shows no stray Plus icon, only the Add button's own",
+    async () => {
+      serve()
+      renderAt("/settings/equipment")
+      const section = (await screen.findByText(m.equipment_no_reducers())).closest("section") as HTMLElement
+      const add = within(section).getByRole("button", { name: named(m.equipment_add_reducer()) })
+      const plusIcons = Array.from(section.querySelectorAll("svg.lucide-plus"))
+      expect(plusIcons.length).toBeGreaterThan(0)
+      expect(plusIcons.filter((icon) => !add.contains(icon))).toEqual([])
     },
     TEST_MS,
   )

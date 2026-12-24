@@ -175,6 +175,7 @@ macro_rules! library_commands {
             ipc::library_new_captures,
             // Shell data directory and Windows Developer Mode settings.
             crate::commands::library_dialogs::library_data_location,
+            crate::build_identity::library_build_identity,
             crate::commands::library_dialogs::library_open_developer_settings,
             crate::commands::library_dialogs::activity_export,
             crate::commands::library_dialogs::library_developer_mode,
@@ -375,6 +376,11 @@ macro_rules! library_commands {
             crate::commands::import::import_choose_camera,
             // removable import devices (071 STO-IMP-FR-10)
             crate::commands::import_devices::import_devices_list,
+            // plate solving (z463y)
+            crate::commands::plate_solve::plate_solve_status,
+            crate::commands::plate_solve::plate_solve_prepare,
+            crate::commands::plate_solve::plate_solve_cancel,
+            crate::commands::plate_solve::plate_solve_frames,
             // planning
             crate::commands::rigs::rig_filters_get,
             crate::commands::rigs::rig_filters_save,
@@ -476,7 +482,7 @@ macro_rules! library_commands {
 }
 
 /// The tauri-specta builder over the library-shell command list; its export
-/// is `apps/desktop/src/bindings/library-index.ts` (`tests/library_bindings.rs`).
+/// is `apps/desktop/src/bindings/library-index.ts` (`examples/library_bindings.rs`).
 #[must_use]
 pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::collect_commands;
@@ -616,6 +622,9 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // J36 P-CAL3: resume calibration processes a stop left and watch each
     // stacking output folder while the app runs.
     tauri::async_runtime::spawn(crate::commands::calibration_process::watch(Arc::clone(&library)));
+    // J38 S5 (F-32): a root that goes away reads Offline, and one that
+    // returns reads Available again, with no action from the user.
+    tauri::async_runtime::spawn(Arc::clone(&library).watch_location_availability());
     // OUTPUT (RES-FR-01): follow every open Project's `Output/` and
     // `Processing/` while the app runs; its first pass finishes interrupted
     // Copy to Output. It spawns on the runtime, so it starts inside it; Rescan
@@ -645,6 +654,23 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // whichever command or core path made it.
     let activity_events = ActivityEvents::emitting(app.handle().clone());
     library.catalog().on_settings_edit(activity_events.sink());
+    // Plate solving (z463y): the star catalogue downloads on first use, which
+    // is this start while the automatic solve is on (the default). An `e2e`
+    // build never reaches the network.
+    let plate_solve = {
+        let installed = Arc::clone(&library);
+        let service = platevault_solver_seiza::Service::new(
+            data_dir.join("plate-solve"),
+            Box::new(move |solver| installed.set_plate_solver(Some(solver))),
+        );
+        let auto = tauri::async_runtime::block_on(library.workflow_settings())
+            .map_or(true, |record| record.settings.plate_solve.auto);
+        if auto && !cfg!(feature = "e2e") {
+            service.prepare();
+        }
+        service
+    };
+    app.manage(plate_solve);
     app.manage(library);
     app.manage(trash);
     app.manage(output_watch);
@@ -1535,8 +1561,6 @@ mod tests {
 mod registry {
     use std::collections::BTreeSet;
 
-    use specta_typescript::Typescript;
-
     macro_rules! handler_paths {
         ($($handler:path),* $(,)?) => {
             [$(stringify!($handler)),*]
@@ -1549,12 +1573,14 @@ mod registry {
             .into_iter()
             .map(|path| path.rsplit("::").next().unwrap_or(path).trim())
             .collect();
-        let scratch = tempfile::tempdir().expect("scratch directory");
-        let export = scratch.path().join("library-index.ts");
-        super::library_specta_builder()
-            .export(Typescript::default(), &export)
-            .expect("export the library-shell bindings");
-        let source = std::fs::read_to_string(&export).expect("read the export");
+        // The committed export: `task check-generated` regenerates it from
+        // `library_specta_builder` and fails when it differs, so this test
+        // only compares it with the registry.
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../src/bindings/library-index.ts"
+        ))
+        .expect("read the committed library-shell bindings");
         // `__TAURI_INVOKE("name"…)`, or `__TAURI_INVOKE<T>("name")` for a
         // command that cannot fail; the import line names no command.
         let invoked: BTreeSet<&str> = source

@@ -22,7 +22,7 @@
 // the file on disk.
 //
 // Consequence: `cargo fmt` discovers files by walking `mod` declarations, so
-// it never reaches this one. `just lint` and the CI "Rust format" step check
+// it never reaches this one. `task lint` and the CI "Rust format" step check
 // it with an explicit `rustfmt` invocation — keep those in sync if this file
 // is renamed or moved.
 

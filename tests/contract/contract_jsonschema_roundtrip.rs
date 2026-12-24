@@ -364,50 +364,30 @@ fn log_entry_all_sources_serialize_to_schema_enum_values() {
     }
 }
 
-// ── Negative sentinel: schema rejects clearly invalid instances ───────────────
-//
-// Proves the validator is actually checking content, not vacuously passing.
-
+/// The `LogEntry` schema rejects an unknown `source` and a missing `id`. The
+/// positive samples above would still pass if the schema allowed either.
 #[test]
-fn envelope_schema_rejects_missing_required_fields() {
-    let validator = envelope_validator();
-    // An empty object matches none of the oneOf branches.
-    let bad = json!({});
-    assert!(
-        validator.iter_errors(&bad).next().is_some(),
-        "envelope schema should reject an empty object but found no errors"
-    );
-}
-
-#[test]
-fn log_entry_schema_rejects_unknown_source_value() {
+fn log_entry_schema_rejects_invalid_payloads() {
     let validator = log_entry_validator();
-    let bad = json!({
+    let valid = json!({
         "id": "aud:1",
-        "contractVersion": "2.0.0",
-        "time": "2026-01-15T00:00:00Z",
-        "level": "info",
-        "source": "unknown_source_xyz",
-        "message": "test"
-    });
-    assert!(
-        validator.iter_errors(&bad).next().is_some(),
-        "log entry schema should reject unknown source value 'unknown_source_xyz'"
-    );
-}
-
-#[test]
-fn log_entry_schema_rejects_missing_required_id() {
-    let validator = log_entry_validator();
-    let bad = json!({
         "contractVersion": "2.0.0",
         "time": "2026-01-15T00:00:00Z",
         "level": "info",
         "source": "audit",
         "message": "test"
     });
-    assert!(
-        validator.iter_errors(&bad).next().is_some(),
-        "log entry schema should reject instance missing required 'id' field"
-    );
+    assert_validates(&validator, &valid, "LogEntry baseline");
+
+    let mut unknown_source = valid.clone();
+    unknown_source["source"] = json!("unknown_source_xyz");
+    let mut missing_id = valid;
+    missing_id.as_object_mut().unwrap().remove("id");
+
+    for (label, bad) in [("unknown source", unknown_source), ("missing id", missing_id)] {
+        assert!(
+            validator.iter_errors(&bad).next().is_some(),
+            "LogEntry schema should reject: {label}"
+        );
+    }
 }

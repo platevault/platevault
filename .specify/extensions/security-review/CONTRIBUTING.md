@@ -21,7 +21,7 @@ scripts/               ← Maintenance and verification scripts
 If you want to modify security review rules or detection logic:
 
 1. Update the relevant file in `prompts/`. Each prompt file is self-contained with its full rules, steps, and output format.
-2. Run `./scripts/test-install.sh` to verify consistency.
+2. Check consistency by hand: every command in `extension.yml` has a prompt file.
 3. If you add a new command, register it in `extension.yml` under `provides.commands`.
 
 ### Adding OWASP Coverage
@@ -34,11 +34,7 @@ When updating OWASP categories or adding new security domains:
 
 ### Testing
 
-Run the smoke tests:
-
-```bash
-./scripts/test-install.sh
-```
+The smoke script `scripts/test-install.sh` is not vendored in this repository. Check out upstream tag `v1.3.3` and run [the script at that revision](https://github.com/DyanGalih/security-review/blob/ce15c43e81132fa0ed61cd824c39d07aad7597d3/scripts/test-install.sh).
 
 ## Guidelines
 
@@ -52,7 +48,7 @@ Run the smoke tests:
 1. Fork the repository.
 2. Create your feature branch.
 3. Commit your changes.
-4. Run `./scripts/test-install.sh` to verify.
+4. Verify against the upstream smoke script (see Testing).
 5. Submit a PR with a clear description of what changed and why.
 
 ## Release Process

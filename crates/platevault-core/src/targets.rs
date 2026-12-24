@@ -9,7 +9,7 @@
 //! normalization, stable target identities and text-rank buckets come from
 //! `simbad-resolver`; cone membership and in-frame tests come from
 //! `target-match`, which is built on skymath 0.6, while coordinate validation
-//! and averaging use this crate's skymath 0.7.2. The two skymath versions never
+//! and averaging use this crate's skymath 0.8.0. The two skymath versions never
 //! share types: every crossing goes through `f64` degrees.
 //!
 //! Nothing here persists state. The catalog owns saved targets; callers pass
@@ -18,6 +18,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -207,7 +208,7 @@ impl SkyObject for Positioned {
     }
 }
 
-/// Validate ICRS degrees with skymath 0.7.2.
+/// Validate ICRS degrees with skymath 0.8.0.
 fn validated_coordinates(ra_deg: f64, dec_deg: f64) -> Option<SkyCoordinates> {
     skymath::Equatorial::j2000(
         skymath::Angle::from_degrees(ra_deg),
@@ -393,14 +394,71 @@ struct RankedHit<'a> {
     id: Uuid,
     designation: &'a str,
     text: Option<TextMatch<'a>>,
+    /// Set for text queries only; a cone-only search orders by separation.
+    prominence: Option<Prominence>,
     separation_deg: Option<f64>,
+}
+
+/// How much an amateur imager expects to see an object near the top of a
+/// text search: the Messier list, Caldwell list and named objects first, then
+/// NGC, IC and the nebula catalogues, then larger objects before smaller.
+#[derive(Clone, Copy)]
+struct Prominence {
+    tier: u8,
+    major_arcmin: Option<f64>,
+}
+
+impl Prominence {
+    fn of(
+        common_name: Option<&str>,
+        catalogues: &[CatalogueMembership],
+        angular_size: Option<AngularSize>,
+    ) -> Self {
+        let has = |wanted: Catalogue| catalogues.iter().any(|m| m.catalogue == wanted);
+        let tier = if common_name.is_some() || has(Catalogue::Messier) {
+            0
+        } else if has(Catalogue::Caldwell) {
+            1
+        } else if has(Catalogue::Ngc) {
+            2
+        } else if has(Catalogue::Ic) {
+            3
+        } else if catalogues.is_empty() {
+            5
+        } else {
+            4
+        };
+        Self { tier, major_arcmin: angular_size.map(|size| size.major_arcmin) }
+    }
+
+    /// Lower tier first, then the larger major axis; unsized objects last.
+    fn order(self, other: Self) -> Ordering {
+        let size = |p: Self| -p.major_arcmin.filter(|m| m.is_finite()).unwrap_or(f64::NEG_INFINITY);
+        self.tier.cmp(&other.tier).then_with(|| size(self).total_cmp(&size(other)))
+    }
+}
+
+/// Seed object types that are not imaging targets (double stars; `other` holds
+/// real targets such as IC 405 and Cen A): they only appear for an
+/// exact name or designation (F-22).
+const fn hidden_by_default(record: &SeedRecord) -> bool {
+    matches!(record.object_type, ObjectType::DoubleStar)
 }
 
 impl RankedHit<'_> {
     fn order(&self, other: &Self) -> Ordering {
         let text = |hit: &Self| hit.text.map(|t| (t.rank, t.normalized_len, t.alias));
-        text(self)
-            .cmp(&text(other))
+        let match_rank = |hit: &Self| hit.text.map(|t| t.rank);
+        match_rank(self)
+            .cmp(&match_rank(other))
+            .then_with(|| match (self.prominence, other.prominence) {
+                (Some(a), Some(b)) => a.order(b),
+                (None, None) => Ordering::Equal,
+                // Saved targets, which carry no seed facts, sort first.
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+            })
+            .then_with(|| text(self).cmp(&text(other)))
             .then_with(|| {
                 self.separation_deg.unwrap_or(0.0).total_cmp(&other.separation_deg.unwrap_or(0.0))
             })
@@ -437,6 +495,28 @@ impl TargetIndex {
     /// cross-ID names no seed object or repeats a number.
     pub fn bundled() -> Result<Self, LibraryError> {
         Self::from_seed_json(SEED_JSON)
+    }
+
+    /// [`Self::bundled`], parsed once per process and shared: the index is
+    /// never changed after it is built, and each [`crate::library::Library`]
+    /// open in a process reads the same embedded seed. Concurrent first calls
+    /// wait for one parse; a failed parse is not kept, so the next call tries
+    /// again.
+    ///
+    /// # Errors
+    /// As [`Self::bundled`].
+    pub fn bundled_shared() -> Result<Arc<Self>, LibraryError> {
+        static BUNDLED: Mutex<Option<Arc<TargetIndex>>> = Mutex::new(None);
+        let mut slot = BUNDLED.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = if let Some(index) = slot.as_ref() {
+            Arc::clone(index)
+        } else {
+            let index = Arc::new(Self::bundled()?);
+            *slot = Some(Arc::clone(&index));
+            index
+        };
+        drop(slot);
+        Ok(index)
     }
 
     fn from_seed_json(bytes: &[u8]) -> Result<Self, LibraryError> {
@@ -598,7 +678,8 @@ impl TargetIndex {
     ///
     /// `saved` are durable catalog records (for example from
     /// `Catalog::find_targets`); a saved record shadows the seed record with
-    /// the same id. Results rank by text match, then cone separation, and keep
+    /// the same id. Results rank by text match, then prominence and size, then cone
+    /// separation. Non-exact text matches hide double stars. Results keep
     /// each record's own provenance.
     ///
     /// # Errors
@@ -648,11 +729,22 @@ impl TargetIndex {
                 return;
             }
             if let Some(filter) = prepared.text_filter(record_aliases(record)) {
+                let text = filter.matched();
+                if text.is_some_and(|t| t.rank != RANK_EXACT) && hidden_by_default(record) {
+                    return;
+                }
                 hits.push(RankedHit {
                     source: HitSource::Seed(index),
                     id: record.id,
                     designation: &record.designation,
-                    text: filter.matched(),
+                    text,
+                    prominence: text.map(|_| {
+                        Prominence::of(
+                            record.common_name.as_deref(),
+                            &record.catalogues,
+                            record.angular_size,
+                        )
+                    }),
                     separation_deg,
                 });
             }
@@ -747,10 +839,32 @@ impl TargetIndex {
                 }
             }
         }
+        // Seed objects with a measured extent are offered by their coverage of
+        // the union of the frames' fields; the rest by their centre in a field.
+        let widest = self
+            .records
+            .iter()
+            .filter_map(|record| record.angular_size.as_ref())
+            .map(|size| size.major_arcmin / 2.0 / 60.0)
+            .fold(0.0, f64::max);
+        let mut graded: HashSet<usize> = HashSet::new();
         for &(pointing, radius) in &fields {
-            for found in self.positions.query(pointing, Constraint::circular(radius)) {
-                if found.in_frame {
-                    seed_indices.insert(found.object.index);
+            let reach = match_sky::Angle::from_degrees(widest + radius.degrees());
+            for found in self.positions.query(pointing, Constraint::circular(reach)) {
+                let index = found.object.index;
+                let record = &self.records[index];
+                let measured =
+                    record.angular_size.as_ref().is_some_and(|size| size.minor_arcmin.is_some());
+                if !measured {
+                    if found.separation.degrees() <= radius.degrees() {
+                        seed_indices.insert(index);
+                    }
+                } else if graded.insert(index) {
+                    let candidate = self.materialize(record);
+                    let on_pointing = covers_any(&candidate, frames);
+                    if coverage(&candidate, frames).is_some_and(|c| c.offered(on_pointing)) {
+                        seed_indices.insert(index);
+                    }
                 }
             }
         }
@@ -768,13 +882,43 @@ impl TargetIndex {
         }
 
         assessments.sort_by(|a, b| {
-            state_order(&a.state)
-                .cmp(&state_order(&b.state))
+            // A footprint-qualified Target leads; then objects dominating the
+            // field, then the rest, each by coverage score (unmeasured last),
+            // then by size, so the largest of equals leads.
+            let suggested = |x: &TargetAssessment| {
+                state_order(&x.state) > state_order(&AssociationState::Suggested)
+            };
+            let not_dominant = |x: &TargetAssessment| !grade(x).is_some_and(Coverage::dominates);
+            // Hundredths: scores within a hundredth tie.
+            #[allow(clippy::cast_possible_truncation)]
+            let rounded = |x: &TargetAssessment| {
+                (grade(x).map_or(-1.0, Coverage::score) * 100.0).round() as i64
+            };
+            suggested(a)
+                .cmp(&suggested(b))
+                .then_with(|| not_dominant(a).cmp(&not_dominant(b)))
+                .then_with(|| rounded(b).cmp(&rounded(a)))
+                .then_with(|| major_axis(&b.candidate).total_cmp(&major_axis(&a.candidate)))
+                .then_with(|| state_order(&a.state).cmp(&state_order(&b.state)))
                 .then_with(|| a.candidate.designation.cmp(&b.candidate.designation))
                 .then_with(|| a.candidate.id.cmp(&b.candidate.id))
         });
         assessments
     }
+}
+
+/// The coverage an assessment recorded.
+fn grade(assessment: &TargetAssessment) -> Option<Coverage> {
+    assessment.evidence.iter().find_map(|e| match *e {
+        EvidenceItem::Coverage { cover, fill, .. } => Some(Coverage { cover, fill }),
+        _ => None,
+    })
+}
+
+/// The candidate's major axis in arcminutes, `-1` when unmeasured so it sorts
+/// after every measured object: the largest object in the field leads.
+fn major_axis(candidate: &TargetCandidate) -> f64 {
+    candidate.angular_size.as_ref().map_or(-1.0, |size| size.major_arcmin)
 }
 
 fn seed_record(ns: &Uuid, entry: SeedEntry) -> Result<SeedRecord, LibraryError> {
@@ -861,503 +1005,25 @@ fn saved_hit<'a>(
         id: candidate.id,
         designation: &candidate.designation,
         text: prepared.text_filter(candidate_aliases(candidate))?.matched(),
+        prominence: None,
         separation_deg,
     })
 }
 
-// ── User targets ─────────────────────────────────────────────────────────────
-
-/// Fields of an explicit user-defined target.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct UserTargetInput {
-    pub designation: String,
-    #[serde(default)]
-    pub aliases: Vec<String>,
-    #[serde(default)]
-    pub common_name: Option<String>,
-    #[cfg_attr(feature = "wire", specta(type = ObjectTypeWire), schemars(with = "ObjectTypeWire"))]
-    pub object_type: ObjectType,
-    /// ICRS degrees; `None` keeps the position unknown.
-    #[serde(default)]
-    pub coordinates: Option<SkyCoordinates>,
-}
-
-/// The `snake_case` strings `simbad_resolver::ObjectType` (a foreign type the
-/// `wire` derives can't reach) serializes as; only those derives read it.
-#[cfg(feature = "wire")]
-#[derive(specta::Type, schemars::JsonSchema)]
-#[serde(rename = "ObjectType", rename_all = "snake_case")]
-#[allow(dead_code, reason = "only the IPC type derives read it")]
-enum ObjectTypeWire {
-    Galaxy,
-    PlanetaryNebula,
-    EmissionNebula,
-    ReflectionNebula,
-    DarkNebula,
-    OpenCluster,
-    GlobularCluster,
-    SupernovaRemnant,
-    GalaxyCluster,
-    DoubleStar,
-    Asterism,
-    Other,
-}
-
-/// Build an explicit user target with [`Provenance::User`].
-///
-/// Its id derives from the normalized designation in the user namespace, so it
-/// never equals a seed or provider id. Nothing is persisted.
-///
-/// # Errors
-/// `InvalidInput` when the designation or an alias has no searchable
-/// characters, or coordinates are outside ICRS ranges or another frame.
-pub fn user_target(input: &UserTargetInput) -> Result<TargetCandidate, LibraryError> {
-    let designation = input.designation.trim();
-    let key = normalize_alias(designation);
-    if key.is_empty() {
-        return Err(LibraryError::InvalidInput(format!(
-            "user target designation {designation:?} has no searchable characters"
-        )));
-    }
-    let coordinates = match &input.coordinates {
-        Some(c) if c.frame != ICRS_FRAME => {
-            return Err(LibraryError::InvalidInput(format!(
-                "user target coordinates must use the {ICRS_FRAME} frame, not {:?}",
-                c.frame
-            )));
-        }
-        Some(c) => Some(validated_coordinates(c.ra_deg, c.dec_deg).ok_or_else(|| {
-            LibraryError::InvalidInput(format!(
-                "user target coordinates ({}, {}) are outside ICRS degree ranges",
-                c.ra_deg, c.dec_deg
-            ))
-        })?),
-        None => None,
-    };
-    let common_name = input.common_name.as_deref().map(str::trim).filter(|name| !name.is_empty());
-    let mut aliases = Vec::with_capacity(input.aliases.len() + 2);
-    push_user_alias(&mut aliases, designation, AliasKind::Designation)?;
-    if let Some(name) = common_name {
-        push_user_alias(&mut aliases, name, AliasKind::CommonName)?;
-    }
-    for alias in &input.aliases {
-        push_user_alias(&mut aliases, alias.trim(), AliasKind::User)?;
-    }
-    Ok(TargetCandidate {
-        id: target_id_from_designation(&namespace(USER_TARGET_ID_NAMESPACE), &key),
-        designation: designation.to_owned(),
-        aliases,
-        common_name: common_name.map(str::to_owned),
-        object_type: input.object_type.as_wire().to_owned(),
-        coordinates,
-        provenance: Provenance::User,
-        provider_id: None,
-        angular_size: None,
-        catalogues: Vec::new(),
-    })
-}
-
-fn push_user_alias(
-    aliases: &mut Vec<TargetAlias>,
-    text: &str,
-    kind: AliasKind,
-) -> Result<(), LibraryError> {
-    let normalized = normalize_alias(text);
-    if normalized.is_empty() {
-        return Err(LibraryError::InvalidInput(format!(
-            "user target alias {text:?} has no searchable characters"
-        )));
-    }
-    if !aliases.iter().any(|a| a.normalized == normalized) {
-        aliases.push(TargetAlias {
-            text: text.to_owned(),
-            normalized,
-            kind: kind.as_wire().to_owned(),
-            provenance: Provenance::User,
-        });
-    }
-    Ok(())
-}
-
-// ── Provider adapter ─────────────────────────────────────────────────────────
-
-/// An online provider behind the `simbad_resolver` cache-first facade; its
-/// name is recorded on every candidate it returns.
-///
-/// The facade cache is in-memory and holds provider rows only; local search
-/// never depends on this type.
-pub struct TargetResolver<R: Resolver> {
-    facade: SimbadResolver<R>,
-    namespace: Uuid,
-    name: &'static str,
-}
-
-/// Online SIMBAD TAP provider.
-pub type SimbadTargetResolver = TargetResolver<TapResolver>;
-/// Online CDS Sesame provider.
-pub type SesameTargetResolver = TargetResolver<SesameResolver>;
-/// Provider for disabled online resolution.
-pub type OfflineTargetResolver = TargetResolver<OfflineResolver>;
-
-impl TargetResolver<TapResolver> {
-    /// Online SIMBAD TAP provider for `config`.
-    ///
-    /// # Errors
-    /// `ProviderUnavailable` when the endpoint or HTTP client is invalid.
-    pub fn simbad(config: &SimbadConfig) -> Result<Self, LibraryError> {
-        let resolver = TapResolver::new(config).map_err(|error| {
-            LibraryError::ProviderUnavailable(format!("{SIMBAD_PROVIDER}: {error}"))
-        })?;
-        Self::new(resolver, true)
-    }
-}
-
-impl TargetResolver<SesameResolver> {
-    /// Online CDS Sesame provider at `config`'s endpoint, or the default one.
-    ///
-    /// # Errors
-    /// `ProviderUnavailable` when the in-memory facade cache cannot open.
-    pub fn sesame(config: Option<&SimbadConfig>) -> Result<Self, LibraryError> {
-        let resolver = config
-            .map_or_else(SesameResolver::new, |config| SesameResolver::with_config(config.clone()));
-        Self::named(resolver, true, SESAME_PROVIDER)
-    }
-}
-
-impl TargetResolver<OfflineResolver> {
-    /// Provider used when online resolution is disabled; every resolve is
-    /// `ProviderUnavailable`.
-    ///
-    /// # Errors
-    /// `ProviderUnavailable` when the in-memory facade cache cannot open.
-    pub fn offline() -> Result<Self, LibraryError> {
-        Self::new(OfflineResolver, false)
-    }
-}
-
-impl<R: Resolver> TargetResolver<R> {
-    /// Wrap any `simbad_resolver` backend as SIMBAD; `online = false` never
-    /// calls it.
-    ///
-    /// # Errors
-    /// `ProviderUnavailable` when the in-memory facade cache cannot open.
-    pub fn new(resolver: R, online: bool) -> Result<Self, LibraryError> {
-        Self::named(resolver, online, SIMBAD_PROVIDER)
-    }
-
-    /// Wrap any `simbad_resolver` backend, recording `name` as the provider
-    /// of every candidate; `online = false` never calls it.
-    ///
-    /// # Errors
-    /// `ProviderUnavailable` when the in-memory facade cache cannot open.
-    pub fn named(resolver: R, online: bool, name: &'static str) -> Result<Self, LibraryError> {
-        let config = ResolverConfig::new(TARGET_ID_NAMESPACE).with_online(online);
-        let namespace = config.namespace;
-        let facade = SimbadResolver::new(resolver, CacheBackend::InMemory, config)
-            .map_err(|error| LibraryError::ProviderUnavailable(format!("{name} cache: {error}")))?;
-        Ok(Self { facade, namespace, name })
-    }
-
-    /// The provider name recorded on this resolver's candidates.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        self.name
-    }
-
-    /// Resolve `query` to a provider candidate.
-    ///
-    /// The candidate id equals the seed id for the same designation, so a
-    /// saved provider record shadows that seed record.
-    ///
-    /// # Errors
-    /// - `InvalidInput`: no searchable characters, or several provider objects match.
-    /// - `NotFound`: the provider knows no such object.
-    /// - `ProviderUnavailable`: offline, transport/timeout failure, or a non-provider row.
-    pub async fn resolve(&self, query: &str) -> Result<TargetCandidate, LibraryError> {
-        let query = query.trim();
-        if normalize_alias(query).is_empty() {
-            return Err(LibraryError::InvalidInput(format!(
-                "target query {query:?} has no searchable characters"
-            )));
-        }
-        let name = self.name;
-        match self.facade.resolve(query).await {
-            Ok(Resolution::Resolved(target)) => provider_candidate(&self.namespace, name, &target),
-            Ok(Resolution::Unresolved { reason, .. }) => Err(match reason {
-                UnresolvedReason::Offline => LibraryError::ProviderUnavailable(format!(
-                    "{name} is unavailable for {query:?}"
-                )),
-                UnresolvedReason::Unknown => {
-                    LibraryError::NotFound(format!("{name} has no object for {query:?}"))
-                }
-                UnresolvedReason::Ambiguous => {
-                    LibraryError::InvalidInput(format!("{query:?} matches several {name} objects"))
-                }
-            }),
-            Err(error) => Err(LibraryError::ProviderUnavailable(format!("{name}: {error}"))),
-        }
-    }
-}
-
-fn provider_candidate(
-    ns: &Uuid,
-    name: &str,
-    target: &CachedTarget,
-) -> Result<TargetCandidate, LibraryError> {
-    if target.source != TargetSource::Resolved {
-        return Err(LibraryError::ProviderUnavailable(format!(
-            "{name} returned a {} row instead of a provider identity",
-            target.source.as_wire()
-        )));
-    }
-    let provider_id = target.simbad_oid.map(|oid| oid.to_string());
-    let provenance = Provenance::Provider { name: name.to_owned(), id: provider_id.clone() };
-    let mut aliases: Vec<TargetAlias> = Vec::with_capacity(target.aliases.len() + 1);
-    let designation =
-        ResolvedAlias::new(target.primary_designation.clone(), AliasKind::Designation);
-    for alias in std::iter::once(&designation).chain(&target.aliases) {
-        if !alias.normalized.is_empty() && !aliases.iter().any(|a| a.text == alias.alias) {
-            aliases.push(TargetAlias {
-                text: alias.alias.clone(),
-                normalized: alias.normalized.clone(),
-                kind: alias.kind.as_wire().to_owned(),
-                provenance: provenance.clone(),
-            });
-        }
-    }
-    Ok(TargetCandidate {
-        id: target_id_from_designation(ns, &target.primary_designation),
-        designation: target.primary_designation.clone(),
-        aliases,
-        common_name: target.common_name.clone(),
-        object_type: target.object_type.as_wire().to_owned(),
-        coordinates: validated_coordinates(target.ra_deg, target.dec_deg),
-        provenance,
-        provider_id,
-        angular_size: None,
-        catalogues: Vec::new(),
-    })
-}
-
-// ── Association evidence ─────────────────────────────────────────────────────
-
-/// Association evidence for one candidate against one session's frames.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct TargetAssessment {
-    pub candidate: TargetCandidate,
-    pub state: AssociationState,
-    pub evidence: Vec<EvidenceItem>,
-    pub provenance: Provenance,
-}
-
-#[derive(Clone, Copy)]
-struct Support {
-    supports: bool,
-    qualified: bool,
-}
-
-/// Assess whether `frames` (one session's light frames) show `candidate`.
-///
-/// Suggested requires every frame's plate-solved or header pointing inside
-/// the candidate's footprint: the ellipse of its angular size around its
-/// position (J28 S13, J19 S9, D-W124). An `OBJECT` alias never assigns, vetoes
-/// or raises a review; it is recorded as a label (PRJ-FR-09, VSEL-FR-03), and
-/// so is the candidate's centre inside a frame's field. `NeedsReview` is a
-/// footprint holding only some frames, or a candidate with no extent, whose
-/// containment is unknown, with its centre inside a frame's inscribed field
-/// (within [`UNKNOWN_FIELD_RADIUS_DEG`] when the field is unknown). Anything
-/// else is Unresolved. Never Confirmed: admission decides on the pointing
-/// (`current_target_association`), not on this assessment.
-#[must_use]
-pub fn assess_target(candidate: &TargetCandidate, frames: &[CaptureMetadata]) -> TargetAssessment {
-    let mut evidence = Vec::new();
-    alias_evidence(candidate, frames, &mut evidence);
-    coordinate_evidence(candidate, frames, &mut evidence);
-    let footprint = footprint_evidence(candidate, frames, &mut evidence);
-    let state = if footprint.qualified {
-        AssociationState::Suggested
-    } else if footprint.supports {
-        AssociationState::NeedsReview
-    } else {
-        AssociationState::Unresolved
-    };
-    TargetAssessment {
-        candidate: candidate.clone(),
-        state,
-        evidence,
-        provenance: Provenance::Inferred { rule: ASSOCIATION_RULE.to_owned() },
-    }
-}
-
-/// Records each frame's `OBJECT` as alias evidence, a label only: it never
-/// assigns a Target and differing labels are no conflict (J28 S13).
-fn alias_evidence(
-    candidate: &TargetCandidate,
-    frames: &[CaptureMetadata],
-    evidence: &mut Vec<EvidenceItem>,
-) {
-    let mut observed: BTreeSet<String> = BTreeSet::new();
-    let mut missing = frames.is_empty();
-    for frame in frames {
-        let key = normalize_alias(frame.object.as_deref().unwrap_or_default());
-        if key.is_empty() {
-            missing = true;
-        } else {
-            observed.insert(key);
-        }
-    }
-    for key in observed {
-        let agrees = candidate.aliases.iter().any(|a| a.normalized == key);
-        evidence.push(EvidenceItem::Alias { normalized: key, agrees });
-    }
-    if missing {
-        evidence.push(EvidenceItem::Unknown { field: "OBJECT".into() });
-    }
-}
-
-/// Radius around a frame's pointing within which a candidate with no extent
-/// may contain it when the frame's field is unknown.
-/// shortcut: a fixed half degree, typical of an amateur field; derive it from
-/// the rig when a frame's field can be inferred from its equipment.
-pub const UNKNOWN_FIELD_RADIUS_DEG: f64 = 0.5;
-
-/// Whether every frame's pointing lies inside the candidate's footprint:
-/// `Footprint { overlap, qualified }` with `overlap` the share of frames inside.
-/// With no extent the containment is unknown: it supports a review when the
-/// candidate's centre is near some frame's pointing ([`centre_near`]).
-fn footprint_evidence(
-    candidate: &TargetCandidate,
-    frames: &[CaptureMetadata],
-    evidence: &mut Vec<EvidenceItem>,
-) -> Support {
-    // A major axis alone is no measured footprint: the minor axis may be far
-    // smaller, so containment is unknown, as with no extent at all.
-    if candidate.angular_size.as_ref().is_none_or(|size| size.minor_arcmin.is_none()) {
-        evidence.push(EvidenceItem::Unknown { field: "target_extent".into() });
-        let near = frames.iter().any(|frame| centre_near(candidate, frame));
-        return Support { supports: near, qualified: false };
-    }
-    let inside =
-        frames.iter().filter(|frame| footprint_holds(candidate, frame) == Some(true)).count();
-    if candidate_position(candidate).is_none() || frames.is_empty() {
-        return Support { supports: false, qualified: false };
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let overlap = inside as f64 / frames.len() as f64;
-    let qualified = inside == frames.len();
-    evidence.push(EvidenceItem::Footprint { overlap, qualified });
-    Support { supports: inside > 0, qualified }
-}
-
-/// Whether `frame`'s pointing lies inside `candidate`'s footprint, the
-/// ellipse of its angular size (major axis at its position angle east of
-/// north). Without a position angle an elongated extent is read as the circle
-/// of its minor axis, never larger than the object. `None` when the
-/// candidate has no position or measured extent (both axes), or the frame no
-/// pointing.
-fn footprint_holds(candidate: &TargetCandidate, frame: &CaptureMetadata) -> Option<bool> {
-    let size = candidate.angular_size.as_ref()?;
-    let (_, _, pointing) = frame_pointing(frame)?;
-    persistence_library::footprint::footprint_holds(candidate_position(candidate)?, size, pointing)
-}
-
-/// Records the frames' mean pointing as `Coordinates`, `qualified` when the
-/// candidate's centre is inside every frame's inscribed field. A label for
-/// the reader only: the field holding the centre never associates.
-fn coordinate_evidence(
-    candidate: &TargetCandidate,
-    frames: &[CaptureMetadata],
-    evidence: &mut Vec<EvidenceItem>,
-) {
-    let target = candidate_position(candidate);
-    if target.is_none() {
-        evidence.push(EvidenceItem::Unknown { field: "target_coordinates".into() });
-    }
-    let mut ra_mean = skymath::CircularMean::new();
-    let (mut dec_sum, mut located) = (0.0, 0.0);
-    let (mut missing_pointing, mut missing_field) = (frames.is_empty(), false);
-    let mut all_framed = !frames.is_empty() && target.is_some();
-    for frame in frames {
-        let Some((ra_deg, dec_deg, pointing)) = frame_pointing(frame) else {
-            missing_pointing = true;
-            all_framed = false;
-            continue;
-        };
-        ra_mean.push(skymath::Angle::from_degrees(ra_deg));
-        dec_sum += dec_deg;
-        located += 1.0;
-        let radius = inscribed_radius(frame);
-        missing_field |= radius.is_none();
-        let inside = target.zip(radius).is_some_and(|(position, radius)| {
-            is_framed(pointing, &Positioned { index: 0, position }, Membership::Circular { radius })
-                .in_frame
-        });
-        all_framed &= inside;
-    }
-    if let Some(ra) = ra_mean.mean() {
-        evidence.push(EvidenceItem::Coordinates {
-            ra_deg: ra.degrees(),
-            dec_deg: dec_sum / located,
-            qualified: all_framed,
-        });
-    }
-    if missing_pointing {
-        evidence.push(EvidenceItem::Unknown { field: "pointing".into() });
-    }
-    if missing_field {
-        evidence.push(EvidenceItem::Unknown { field: "field_of_view".into() });
-    }
-}
-
-/// Plate-solved centre when valid, else the header pointing.
-fn frame_pointing(frame: &CaptureMetadata) -> Option<(f64, f64, match_sky::Equatorial)> {
-    persistence_library::footprint::frame_pointing(frame)
-}
-
-/// Radius of the circle inscribed in the frame, which holds for any sky
-/// rotation. Binning stays 1×1 because pixel counts are already binned: a
-/// writer reporting the pixel size either before or after binning then never
-/// overstates the field.
-fn inscribed_radius(frame: &CaptureMetadata) -> Option<match_sky::Angle> {
-    let pixel = frame.pixel_size_um?;
-    Field::from_optics(Optics {
-        focal_mm: frame.focal_length_mm?,
-        pixel_um: (pixel, pixel),
-        binning: (1, 1),
-        pixels: (frame.width?, frame.height?),
-    })
-    .ok()
-    .map(|field| field.radius(RadiusPolicy::Inscribed))
-}
-
-fn frame_field(frame: &CaptureMetadata) -> Option<(match_sky::Equatorial, match_sky::Angle)> {
-    Some((frame_pointing(frame)?.2, inscribed_radius(frame)?))
-}
-
-/// Whether `candidate`'s centre lies inside `frame`'s inscribed field around
-/// its pointing, or within [`UNKNOWN_FIELD_RADIUS_DEG`] of it when the field
-/// is unknown.
-fn centre_near(candidate: &TargetCandidate, frame: &CaptureMetadata) -> bool {
-    let (Some(position), Some((_, _, pointing))) =
-        (candidate_position(candidate), frame_pointing(frame))
-    else {
-        return false;
-    };
-    let radius = inscribed_radius(frame)
-        .unwrap_or_else(|| match_sky::Angle::from_degrees(UNKNOWN_FIELD_RADIUS_DEG));
-    is_framed(pointing, &Positioned { index: 0, position }, Membership::Circular { radius })
-        .in_frame
-}
-
-const fn state_order(state: &AssociationState) -> u8 {
-    match state {
-        AssociationState::Confirmed => 0,
-        AssociationState::Suggested => 1,
-        AssociationState::NeedsReview => 2,
-        AssociationState::Unresolved => 3,
-    }
-}
+// `#[path]` keeps these resolvable when `tests/targets.rs` includes this file whole.
+#[path = "targets/assessment.rs"]
+mod assessment;
+#[path = "targets/coverage.rs"]
+mod coverage;
+use coverage::{coverage, Coverage};
+pub use coverage::{
+    CONTAINED_MIN_FILL, EDGE_MIN_COVER, PART_MIN_FILL, WHOLE_COVER, WHOLE_MIN_FILL,
+};
+#[path = "targets/provider.rs"]
+mod provider;
+#[path = "targets/user.rs"]
+mod user;
+pub use assessment::*;
+use assessment::{covers_any, frame_field, state_order};
+pub use provider::*;
+pub use user::*;

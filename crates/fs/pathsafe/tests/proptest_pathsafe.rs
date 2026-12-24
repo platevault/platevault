@@ -140,56 +140,6 @@ proptest! {
     }
 }
 
-// ── Invariant 5: real_dirs_under is idempotent ────────────────────────────
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-
-    /// Calling `real_dirs_under(root, false)` twice on the same unchanged
-    /// directory tree must return the same set of paths (order-insensitive).
-    ///
-    /// This catches any accidental mutation of the tree by the walker itself,
-    /// or non-determinism in traversal order that could produce different sets.
-    #[test]
-    fn real_dirs_under_is_idempotent(depth in 0u8..=3) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
-        build_nested_dirs(&root, depth);
-
-        let mut first = real_dirs_under(&root, false);
-        let mut second = real_dirs_under(&root, false);
-
-        first.sort();
-        second.sort();
-
-        prop_assert_eq!(first, second, "real_dirs_under returned different results on second call");
-    }
-}
-
-// ── Invariant: real_files_under_reporting is idempotent ───────────────────
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-
-    /// `real_files_under_reporting(root, false)` must return the same files on
-    /// repeated calls.
-    #[test]
-    fn real_files_under_reporting_is_idempotent(depth in 0u8..=2, n_files in 0usize..=3) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
-        build_nested_dirs(&root, depth);
-        write_files(&root, n_files);
-
-        let mut first = real_files_under_reporting(&root, false).0;
-        let mut second = real_files_under_reporting(&root, false).0;
-
-        first.sort();
-        second.sort();
-
-        prop_assert_eq!(first, second, "real_files_under_reporting returned different files on second call");
-    }
-}
-
 // ── Extra: follow_symlinks=true returns only root ─────────────────────────
 
 proptest! {

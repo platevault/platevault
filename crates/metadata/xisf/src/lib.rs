@@ -42,11 +42,7 @@ pub struct XisfExtractor;
 
 impl MetadataExtractor for XisfExtractor {
     fn extract(&self, path: &Path) -> Result<Option<RawFileMetadata>, MetadataExtractError> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
+        let ext = path.extension().and_then(|e| e.to_str()).map_or_default(str::to_ascii_lowercase);
 
         if !self.supports_extension(&ext) {
             return Ok(None);
@@ -170,6 +166,39 @@ fn native_geometry(parsed: Result<&ImageGeometry, GeometryError>) -> NativeGeome
     }
 }
 
+/// Fill fields still empty after the `<FITSKeyword>` pass from the XISF-native
+/// `<Property>` elements (XISF 1.0 reserved ids). A FITSKeyword always wins, so
+/// a header that carries both reads as before.
+///
+/// `Instrument:Camera:Gain` is deliberately not read: it is the conversion gain
+/// in e-/ADU, not the camera gain setting that calibration matching needs.
+fn fill_from_native_properties(header: &Header, meta: &mut RawFileMetadata) {
+    let text = |id: &str| non_empty(header.property_get::<String>(id));
+    let num = |id: &str| header.property_get::<f64>(id);
+    let int_text = |id: &str| header.property_get::<i64>(id).map(|v| v.to_string());
+
+    meta.exposure = meta.exposure.take().or_else(|| {
+        num("Instrument:ExposureTime")
+            .or_else(|| num("Instrument:FrameExposureTime"))
+            .map(|v| v.to_string())
+    });
+    meta.filter = meta.filter.take().or_else(|| text("Instrument:Filter:Name"));
+    meta.object = meta.object.take().or_else(|| text("Observation:Object:Name"));
+    meta.instrume = meta.instrume.take().or_else(|| text("Instrument:Camera:Name"));
+    meta.telescop = meta.telescop.take().or_else(|| text("Instrument:Telescope:Name"));
+    meta.x_binning = meta.x_binning.take().or_else(|| int_text("Instrument:Camera:XBinning"));
+    meta.y_binning = meta.y_binning.take().or_else(|| int_text("Instrument:Camera:YBinning"));
+    meta.date_obs = meta.date_obs.take().or_else(|| text("Observation:Time:Start"));
+    meta.date_end = meta.date_end.take().or_else(|| text("Observation:Time:End"));
+    meta.set_temp_c = meta.set_temp_c.or_else(|| num("Instrument:Sensor:TargetTemperature"));
+    meta.ccd_temp_c = meta.ccd_temp_c.or_else(|| num("Instrument:Sensor:Temperature"));
+    meta.ra_deg = meta.ra_deg.or_else(|| num("Observation:Center:RA"));
+    meta.dec_deg = meta.dec_deg.or_else(|| num("Observation:Center:Dec"));
+    meta.observer_lat = meta.observer_lat.or_else(|| num("Observation:Location:Latitude"));
+    meta.observer_long = meta.observer_long.or_else(|| num("Observation:Location:Longitude"));
+    meta.observer_elev = meta.observer_elev.or_else(|| num("Observation:Location:Elevation"));
+}
+
 /// Map header keywords (and, as a fallback, XISF `<Property>` elements) into
 /// [`RawFileMetadata`].
 ///
@@ -201,8 +230,10 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     meta.telescop = non_empty(get_str(header, "TELESCOP"));
     meta.date_obs = non_empty(get_str(header, "DATE-OBS"));
 
-    // Stack/integration count: STACKCNT (preferred) or NCOMBINE fallback.
-    meta.stack_count = get::<u32>(header, "STACKCNT").or_else(|| get::<u32>(header, "NCOMBINE"));
+    // Stack/integration count: STACKCNT (preferred), then NCOMBINE, then NIMAGES.
+    meta.stack_count = get::<u32>(header, "STACKCNT")
+        .or_else(|| get::<u32>(header, "NCOMBINE"))
+        .or_else(|| get::<u32>(header, "NIMAGES"));
 
     // ── Extended extracted metadata (spec 041 T062, R-9/R-18) ───────────────
     // Offset / pedestal: OFFSET preferred, BLKLEVEL fallback.
@@ -232,6 +263,7 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     });
     meta.pixel_size_um = get::<f64>(header, "XPIXSZ")
         .or_else(|| get::<f64>(header, "PIXSIZE"))
+        .or_else(|| header.property_get::<f64>("Instrument:Sensor:XPixelSize"))
         .or_else(|| header.property_get::<f64>("Image:PixelSize"));
     // Observer location: SITE* preferred, OBSGEO-* then *-OBS fallbacks.
     meta.observer_lat = get::<f64>(header, "SITELAT")
@@ -249,17 +281,28 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     meta.mjd_avg = get(header, "MJD-AVG");
     meta.mjd_obs = get(header, "MJD-OBS");
 
+    fill_from_native_properties(header, &mut meta);
+
     // Plate-solved WCS pointing (spec 052 P3, FR-012): passthrough keyword
     // reads only — interpretation lives once in
     // `metadata_core::interpret_wcs_pointing`. XISF carries the same
     // FITS-compatible WCS keywords via `<FITSKeyword>`.
+    let cd_matrix = match (
+        get(header, "CD1_1"),
+        get(header, "CD1_2"),
+        get(header, "CD2_1"),
+        get(header, "CD2_2"),
+    ) {
+        (Some(a), Some(b), Some(c), Some(d)) => Some([[a, b], [c, d]]),
+        _ => None,
+    };
     if let Some(wcs) = interpret_wcs_pointing(
         get_str(header, "CTYPE1").as_deref(),
         get_str(header, "CTYPE2").as_deref(),
         get(header, "CRVAL1"),
         get(header, "CRVAL2"),
-        get(header, "CD1_1"),
-        get(header, "CD2_1"),
+        cd_matrix,
+        true, // XISF is always stored top-down
         get(header, "CROTA2"),
     ) {
         meta.wcs_ra_deg = Some(wcs.ra_deg);
@@ -481,10 +524,12 @@ mod tests {
     }
 
     #[test]
-    fn extractor_rejects_fits_extension() {
+    fn extractor_supports_exactly_the_xisf_extension() {
         let extractor = XisfExtractor;
-        assert!(!extractor.supports_extension("fits"));
         assert!(extractor.supports_extension("xisf"));
+        for rejected in ["fits", "fit", "fts", "ser", ""] {
+            assert!(!extractor.supports_extension(rejected), "{rejected}");
+        }
     }
 
     // ── Extended extracted metadata (spec 041 T062) ───────────────────────────
@@ -569,6 +614,79 @@ mod tests {
         approx(meta.pixel_size_um, 3.76);
     }
 
+    /// Header shaped like a PixInsight WBPP master dark (ASI2600MM, bead
+    /// astro_plan-19e13): gain, offset and set temperature are absent from the
+    /// header; the exposure, camera and time live in FITSKeywords and
+    /// native Properties. `Instrument:Camera:Gain` is e-/ADU, not the gain setting.
+    fn wbpp_master_dark() -> Vec<u8> {
+        build_xisf_full(
+            &[
+                ("Instrument:Camera:Name", "String", "ZWO ASI2600MM Pro"),
+                ("Instrument:Camera:Gain", "Float32", "0.2429"),
+                ("Instrument:Camera:XBinning", "Int32", "2"),
+                ("Instrument:Camera:YBinning", "Int32", "2"),
+                ("Instrument:ExposureTime", "Float32", "300"),
+                ("Instrument:Sensor:XPixelSize", "Float32", "3.76"),
+                ("Instrument:Sensor:Temperature", "Float32", "-9.8"),
+                ("Instrument:Sensor:TargetTemperature", "Float32", "-10"),
+                ("Instrument:Filter:Name", "String", "Ha"),
+                ("Instrument:Telescope:Name", "String", "RedCat 51"),
+                ("Observation:Object:Name", "String", "NGC 7000"),
+                ("Observation:Center:RA", "Float64", "314.7"),
+                ("Observation:Center:Dec", "Float64", "44.3"),
+                ("Observation:Time:Start", "TimePoint", "2025-10-17T19:23:39.413Z"),
+                ("Observation:Time:End", "TimePoint", "2025-10-17T19:28:39.413Z"),
+                ("Observation:Location:Latitude", "Float64", "52.1"),
+                ("Observation:Location:Longitude", "Float64", "5.2"),
+                ("Observation:Location:Elevation", "Float64", "12"),
+            ],
+            &[("IMAGETYP", "'Master Dark'", "")],
+        )
+    }
+
+    #[test]
+    fn wbpp_master_reads_native_properties_when_keywords_are_absent() {
+        let meta = parse(&wbpp_master_dark());
+        assert_eq!(meta.image_typ.as_deref(), Some("Master Dark"));
+        assert_eq!(meta.exposure.as_deref(), Some("300"));
+        assert_eq!(meta.instrume.as_deref(), Some("ZWO ASI2600MM Pro"));
+        assert_eq!(meta.telescop.as_deref(), Some("RedCat 51"));
+        assert_eq!(meta.filter.as_deref(), Some("Ha"));
+        assert_eq!(meta.object.as_deref(), Some("NGC 7000"));
+        assert_eq!(meta.x_binning.as_deref(), Some("2"));
+        assert_eq!(meta.y_binning.as_deref(), Some("2"));
+        approx(meta.pixel_size_um, 3.76);
+        approx(meta.ccd_temp_c, -9.8);
+        approx(meta.set_temp_c, -10.0);
+        approx(meta.ra_deg, 314.7);
+        approx(meta.dec_deg, 44.3);
+        approx(meta.observer_lat, 52.1);
+        approx(meta.observer_long, 5.2);
+        approx(meta.observer_elev, 12.0);
+        assert_eq!(meta.date_obs.as_deref(), Some("2025-10-17T19:23:39.413Z"));
+        assert_eq!(meta.date_end.as_deref(), Some("2025-10-17T19:28:39.413Z"));
+    }
+
+    #[test]
+    fn camera_gain_property_is_electrons_per_adu_not_the_gain_setting() {
+        let meta = parse(&wbpp_master_dark());
+        assert_eq!(meta.gain, None);
+    }
+
+    #[test]
+    fn fits_keywords_win_over_native_properties() {
+        let data = build_xisf_full(
+            &[
+                ("Instrument:ExposureTime", "Float32", "300"),
+                ("Instrument:Camera:Name", "String", "from property"),
+            ],
+            &[("EXPTIME", "120", ""), ("INSTRUME", "'from keyword'", "")],
+        );
+        let meta = parse(&data);
+        assert_eq!(meta.exposure.as_deref(), Some("120"));
+        assert_eq!(meta.instrume.as_deref(), Some("from keyword"));
+    }
+
     #[test]
     fn observer_location_and_time_keywords() {
         let data = build_xisf(&[
@@ -613,12 +731,15 @@ mod tests {
             ("CRVAL1", "10.684708", ""),
             ("CRVAL2", "41.26875", ""),
             ("CD1_1", "-0.0001935", ""),
-            ("CD2_1", "0.0000501", ""),
+            ("CD1_2", "0.0", ""),
+            ("CD2_1", "0.0", ""),
+            ("CD2_2", "-0.0001935", ""),
         ]);
         let meta = parse(&data);
         approx(meta.wcs_ra_deg, 10.684_708);
         approx(meta.wcs_dec_deg, 41.268_75);
-        assert!(meta.wcs_rotation_deg.is_some());
+        // XISF is top-down: +y points South for a north-up frame.
+        approx(meta.wcs_rotation_deg, 0.0);
     }
 
     #[test]

@@ -138,7 +138,7 @@ function open(calls: Record<string, unknown>[], world: World = {}, at = "/calibr
     if (command === "library_list_locations") return [{ location: { id: "loc-cal", name: "Cal", path: path("/cal"), role: "calibration", lifecycle: "active", availability: "available" }, failure: null }]
     if (command === "calibration_import_masters_pick") return [path("/in/v2.fits"), path("/in/other.fits")]
     if (command === "calibration_import_masters_preview")
-      return (fields.picks as { path: unknown }[]).map((pick) => ({ path: pick.path, fileName: "v2.fits", kind: "dark", camera: "ASI2600MM", gain: null, offset: null, setTemperatureC: null, exposureSeconds: null, status: world.versionFile?.status, chooseCamera: [] }))
+      return (fields.picks as { path: unknown }[]).map((pick) => ({ path: pick.path, fileName: "v2.fits", kind: "dark", camera: "ASI2600MM", gain: null, offset: null, setTemperatureC: null, exposureSeconds: null, status: world.versionFile?.status, chooseCamera: [], receiving: { usedFor: [], suggestedFor: [], alsoUseFor: [], betterFor: [] } }))
     if (command === "calibration_import_masters_confirm") {
       calls.push({ command, ...fields })
       return [{ path: path("/in/v2.fits"), outcome: { outcome: "imported_version", masterId: "m-v2", of: "m-new" } }]

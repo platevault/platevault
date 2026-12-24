@@ -31,11 +31,12 @@ import { useFollowLink } from "@/components/app/links"
 import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { sessionLabel } from "@/components/domain/session-label"
-import { formatCount, formatDateTime, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
+import { formatCount, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
 import { EXPANDED_FACETS, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerActions, pickerReads, pickerRow, selectMatching } from "./session-picker-model"
+import { startText } from "@/lib/capture-time"
 import { locationsQuery } from "./queries"
 
 /** What an add sends for a session: the Target the user saw and the basis the row was read at. */
@@ -47,6 +48,9 @@ export interface SessionPickerProps {
   /** Why nothing can be added now (a Closed Project, no subject or rig), or null. */
   unavailable: string | null
   add: (rows: PickerAdd[]) => Promise<ActionResult<unknown>>
+  /** Sky coverage on or off: one state shared with the Project's Sessions step. */
+  sky: boolean
+  onSky: (on: boolean) => void
   onClose: () => void
 }
 
@@ -104,7 +108,7 @@ export function SessionPicker(props: SessionPickerProps) {
   const [search, setSearch] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [highlighted, setHighlighted] = useState<string | null>(null)
-  const [sky, setSky] = useState(false)
+  const { sky, onSky: setSky } = props
   const [more, setMore] = useState(false)
   const { matching, shown, submit, outside, ...hold } = pickerActions(state, selected, filters, search)
   const summary = pickerSummary(submit)
@@ -120,7 +124,7 @@ export function SessionPicker(props: SessionPickerProps) {
   const locationName = (id: string) => locations.data?.find((l) => l.location.id === id)?.location.name ?? id
   const facet = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "multi", options, value: (filters[id] as string[] | undefined) ?? [] })
   const bound = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "single", options, value: (filters[id] as string | undefined) ?? "" })
-  const starts = values((r) => r.startAt, (v) => formatDateTime(v))
+  const starts = values((r) => r.startAt, (v) => startText(v))
   const exposures = values((r) => (r.exposureS === null ? null : String(r.exposureS)), (v) => formatExposure(Number(v)))
   const main: Facet[] = [
     facet("night", m.run_col_night(), values((r) => r.night, (v) => formatNight(v))),
@@ -157,8 +161,9 @@ export function SessionPicker(props: SessionPickerProps) {
   const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: matching.length })
 
   const evidence = (r: PickerRow): string => {
-    if (r.footprint) return r.field?.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header()
-    if (r.pointing) return r.field ? m.project_add_pointing_only() : m.ds_fov_unknown()
+    // A known field names its provenance even when no sky angle yields a footprint; "Pointing only" means no field.
+    if (r.field) return r.field.kind === "equipment" ? m.project_add_fov_equipment() : m.project_add_fov_header()
+    if (r.pointing) return m.project_add_pointing_only()
     return m.project_search_position_unknown()
   }
   const columns: Column<PickerRow>[] = [
@@ -188,7 +193,7 @@ export function SessionPicker(props: SessionPickerProps) {
         </>
       ),
     },
-    { id: "start", header: m.project_add_col_start(), cell: (r) => (r.startAt ? formatDateTime(r.startAt) : "–"), sortValue: (r) => r.startAt },
+    { id: "start", header: m.project_add_col_start(), cell: (r) => startText(r.startAt), sortValue: (r) => r.startAt },
     { id: "channel", header: m.run_col_channel(), cell: (r) => r.channel ?? "–", sortValue: (r) => r.channel },
     { id: "exposure", header: m.session_column_exposure(), cell: (r) => (r.exposureS === null ? "–" : formatExposure(r.exposureS)), sortValue: (r) => r.exposureS, align: "right" },
     {

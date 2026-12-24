@@ -1,6 +1,6 @@
 // NO SHEBANG — deliberately, unlike the sibling scripts in this folder.
 // This is the only script here that is also IMPORTED as a module (by
-// src/styles/tokens.types-drift.test.ts). Under vitest on Windows a leading
+// src/styles/gen-token-types.test.ts). Under vitest on Windows a leading
 // `#!` reaches the transform unstripped and the suite dies with
 // `SyntaxError: Invalid or unexpected token` before a single test runs; the
 // same import is fine on Linux and macOS, so CI only reddens on one platform.
@@ -19,10 +19,16 @@
 // Usage: node scripts/gen-token-types.mjs
 // Wired as the `tokens:types` package script.
 //
+// The same run also derives src/styles/tokens.scale.ts (the spacing, type-scale
+// and row-height tables src/data/theme.ts rescales at runtime) from the CSS, so
+// a wrong TS value cannot exist: `task check-generated` regenerates it and
+// fails on any diff. It also fails when splash.html names a `--pv-*` token that
+// no source defines.
+//
 // `extractTokenNames`/`renderTokenTypesDts` are exported so
-// src/styles/tokens.types-drift.test.ts can run the same generation logic
-// against tokens.css and assert it matches the committed tokens.d.ts,
-// without duplicating the parsing rules as a second source of truth.
+// src/styles/gen-token-types.test.ts can snapshot the generation logic on a
+// synthetic input. `task check-generated` is the one check that the committed
+// tokens.d.ts matches tokens.css.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,6 +38,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SRC = path.resolve(__dirname, '../src/styles/tokens.css');
 export const FOUNDATION_SRC = path.resolve(__dirname, '../../../packages/tokens/tokens-docs.css');
 export const OUT = path.resolve(__dirname, '../src/styles/tokens.d.ts');
+export const SCALE_OUT = path.resolve(__dirname, '../src/styles/tokens.scale.ts');
+export const SPLASH_SRC = path.resolve(__dirname, '../splash.html');
+
+/** The px root the `--pv-text-*` rem values are converted at (the 14px default). */
+const TEXT_ROOT_PX = 14;
 
 /**
  * Extracts every `--pv-*` custom-property name declared across the given CSS
@@ -74,21 +85,113 @@ export type PvTokenVar = \`var(--\${PvTokenName})\`;
 `;
 }
 
+/** The body of the first bare `:root { ... }` block; CSS blocks here never nest. */
+function rootBlock(css, label) {
+  const body = /:root\s*\{([^}]*)\}/.exec(css)?.[1];
+  if (body === undefined) throw new Error(`no :root block in ${label}`);
+  return body;
+}
+
+/** `--prefix*: <n>unit;` declarations in a block, as `{ '--name': Number }`. */
+function declaredNumbers(block, prefix, unit, toPx) {
+  const valid = new RegExp(`^(\\d+(?:\\.\\d+)?)${unit}$`);
+  const result = {};
+  for (const match of block.matchAll(new RegExp(`(${prefix}[\\w-]+):\\s*([^;]+);`, 'g'))) {
+    const [, name, value] = match;
+    const number = valid.exec(value.trim())?.[1];
+    // A declared scale token the generator cannot convert would silently stay
+    // out of the table, and density would then stop scaling it.
+    if (number === undefined) throw new Error(`${name}: ${value.trim()} is not a <number>${unit} value`);
+    result[name] = toPx(Number(number));
+  }
+  return result;
+}
+
+/** The `--pv-row-height: <n>px;` value in a block. */
+function rowHeightPx(block, label) {
+  const match = /--pv-row-height:\s*(\d+(?:\.\d+)?)px;/.exec(block);
+  if (!match) throw new Error(`no --pv-row-height in ${label}`);
+  return Number(match[1]);
+}
+
+/**
+ * The scale tables theme.ts rescales at runtime, read from the CSS: spacing px
+ * and text rem (as px at the 14px root, rounded) from the shared foundation
+ * `:root`, row height per density from tokens.css (`:root` plus the
+ * `.density-*` blocks).
+ */
+export function extractScaleTables(tokensCss, foundationCss) {
+  const foundationRoot = rootBlock(foundationCss, 'tokens-docs.css');
+  const densityBlock = (selector) => {
+    const body = new RegExp(`${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`).exec(tokensCss)?.[1];
+    if (body === undefined) throw new Error(`no ${selector} block in tokens.css`);
+    return rowHeightPx(body, selector);
+  };
+  const tables = {
+    spacing: declaredNumbers(foundationRoot, '--pv-sp-', 'px', (n) => n),
+    text: declaredNumbers(foundationRoot, '--pv-text-', 'rem', (n) => Math.round(n * TEXT_ROOT_PX)),
+    rowHeight: {
+      comfortable: rowHeightPx(rootBlock(tokensCss, 'tokens.css'), ':root'),
+      compact: densityBlock('.density-compact'),
+      spacious: densityBlock('.density-spacious'),
+    },
+  };
+  for (const [name, table] of Object.entries(tables)) {
+    if (Object.keys(table).length === 0) throw new Error(`no ${name} values found in the token CSS`);
+  }
+  return tables;
+}
+
+/** Renders src/styles/tokens.scale.ts for the tables `extractScaleTables` returns. */
+export function renderScaleTs({ spacing, text, rowHeight }) {
+  const table = (name, doc, entries, quoteKey) => {
+    const rows = Object.entries(entries)
+      .map(([key, value]) => `  ${quoteKey ? `'${key}'` : key}: ${value},`)
+      .join('\n');
+    return `/** ${doc} */\nexport const ${name}: Record<string, number> = {\n${rows}\n};\n`;
+  };
+  return `// AUTO-GENERATED by scripts/gen-token-types.mjs — do not edit by hand.
+// Run \`pnpm tokens:types\` to regenerate after editing the token CSS.
+
+${table('SPACING_BASE_PX', 'Base px of each `--pv-sp-*` token (tokens-docs.css `:root`).', spacing, true)}
+${table('TEXT_SCALE_BASE_PX', 'Each `--pv-text-*` token in px at the 14px default root (tokens-docs.css rem values, rounded).', text, true)}
+${table('ROW_HEIGHT_PX', '`--pv-row-height` px per density (tokens.css `:root` and `.density-*`).', rowHeight, false)}`;
+}
+
+/**
+ * Every `--pv-*` name an HTML document uses that no CSS source defines, sorted.
+ * An undefined `var(--pv-*)` resolves to nothing in the browser, so the splash
+ * would render with a missing colour and no error.
+ */
+export function findUndefinedTokenRefs(html, definedNames) {
+  const defined = new Set(definedNames);
+  const used = new Set(html.match(/--pv-[A-Za-z0-9_-]+/g) ?? []);
+  return [...used].filter((name) => !defined.has(name.slice(2))).sort((a, b) => a.localeCompare(b));
+}
+
 function main() {
-  const css = [readFileSync(SRC, 'utf8'), readFileSync(FOUNDATION_SRC, 'utf8')];
+  const tokensCss = readFileSync(SRC, 'utf8');
+  const foundationCss = readFileSync(FOUNDATION_SRC, 'utf8');
+  const css = [tokensCss, foundationCss];
   const sorted = extractTokenNames(css);
 
   if (sorted.length === 0) {
     throw new Error(`No --pv-* custom properties found in ${SRC} or ${FOUNDATION_SRC}`);
   }
 
+  const undefinedRefs = findUndefinedTokenRefs(readFileSync(SPLASH_SRC, 'utf8'), sorted);
+  if (undefinedRefs.length > 0) {
+    throw new Error(`splash.html uses tokens no CSS source defines: ${undefinedRefs.join(', ')}`);
+  }
+
   writeFileSync(OUT, renderTokenTypesDts(sorted), 'utf8');
+  writeFileSync(SCALE_OUT, renderScaleTs(extractScaleTables(tokensCss, foundationCss)), 'utf8');
   // eslint-disable-next-line no-console
   console.log(`Wrote ${sorted.length} token names to ${path.relative(process.cwd(), OUT)}`);
 }
 
 // Only run generation when executed directly (`node scripts/gen-token-types.mjs`
-// or `pnpm tokens:types`) — not when imported by the drift-guard test.
+// or `pnpm tokens:types`) — not when imported by the generator test.
 //
 // Compared via pathToFileURL rather than a `file://` template: on Windows
 // process.argv[1] is a backslashed drive path (`C:\...\gen-token-types.mjs`),

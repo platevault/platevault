@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import type { ProjectCapture_Serialize } from "@/api/ipc"
 import { frameCount, type LiveQuality } from "./sessions-tab-count"

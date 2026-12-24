@@ -2,7 +2,7 @@
 
 Most tests run against the simulated volume (`test-volumes`, `platevault_core::testing::volumes`), so they need no real disk. The `real_volume_*` tests are the exception. They call `RealVolumes` and read the host: `/proc/self/mountinfo`, `/dev/disk/by-uuid`, `/sys` (file system kind) and `statx` on Linux, and the native probe on Windows and macOS.
 
-They are `#[ignore]`d, so `cargo test` and the default `cargo nextest run` skip them. The pool-routed L1+L2 shards therefore never depend on the host's disks.
+They are `#[ignore]`d, so `cargo test` and the default `cargo nextest run` skip them. The L1+L2 shards therefore never depend on the host's disks.
 
 ## Where they run in CI
 

@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/decide-lanes.sh"
 set +e
 mode=${1:-}
-inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED)
+inputs=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP)
 
 # main's decision before this change, verbatim except for reading env vars.
 old_decide() {
@@ -22,8 +22,8 @@ old_decide() {
   fi
   if is FORCE_FULL_SHARED || is FORCE_FULL_FRONTEND || is FRONTEND_FULL; then frontend_full=true; fi
   if [ "$rust" = false ] && [ "$frontend" = false ] && is DOCS; then docs_only=true; fi
-  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\ndocs_only=%s\n' \
-    "$rust" "$frontend" "$frontend_full" "$docs_only"
+  printf 'rust=%s\nfrontend=%s\nfrontend_full=%s\nfull_suite=false\ndocs_only=%s\ndrift_cargo=%s\n' \
+    "$rust" "$frontend" "$frontend_full" "$docs_only" "$rust"
 }
 
 fail=0
@@ -39,9 +39,9 @@ check() { # name "TRUE_INPUT..." expected
   got=${got% }
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: got [$got] want [$want]"; fail=1; fi
 }
-both='rust=true frontend=true frontend_full=false docs_only=false'
-none='rust=false frontend=false frontend_full=false docs_only=false'
-docs_only='rust=false frontend=false frontend_full=false docs_only=true'
+both='rust=true frontend=true frontend_full=true full_suite=true docs_only=false drift_cargo=true'
+none='rust=false frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
+docs_only='rust=false frontend=false frontend_full=false full_suite=false docs_only=true drift_cargo=false'
 check empty '' "$none"
 check unknown-alone 'ALL UNCLASSIFIED' "$both"
 # The bug: README.md beside Dockerfile sets docs, which hid the unknown file.
@@ -50,13 +50,60 @@ check doc-alone 'ALL DOCS' "$docs_only"
 # .config/nextest.toml matches no filter, so it is unclassified: both lanes,
 # also beside a Rust edit.
 check nextest-plus-rust 'ALL RUST UNCLASSIFIED' "$both"
-check rust-plus-doc 'ALL RUST DOCS' 'rust=true frontend=false frontend_full=false docs_only=false'
-check cargo-lock 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false docs_only=false'
-check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' 'rust=true frontend=true frontend_full=true docs_only=false'
-check i18n-only 'ALL FRONTEND_FULL' 'rust=false frontend=true frontend_full=true docs_only=false'
-check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false docs_only=false'
+# An unknown path sets full_suite, so both consumers run everything: the Rust
+# shards with --workspace (not the changed crates) and vitest without `related`
+# (not the changed desktop modules), beside any other change.
+check unknown-plus-desktop-module 'ALL FRONTEND UNCLASSIFIED' "$both"
+check unknown-plus-crate-and-module 'ALL RUST FRONTEND UNCLASSIFIED' "$both"
+check unknown-plus-i18n 'ALL FRONTEND_FULL UNCLASSIFIED' "$both"
+# A Rust change confined to test files: the Rust lane runs, the cargo half of the
+# drift check does not. Any generator input (DRIFT_INPUTS) turns it on.
+check rust-tests-only 'ALL RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
+check rust-plus-doc 'ALL RUST DOCS' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=false'
+check rust-generator-input 'ALL RUST DRIFT_INPUTS' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
+# A crate or package manifest forces its own lane only, still scoped to the
+# changed crates.
+check crate-manifest 'ALL FORCE_FULL_RUST' 'rust=true frontend=false frontend_full=false full_suite=false docs_only=false drift_cargo=true'
+# A shared driver (Cargo.lock, pnpm-lock.yaml, the root manifests, Taskfile.yml,
+# scripts, ci.yml) runs both whole suites, also beside a crate edit.
+check shared-script 'ALL FORCE_FULL_SHARED SCRIPTS' "$both"
+check lockfile 'ALL FORCE_FULL_SHARED' "$both"
+check lockfile-plus-crate 'ALL FORCE_FULL_SHARED RUST' "$both"
+check i18n-only 'ALL FRONTEND_FULL' 'rust=false frontend=true frontend_full=true full_suite=false docs_only=false drift_cargo=false'
+check frontend 'ALL FRONTEND' 'rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false'
 # main's own catch-all, kept: changes but no filter answered at all.
 check all-but-nothing 'ALL' "$both"
+
+# How a pull request scopes the two vitest jobs (vitest_scope), from the
+# frontend_full, rust and frontend values that decide printed and the filters.
+scope_check() { # name "frontend_full rust frontend" "TRUE_INPUT..." expected
+  local name=$1 set_true=$3 want=$4 got v ff rust frontend
+  read -r ff rust frontend <<<"$2"
+  for v in "${inputs[@]}"; do unset "$v"; done
+  for v in $set_true; do export "$v=true"; done
+  got=$(vitest_scope "$ff" "$rust" "$frontend" | tr '\n' ' ')
+  got=${got% }
+  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name: got [$got] want [$want]"; fail=1; fi
+}
+if [ "$mode" != --against-main ]; then
+  scope_check scope-docs-only "false false false" '' 'desktop_vitest=none ui_vitest=none'
+  scope_check scope-desktop-module "false false true" '' 'desktop_vitest=related ui_vitest=related'
+  # A Rust-only change: related, so the specs that read files from disk run.
+  scope_check scope-rust-only "false true false" '' 'desktop_vitest=related ui_vitest=related'
+  scope_check scope-desktop-other "false false true" 'DESKTOP_OTHER' 'desktop_vitest=full ui_vitest=related'
+  scope_check scope-desktop-ui-other "false false true" 'DESKTOP_UI_OTHER' 'desktop_vitest=related ui_vitest=full'
+  scope_check scope-desktop-ui-setup "false false true" 'DESKTOP_UI_SETUP' 'desktop_vitest=related ui_vitest=full'
+  # The contracts package tests read the spec contracts from disk.
+  scope_check scope-spec-contracts "false false false" 'SPEC_CONTRACTS' 'desktop_vitest=related ui_vitest=full'
+  scope_check scope-full-suite "true true true" '' 'desktop_vitest=full ui_vitest=full'
+  # The script prints both blocks, in this order.
+  got=$(env -i PATH="$PATH" ALL=true FRONTEND=true FORCE_FULL_SHARED=false FORCE_FULL_RUST=false \
+    FORCE_FULL_FRONTEND=false FRONTEND_FULL=false RUST=false SCRIPTS=false DOCS=false UNCLASSIFIED=false \
+    DRIFT_INPUTS=false SPEC_CONTRACTS=false DESKTOP_OTHER=false DESKTOP_UI_OTHER=false DESKTOP_UI_SETUP=false \
+    bash "$here/decide-lanes.sh" | tr '\n' ' ')
+  want='rust=false frontend=true frontend_full=false full_suite=false docs_only=false drift_cargo=false desktop_vitest=related ui_vitest=related '
+  if [ "$got" = "$want" ]; then echo "ok   script-prints-lanes-then-vitest-scope"; else echo "FAIL script-prints-lanes-then-vitest-scope: got [$got] want [$want]"; fail=1; fi
+fi
 
 # Input validation: every raw filter boolean must be exactly true or false.
 # Explicit false stays valid (a docs-only change sets most of them false).
@@ -118,7 +165,9 @@ drift_check() { # ci.yml path; prints the reason and returns 1 on drift
     echo "filter lines that are not single-quoted list entries:"; echo "$bad"
     return 1
   fi
-  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" { print $2 }' <<<"$listed" | sort -u)
+  # `drift_inputs` only narrows the `rust` patterns, and the desktop_* filters only
+  # narrow `frontend`, so they add nothing to the known set.
+  known=$(awk -F'\t' '$1 != "all" && $1 != "unclassified" && $1 != "drift_inputs" && $1 !~ /^desktop_/ { print $2 }' <<<"$listed" | sort -u)
   excluded=$(awk -F'\t' '$1 == "unclassified" && $2 ~ /^!/ { print substr($2, 2) }' <<<"$listed" | sort -u)
   head_pat=$(awk -F'\t' '$1 == "unclassified" && $2 !~ /^!/ { print $2 }' <<<"$listed")
   if [ -n "$known" ] && [ "$known" = "$excluded" ] && [ "$head_pat" = '**' ]; then
@@ -153,8 +202,46 @@ if [ "$mode" != --against-main ]; then
   cmp -s "$ci" "$scratch/missing.yml" && { echo "FAIL drift-missing: fixture not built"; fail=1; }
   check_drift drift-missing-exclusion-fails "$scratch/missing.yml" fail
   # A trailing tab inside the quotes of a known pattern, its exclusion intact.
-  awk '$0 == "              - '\''justfile'\''" { sub(/justfile/, "justfile\t") } { print }' "$ci" >"$scratch/tab.yml"
-  grep -q "'justfile"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
+  awk '$0 == "              - '\''Taskfile.yml'\''" { sub(/Taskfile.yml/, "Taskfile.yml\t") } { print }' "$ci" >"$scratch/tab.yml"
+  grep -q "'Taskfile.yml"$'\t'"'" "$scratch/tab.yml" || { echo "FAIL drift-tab: fixture not built"; fail=1; }
   check_drift drift-trailing-tab-fails "$scratch/tab.yml" fail
+
+  # The planner's answer against the test lanes' job guards in ci.yml. In the
+  # merge queue and on main the Rust and vitest suites run whatever the planner
+  # said, a docs-only change included, and also when it failed. On a pull
+  # request they follow the planner, and a failed planner runs nothing.
+  guards() { # event changes_result planner-output -> "job=true|false ..." for the test lanes
+    local event=$1 result=$2 lanes=$3 kv args=() heavy=true
+    [ "$event" = pull_request ] && heavy=false
+    for kv in $lanes; do args+=("$kv"); done
+    python3 "$here/gate-if-eval.py" "$ci" "event=$event" "heavy=$heavy" "changes_result=$result" "${args[@]}" \
+      | awk -F'\t' '$1 ~ /^(rust-tests|frontend-tests)$/ { printf "%s=%s ", $1, $2 }'
+  }
+  guard_check() { # name want event changes_result planner-output
+    local got
+    got=$(guards "$3" "$4" "$5"); got=${got% }
+    if [ "$got" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: got [$got] want [$2]"; fail=1; fi
+  }
+  for v in "${inputs[@]}"; do unset "$v"; done
+  export ALL=true DOCS=true
+  docs_lanes=$(plan 2>/dev/null | tr '\n' ' ')
+  # A planner that fails prints no lane, so every output reads as empty.
+  failed_rc=0
+  failed_lanes=$(env -u DOCS bash "$here/decide-lanes.sh" 2>/dev/null) || failed_rc=$?
+  unset ALL DOCS
+  if [ "$failed_rc" -ne 0 ] && [ -z "$failed_lanes" ]; then
+    echo "ok   planner-fails-on-a-missing-filter-output"
+  else
+    echo "FAIL planner-fails-on-a-missing-filter-output: exit $failed_rc, printed [$failed_lanes]"; fail=1
+  fi
+  for event in merge_group push; do
+    guard_check "guards-$event-docs-only-run-both-suites" 'rust-tests=true frontend-tests=true' "$event" success "$docs_lanes"
+    guard_check "guards-$event-failed-planner-runs-both-suites" 'rust-tests=true frontend-tests=true' "$event" failure ""
+  done
+  guard_check guards-pull_request-docs-only-runs-neither 'rust-tests=false frontend-tests=false' pull_request success "$docs_lanes"
+  guard_check guards-pull_request-failed-planner-runs-neither 'rust-tests=false frontend-tests=false' pull_request failure ""
+  # A Rust-only change runs the desktop specs that read files from disk too.
+  guard_check guards-pull_request-rust-change-runs-rust 'rust-tests=true frontend-tests=true' pull_request success 'rust=true frontend=false desktop_vitest=related'
+  guard_check guards-pull_request-docs-only-skips-desktop-vitest 'rust-tests=false frontend-tests=false' pull_request success 'rust=false frontend=false desktop_vitest=none'
 fi
 exit $fail

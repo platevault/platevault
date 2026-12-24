@@ -62,6 +62,7 @@ pub mod patterns;
 pub mod plan_apply;
 pub mod plan_criteria;
 pub mod plans;
+pub mod plate_solve;
 pub mod preferences;
 pub mod prepared_views;
 pub mod profiles;

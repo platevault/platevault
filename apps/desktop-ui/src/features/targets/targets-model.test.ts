@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest"
 import { m } from "@/lib/i18n"
 import { candidate, row } from "./__fixtures__/targets-host"
@@ -116,5 +117,10 @@ describe("planning words", () => {
     expect(capturedText(m, [{ channel: null, seconds: 3600, frames: 12 }])).toBe(`${m.palette_session_no_filter()} 1h`)
     expect(unknownReasonText(m, "no_site")).toBe(m.targets_reason_no_site())
     expect(presetName(m, "best_tonight_broadband")).toBe(m.targets_preset_best())
+  })
+
+  it("names the built-in presets as spec 072 does (PLAN-TGT-AC-09, AC-11)", () => {
+    expect(presetName(m, "best_tonight_broadband")).toBe("Best tonight (broadband)")
+    expect(presetName(m, "fits_nicely")).toBe("Fits nicely")
   })
 })

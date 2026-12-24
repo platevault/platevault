@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment node
 
 /**
  * altitude-settings.test.ts — unit tests for the usable-altitude threshold
@@ -69,20 +70,13 @@ describe('setAltitudeThreshold', () => {
     expect(getAltitudeThreshold()).toBe(ALTITUDE_THRESHOLD_MAX);
   });
 
-  it('accepts ALTITUDE_THRESHOLD_MIN as a valid boundary', () => {
-    setAltitudeThreshold(ALTITUDE_THRESHOLD_MIN);
-    expect(getAltitudeThreshold()).toBe(ALTITUDE_THRESHOLD_MIN);
-  });
-
-  it('accepts ALTITUDE_THRESHOLD_MAX as a valid boundary', () => {
-    setAltitudeThreshold(ALTITUDE_THRESHOLD_MAX);
-    expect(getAltitudeThreshold()).toBe(ALTITUDE_THRESHOLD_MAX);
-  });
-
-  it('updates the shared observing state cache the planner reads from', () => {
-    setAltitudeThreshold(42);
-    expect(getAltitudeThreshold()).toBe(42);
-  });
+  it.each([ALTITUDE_THRESHOLD_MIN, ALTITUDE_THRESHOLD_MAX])(
+    'accepts the boundary value %d',
+    (boundary) => {
+      setAltitudeThreshold(boundary);
+      expect(getAltitudeThreshold()).toBe(boundary);
+    },
+  );
 });
 
 describe('usable-altitude backend round-trip (#823)', () => {

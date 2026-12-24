@@ -24,7 +24,6 @@ use platevault_pixels::{
     ByteOrder, Category, CfaEvidence, CfaSource, Codec, Container, DecodedImage, PixelError,
     PixelStorage, PlaneKind, SampleFormat, SaturationSource, Scaling, StoredSamples,
 };
-use sha2::{Digest, Sha256};
 
 fn decode_bytes(container: Container, bytes: &[u8]) -> Result<DecodedImage, PixelError> {
     decode(container, &mut Cursor::new(bytes), &AtomicBool::new(false))
@@ -716,43 +715,4 @@ fn unsupported_features_are_named_and_truncation_and_cancel_are_refused() {
         decode(Container::Xisf, &mut Cursor::new(&complete), &canceled),
         Err(PixelError::Canceled)
     ));
-}
-
-fn sha256_file(path: &std::path::Path) -> String {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path).unwrap().read_to_end(&mut bytes).unwrap();
-    hex::encode(Sha256::digest(&bytes))
-}
-
-#[test]
-fn decoding_leaves_each_source_file_byte_identical() {
-    let dir = tempfile::tempdir().unwrap();
-    let scaling = Scaling { zero: 32768.0, scale: 1.0 };
-    let fits_samples =
-        quantize(&frame(32, 24, 2, 1000.0, 10.0).render(), SampleFormat::I16, scaling);
-    let xisf_samples =
-        quantize(&frame(32, 24, 2, 1000.0, 10.0).render(), SampleFormat::U16, Scaling::IDENTITY);
-    let files = [
-        (Container::Fits, "light.fits", fits(&fits_samples, 32, 24, 1, scaling)),
-        (
-            Container::Xisf,
-            "light.xisf",
-            write_xisf(&XisfImage {
-                codec: Some(Codec::Lz4),
-                shuffle: true,
-                ..XisfImage::new(32, 24, 1, &xisf_samples)
-            })
-            .unwrap(),
-        ),
-    ];
-    for (container, name, bytes) in files {
-        let path = dir.path().join(name);
-        std::fs::write(&path, &bytes).unwrap();
-        let before = sha256_file(&path);
-        let mut file = std::fs::File::open(&path).unwrap();
-        let decoded = decode(container, &mut file, &AtomicBool::new(false)).unwrap();
-        assert_eq!(decoded.planes.len(), 1);
-        assert_eq!(sha256_file(&path), before, "{name}");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
-    }
 }

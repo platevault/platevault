@@ -38,7 +38,12 @@
  *   screen, Space selects it (a single-key shortcut: off with the switch),
  *   Enter opens it (`onRowClick`, else the primary row action), and Shift+F10
  *   or the Menu key opens its menu. On a control, ↑/↓ move to the same
- *   column's control in the adjacent row; fields keep their keys. Closing the
+ *   column's control in the adjacent row; fields keep their keys. The header's
+ *   controls (select-all, sort buttons) take no Tab stop of their own: ↑ on the
+ *   first row or on a control in it goes to the header, ←/→, Home and End move
+ *   along it, Enter and Space act on the focused control, and ↓ returns to the
+ *   current row. A table whose rows take no stop keeps one, on the header
+ *   control focused last (else the first). Closing the
  *   row's menu or a dialog it opened returns focus to the row (the ⋯ menu to
  *   the ⋯); when an action removes the row, focus moves to the next row, else
  *   the previous one. An expanded row's nested table is one stop of its own.
@@ -130,6 +135,8 @@ const ROW_CONTROLS = "a[href], button, input, select, textarea, label, summary, 
 
 /** What takes focus in a row or its detail: the controls a column renders and the table's own (checkbox, disclosure, inline action, ⋯). */
 const ROW_FOCUSABLE = ["a[href]", "button", "input", "select", "textarea", "summary", "iframe", "[tabindex]", "[contenteditable=true]"].map((selector) => `:scope > tbody ${selector}`).join(", ")
+/** The header row's controls: select-all and the sort buttons. They are reached by arrow keys, not Tab (P-KBD1, F-48). */
+const HEADER_CONTROL = "button:not([disabled]), [role=checkbox]:not([aria-disabled=true])"
 /** A control out of the Tab order keeps its own tabindex here ("" for none), to get it back when its row is current again. */
 const OWN_TABINDEX = "data-own-tabindex"
 
@@ -199,7 +206,7 @@ function Spacer({ height, columns }: { height: number; columns: number }) {
   )
 }
 
-export interface DataTableSelection<T> {
+interface DataTableSelection<T> {
   selected: string[]
   /** `via: "row"` marks a Ctrl/Cmd or Shift row gesture (see `rowGestures`), so a host can tell it from the header's select-all. */
   onChange: (ids: string[], via?: "row") => void
@@ -219,7 +226,7 @@ export interface DataTableSelection<T> {
   membership?: boolean
 }
 
-export interface DataTableGrouping<T> {
+interface DataTableGrouping<T> {
   /** Group of a row, e.g. its observing night. */
   key: (row: T) => string
   /** Group header content, e.g. "Thu 30 Sep · 3 sessions"; `rows` are the group's rows. */
@@ -257,7 +264,7 @@ export function sortRows<T>(rows: T[], columns: readonly Column<T>[], sort: Tabl
  * One labelled single choice in the toolbar that is not a filter: no "All" and no chip. Its trigger reads
  * "Destination: Archive NAS ▾"; Archive's destination is the case.
  */
-export interface DataTableToolbarSelect {
+interface DataTableToolbarSelect {
   label: string
   value: string
   options: { value: string; label: string }[]
@@ -706,6 +713,45 @@ export function DataTable<T>({
     }
   })
 
+  // The header's controls are one group: arrow keys move between them and the table takes no Tab stop for them.
+  // With rows that take a stop (`roving`) the header takes none; a table whose rows take none keeps one,
+  // on the header control focused last (else the first), so its sort buttons stay reachable.
+  const headerControls = () => Array.from(tableRef.current?.tHead?.querySelectorAll<HTMLElement>(HEADER_CONTROL) ?? [])
+  const lastHeaderControl = useRef<HTMLElement | null>(null)
+  function syncHeaderStops() {
+    const controls = headerControls()
+    const stop = roving ? null : (controls.find((control) => control === lastHeaderControl.current) ?? controls[0])
+    for (const control of controls) setTabbable(control, control === stop)
+  }
+  useLayoutEffect(syncHeaderStops)
+
+  /** ←/→, Home and End move along the header's controls; ↓ goes back to the current row. */
+  function onHeaderKeyDown(event: KeyboardEvent<HTMLTableSectionElement>) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const controls = headerControls()
+    const at = controls.indexOf(event.target as HTMLElement)
+    if (at < 0) return
+    const to: number | undefined = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: controls.length - 1 }[event.key]
+    if (to !== undefined) {
+      event.preventDefault()
+      controls[Math.min(controls.length - 1, Math.max(0, to))]?.focus()
+    } else if (event.key === "ArrowDown" && currentRowId !== null) {
+      event.preventDefault()
+      focusRow(currentRowId)
+    }
+  }
+
+  /** ↑ on the first row, or on a control in it, goes to the header control above it (the same column's, else the one focused last). */
+  function focusHeaderFrom(target: HTMLElement): boolean {
+    const controls = headerControls()
+    const cell = target.closest("td, th")
+    const column = cell?.parentElement ? Array.from(cell.parentElement.children).indexOf(cell) : -1
+    const above = tableRef.current?.tHead?.rows[0]?.children[column]?.querySelector<HTMLElement>(HEADER_CONTROL)
+    const next = target.closest("tr[data-row]") === target ? (controls.find((control) => control === lastHeaderControl.current) ?? controls[0]) : (above ?? controls[0])
+    next?.focus()
+    return next !== undefined
+  }
+
   /** The id of the data row an element in the body belongs to: its own row, or the row whose detail holds it (`data-row-detail`). */
   function ownerId(element: Element): string | null {
     let row = element.closest<HTMLElement>("tr")
@@ -785,6 +831,7 @@ export function DataTable<T>({
       const to: number | undefined = moves[event.key]
       if (to === undefined) return
       event.preventDefault()
+      if (event.key === "ArrowUp" && at === 0 && focusHeaderFrom(target)) return
       const id = shownIds[Math.min(shownIds.length - 1, Math.max(0, to))]
       if (id !== undefined) focusRow(id)
       return
@@ -794,6 +841,10 @@ export function DataTable<T>({
     if (target.closest("input, textarea, select, [role=listbox], [role=menu]") && target.tagName !== "BUTTON") return
     const cell = target.closest("td, th")
     const siblingId = shownIds[at + (event.key === "ArrowDown" ? 1 : -1)]
+    if (cell && siblingId === undefined && event.key === "ArrowUp" && at === 0 && focusHeaderFrom(target)) {
+      event.preventDefault()
+      return
+    }
     if (!cell || siblingId === undefined) return
     const sibling = rowElement(siblingId)
     if (sibling === null) {
@@ -982,7 +1033,7 @@ export function DataTable<T>({
       onKeyDown={menuEnabled ? (event) => !event.defaultPrevented && openMenuFromKeyboard(event, "data-row-id") : undefined}
     >
       <TableCaption>{loading ? m.table_loading({ name: label }) : label}</TableCaption>
-      <TableHeader>
+      <TableHeader onKeyDown={onHeaderKeyDown} onFocus={(event: FocusEvent<HTMLTableSectionElement>) => { lastHeaderControl.current = event.target; syncHeaderStops() }}>
         <tr aria-rowindex={rowsShown ? 1 : undefined}>
           {selection ? (
             <TableHead data-column-kind="selection" className={cn("w-10", pinned("first", true))}>
@@ -1008,6 +1059,7 @@ export function DataTable<T>({
                 data-column-kind={column.static ? "static" : undefined}
                 className={cn(
                   column.align === "right" && "text-right",
+                  column.wrapHeader && "whitespace-normal leading-tight",
                   column.className,
                   // The header text lines up with the cell text after the disclosure.
                   columnIndex === 0 && expand && "pl-10",

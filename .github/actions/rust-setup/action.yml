@@ -18,8 +18,11 @@ inputs:
     description: rustup components, comma separated.
     default: ''
   tools:
-    description: Comma separated taiki-e/install-action tools (for example just,nextest). Empty installs none.
+    description: Comma separated taiki-e/install-action tools (for example nextest). Empty installs none.
     default: ''
+  task:
+    description: "'true' installs Task (go-task), which runs the repository Taskfile.yml."
+    default: 'false'
   cache:
     description: "'false' skips rust-cache, for jobs that compile nothing."
     default: 'true'
@@ -36,7 +39,7 @@ runs:
         bash scripts/install-tauri-linux-deps.sh
         libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev $XVFB
 
-    - uses: dtolnay/rust-toolchain@1.99.0
+    - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       with:
         components: ${{ inputs.components }}
 
@@ -45,12 +48,27 @@ runs:
     # run that restores it (see the Windows 0xc0000139 history in
     # platform-tests.yml). If a key is bumped to escape a poisoned cache, purge
     # the stale entries with `gh cache delete` too.
-    - uses: Swatinem/rust-cache@v2
+    #
+    # Saves only on a push to main. A cache saved on a pull-request or
+    # merge-queue ref is readable by that ref alone, but it counts against the
+    # repository's 10 GB quota. At 2026-12-21 14:25Z the quota held 10.49 GB, of
+    # which three PR refs held 5.3 GB of clippy and drift caches (0.6 to 1.8 GB
+    # each), so main's own entries were evicted and the merge queue found "No
+    # cache found" and compiled all 584 crates (11 m 43 s in run 50808350840).
+    # Every run still restores main's entry.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.cache == 'true'
       with:
         shared-key: ${{ inputs.shared-key }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
       if: inputs.tools != ''
       with:
         tool: ${{ inputs.tools }}
+
+    - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+      if: inputs.task == 'true'
+      with:
+        version: 3.55.0
+        repo-token: ${{ github.token }}

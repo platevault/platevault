@@ -15,6 +15,7 @@ import { ConfirmDialog, type ConfirmGroup } from "@/components/app/confirm-dialo
 import type { Action, ConfirmSpec, FileRow } from "@/components/app/contracts"
 import { TextField } from "@/components/app/fields"
 import { type DialogCommit, FormDialog } from "@/components/app/form-dialog"
+import { AddToProjectShell } from "@/components/domain/add-to-project-dialog"
 import { Section } from "@/components/app/page"
 import { Button } from "@/components/ui/button"
 import { formatBytes } from "@/lib/format"
@@ -22,6 +23,7 @@ import type { Messages } from "@/lib/i18n"
 import { RIG_NAMES, TARGET_NAMES } from "./fixtures/library"
 import { after, libraryFailure, SUCCEEDED } from "./fixtures/results"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const CAPTURES = "/Volumes/Astro-T7/Captures/M31/2026-09-18"
 const ARCHIVE = "/Volumes/Archive/M31/2026-09-18"
@@ -81,8 +83,8 @@ function ConfirmSpecimens({ archiveName }: { archiveName: string }) {
   const folded = trashGroups(m, false)
   const unfolded = trashGroups(m, true)
   const sum = totals(folded)
-  const trashTitle = m.catalogue_dialogs_trash_title({ count: sum.count })
-  const trashSummary = m.catalogue_dialogs_totals({ size: sum.size, count: sum.locations })
+  const trashTitle = d.catalogue_dialogs_trash_title({ count: sum.count })
+  const trashSummary = d.catalogue_dialogs_totals({ size: sum.size, count: sum.locations })
   const trash = { label: m.common_move_to_trash(), kind: "destructive" as const }
   const archiveGroups: ConfirmGroup[] = [{ label: m.nav_sessions(), rows: frames(4, "R", "move", ARCHIVE) }]
   const archive = { label: m.wrapup_archive_title() }
@@ -95,19 +97,19 @@ function ConfirmSpecimens({ archiveName }: { archiveName: string }) {
     confirm: { title: m.wrapup_archive_confirm_title({ name: archiveName }), groups: archiveGroups, confirm: archive },
   }
   return (
-    <ComponentSection components={["ConfirmDialog"]} description={m.catalogue_dialogs_confirm_caption()} level={3}>
+    <ComponentSection components={["ConfirmDialog"]} description={d.catalogue_dialogs_confirm_caption()} level={3}>
       <div className="space-y-2">
-        <Specimen caption={m.catalogue_dialogs_state_default()}>
+        <Specimen caption={d.catalogue_dialogs_state_default()}>
           <ActionButton action={archiveAction} runner={runner} />
           {runner.dialog}
           {runner.feedback}
         </Specimen>
-        <ConfirmSpecimen caption={m.catalogue_dialogs_state_destructive()} title={trashTitle} summary={trashSummary} groups={folded} confirm={trash} onConfirm={done} />
-        <ConfirmSpecimen caption={m.catalogue_dialogs_state_folded()} title={trashTitle} groups={folded} confirm={trash} onConfirm={done} />
-        <ConfirmSpecimen caption={m.catalogue_dialogs_state_unfolded()} title={trashTitle} summary={trashSummary} groups={unfolded} confirm={trash} onConfirm={done} />
-        <ConfirmSpecimen caption={m.catalogue_dialogs_state_busy()} title={m.wrapup_archive_confirm_title({ name: archiveName })} groups={archiveGroups} confirm={archive} onConfirm={slowly} />
-        <ConfirmSpecimen caption={m.catalogue_dialogs_state_error()} title={m.wrapup_archive_confirm_title({ name: archiveName })} groups={archiveGroups} confirm={archive} onConfirm={failing} />
-        <ConfirmSpecimen caption={m.catalogue_dialogs_state_title_only()} title={m.template_delete_title({ name: archiveName })} confirm={{ label: m.template_delete(), kind: "destructive" }} onConfirm={done} />
+        <ConfirmSpecimen caption={d.catalogue_dialogs_state_destructive()} title={trashTitle} summary={trashSummary} groups={folded} confirm={trash} onConfirm={done} />
+        <ConfirmSpecimen caption={d.catalogue_dialogs_state_folded()} title={trashTitle} groups={folded} confirm={trash} onConfirm={done} />
+        <ConfirmSpecimen caption={d.catalogue_dialogs_state_unfolded()} title={trashTitle} summary={trashSummary} groups={unfolded} confirm={trash} onConfirm={done} />
+        <ConfirmSpecimen caption={d.catalogue_dialogs_state_busy()} title={m.wrapup_archive_confirm_title({ name: archiveName })} groups={archiveGroups} confirm={archive} onConfirm={slowly} />
+        <ConfirmSpecimen caption={d.catalogue_dialogs_state_error()} title={m.wrapup_archive_confirm_title({ name: archiveName })} groups={archiveGroups} confirm={archive} onConfirm={failing} />
+        <ConfirmSpecimen caption={d.catalogue_dialogs_state_title_only()} title={m.template_delete_title({ name: archiveName })} confirm={{ label: m.template_delete(), kind: "destructive" }} onConfirm={done} />
       </div>
     </ComponentSection>
   )
@@ -142,28 +144,48 @@ function RenameSpecimen({ caption, name, run, startEmpty = false }: { caption: s
 }
 
 function FormSpecimens({ rigName }: { rigName: string }) {
-  const m = useMessages()
   return (
-    <ComponentSection components={["FormDialog", "DialogFooter"]} description={m.catalogue_dialogs_form_caption()} level={3}>
+    <ComponentSection components={["FormDialog", "DialogFooter"]} description={d.catalogue_dialogs_form_caption()} level={3}>
       <div className="space-y-2">
-        <RenameSpecimen caption={m.catalogue_dialogs_state_default()} name={rigName} run={done} />
-        <RenameSpecimen caption={m.catalogue_dialogs_state_unavailable()} name={rigName} run={done} startEmpty />
-        <RenameSpecimen caption={m.catalogue_dialogs_state_busy()} name={rigName} run={slowly} />
-        <RenameSpecimen caption={m.catalogue_dialogs_state_error()} name={rigName} run={failing} />
+        <RenameSpecimen caption={d.catalogue_dialogs_state_default()} name={rigName} run={done} />
+        <RenameSpecimen caption={d.catalogue_dialogs_state_unavailable()} name={rigName} run={done} startEmpty />
+        <RenameSpecimen caption={d.catalogue_dialogs_state_busy()} name={rigName} run={slowly} />
+        <RenameSpecimen caption={d.catalogue_dialogs_state_error()} name={rigName} run={failing} />
       </div>
     </ComponentSection>
   )
 }
 
-export function DialogsCatalogue() {
+/** The shared Add to Project dialog on two sample Projects. */
+function AddToProjectSpecimen() {
   const m = useMessages()
+  const [open, setOpen] = useState(false)
+  const [projectId, setProjectId] = useState("p1")
+  const names = [TARGET_NAMES[0]!, TARGET_NAMES[1] ?? TARGET_NAMES[0]!]
+  return (
+    <ComponentSection components={["AddToProjectShell"]} description={d.catalogue_dialogs_form_caption()} level={3}>
+      <Specimen caption={d.catalogue_dialogs_state_default()}>
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>{opener(m.session_add_to_project())}</Button>
+        <AddToProjectShell
+          open={open}
+          onOpenChange={setOpen}
+          project={{ value: projectId, options: names.map((name, i) => ({ value: `p${i + 1}`, label: name })), onChange: setProjectId }}
+          confirm={{ id: "add-session", label: m.session_add_session(), run: done }}
+        />
+      </Specimen>
+    </ComponentSection>
+  )
+}
+
+export function DialogsCatalogue() {
   const target = TARGET_NAMES[0]!
   const rig = RIG_NAMES[0]!
   return (
-    <Section title={m.catalogue_dialogs_heading()} description={m.catalogue_dialogs_summary()}>
+    <Section title={d.catalogue_dialogs_heading()} description={d.catalogue_dialogs_summary()}>
       <div className="space-y-6">
         <ConfirmSpecimens archiveName={target} />
         <FormSpecimens rigName={rig} />
+        <AddToProjectSpecimen />
       </div>
     </Section>
   )

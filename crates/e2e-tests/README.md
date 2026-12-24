@@ -72,14 +72,44 @@ D10 and `quickstart.md`).
   - `VITE_USE_MOCKS=false` — real backend.
   - `VITE_E2E=1` — exposes the `window.__PV_E2E__` invoke bridge.
 
+## The rebuilt library shell
+
+`platevault-library` (frontend `apps/desktop-ui`) opens a window labelled
+`library`, not `main`, and has no `window.__PV_E2E__` bridge. Run it with:
+
+```sh
+PV_E2E_APP_BIN=target/debug/platevault-library PV_E2E_WINDOW_LABEL=library \
+  PV_DEV_URL=http://127.0.0.1:5180 PV_LIBRARY_FRONTEND_URL=http://127.0.0.1:5180 \
+  cargo nextest run -p e2e_tests --profile e2e --run-ignored all -E 'binary(library_shell_harness)'
+```
+
+`tests/common/library.rs` holds what such a journey needs: `ipc` (real IPC
+through `__TAURI_INTERNALS__`), `press` (keys; the WebDriver plugin drops
+Home, End, Page Up/Down and F10 and sends untrusted events. Under an X
+display with `xdotool` on `PATH`, as in `fleet-desktop-test`, those and Tab,
+Enter, Space and Escape go through the X server as trusted events; without
+it they are dispatched as script events), `register_and_scan`, and
+`seed_ngc7000_project` (the J38/J42 `NGC 7000 HOO` Project, with each
+session's Review finished so Add to Project admits it).
+`E2eApp::relaunch_keeping_user_data` keeps the catalog and settings store
+across a quit; `relaunch` keeps only webview storage.
+
+**Volume identity.** The library refuses a location whose volume it cannot
+identify (`identity_conflict`, "volume identity is unqualified"). The
+`fleet-desktop-test` container has no `/dev/disk/by-uuid`, so mount
+`/dev/disk` and the root's block node read-only (`-v /dev/disk:/dev/disk:ro
+-v /dev/nvme0n1p1:/dev/nvme0n1p1:ro`, as the `s9d3t` run script does). A
+tempdir on the container overlay can never register, so point
+`PV_E2E_FIXTURE_DIR` (read by `library_shell_harness`) at a bind-mounted directory.
+
 ## Running two lanes at once
 
-`just e2e-dev-url` prints a `PV_DEV_URL` whose port is derived from the
+`task e2e-dev-url` prints a `PV_DEV_URL` whose port is derived from the
 checkout path: stable per worktree, distinct between worktrees. Export it in
 both halves of the run:
 
 ```bash
-export PV_DEV_URL="$(just e2e-dev-url)"
+export PV_DEV_URL="$(task e2e-dev-url)"
 VITE_E2E=1 VITE_USE_MOCKS=false pnpm --filter @astro-plan/desktop preview \
   --port "${PV_DEV_URL##*:}" --strictPort &
 cargo nextest run -p e2e_tests --profile e2e --run-ignored all

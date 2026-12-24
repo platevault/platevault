@@ -58,6 +58,8 @@ const MIN_TILE = 48
 const MAX_TILE = 320
 /** A tile this much softer than the centre is flagged. */
 const SOFT_RATIO = 1.2
+/** A star below this eccentricity is round: its long axis is noise, so it gets no whisker. */
+const ROUND_ECC = 0.15
 
 type TileId = `${(typeof ROWS)[number]}-${(typeof COLS)[number]}`
 
@@ -168,12 +170,13 @@ function CornerTile({ image, stretch, tile, size, overlay, centre }: { image: Pl
           {fitted.map((s) => {
             const x = s.x - rect.x0
             const y = s.y - rect.y0
-            const half = (3 + (s.eccentricity ?? 0) * 26) / 2
+            const e = s.eccentricity ?? 0
+            const half = (3 + (1 - Math.sqrt(1 - e * e)) * 26) / 2
             const a = ((s.angleDeg ?? 0) * Math.PI) / 180
             return (
               <g key={s.id}>
-                {overlay.fwhm ? <circle cx={x} cy={y} r={s.fwhmPx ?? 0} className="fill-transparent stroke-info" strokeWidth={1} /> : null}
-                {overlay.eccentricity ? (
+                {overlay.fwhm ? <circle cx={x} cy={y} r={(s.fwhmPx ?? 0) / 2} className="fill-transparent stroke-info" strokeWidth={1} /> : null}
+                {overlay.eccentricity && e >= ROUND_ECC ? (
                   <line x1={x - Math.cos(a) * half} y1={y - Math.sin(a) * half} x2={x + Math.cos(a) * half} y2={y + Math.sin(a) * half} className="stroke-warning" strokeWidth={1.5} strokeLinecap="round" />
                 ) : null}
               </g>

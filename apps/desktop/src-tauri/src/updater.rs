@@ -147,7 +147,7 @@ fn quit_deferred<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 /// The running version, or with the `dev-tools` feature the version in
 /// `PV_E2E_VERSION_OVERRIDE`, so a journey run can see an older "current"
-/// version and reach "update available" against the real endpoint. Release
+/// version and reach "update available" against the real release list. Release
 /// binaries do not contain the override.
 fn current_version<R: Runtime>(app: &AppHandle<R>) -> Version {
     #[cfg(feature = "dev-tools")]
@@ -161,11 +161,15 @@ fn current_version<R: Runtime>(app: &AppHandle<R>) -> Version {
             "invalid semver in PV_E2E_VERSION_OVERRIDE; using the real version"
         );
     }
-    app.package_info().version.clone()
+    let version = app.package_info().version.clone();
+    if crate::build_identity::DEV_BUILD {
+        return desktop_services::update::dev_build_baseline(&version);
+    }
+    version
 }
 
 /// The updater settings in `config` (`plugins.updater.pubkey` and
-/// `.endpoints`), for the package this binary was bundled as, launched from
+/// `.releases`), for the package this binary was bundled as, launched from
 /// where `launched` says.
 fn updater_config(
     config: &tauri::Config,
@@ -177,16 +181,13 @@ fn updater_config(
         .get("pubkey")
         .and_then(serde_json::Value::as_str)
         .ok_or("plugins.updater.pubkey is missing")?;
-    let endpoints = updater
-        .get("endpoints")
-        .and_then(serde_json::Value::as_array)
-        .ok_or("plugins.updater.endpoints is missing")?
-        .iter()
-        .map(|endpoint| endpoint.as_str().map(str::to_owned).ok_or("an endpoint is not a string"))
-        .collect::<Result<Vec<_>, _>>()?;
+    let releases = updater
+        .get("releases")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("plugins.updater.releases is missing")?;
     Ok(UpdaterConfig {
         current_version,
-        endpoints,
+        releases: releases.to_owned(),
         public_key: public_key.to_owned(),
         platform: Platform::current(package(bundle_type())),
         launched,
@@ -224,9 +225,11 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
         let updater_config = updater_config(&config, Version::new(0, 6, 0), LaunchedApp::record())
             .expect("plugins.updater");
+        // One page of at most 100 releases: docs/release/release-candidates.md
+        // explains why that page holds the newest stable release.
         assert_eq!(
-            updater_config.endpoints,
-            ["https://github.com/platevault/platevault/releases/latest/download/latest.json"]
+            updater_config.releases,
+            "https://api.github.com/repos/platevault/platevault/releases?per_page=100"
         );
         assert!(Updater::new(
             updater_config,

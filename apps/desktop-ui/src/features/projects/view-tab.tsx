@@ -348,7 +348,7 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
       <TextField
         label={m.project_view_folder()}
         value={parent ? pathText(parent) : ""}
-        placeholder={m.apply_refused_no_folder()}
+        placeholder={m.apply_blocker_no_view_folder()}
         onChange={() => undefined}
         readOnly
         mono

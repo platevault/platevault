@@ -27,6 +27,10 @@ use crate::{FieldOfView, LibraryError, SplitLimits};
 /// The correctable capture field that holds the user's framing label.
 pub const FRAMING_LABEL_FIELD: &str = "framingLabel";
 
+/// The correctable capture field a plate solve records the sky angle in. No
+/// header keyword carries a solved angle, so like the label it is catalog-only.
+pub const SKY_ROTATION_FIELD: &str = "skyRotationDeg";
+
 /// The framing a session was split by at intake.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -10,6 +10,7 @@ import { type AnyRoute, createMemoryHistory, createRoute } from "@tanstack/react
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Availability, NativePathWire, ProjectInputs_Serialize, ProjectSuggestion, ProjectSummary } from "@/api/ipc"
 import { createQueryClient, libraryKey } from "@/api/query"
@@ -158,6 +159,8 @@ function pickerRead() {
 
 /** Sessions the next `project_inputs` and picker reads leave out. */
 let withdrawn: string[] = []
+/** Sessions the Project already holds, as the Sessions step lists them. */
+let held: string[] = []
 let client: ReturnType<typeof createQueryClient> | null = null
 
 function inputs(): ProjectInputs_Serialize {
@@ -168,7 +171,7 @@ function inputs(): ProjectInputs_Serialize {
       lifecycle: "open",
       settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") },
       groups: [{ id: G1, rigId: "rig-redcat", name: "RedCat · Framing 1", panel: false, origin: "framing", optics: { cameraId: null, telescopeId: null, focalLengthMm: null, reducerId: null }, framing: null, position: 0, subjectIds: [] }],
-      sessions: [],
+      sessions: held.map((sessionId) => ({ sessionId, groupId: G1, placement: "framing" as const, targetId: "t-ngc7000", groupingRevision: 1, calibrationGeneration: 2, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } })),
       captures: [],
     },
     keywords: { group: "GROUP", panel: "PANEL" },
@@ -276,6 +279,7 @@ afterEach(() => {
   cleanup()
   clearMocks()
   withdrawn = []
+  held = []
   withNewTarget = false
   pickerFails = false
   refuseAdd = false
@@ -313,7 +317,10 @@ function renderPicker() {
     return Promise.resolve({ ok: true as const, data: null })
   }
   const history = createMemoryHistory({ initialEntries: ["/picker"] })
-  const Page = () => <SessionPicker projectId={P} projectName="NGC 7000 HOO" unavailable={null} add={add} onClose={() => {}} />
+  const Page = () => {
+    const [sky, onSky] = useState(false)
+    return <SessionPicker projectId={P} projectName="NGC 7000 HOO" unavailable={null} add={add} sky={sky} onSky={onSky} onClose={() => {}} />
+  }
   const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/picker", component: Page })]
   client = createQueryClient()
   render(<AppRoot router={createShellRouter(history, pages)} client={client} />)
@@ -347,7 +354,10 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(within(dialog).getAllByText(m.domain_candidate_reason({ target: "NGC 7000", rig: "RedCat" })).length).toBe(3)
     expect(within(dialog).getByText(m.domain_join_choose_flats())).toBeInTheDocument()
     expect(within(dialog).getAllByText(m.project_add_fov_equipment()).length).toBeGreaterThan(0)
-    expect(within(dialog).getByText(m.project_add_pointing_only())).toBeInTheDocument()
+    // 19 Sep has a pointing and a confirmed-equipment field but no sky angle: the field still names its provenance.
+    const pointed = within(dialog).getByRole("rowheader", { name: /19 Sep/ }).closest("tr")!
+    expect(within(pointed).getByText(m.project_add_fov_equipment())).toBeInTheDocument()
+    expect(within(dialog).queryByText(m.project_add_pointing_only())).toBeNull()
   })
 
   it("reads a session without pointing as Position unknown with no distance, sorted last of the suggestions", async () => {
@@ -405,6 +415,55 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByRole("button", { name: /18 Sep/, pressed: true })).toBeInTheDocument()
     const row = within(dialog).getByRole("rowheader", { name: /18 Sep/ }).closest("tr")!
     expect(row).toHaveAttribute("aria-current")
+  })
+
+  it("shares Sky coverage between the Sessions step and the picker (VSEL-FR-07)", async () => {
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    const onStep = await screen.findByRole("switch", { name: m.project_add_sky() })
+    expect(onStep).not.toBeChecked()
+    await user.click(onStep)
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    const inPicker = within(dialog).getByRole("switch", { name: m.project_add_sky() })
+    expect(inPicker).toBeChecked()
+    await user.click(inPicker)
+    await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(screen.getByRole("switch", { name: m.project_add_sky() })).not.toBeChecked()
+  })
+
+  it("links a footprint click on the Sessions step to its held row (VSEL-FR-07)", async () => {
+    held = ["s-18-ha", "s-19-oiii"]
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("switch", { name: m.project_add_sky() }))
+    // The suggestions list names the same sessions, so scope to the held table.
+    const table = await screen.findByRole("table", { name: m.common_sessions_of({ name: "NGC 7000 HOO" }) })
+    const row = (await within(table).findByRole("rowheader", { name: /18 Sep/ })).closest("tr")!
+    expect(row).not.toHaveAttribute("aria-current")
+    await user.click(await screen.findByRole("button", { name: /18 Sep/, pressed: false }))
+    expect(row).toHaveAttribute("aria-current")
+    expect(within(table).getByRole("rowheader", { name: /19 Sep/ }).closest("tr")).not.toHaveAttribute("aria-current")
+  })
+
+  it("links a held row's hover and focus to its footprint on the Sessions step (VSEL-FR-07)", async () => {
+    held = ["s-18-ha", "s-19-oiii"]
+    host()
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("switch", { name: m.project_add_sky() }))
+    const table = await screen.findByRole("table", { name: m.common_sessions_of({ name: "NGC 7000 HOO" }) })
+    const row = (name: RegExp) => within(table).getByRole("rowheader", { name }).closest("tr")!
+    expect(await screen.findByRole("button", { name: /18 Sep/, pressed: false })).toBeInTheDocument()
+    await user.hover(row(/18 Sep/))
+    expect(screen.getByRole("button", { name: /18 Sep/, pressed: true })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /19 Sep/, pressed: false })).toBeInTheDocument()
+    act(() => row(/19 Sep/).focus())
+    expect(screen.getByRole("button", { name: /19 Sep/, pressed: true })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /18 Sep/, pressed: false })).toBeInTheDocument()
   })
 
   it("leaves offline last-observed frames out of the total and names them", async () => {
@@ -603,9 +662,7 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
 
 type ReadState = "initial" | "refetch" | "held" | "error" | "success"
 type PickerAct = "select-matching" | "select-all" | "add"
-const READ_STATES: ReadState[] = ["initial", "refetch", "held", "error", "success"]
-const ACTS: PickerAct[] = ["select-matching", "select-all", "add"]
-/** The session whose detail read the matrix drives; `add` selects it and s-19-oiii first. */
+/** The session whose detail read the cases drive; `add` selects it and s-19-oiii first. */
 const DETAIL = "s-18-ha"
 
 /**
@@ -629,17 +686,28 @@ async function perform(user: ReturnType<typeof userEvent.setup>, dialog: HTMLEle
   await flush()
 }
 
-const MATRIX = READ_STATES.flatMap((list) => READ_STATES.flatMap((detail) => [false, true].flatMap((filtered) => ACTS.map((act) => ({ list, detail, filtered, act })))))
+/** Each read state, each action and both filter states appear at least once; the state-by-state gate is in session-picker-model.test.ts. */
+const CASES: { list: ReadState; detail: ReadState; filtered: boolean; act: PickerAct }[] = [
+  { list: "initial", detail: "initial", filtered: false, act: "add" },
+  { list: "initial", detail: "success", filtered: true, act: "select-all" },
+  { list: "refetch", detail: "refetch", filtered: true, act: "add" },
+  { list: "held", detail: "success", filtered: false, act: "select-matching" },
+  { list: "success", detail: "held", filtered: false, act: "add" },
+  { list: "success", detail: "held", filtered: true, act: "select-all" },
+  { list: "error", detail: "success", filtered: false, act: "select-matching" },
+  { list: "success", detail: "error", filtered: true, act: "add" },
+  { list: "success", detail: "success", filtered: true, act: "select-matching" },
+]
 
 /**
- * Every action against every state of the picker read and of one session read (VSEL-FR-06, 09): initial (the
+ * Each action against the states of the picker read and of one session read (VSEL-FR-06, 09): initial (the
  * first read held open), refetch (a replacement read held open, then the same answer), held (a replacement
  * read held open, then a changed answer), error (a replacement read fails, then Retry) and success. Each
  * case acts while the read is in that state, then once it settles. Whatever Add sends must be in the last
  * picker read, at its basis, with both reads settled; while any read is in flight or failed it sends nothing.
  */
 describe("Add sessions… across read states", { timeout: TEST_MS }, () => {
-  it.each(MATRIX)("picker $list × session $detail × filter changed $filtered × $act sends only settled, visible sessions", async ({ list, detail, filtered, act }) => {
+  it.each(CASES)("picker $list × session $detail × filter changed $filtered × $act sends only settled, visible sessions", async ({ list, detail, filtered, act }) => {
     host()
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     if (list === "initial") hold("picker")

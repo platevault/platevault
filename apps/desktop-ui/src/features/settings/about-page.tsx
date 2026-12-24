@@ -16,11 +16,22 @@ import { pathText } from "@/lib/path-text"
 export function AboutPage() {
   const m = useMessages()
   const version = useQuery({ queryKey: ["app", "version"], queryFn: appVersion, staleTime: Number.POSITIVE_INFINITY })
+  const build = useQuery({ ...libraryQuery("libraryBuildIdentity"), staleTime: Number.POSITIVE_INFINITY })
   const dataLocation = useQuery(libraryQuery("libraryDataLocation"))
   return (
     <SettingsPage title={m.settings_about()}>
       <Section title={m.about_this_build()} level={3}>
-        <KeyValueList items={[{ label: m.about_version(), value: version.data ?? <UnknownValue reason={m.settings_about_version_unknown()} /> }]} />
+        <KeyValueList
+          items={[
+            { label: m.about_version(), value: version.data ?? <UnknownValue /> },
+            ...(build.data
+              ? [
+                  { label: m.about_commit(), value: build.data.gitSha, mono: true },
+                  ...(build.data.devBuild ? [{ label: m.about_build_type(), value: m.about_dev_build() }] : []),
+                ]
+              : []),
+          ]}
+        />
       </Section>
       <Section title={m.about_data()} level={3}>
         <KeyValueList

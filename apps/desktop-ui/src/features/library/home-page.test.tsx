@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { HomeDashboard_Serialize } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
-import { LOCALES, m } from "@/lib/i18n"
+import { m } from "@/lib/i18n"
 import { withBrowse } from "@/test/browse-host"
 import { HomePage } from "./home-page"
 import { SessionsPage } from "./sessions-page"
@@ -26,6 +26,7 @@ function renderHome() {
   const tree = root.addChildren([
     createRoute({ getParentRoute: () => root, path: "/", component: HomePage, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/sessions", component: () => <SessionsPage newProject={() => null} />, validateSearch: loose }),
+    createRoute({ getParentRoute: () => root, path: "/projects/$projectId", component: () => <h1>project page</h1>, validateSearch: loose }),
     createRoute({ getParentRoute: () => root, path: "/activity", component: () => <h1>activity page</h1>, validateSearch: loose }),
   ])
   const router = createRouter({ routeTree: tree, history: createMemoryHistory({ initialEntries: ["/"] }) })
@@ -97,8 +98,7 @@ afterEach(() => {
 })
 
 describe("Home overflow (J18 S6)", () => {
-  it.each(LOCALES)("links Pending work past five rows to every session, in %s", async (locale) => {
-    act(() => setLocale(locale))
+  it("links Pending work past five rows to every session", async () => {
     const needsTarget = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ session: summary(id), actions: [] }))
     host((command) => (command === "home_dashboard" ? dashboard({ topLine: { needsTarget: 7, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget, notInProject: [], unreviewed: [], readyToAdd: [] } }) : undefined))
     const { router, user } = renderHome()
@@ -106,8 +106,7 @@ describe("Home overflow (J18 S6)", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
   })
 
-  it.each(LOCALES)("keeps Status to five rows and links each list that is cut, in %s", async (locale) => {
-    act(() => setLocale(locale))
+  it("keeps Status to five rows and links each list that is cut", async () => {
     host((command) => {
       if (command === "home_dashboard") return dashboard({ runningWork: [1, 2, 3, 4, 5].map(scan) })
       if (command === "library_list_locations") return [1, 2, 3, 4].map(location)
@@ -124,8 +123,7 @@ describe("Home overflow (J18 S6)", () => {
 })
 
 describe("Home unread pending work (J18 S7)", () => {
-  it.each(LOCALES)("shows an error with Retry, not first-run guidance, when the calibration list is unread, in %s", async (locale) => {
-    act(() => setLocale(locale))
+  it("shows an error with Retry, not first-run guidance, when the calibration list is unread", async () => {
     host((command) => {
       if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 2 } })
       if (command === "library_list_sessions") throw new Error("read refused")
@@ -268,6 +266,15 @@ describe("Home Pending work, Open work and empty states (PRJ-AC-20, PRJ-FR-32, P
     expect(within(open).getByRole("columnheader", { name: m.project_pending_changes() })).toBeInTheDocument()
   })
 
+  it("opens the Project when an Open work row is clicked, whatever its Next action is", async () => {
+    const review = { ...goalProject("p1", "Veil", 0), next: { kind: "review_new_frames", sessions: 4 } }
+    host((command) => (command === "home_dashboard" ? dashboard({ projects: [review] }) : undefined))
+    const { router, user } = renderHome()
+    const open = (await screen.findByRole("heading", { name: m.home_open_work() })).closest("section") as HTMLElement
+    await user.click(await within(open).findByText("Veil"))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1"))
+  })
+
   it("offers Add a Goal over the open Projects when Tonight has no goals", async () => {
     host((command) => (command === "home_dashboard" ? dashboard({ projects: [goalProject("p1", "Veil", 0)], tonight: { ...tonight, unavailableReason: null, goals: [] } }) : undefined))
     const { user } = renderHome()
@@ -292,8 +299,7 @@ const dueProject = (id: string, name: string, nightsLeft: number | null) => ({
 })
 
 describe("Home Open work deadlines and calibration processes (PRJ-FR-17 section 3, PRJ-FR-23, PRJ-AC-33)", () => {
-  it.each(LOCALES)("shows nights left and ranks a dated Project above an undated one, in %s", async (locale) => {
-    act(() => setLocale(locale))
+  it("shows nights left and ranks a dated Project above an undated one", async () => {
     // Sent in the wrong order on purpose: the page sorts, it does not trust arrival order.
     host((command) => (command === "home_dashboard" ? dashboard({ projects: [dueProject("p0", "Aaa undated", null), dueProject("p2", "Zzz later", 40), dueProject("p1", "Mmm soon", 12)] }) : undefined))
     renderHome()

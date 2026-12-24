@@ -29,7 +29,7 @@ import type { SessionReviewProps } from "@/app/shell-contract"
 import { setLocale } from "@/app/preferences"
 import { formatBytes, formatCount, formatList, formatNight } from "@/lib/format"
 import { createAppRouter, importRoute } from "@/routes"
-import { LOCALES, m } from "@/lib/i18n"
+import { m } from "@/lib/i18n"
 import { stringifySearch } from "@/lib/route-contract"
 import { browseReply, withBrowse } from "@/test/browse-host"
 import { AddToProjectDialog } from "./add-to-project"
@@ -263,14 +263,12 @@ function eventHost(answer: (command: string, args: Record<string, unknown>) => u
 const PERSISTENCE = { ...conflict, code: "persistence_failure", retry: "retry", currentRevision: null }
 
 describe("Removable devices (STO-IMP-FR-10)", () => {
-  it.each(LOCALES)("names each recognised layout with every marker found, and a generic device as USB device, in %s", (locale) => {
-    act(() => setLocale(locale))
+  it("names each recognised layout with every marker found, and a generic device as USB device", () => {
     expect(deviceKind(m, CARD)).toBe(m.import_layout_asiair())
     expect(deviceNote(m, CARD)).toBe(m.import_device_found({ markers: formatList([m.import_marker_autorun(), m.import_marker_plan()]) }))
     expect(deviceKind(m, NINA)).toBe(m.import_layout_nina())
     expect(deviceKind(m, STICK)).toBe(m.import_usb_device())
     expect(deviceNote(m, STICK)).toBeNull()
-    expect(m.import_usb_device()).toBe(locale === "en-GB" ? "USB device" : "Dispositivo USB")
   })
 
   it("lists connected devices without a folder pick and drops one when the import_devices event reports it removed", async () => {
@@ -414,8 +412,8 @@ describe("Import", () => {
       return null
     })
     const progress = (importId: string | null, hashed: number, hashedBytes: number) => ({ importId, path: encode(`/Volumes/Card-1/light_00${hashed}.fits`), hashed, total: 3, hashedBytes, totalBytes: 17280 })
-    const line = (hashed: number, bytes: number, stopped = false) =>
-      (stopped ? m.import_hashing_stopped : m.import_hashing)({ done: formatCount(hashed), total: formatCount(3), bytes: formatBytes(bytes), size: formatBytes(17280) })
+    const line = (hashed: number, stopped = false) =>
+      (stopped ? m.import_hashing_stopped : m.import_hashing)({ done: formatCount(hashed), total: formatCount(3) })
     const { user } = renderAt("/import")
     const row = (await screen.findByText("Card-1")).closest("tr")!
     await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
@@ -424,25 +422,25 @@ describe("Import", () => {
     await waitFor(() => expect(host.calls).toContain("import_preview"))
 
     act(() => host.emit("import_hashing", progress(null, 1, 5760)))
-    expect(await screen.findByText(line(1, 5760))).toBeInTheDocument()
+    expect(await screen.findByText(line(1))).toBeInTheDocument()
     act(() => host.emit("import_hashing", progress("another-import", 3, 17280)))
     act(() => host.emit("import_hashing", progress(null, 2, 11520)))
-    expect(await screen.findByText(line(2, 11520))).toBeInTheDocument()
+    expect(await screen.findByText(line(2))).toBeInTheDocument()
 
     // The share drops after the second file: Preview returns with the source offline and the cut-off count stays.
     await act(async () => preview.resolve(status))
     expect(await screen.findByText(m.import_source_disconnected({ name: "/Volumes/Card-1" }))).toBeInTheDocument()
-    expect(screen.getByText(line(2, 11520, true))).toBeInTheDocument()
+    expect(screen.getByText(line(2, true))).toBeInTheDocument()
 
     // Remounted: Check again reads every file again and counts from the start.
     status = importOp({ revision: 4 })
     await user.click(screen.getByRole("button", { name: m.apps_check_again() }))
     await waitFor(() => expect(host.calls).toContain("import_recheck"))
-    expect(screen.queryByText(line(2, 11520, true))).toBeNull()
+    expect(screen.queryByText(line(2, true))).toBeNull()
     act(() => host.emit("import_hashing", progress("imp-1", 1, 5760)))
-    expect(await screen.findByText(line(1, 5760))).toBeInTheDocument()
+    expect(await screen.findByText(line(1))).toBeInTheDocument()
     await act(async () => recheck.resolve(status))
-    await waitFor(() => expect(screen.queryByText(line(1, 5760))).toBeNull())
+    await waitFor(() => expect(screen.queryByText(line(1))).toBeNull())
   })
 
   it("reads the import again when Check again finds the source offline, and the next Check again names the revision it read (STO-IMP-FR-06)", async () => {
@@ -709,11 +707,11 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
     return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, ...over } } } as LibrarySession_Serialize
   }
 
-  it("labels an offline session's values as last observed, not verified", async () => {
+  it("labels an offline session's values as last observed", async () => {
     mockHost((command) => (command === "library_session" ? withSummary({ availability: "offline", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
     renderAt(`/sessions/${SESSION_ID}`)
     expect(await screen.findByText("Showing last-observed values")).toBeInTheDocument()
-    expect(screen.getByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(screen.getByText(/^Last observed .*2026.*$/)).toBeInTheDocument()
     expect(screen.queryByText("The folder is readable now")).toBeNull()
   })
 
@@ -727,7 +725,7 @@ describe("Session detail last observed vs verified (J19 S12, LIB-FR-07/09)", () 
   it("never calls a Trashed session's folder readable now", async () => {
     mockHost((command) => (command === "library_session" ? withSummary({ availability: "trashed", lastObservedAt: "2026-09-18T21:00:00Z" }) : command === "pix_session_intake" ? admission() : null))
     renderAt(`/sessions/${SESSION_ID}`)
-    expect(await screen.findByText(/^Last observed .*2026.*, not verified$/)).toBeInTheDocument()
+    expect(await screen.findByText(/^Last observed .*2026.*$/)).toBeInTheDocument()
     expect(screen.queryByText("The folder is readable now")).toBeNull()
   })
 
@@ -1017,6 +1015,46 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.session_no_target_chosen())).toBeNull()
   })
 
+  it.each([[false], [true]])("confirms the Target for the same object and night in one step (unticked: %s)", async (untick) => {
+    const withObject = (id: string, key: string, object: string): LibrarySession_Serialize => {
+      const base = librarySession()
+      const session = { ...base.detail.summary.session, id, key }
+      return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, session }, assets: [{ id: `a-${id}`, effective: { raw: {}, object } }] } } as unknown as LibrarySession_Serialize
+    }
+    const night = (filter: string) => `capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=${filter}|exposure_s=300`
+    const SECOND = "22222222-2222-2222-2222-222222222222"
+    const THIRD = "33333333-3333-3333-3333-333333333333"
+    const OTHER_NIGHT = "44444444-4444-4444-4444-444444444444"
+    const reads = new Map([
+      [SESSION_ID, withObject(SESSION_ID, night("Ha"), "NGC 7000")],
+      [SECOND, withObject(SECOND, night("OIII"), "ngc  7000")],
+      [THIRD, withObject(THIRD, night("L"), "M 31")],
+      [OTHER_NIGHT, withObject(OTHER_NIGHT, night("Ha").replace("09-12", "09-13"), "NGC 7000")],
+    ])
+    const associated: unknown[] = []
+    mockHost((command, args) => {
+      if (command === "library_session") return reads.get((args as { sessionId: string }).sessionId)
+      if (command === "library_list_sessions") return [...reads.values()].map((r) => r.detail.summary)
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_associate_target") {
+        associated.push(args)
+        return []
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}?step=target`)
+    // Only the same-object, same-night session is offered; the other object and the other night are not.
+    const second = await screen.findByRole("checkbox", { name: new RegExp("OIII") })
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1)
+    expect(second).toBeChecked()
+    if (untick) await user.click(second)
+    await user.click(await screen.findByRole("button", { name: m.session_confirm_target() }))
+    await waitFor(() => expect(associated).toHaveLength(1))
+    const own = { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }
+    const sibling = { sessionId: SECOND, groupingRevision: 4, decisionRevision: 7 }
+    expect(associated).toEqual([{ expected: untick ? [own] : [own, sibling], targetId: "t-ngc7000" }])
+  })
+
   it("words the Target's centre in the field apart from the pointing inside the Target (D-W124)", async () => {
     const read = librarySession()
     const [assessment] = read.targetAssessments
@@ -1030,6 +1068,29 @@ describe("Session intake", () => {
     const evidence = `${m.session_evidence_centre_in_field()} · ${m.session_evidence_pointing_unqualified()}`
     expect(await screen.findByText(evidence)).toBeInTheDocument()
     expect(screen.queryByText(m.session_evidence_pointing(), { exact: false })).toBeNull()
+  })
+
+  it("words a part of a large object, and offers a custom Target when nothing is in the field", async () => {
+    const read = librarySession()
+    const [assessment] = read.targetAssessments
+    const part = { ...read, targetAssessments: [{ ...assessment, state: "needs_review", evidence: [{ kind: "coverage", cover: 0.05, fill: 0.99, part: true }] }] } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return part
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_evidence_coverage_part({ cover: "5%" }))).toBeInTheDocument()
+    cleanup()
+    const empty = { ...read, targetAssessments: [] } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return empty
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_custom_target_none())).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.session_custom_target() })).toBeInTheDocument()
   })
 
   it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
@@ -1138,8 +1199,7 @@ describe("Session intake", () => {
     expect(confirmed[1]).toEqual({ expected: [{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }], equipmentId: "rig-esprit" })
   })
 
-  it.each(LOCALES)("says where rigs are added when none is saved, and confirms nothing (%s)", async (locale) => {
-    act(() => setLocale(locale))
+  it("says no rig is saved, and confirms nothing", async () => {
     mockHost((command) => {
       if (command === "library_session") return rigSession()
       if (command === "pix_session_intake") return rigStep()
@@ -1148,9 +1208,6 @@ describe("Session intake", () => {
     })
     renderAt(`/sessions/${SESSION_ID}?step=rig`)
     expect(await screen.findByText(m.rigs_none_saved())).toBeInTheDocument()
-    // Settings › Equipment is not registered here, so the line names it without linking.
-    expect(screen.getByText(m.rigs_add_in_settings())).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: m.rigs_add_in_settings() })).toBeNull()
     expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
     expect(screen.getByRole("button", { name: m.session_confirm_rig() })).toHaveAttribute("aria-disabled", "true")
   })
@@ -1363,8 +1420,7 @@ describe("Home", () => {
     expect(locationIngestion({ ...location, availability: "available" }, undefined, 0)).toMatchObject({ state: { kind: "never-scanned" } })
   })
 
-  it.each(LOCALES)("asks for Home's criteria when none are stored, reading the dashboard for tonight only, in %s", async (locale) => {
-    act(() => setLocale(locale))
+  it("asks for Home's criteria when none are stored, reading the dashboard for tonight only", async () => {
     const asked: unknown[] = []
     const host = eventHost((command, args) => {
       if (command === "home_dashboard") {
@@ -2439,14 +2495,14 @@ describe("Sessions location scope and per-queue row action (J19 S6, S8, S9a)", (
   it("names the locations the totals cover and reads Provisional", async () => {
     host([listed("s-1", "2026-09-30", true), listed("s-2", "2026-09-24", false)])
     renderAt("/sessions")
-    expect(await screen.findByText("2 light sessions · In Captures · 1 Provisional")).toBeInTheDocument()
+    expect(await screen.findByText("2 light sessions · In Captures · 1 from an incomplete scan")).toBeInTheDocument()
     expect(await within(await screen.findByRole("table")).findAllByText("Captures")).toHaveLength(2)
   })
 
   it("reads Provisional while a Captures location scans, before any of its rows return", async () => {
     host([], [{ id: "op-1", state: "running", incompleteScopes: [] }])
     renderAt("/sessions")
-    expect(await screen.findByText("0 light sessions · Provisional")).toBeInTheDocument()
+    expect(await screen.findByText("0 light sessions · Incomplete scan")).toBeInTheDocument()
   })
 
   it("reads No Project on a Not in any Project row and offers Create Project… with no open Project", async () => {

@@ -18,6 +18,7 @@ import type { Messages } from "@/lib/i18n"
 import { shiftNight } from "@/lib/week"
 import { matchesQuery, OBJECT_TYPE_NAME, SIMBAD_RESULTS as SIMBAD_FIXTURE, SKY_CATALOGUE as BUNDLED_CATALOGUE, type SkyObject } from "./fixtures/sky"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 const SITES = [{ id: "site_utrecht", name: "Utrecht" }, { id: "site_ardennes", name: "Ardennes" }, { id: "site_la_palma", name: "La Palma" }]
 const SIMBAD_MS = 700
@@ -25,8 +26,7 @@ const SIMBAD_MS = 700
 const MINE = BUNDLED_CATALOGUE.slice(0, 3)
 
 function Last({ action }: { action: string | null }) {
-  const m = useMessages()
-  return action ? <span className="text-xs text-muted-foreground">{m.catalogue_pickers_last({ action })}</span> : null
+  return action ? <span className="text-xs text-muted-foreground">{d.catalogue_pickers_last({ action })}</span> : null
 }
 
 function Wide({ children }: { children: ReactNode }) {
@@ -34,28 +34,27 @@ function Wide({ children }: { children: ReactNode }) {
 }
 
 function NightPickers() {
-  const m = useMessages()
   const today = new Date().toISOString().slice(0, 10)
   const [night, setNight] = useState(today)
   const [other, setOther] = useState(() => shiftNight(today, 3))
   const [week, setWeek] = useState(today)
   const [jump, setJump] = useState(today)
   return (
-    <ComponentSection components={["NightPicker"]} description={m.catalogue_pickers_night_desc()} level={3}>
+    <ComponentSection components={["NightPicker"]} description={d.catalogue_pickers_night_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_pickers_state_default()}>
+        <Specimen caption={d.catalogue_pickers_state_default()}>
           <NightPicker value={night} onChange={setNight} today={today} />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_night_other()}>
+        <Specimen caption={d.catalogue_pickers_night_other()}>
           <NightPicker value={other} onChange={setOther} today={today} />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_night_week()}>
+        <Specimen caption={d.catalogue_pickers_night_week()}>
           <NightPicker value={week} onChange={setWeek} today={today} weekStep />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_night_week_jumps()}>
+        <Specimen caption={d.catalogue_pickers_night_week_jumps()}>
           <NightPicker value={jump} onChange={setJump} today={today} weekJumps />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_disabled()}>
+        <Specimen caption={d.catalogue_pickers_state_disabled()}>
           <NightPicker value={other} onChange={setOther} today={today} disabled />
         </Specimen>
       </div>
@@ -69,19 +68,19 @@ function SitePickers() {
   const [last, setLast] = useState<string | null>(null)
   const manage = () => setLast(m.picker_site_manage_ellipsis())
   return (
-    <ComponentSection components={["SitePicker"]} description={m.catalogue_pickers_site_desc()} level={3}>
+    <ComponentSection components={["SitePicker"]} description={d.catalogue_pickers_site_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_pickers_state_default()}>
+        <Specimen caption={d.catalogue_pickers_state_default()}>
           <SitePicker value={site} onChange={setSite} sites={SITES} defaultSiteId={SITES[0]!.id} onManage={manage} />
           <Last action={last} />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_empty()}>
+        <Specimen caption={d.catalogue_pickers_state_empty()}>
           <SitePicker value={null} onChange={setSite} sites={[]} defaultSiteId={null} onManage={manage} />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_site_missing()}>
+        <Specimen caption={d.catalogue_pickers_site_missing()}>
           <SitePicker value="site_removed" onChange={setSite} sites={SITES} defaultSiteId={SITES[0]!.id} onManage={manage} />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_disabled()}>
+        <Specimen caption={d.catalogue_pickers_state_disabled()}>
           <SitePicker value={site} onChange={setSite} sites={SITES} defaultSiteId={SITES[0]!.id} onManage={manage} disabled />
         </Specimen>
       </div>
@@ -97,34 +96,34 @@ function SiteLocations() {
   const [offline, setOffline] = useState<SiteLocation>({ latitude: 28.75694, longitude: -17.885, elevation: 2396 })
   const wrongErrors = wrong.latitude === null || wrong.latitude < -90 || wrong.latitude > 90 ? { latitude: m.site_error_latitude() } : {}
   return (
-    <ComponentSection components={["SiteLocationField"]} description={m.catalogue_pickers_location_desc()} level={3}>
+    <ComponentSection components={["SiteLocationField"]} description={d.catalogue_pickers_location_desc()} level={3}>
       <div className="space-y-4">
-        <Specimen caption={m.catalogue_pickers_state_default()}>
+        <Specimen caption={d.catalogue_pickers_state_default()}>
           <Wide>
             <SiteLocationField value={filled} onChange={setFilled} />
           </Wide>
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_empty()}>
+        <Specimen caption={d.catalogue_pickers_state_empty()}>
           <Wide>
             <SiteLocationField value={empty} onChange={setEmpty} />
           </Wide>
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_error()}>
+        <Specimen caption={d.catalogue_pickers_state_error()}>
           <Wide>
             <SiteLocationField value={wrong} onChange={setWrong} errors={wrongErrors} map={false} />
           </Wide>
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_map_unavailable()}>
+        <Specimen caption={d.catalogue_pickers_state_map_unavailable()}>
           <Wide>
             <SiteLocationField value={offline} onChange={setOffline} online={false} />
           </Wide>
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_fields_only()}>
+        <Specimen caption={d.catalogue_pickers_state_fields_only()}>
           <Wide>
             <SiteLocationField value={offline} onChange={setOffline} map={false} />
           </Wide>
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_disabled()}>
+        <Specimen caption={d.catalogue_pickers_state_disabled()}>
           <Wide>
             <SiteLocationField value={filled} onChange={setFilled} disabled />
           </Wide>
@@ -181,9 +180,9 @@ function TargetPickers() {
   const groups = useSampleSearch(query, added)
   const samples = { lookup: "NGC 7", empty: "Xyzzy" }
   return (
-    <ComponentSection components={["TargetPicker"]} description={m.catalogue_pickers_target_desc()} level={3}>
+    <ComponentSection components={["TargetPicker"]} description={d.catalogue_pickers_target_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_pickers_state_default()}>
+        <Specimen caption={d.catalogue_pickers_state_default()}>
           <TargetPicker
             label={m.project_target_label()}
             query={query}
@@ -194,19 +193,19 @@ function TargetPickers() {
           />
           <Last action={added.length > 1 ? added[added.length - 1]! : null} />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_loading()}>
+        <Specimen caption={d.catalogue_pickers_state_loading()}>
           <StaticTargetPicker query={samples.lookup} simbad="loading" />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_error()}>
+        <Specimen caption={d.catalogue_pickers_state_error()}>
           <StaticTargetPicker query={samples.lookup} simbad="error" />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_lookup_off()}>
+        <Specimen caption={d.catalogue_pickers_state_lookup_off()}>
           <StaticTargetPicker query={samples.lookup} simbad="off" />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_empty()}>
+        <Specimen caption={d.catalogue_pickers_state_empty()}>
           <StaticTargetPicker query={samples.empty} />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_disabled()}>
+        <Specimen caption={d.catalogue_pickers_state_disabled()}>
           <StaticTargetPicker query="" disabled />
         </Specimen>
       </div>
@@ -253,21 +252,21 @@ function DisplayMenus() {
     },
   ]
   return (
-    <ComponentSection components={["DisplayMenu"]} description={m.catalogue_pickers_display_desc()} level={3}>
+    <ComponentSection components={["DisplayMenu"]} description={d.catalogue_pickers_display_desc()} level={3}>
       <div className="space-y-3">
-        <Specimen caption={m.catalogue_pickers_review_display()}>
+        <Specimen caption={d.catalogue_pickers_review_display()}>
           <DisplayMenu groups={review} align="start" />
           <span className="text-xs text-muted-foreground">
             {ZOOM_LABEL[zoom]} · {STRETCH_LABEL[stretch]}
           </span>
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_targets_columns()}>
+        <Specimen caption={d.catalogue_pickers_targets_columns()}>
           <DisplayMenu groups={targets} align="start" />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_disabled()}>
+        <Specimen caption={d.catalogue_pickers_state_disabled()}>
           <DisplayMenu groups={targets} align="start" disabled />
         </Specimen>
-        <Specimen caption={m.catalogue_pickers_state_empty()}>
+        <Specimen caption={d.catalogue_pickers_state_empty()}>
           <DisplayMenu groups={[]} />
         </Specimen>
       </div>
@@ -276,10 +275,9 @@ function DisplayMenus() {
 }
 
 export function PickersCatalogue() {
-  const m = useMessages()
   return (
     // eslint-disable-next-line pv/no-user-string -- the description names the source files
-    <Section title={m.catalogue_pickers_title()} description="components/app/pickers.tsx · display-menu.tsx">
+    <Section title={d.catalogue_pickers_title()} description="components/app/pickers.tsx · display-menu.tsx">
       <NightPickers />
       <SitePickers />
       <SiteLocations />

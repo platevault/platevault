@@ -33,6 +33,7 @@ members = [
   "crates/fs/inventory",
   "crates/fs/noreplace-windows",
   "crates/fs/pathsafe",
+  "crates/fs/volume-macos",
   "crates/fs/volume-windows",
   "crates/metadata/core",
   "crates/metadata/fits",
@@ -50,6 +51,7 @@ members = [
   "crates/project/structure",
   "crates/safe-filename",
   "crates/sessions",
+  "crates/solver/seiza",
   "crates/targeting",
   "crates/targeting/resolver",
   "crates/testing/fits-fixtures",
@@ -175,7 +177,6 @@ tracing-appender = "0.2.5"
 uuid = { version = "1", features = ["serde", "v4"] }
 # Spec 042 stdlib adoption (not yet wired — pinned for staged per-story adoption):
 anyhow = "1"
-byteorder = "1"
 camino = { version = "1", features = ["serde1"] }
 csv = "1"
 dashmap = "6"
@@ -187,11 +188,16 @@ path-clean = "1"
 percent-encoding = "2"
 semver = "1"
 strum = { version = "0.27", features = ["derive"] }
-strum_macros = "0.27"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # dev-dependencies (referenced via [dev-dependencies] in consuming crates):
 proptest = "1"
+# Snapshot tests (`insta::assert_snapshot!`); review changes with `cargo insta review`.
+insta = "1"
 rstest = "0.26"
+# CodSpeed benchmarks (`benches/`, `harness = false`). The compat crate runs
+# as a plain divan harness under `cargo bench` and is measured by CodSpeed in
+# `.github/workflows/bench.yml`. Dev-dependency only.
+divan = { package = "codspeed-divan-compat", version = "6.2.0" }
 
 # tauri-plugin-webdriver (desktop_shell's `e2e` feature). 0.2.3, the latest
 # crates.io release, is on webview2-com 0.38 / windows 0.61 and does not
@@ -206,6 +212,32 @@ rstest = "0.26"
 [patch.crates-io]
 tauri-plugin-webdriver = { git = "https://github.com/Choochmeque/tauri-plugin-webdriver", rev = "d5ab2865b00160852d6341c247d0f7942f3d17fc" }
 
+# Dev and test profile: optimise the dependencies that parse, hash and
+# normalise the 7.7 MB embedded target seed. Library::open parses it in every
+# test process (nextest runs one process per test), and unoptimised serde_json
+# and sha2 cost about 1 s of that per open. Workspace crates stay unoptimised, so edit-compile and
+# debuggability of our own code do not change.
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.serde]
+opt-level = 3
+[profile.dev.package.uuid]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.unicode-normalization]
+opt-level = 3
+[profile.dev.package.simbad-resolver]
+opt-level = 3
+[profile.dev.package.target-match]
+opt-level = 3
+[profile.dev.package.regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+
 # Release profile: thin LTO reduces binary size and cross-crate inlining cost
 # without the full-program ThinLTO latency of lto="fat". codegen-units=1 lets
 # LLVM see the whole crate at once, which recovers missed inlining opportunities
@@ -216,6 +248,17 @@ tauri-plugin-webdriver = { git = "https://github.com/Choochmeque/tauri-plugin-we
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Dev and test profiles keep file and line tables. Panic backtraces still show
+# `file:line` for workspace code. They drop type and variable debuginfo.
+# Dependencies get no debuginfo. Omit dependency debug info to reduce the test archive.
+# CI sets the same line-tables-only for the workspace. `test` inherits `dev`.
+# cargo-llvm-cov reads its own coverage mapping, not DWARF.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -229,7 +272,7 @@ pedantic = { level = "warn", priority = -1 }
 # crates/persistence/db crate, so leaving it at `warn` under CI's `-D warnings`
 # would break the build on today's ~200 legitimate production sites. We hold it
 # at `allow` here: the authoritative ratchet is scripts/check-db-boundary.sh
-# (`just db-boundary`). Developers can surface the clippy signal on demand with
+# (`task db-boundary`). Developers can surface the clippy signal on demand with
 #   cargo clippy -- -W clippy::disallowed_methods
 # See docs/development/persistence-layer-hardening.md.
 disallowed_methods = "allow"
@@ -244,3 +287,9 @@ needless_collect = "warn"
 significant_drop_tightening = "warn"
 or_fun_call = "warn"
 cognitive_complexity = "warn"
+
+# The bundled SQLite is C; at the dev profile's opt-level 0 every migration and
+# schema parse in a test costs about twice what it does optimised. Applies to
+# dev and test builds only.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2

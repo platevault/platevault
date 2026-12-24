@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment node
 
 /**
  * Recorder ring buffer and dispatcher proxy tests (spec 021 T017, T018, T019).
@@ -81,6 +82,7 @@ describe('recorder ring buffer', () => {
     const snap = getCallSnapshot();
     expect(snap).toHaveLength(1);
     expect(snap[0].contract).toBe('sessions.list');
+    expect(snap[0].response).toMatchObject({ status: 'ok', data: 42 });
     expect(snap[0].error).toBeUndefined();
     expect(snap[0].payloadTruncated).toBe(false);
   });

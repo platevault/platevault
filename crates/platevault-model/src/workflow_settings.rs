@@ -12,6 +12,7 @@
 //! criteria hold the curves (D-W175).
 
 use serde::{Deserialize, Serialize};
+use skymath::{moon_avoidance_lorentzian_at_age, Angle};
 
 use crate::{Band, GroupKeywords, LibraryError, Revision, ViewMode};
 
@@ -253,6 +254,22 @@ impl CalibrationSettings {
     }
 }
 
+/// Plate solving (bead astro_plan-z463y).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct PlateSolveSettings {
+    /// Import plate-solves lights that have no sky angle. On by default
+    /// (owner ruling 2026-12-21); the Plate solve action works either way.
+    pub auto: bool,
+}
+
+impl Default for PlateSolveSettings {
+    fn default() -> Self {
+        Self { auto: true }
+    }
+}
+
 /// The Settings › Locations storage values (PRJ-FR-17 item 4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,8 +336,14 @@ impl MoonAvoidanceCurve {
     /// at `moon_age_days` from full Moon; a negative age reads as full.
     #[must_use]
     pub fn min_separation_deg(&self, moon_age_days: f64) -> f64 {
-        let ratio = moon_age_days.max(0.0) / self.width_days;
-        self.distance_deg / ratio.mul_add(ratio, 1.0)
+        // skymath reads a negative age as its absolute value; a negative age
+        // here is "full", so it is clamped first.
+        moon_avoidance_lorentzian_at_age(
+            Angle::from_degrees(self.distance_deg),
+            self.width_days,
+            moon_age_days.max(0.0),
+        )
+        .degrees()
     }
 
     /// Check this curve as `band`'s.
@@ -449,6 +472,9 @@ pub struct WorkflowSettings {
     /// they existed reads them as the defaults rather than being refused.
     #[serde(default)]
     pub storage: StorageSettings,
+    /// A catalog row saved before plate solving existed reads the defaults.
+    #[serde(default)]
+    pub plate_solve: PlateSolveSettings,
 }
 
 impl WorkflowSettings {

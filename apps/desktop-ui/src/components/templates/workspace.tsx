@@ -87,9 +87,9 @@ export interface WorkspaceProps {
 }
 
 /** From this workspace width the aside docks beside the stage. */
-export const WORKSPACE_ASIDE_DOCK_PX = 1000
+const WORKSPACE_ASIDE_DOCK_PX = 1000
 /** The stage keeps at least this much height in `rows`: its caption, a plate and the strip. */
-export const WORKSPACE_STAGE_MIN_PX = 416
+const WORKSPACE_STAGE_MIN_PX = 416
 /** The row counts a click on the separator steps through. */
 export const WORKSPACE_ROW_PRESETS = [5, 8, 12, 20] as const
 /** The fewest rows `rows` shows. */

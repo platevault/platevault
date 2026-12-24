@@ -3,6 +3,8 @@ name = "platevault_core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+# One integration-test binary (tests/it.rs): see its header.
+autotests = false
 
 [dependencies]
 platevault_model = { path = "../platevault-model" }
@@ -23,7 +25,10 @@ fs_inventory = { path = "../fs/inventory" }
 workflow_artifacts = { path = "../workflow/artifacts" }
 # Shared PRJ-FR-29 panel overlap band tolerance.
 targeting = { version = "0.1.0", path = "../targeting" }
+# The one rectilinear field-of-view formula (`sessions::fov_angle_deg`).
+sessions = { path = "../sessions" }
 camino.workspace = true
+dunce.workspace = true
 tracing.workspace = true
 patterns = { path = "../patterns" }
 safe-filename = { path = "../safe-filename" }
@@ -42,7 +47,7 @@ base64 = "0.22.1"
 # Import previews each destination volume's free space (STO-IMP-FR-03).
 fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
 simbad-resolver = "0.5.1"
-skymath = "0.7.2"
+skymath = { version = "0.8.0", features = ["tz"] }
 target-match = "0.5.1"
 # Spec 072 R3: the bundled IANA database only, so every platform and test
 # resolves the same zone rules for nights, local times and calendar text.
@@ -53,6 +58,16 @@ jiff = { version = "0.2.37", default-features = false, features = [
 tempfile.workspace = true
 specta = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# Stays its own binary: it includes `src/targets.rs`, which names the crate's
+# types as `crate::...` and so needs this file to be the crate root.
+[[test]]
+name = "targets"
+path = "tests/targets.rs"
 
 [features]
 # IPC type derives on the types that cross the library-shell boundary. Off by
@@ -91,6 +106,10 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 # The kernel file handle in a Linux file ID (astro-plan-yju9s).
 fs_file_handle_linux = { path = "../fs/file-handle-linux" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The macOS volume UUID without spawning diskutil (astro-plan-ocyuc.8).
+fs_volume_macos = { path = "../fs/volume-macos" }
+
 [dev-dependencies]
 parking_lot = "0.12.5"
 # Turns on `test-volumes` for this crate's own unit and integration tests, so
@@ -99,6 +118,11 @@ platevault_core = { path = ".", features = ["test-volumes"] }
 persistence_library = { path = "../persistence/library", features = ["test-counters"] }
 platevault_pixels = { path = "../platevault-pixels", features = ["fixtures"] }
 proptest.workspace = true
+divan.workspace = true
+
+[[bench]]
+name = "import_planning"
+harness = false
 
 [lints]
 workspace = true

@@ -19,6 +19,8 @@
   "packages": {
     ".": {
       "release-type": "simple",
+      "draft": true,
+      "force-tag-creation": true,
       "changelog-path": "CHANGELOG.md",
       "bootstrap-sha": "4d9c4d3374cff67b3031e2acfa00253362ff1423",
       "extra-files": [

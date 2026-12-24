@@ -161,7 +161,7 @@ matrix row the item proves.
 
 ### Linux (ext4 home unless stated)
 
-- [ ] **LNX-1 (V4)** `cargo test -p platevault_core --test inventory
+- [ ] **LNX-1 (V4)** `cargo test -p platevault_core --test it
   progressive_scan_reports_real_headers_and_per_file_errors_without_writing`
   runs the byte-name branch. Then create a FITS file named with a `0xFF` byte in
   a location and scan in the app: expect it indexed and shown with a replacement
@@ -180,7 +180,7 @@ matrix row the item proves.
 
 - [ ] **MAC-1 (V8, V9)** Run the ignored disk-image tests; they attach and
   detach images with `hdiutil`:
-  `cargo test -p platevault_core --test inventory -- --ignored nested_foreign_volume_is_a_boundary_scope roots_without_stable_folder_ids_are_refused_before_any_batch`.
+  `cargo test -p platevault_core --test it -- --ignored nested_foreign_volume_is_a_boundary_scope roots_without_stable_folder_ids_are_refused_before_any_batch`.
 - [ ] **MAC-2 (D5)** On the default case-insensitive APFS volume, export the
   log to `export.JSON` in a folder holding `Export.json`. Expect the export to
   fail with “destination already exists”; verify `Export.json` is unchanged.

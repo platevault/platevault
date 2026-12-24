@@ -6,7 +6,7 @@ name: Build installers
 # candidate is built exactly the way its release will be:
 #
 #   - release-please.yml's `build`, after its `release` job has checked the
-#     commit's provenance and published a stable `vX.Y.Z` (prerelease false).
+#     commit's provenance and created a draft `vX.Y.Z` (prerelease false).
 #   - release-candidate.yml, for an `rc/vX.Y.Z-rc.N` GitHub prerelease
 #     (prerelease true). It stamps `app_version`, the candidate's X.Y.Z-rc.N,
 #     into the three files release-please versions before building, because
@@ -15,8 +15,10 @@ name: Build installers
 #     X.Y.Z, so the updater offers it X.Y.Z once that is released.
 #
 # A prerelease never becomes GitHub's "latest" release, so installed copies,
-# which poll releases/latest/download/latest.json, never see a candidate. Only
-# release-please.yml's updater-manifest job writes latest.json.
+# which poll releases/latest/download/latest.json, never see a candidate there.
+# release-please.yml's updater-manifest job writes a release's latest.json, and
+# release-candidate.yml's publish-prerelease job writes a candidate's own, which
+# only copies with "Include release candidates" on look for.
 
 on:
   workflow_call:
@@ -50,6 +52,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Marks installers as release builds. Without it every build is a dev
+      # build and never updates (see the dev-build-by-default change).
+      PV_RELEASE_BUILD: '1'
     permissions:
       # The legs only build, verify, attest and stage. Every release write is
       # the publish job's, after the whole matrix has passed.
@@ -72,7 +78,7 @@ jobs:
         timeout-minutes: 11
         run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
 
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -89,6 +95,12 @@ jobs:
 
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
+
+      # desktop_shell embeds library/tauri.conf.json, whose frontendDist is
+      # apps/desktop-ui/dist. generate_context! panics at compile time when
+      # that directory is missing, and the tauri build below never builds it.
+      - name: Build the desktop UI (library shell frontendDist)
+        run: pnpm --filter @platevault/desktop-ui build
 
       # A release candidate is built as X.Y.Z-rc.N, its tag's version, in the
       # same three files release-please writes on release: tauri.conf.json
@@ -166,7 +178,7 @@ jobs:
       # secrets are absent, so without this check the bundler would ad-hoc
       # sign and the leg would stage an unsigned app. It fails the leg before
       # the build, so nothing is built, staged or published. Local builds
-      # (`just`, `tauri build` on a laptop) never run this workflow and stay
+      # (`task`, `tauri build` on a laptop) never run this workflow and stay
       # ad-hoc.
       - name: Require the imported identity
         if: runner.os == 'macOS' && vars.ENABLE_MACOS_SIGNING != 'true'
@@ -181,7 +193,7 @@ jobs:
       # lockfile inside `projectPath` — apps/desktop has no pnpm-lock.yaml of
       # its own (it lives at the workspace root), so auto-detection would fall
       # through to `npm run tauri`. `tauriScript: pnpm tauri` pins it to the
-      # same invocation the justfile already uses for `tauri dev`.
+      # same invocation the Taskfile.yml already uses for `tauri dev`.
       #
       # uploadUpdaterJson: false. Each leg used to merge its own platform into
       # the release's latest.json as it finished. A failed leg then left a
@@ -737,25 +749,41 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before the staged artifacts, which expire: a published release is
+      # read-only, so a late re-run checks it instead (complete passes, anything
+      # missing fails) and needs no artifact. upload-release-assets.mjs reads the
+      # release again immediately before it uploads.
+      - name: Check the release's state
+        id: state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag_name }}
+        run: node scripts/release/release-state.mjs check --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
+
       - name: Download the Linux leg's assets
+        if: steps.state.outputs.draft == 'true'
         uses: actions/download-artifact@v4
         with:
           name: release-assets-ubuntu-latest
           path: ${{ runner.temp }}/release-assets/linux
 
       - name: Download the macOS leg's assets
+        if: steps.state.outputs.draft == 'true'
         uses: actions/download-artifact@v4
         with:
           name: release-assets-macos-latest
           path: ${{ runner.temp }}/release-assets/darwin
 
       - name: Download the Windows leg's assets
+        if: steps.state.outputs.draft == 'true'
         uses: actions/download-artifact@v4
         with:
           name: release-assets-windows-latest
           path: ${{ runner.temp }}/release-assets/windows
 
       - name: Upload the bundles to the release
+        if: steps.state.outputs.draft == 'true'
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

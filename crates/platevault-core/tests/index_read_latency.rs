@@ -17,7 +17,7 @@
 //! The timings depend on the host, so the test is ignored and run on demand:
 //!
 //! ```sh
-//! cargo test --release -p platevault_core --test index_read_latency -- --ignored --nocapture
+//! cargo test --release -p platevault_core --test it -- --ignored --nocapture index_read_latency::
 //! ```
 //!
 //! A loaded or swapping host fails it without a code regression: check that

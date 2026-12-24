@@ -84,9 +84,11 @@ case_ "one workspace shard failed, the rest green" false $'10\n'
 jobs_json success | jq '. + [{name: "Frontend workspace tests (1/4)", conclusion: "failure"}]' > "$work/jobs-11.json"
 case_ "duplicate record with a failure" false $'11\n'
 
-# The expected names match the matrix in ci.yml.
+# The expected names match the matrix in ci.yml: the name carries the matrix
+# size, and outside a pull request the matrix is the four shards.
 CI=.github/workflows/ci.yml
-grep -q 'name: Frontend workspace tests (${{ matrix.shard }}/4)' "$CI" \
+grep -q 'name: Frontend workspace tests (${{ matrix.shard }}/${{ strategy.job-total }})' "$CI" \
+  && grep -qF "needs.changes.outputs.ui_vitest == 'related' && '[1]' || '[1, 2, 3, 4]'" "$CI" \
   && echo "ok   expected job names match ci.yml" || { echo "FAIL: expected job names drifted from ci.yml"; fail=1; }
 
 case_ "no passed queue run" false ""

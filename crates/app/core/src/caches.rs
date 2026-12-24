@@ -175,23 +175,4 @@ mod tests {
         invalidate_library_root("root-1");
         assert_eq!(cache.get(&"root-1".to_owned()), None);
     }
-
-    #[test]
-    fn source_protection_state_cache_hit_then_invalidate_misses() {
-        use contracts_core::protection::{ProtectionLevel, SourceProtectionGetResponse};
-
-        let cache = source_protection_state();
-        let value = SourceProtectionGetResponse {
-            source_id: Some("src-1".to_owned()),
-            level: ProtectionLevel::Protected,
-            block_permanent_delete: true,
-            categories: vec!["lights".to_owned()],
-            inherits_default: true,
-        };
-        cache.insert("src-1".to_owned(), (0, value.clone()));
-        assert_eq!(cache.get(&"src-1".to_owned()).map(|(_, v)| v.source_id), Some(value.source_id));
-
-        invalidate_source_protection_state("src-1");
-        assert!(cache.get(&"src-1".to_owned()).is_none());
-    }
 }

@@ -75,8 +75,7 @@ async fn seeded_cache() -> RedbCache {
 }
 
 async fn seeded_db() -> Database {
-    let db = Database::in_memory().await.expect("in-memory DB");
-    db.migrate().await.expect("migrations");
+    let db = persistence_core::test_support::setup_db().await;
     db
 }
 
@@ -119,6 +118,10 @@ fn horsehead() -> ResolvedIdentity {
         primary_designation: "B 33".to_owned(),
         common_name: Some("Horsehead Nebula".to_owned()),
         object_type: ObjectType::DarkNebula,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 85.244_58,
         dec_deg: -2.457_78,
         v_mag: Some(6.9),
@@ -325,6 +328,10 @@ async fn step4_alias_variants_group_to_same_target_via_drain() {
         primary_designation: primary.to_owned(),
         common_name: Some("Andromeda Galaxy".to_owned()),
         object_type: ObjectType::Galaxy,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 10.684_708,
         dec_deg: 41.268_75,
         v_mag: Some(3.44),
@@ -372,6 +379,10 @@ async fn step5_override_wins_and_is_sticky() {
         primary_designation: "M 101".to_owned(),
         common_name: Some("Pinwheel Galaxy".to_owned()),
         object_type: ObjectType::Galaxy,
+        otype_raw: String::new(),
+        galdim_majaxis_arcmin: None,
+        galdim_minaxis_arcmin: None,
+        galdim_angle_deg: None,
         ra_deg: 210.802_42,
         dec_deg: 54.348_95,
         v_mag: None,
@@ -412,6 +423,10 @@ async fn step5_override_wins_and_is_sticky() {
             primary_designation: "M 31".to_owned(),
             common_name: Some("Andromeda Galaxy".to_owned()),
             object_type: ObjectType::Galaxy,
+            otype_raw: String::new(),
+            galdim_majaxis_arcmin: None,
+            galdim_minaxis_arcmin: None,
+            galdim_angle_deg: None,
             ra_deg: 10.684_708,
             dec_deg: 41.268_75,
             v_mag: None,

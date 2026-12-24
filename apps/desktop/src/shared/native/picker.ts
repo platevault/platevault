@@ -42,7 +42,7 @@ export interface FileFilter {
 }
 
 /** Result of a file pick operation. */
-export interface FilePickResult {
+interface FilePickResult {
   path: string | null;
   selectedFilter: string | null;
   cancelled: boolean;
@@ -59,7 +59,7 @@ export type LastPathKind =
   | 'export';
 
 /** Error shape returned when a picker invocation fails (non-cancellation). */
-export interface PickerError {
+interface PickerError {
   code: string;
   message: string;
 }
@@ -121,7 +121,7 @@ function lastPathState(
  * Read the last-used path for a given affordance kind.
  * Returns `undefined` if no stored path exists.
  */
-export function getLastPath(kind: LastPathKind): string | undefined {
+function getLastPath(kind: LastPathKind): string | undefined {
   return lastPathState(kind).get() ?? undefined;
 }
 
@@ -129,7 +129,7 @@ export function getLastPath(kind: LastPathKind): string | undefined {
  * Store the parent directory of the selected path as the last-used path for
  * the given affordance kind.
  */
-export function setLastPath(kind: LastPathKind, selectedPath: string): void {
+function setLastPath(kind: LastPathKind, selectedPath: string): void {
   const parent = parentDir(selectedPath);
   lastPathState(kind).set(parent);
 }
@@ -163,13 +163,8 @@ const selectedFilterState = createPersistedState(
  * Persist the selected file-type filter alongside the last pick, so
  * downstream forms can read the user's preference.
  */
-export function setSelectedFilter(filterName: string): void {
+function setSelectedFilter(filterName: string): void {
   selectedFilterState.set(filterName);
-}
-
-/** Read the last-selected file-type filter, if any. */
-export function getSelectedFilter(): string | undefined {
-  return selectedFilterState.get() ?? undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -248,7 +243,7 @@ export async function pickDirectory(
  * @param defaultPath Initial directory the dialog opens in.
  * @param kind        Affordance kind for last-path persistence.
  */
-export async function pickFile(
+async function pickFile(
   filters: FileFilter[],
   defaultPath?: string,
   kind?: LastPathKind,
@@ -314,7 +309,7 @@ class PickerError_impl extends Error implements PickerError {
 }
 
 /** Type guard for picker errors. */
-export function isPickerError(err: unknown): err is PickerError {
+function isPickerError(err: unknown): err is PickerError {
   return err instanceof PickerError_impl;
 }
 

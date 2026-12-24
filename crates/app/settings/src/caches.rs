@@ -13,7 +13,7 @@
 //! workers can call `invalidate_settings_bag` from their own fan-out without
 //! waiting for W-SETTINGS to land.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use app_core_cache::SnapshotCache;
 use domain_core::settings::SettingsState;
@@ -33,22 +33,6 @@ impl SettingsCaches {
     #[must_use]
     pub fn new() -> Self {
         Self { bag: SnapshotCache::new() }
-    }
-
-    /// Return the cached settings bag, or `None` on a miss.
-    #[must_use]
-    pub fn load_bag(&self) -> Option<Arc<SettingsState>> {
-        self.bag.load()
-    }
-
-    /// Store a freshly loaded settings-bag snapshot.
-    pub fn store_bag(&self, value: Arc<SettingsState>) {
-        self.bag.store(value);
-    }
-
-    /// Clear the settings-bag snapshot so the next read reloads from the DB.
-    pub fn invalidate_bag(&self) {
-        self.bag.invalidate();
     }
 }
 
@@ -78,21 +62,4 @@ pub fn settings_bag() -> &'static SnapshotCache<SettingsState> {
 /// Clear the settings-bag snapshot so the next read reloads from the DB.
 pub fn invalidate_settings_bag() {
     settings_bag().invalidate();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_caches_instance_store_load_invalidate_round_trips() {
-        let caches = SettingsCaches::new();
-        assert!(caches.load_bag().is_none());
-
-        caches.store_bag(Arc::new(SettingsState::default()));
-        assert!(caches.load_bag().is_some());
-
-        caches.invalidate_bag();
-        assert!(caches.load_bag().is_none());
-    }
 }

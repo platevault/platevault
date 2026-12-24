@@ -20,6 +20,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { MoonStar, Pencil } from "lucide-react"
 import { useState } from "react"
 import { type LibraryPlanCriteria, library, type WorkflowSettings_Serialize, type WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Column } from "@/components/app/contracts"
@@ -31,13 +32,13 @@ import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDial
 import { Section } from "@/components/app/page"
 import { curveText, MOON_BANDS, MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { SettingsPage } from "@/components/templates/settings-page"
-import { numberText } from "@/lib/format"
+import { formatBytes, numberText, orEmpty } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { libraryCriteriaQuery, settingsWrite, workflowQuery } from "./queries"
 
 /** The document without the keywords (Naming edits those) and the curves (Moon limits…). */
-type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias" | "calibration">
+type Matching = Pick<WorkflowSettings_Serialize, "framing" | "flats" | "darkBias" | "calibration" | "plateSolve">
 
 /** One threshold row: its group, its setting, its value ("–" while it is not set) and its unit. */
 interface Threshold {
@@ -50,13 +51,11 @@ interface Threshold {
 
 const GROUPS: readonly Threshold["group"][] = ["framing", "flats", "darks", "bias"]
 
-const valueText = (value: number | null) => (value === null ? "–" : numberText(value))
-
 export function thresholdRows(m: Messages, settings: Matching): Threshold[] {
   const { framing, flats, darkBias } = settings
   const deg = m.criteria_unit_degrees()
   const pct = m.settings_unit_percent()
-  const row = (group: Threshold["group"], id: string, setting: string, value: number | null, unit: string): Threshold => ({ id, group, setting, value: valueText(value), unit })
+  const row = (group: Threshold["group"], id: string, setting: string, value: number | null, unit: string): Threshold => ({ id, group, setting, value: orEmpty(value, numberText), unit })
   const check = (group: Threshold["group"], id: string, setting: string): Threshold => ({ id: `${group}-${id}`, group, setting, value: m.settings_matching_check_value(), unit: "–" })
   return [
     row("framing", "centre", m.equipment_matching_centre(), framing.maxCentreOffsetArcmin, m.settings_unit_arcmin()),
@@ -95,22 +94,7 @@ function MatchingValues({ record, criteria }: { record: WorkflowSettingsRecord_S
   const { calibration } = record.settings
   const moon = criteria.criteria.moon
   const days = (value: number) => m.settings_value_days({ count: value, n: numberText(value) })
-  const tips: Record<string, string> = {
-    centre: m.equipment_matching_centre_tip(),
-    rotation: m.equipment_matching_rotation_tip(),
-    overlap: m.equipment_matching_overlap_tip(),
-    "panel-min": m.equipment_matching_panel_min_tip(),
-    "panel-max": m.equipment_matching_panel_max_tip(),
-    "flat-fine": m.equipment_matching_flat_fine_tip(),
-    "flat-warn": m.equipment_matching_flat_warn_tip(),
-    "window-nights": m.equipment_matching_window_nights_tip(),
-    "darks-window-days": m.equipment_matching_window_days_tip(),
-    "bias-window-days": m.equipment_matching_window_days_tip(),
-    "darks-temp-tolerance": m.equipment_matching_temp_tolerance_tip(),
-    "bias-temp-tolerance": m.equipment_matching_temp_tolerance_tip(),
-    "darks-drift-warning": m.equipment_matching_drift_warning_tip(),
-    "bias-drift-warning": m.equipment_matching_drift_warning_tip(),
-  }
+  const tips: Record<string, string> = { "window-nights": m.equipment_matching_window_nights_tip() }
   const withTip = (text: string, tip: string | undefined) => (tip ? <TipText text={text} tip={tip} /> : text)
   const columns: Column<Threshold>[] = [
     { id: "setting", header: m.settings_matching_col_setting(), rowHeader: true, static: true, cell: (r) => withTip(r.setting, tips[r.id]) },
@@ -132,13 +116,55 @@ function MatchingValues({ record, criteria }: { record: WorkflowSettingsRecord_S
         <KeyValueList
           items={[
             { label: m.settings_keep_raws(), value: <TipText text={calibration.keepRawFrames ? m.equipment_rotator_yes() : m.equipment_rotator_no()} label={m.settings_keep_raws()} tip={m.settings_keep_raws_tip()} /> },
-            { label: m.settings_old_master_after(), value: <TipText text={days(calibration.oldMasterAfterDays)} label={m.settings_old_master_after()} tip={m.settings_old_master_after_tip()} /> },
+            { label: m.settings_old_master_after(), value: days(calibration.oldMasterAfterDays) },
+          ]}
+        />
+      </Section>
+      <Section title={m.plate_solve_action()} level={3}>
+        <KeyValueList
+          items={[
+            { label: m.plate_solve_auto(), value: record.settings.plateSolve.auto ? m.equipment_rotator_yes() : m.equipment_rotator_no() },
+            { label: m.plate_solve_catalogue(), value: <CatalogueStatus /> },
           ]}
         />
       </Section>
       <Section title={m.tonight_moon_limits()} level={3}>
-        <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: <TipText text={curveText(m, moon[band])} label={`${m.tonight_moon_limits()}: ${band}`} tip={m.moon_limits_tip()} /> }))} />
+        <KeyValueList items={MOON_BANDS.map((band) => ({ label: band, value: curveText(m, moon[band]) }))} />
       </Section>
+    </>
+  )
+}
+
+/** The star catalogue's state: it downloads on first use, so the user sees progress, can cancel, and can retry a failure. */
+function CatalogueStatus() {
+  const m = useMessages()
+  const status = useQuery({ ...libraryQuery("plateSolveStatus"), refetchInterval: (query) => (query.state.data?.state === "downloading" ? 1000 : false) })
+  const state = status.data
+  if (!state) return "–"
+  const start = async () => {
+    const result = await library.plateSolvePrepare()
+    await status.refetch()
+    return result
+  }
+  const stop = async () => {
+    const result = await library.plateSolveCancel()
+    await status.refetch()
+    return result
+  }
+  if (state.state === "ready") return m.plate_solve_catalogue_ready()
+  if (state.state === "downloading") {
+    const progress = state.total ? `${Math.round((state.received / state.total) * 100)}%` : formatBytes(state.received)
+    return (
+      <>
+        {m.plate_solve_catalogue_downloading({ progress })}
+        <ActionButton action={{ id: "plate-solve-cancel", label: m.verb_cancel(), run: stop }} />
+      </>
+    )
+  }
+  return (
+    <>
+      {state.state === "failed" ? m.plate_solve_catalogue_failed({ message: state.message }) : m.plate_solve_catalogue_idle()}
+      <ActionButton action={{ id: "plate-solve-download", label: state.state === "failed" ? m.verb_retry() : m.plate_solve_download(), run: start }} />
     </>
   )
 }
@@ -222,8 +248,8 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<Matching, Field>(open, () => {
-    const { framing, flats, darkBias, calibration } = record.settings
-    return { framing, flats, darkBias, calibration }
+    const { framing, flats, darkBias, calibration, plateSolve } = record.settings
+    return { framing, flats, darkBias, calibration, plateSolve }
   })
   const errors = matchingErrors(m, values)
   const label = m.settings_save()
@@ -249,13 +275,13 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         ),
       }}
     >
-      <NumberField label={m.equipment_matching_centre()} tip={m.equipment_matching_centre_tip()} unit={m.settings_unit_arcmin()} min={0} step={1} value={values.framing.maxCentreOffsetArcmin} onChange={(maxCentreOffsetArcmin) => framing({ maxCentreOffsetArcmin }, ["centre"])} error={shown(errors, "centre")} />
-      <NumberField label={m.equipment_matching_rotation()} tip={m.equipment_matching_rotation_tip()} unit={deg} min={0} max={180} step={1} value={values.framing.maxRotationDeg} onChange={(maxRotationDeg) => framing({ maxRotationDeg }, ["rotation"])} error={shown(errors, "rotation")} />
-      <NumberField label={m.equipment_matching_overlap()} tip={m.equipment_matching_overlap_tip()} unit={pct} min={0} max={100} step={1} value={values.framing.minOverlapPercent} onChange={(minOverlapPercent) => framing({ minOverlapPercent }, ["overlap"])} error={shown(errors, "overlap")} />
-      <NumberField label={m.equipment_matching_panel_min()} tip={m.equipment_matching_panel_min_tip()} unit={pct} min={0} max={100} step={1} value={low} onChange={(next) => framing({ panelOverlapPercent: [next, high] }, ["panels"])} error={shown(errors, "panels")} />
-      <NumberField label={m.equipment_matching_panel_max()} tip={m.equipment_matching_panel_max_tip()} unit={pct} min={0} max={100} step={1} value={high} onChange={(next) => framing({ panelOverlapPercent: [low, next] }, ["panels"])} />
-      <NumberField label={m.equipment_matching_flat_fine()} tip={m.equipment_matching_flat_fine_tip()} unit={deg} min={0} step={0.5} value={values.flats.fineWithinDeg} onChange={(fineWithinDeg) => flats({ fineWithinDeg }, ["flatFine"])} error={shown(errors, "flatFine")} />
-      <NumberField label={m.equipment_matching_flat_warn()} tip={m.equipment_matching_flat_warn_tip()} unit={deg} min={0} step={0.5} value={values.flats.offeredWithinDeg} onChange={(offeredWithinDeg) => flats({ offeredWithinDeg }, ["flatOffered"])} error={shown(errors, "flatOffered")} />
+      <NumberField label={m.equipment_matching_centre()} unit={m.settings_unit_arcmin()} min={0} step={1} value={values.framing.maxCentreOffsetArcmin} onChange={(maxCentreOffsetArcmin) => framing({ maxCentreOffsetArcmin }, ["centre"])} error={shown(errors, "centre")} />
+      <NumberField label={m.equipment_matching_rotation()} unit={deg} min={0} max={180} step={1} value={values.framing.maxRotationDeg} onChange={(maxRotationDeg) => framing({ maxRotationDeg }, ["rotation"])} error={shown(errors, "rotation")} />
+      <NumberField label={m.equipment_matching_overlap()} unit={pct} min={0} max={100} step={1} value={values.framing.minOverlapPercent} onChange={(minOverlapPercent) => framing({ minOverlapPercent }, ["overlap"])} error={shown(errors, "overlap")} />
+      <NumberField label={m.equipment_matching_panel_min()} unit={pct} min={0} max={100} step={1} value={low} onChange={(next) => framing({ panelOverlapPercent: [next, high] }, ["panels"])} error={shown(errors, "panels")} />
+      <NumberField label={m.equipment_matching_panel_max()} unit={pct} min={0} max={100} step={1} value={high} onChange={(next) => framing({ panelOverlapPercent: [low, next] }, ["panels"])} />
+      <NumberField label={m.equipment_matching_flat_fine()} unit={deg} min={0} step={0.5} value={values.flats.fineWithinDeg} onChange={(fineWithinDeg) => flats({ fineWithinDeg }, ["flatFine"])} error={shown(errors, "flatFine")} />
+      <NumberField label={m.equipment_matching_flat_warn()} unit={deg} min={0} step={0.5} value={values.flats.offeredWithinDeg} onChange={(offeredWithinDeg) => flats({ offeredWithinDeg }, ["flatOffered"])} error={shown(errors, "flatOffered")} />
       <NumberField
         label={m.equipment_matching_window_nights()}
         tip={m.equipment_matching_window_nights_tip()}
@@ -268,7 +294,6 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
       />
       <NumberField
         label={m.equipment_matching_window_days()}
-        tip={m.equipment_matching_window_days_tip()}
         unit={m.calibration_unit_days()}
         min={0}
         step={1}
@@ -278,7 +303,6 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
       />
       <NumberField
         label={m.equipment_matching_temp_tolerance()}
-        tip={m.equipment_matching_temp_tolerance_tip()}
         unit={m.settings_unit_celsius()}
         min={0}
         step={0.5}
@@ -288,7 +312,6 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
       />
       <NumberField
         label={m.equipment_matching_drift_warning()}
-        tip={m.equipment_matching_drift_warning_tip()}
         unit={m.settings_unit_celsius()}
         min={0}
         step={0.5}
@@ -296,10 +319,10 @@ function MatchingDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         onChange={(driftWarningC) => set({ darkBias: { ...values.darkBias, driftWarningC } }, ["driftWarning"])}
         error={shown(errors, "driftWarning")}
       />
+      <SwitchField label={m.plate_solve_auto()} checked={values.plateSolve.auto} onChange={(auto) => set({ plateSolve: { auto } })} />
       <SwitchField label={m.settings_keep_raws()} tip={m.settings_keep_raws_tip()} checked={values.calibration.keepRawFrames} onChange={(keepRawFrames) => set({ calibration: { ...values.calibration, keepRawFrames } })} />
       <NumberField
         label={m.settings_old_master_after()}
-        tip={m.settings_old_master_after_tip()}
         unit={m.calibration_unit_days()}
         min={1}
         step={1}

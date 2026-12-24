@@ -9,7 +9,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
-import { type ActionResult, library, type LocationState, type MasterImportOutcome, type MasterImportPick, type MasterImportResult, type MasterImportRow } from "@/api/ipc"
+import { type ActionResult, library, type LocationState, type MasterImportOutcome, type MasterImportPick, type MasterImportResult, type MasterImportRow, type MasterReceiver } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
@@ -17,7 +17,7 @@ import type { Action, Column } from "@/components/app/contracts"
 import { ChoiceListField, SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { formatCount, formatExposure } from "@/lib/format"
+import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pathKey } from "@/lib/native-path"
 import { nameText } from "@/lib/path-text"
@@ -33,6 +33,9 @@ export interface VersionTarget {
 
 const importable = (row: MasterImportRow, target?: VersionTarget) =>
   target ? row.status.status === "new_version" && row.status.masterId === target.id : row.status.status === "new" || row.status.status === "new_version"
+/** "Ha · 12 Oct": a session the master is offered to. */
+const receiverText = (r: MasterReceiver) => [r.filter, r.night ? formatNight(r.night) : null].filter(Boolean).join(" · ") || "–"
+const sessionsText = (list: readonly MasterReceiver[]) => list.map(receiverText).join(", ")
 const imported = (outcome: MasterImportOutcome) => outcome.outcome === "imported" || outcome.outcome === "imported_version"
 
 function statusText(m: Messages, row: MasterImportRow, target?: VersionTarget): string {
@@ -66,6 +69,8 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: I
   const [picks, setPicks] = useState<MasterImportPick[]>([])
   const [rows, setRows] = useState<MasterImportRow[]>([])
   const [unticked, setUnticked] = useState<ReadonlySet<number>>(new Set())
+  // The opt-ins, unticked until the user ticks them (LIB-AC-41): "<row>:also" and "<row>:better".
+  const [optIns, setOptIns] = useState<ReadonlySet<string>>(new Set())
   const [chosenLocation, setLocation] = useState("")
   const [previewError, setPreviewError] = useState<string | null>(null)
   // Files the import refused for PlateVault's own copy at the destination (CAL-FR-07): each offers the reviewed Move to Trash, then imports again.
@@ -83,7 +88,10 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: I
     setPicks(next)
     setRows(result.data)
     // A new pick numbers different files, so its ticks start again; a camera choice re-reads the same files.
-    if (fresh) setUnticked(new Set())
+    if (fresh) {
+      setUnticked(new Set())
+      setOptIns(new Set())
+    }
     return result
   }
   const choose: Action = {
@@ -103,6 +111,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: I
     setPicks([])
     setRows([])
     setUnticked(new Set())
+    setOptIns(new Set())
     setPreviewError(null)
     setRefused([])
     setRetryError(null)
@@ -142,9 +151,23 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: I
       const result = await homeWrite(client, () => library.calibrationImportMastersConfirm(locationId, sent))
       if (result.ok) {
         const done = result.data.filter((r: MasterImportResult) => imported(r.outcome)).length
+        // Each ticked session is reassigned at the generation the review showed; one that changed since keeps what it had.
+        let kept = false
+        for (const [k, { i }] of selected.entries()) {
+          const row = rows[i]!
+          const outcome = result.data[k]?.outcome
+          const revision = result.data[k]?.masterRevision
+          if (!outcome || !imported(outcome) || revision == null || row.kind === null || !("masterId" in outcome)) continue
+          const ticked = [...(optIns.has(`${i}:also`) ? row.receiving.alsoUseFor : []), ...(optIns.has(`${i}:better`) ? row.receiving.betterFor : [])]
+          for (const session of ticked) {
+            const reassigned = await library.calibrationReassign(session.sessionId, row.kind, { form: "master", masterId: outcome.masterId, revision }, session.generation, [])
+            if (!reassigned.ok) kept = true
+          }
+        }
         // Results follow the order of the picks sent.
         const own = result.data.flatMap((r: MasterImportResult, k: number) => (r.outcome.outcome === "own_copy" ? [{ pick: sent[k]!, operationId: r.outcome.operationId }] : []))
-        onSettled(target && done === 1 ? m.calibration_add_version_added({ master: target.name }) : done === 0 ? m.calibration_import_none_imported() : done === result.data.length ? m.calibration_import_imported({ count: formatCount(done) }) : m.calibration_import_partly({ imported: formatCount(done), refused: formatCount(result.data.length - done) }))
+        const summary = target && done === 1 ? m.calibration_add_version_added({ master: target.name }) : done === 0 ? m.calibration_import_none_imported() : done === result.data.length ? m.calibration_import_imported({ count: formatCount(done) }) : m.calibration_import_partly({ imported: formatCount(done), refused: formatCount(result.data.length - done) })
+        onSettled(kept ? `${summary} ${m.calibration_import_repin_kept()}` : summary)
         reset()
         setRefused(own)
         keepOpen.current = own.length > 0
@@ -190,6 +213,27 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: I
             options={rows.flatMap((r, i) => (importable(r, target) ? [{ value: String(i), label: r.fileName }] : []))}
             onChange={(ticked) => setUnticked(new Set(rows.flatMap((r, i) => (importable(r, target) && !ticked.includes(String(i)) ? [i] : []))))}
           />
+          {rows.map((r, i) => {
+            if (!importable(r, target) || unticked.has(i)) return null
+            const { usedFor, alsoUseFor, betterFor } = r.receiving
+            const options = [
+              ...(alsoUseFor.length ? [{ value: "also", label: m.calibration_import_also_use({ sessions: sessionsText(alsoUseFor) }) }] : []),
+              ...(betterFor.length ? [{ value: "better", label: m.calibration_import_better_for({ sessions: sessionsText(betterFor) }) }] : []),
+            ]
+            return (
+              <div key={`receiving:${pathKey(r.path)}`}>
+                <p>{usedFor.length ? m.import_used_for({ sessions: sessionsText(usedFor) }) : m.import_used_for_none()}</p>
+                {options.length ? (
+                  <ChoiceListField
+                    label={r.fileName}
+                    value={options.filter((o) => optIns.has(`${i}:${o.value}`)).map((o) => o.value)}
+                    options={options}
+                    onChange={(ticked) => setOptIns((all) => new Set([...[...all].filter((key) => !key.startsWith(`${i}:`)), ...ticked.map((value) => `${i}:${value}`)]))}
+                  />
+                ) : null}
+              </div>
+            )
+          })}
           {rows.map((r, i) =>
             r.chooseCamera.length ? (
               <SelectField

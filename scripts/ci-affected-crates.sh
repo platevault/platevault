@@ -11,7 +11,9 @@
 # Conservative fallbacks (print the sentinel `ALL` and exit 0 — caller then runs
 # the full `cargo test --workspace`):
 #   - a rust-relevant changed file that maps to no workspace member, or
-#   - no changed files map to any crate but rust-relevant files changed.
+#   - no changed files map to any crate but rust-relevant files changed, or
+#   - FULL_SUITE=true in the environment (decide-lanes.sh found a changed path
+#     no filter recognises; it may not be a crate file, so it cannot be scoped).
 # Non-rust files (docs, frontend, etc.) on stdin are ignored.
 #
 # Usage:
@@ -27,6 +29,10 @@ is_rust_relevant() {
     *.rs) return 0 ;;
     */Cargo.toml | Cargo.toml) return 0 ;;
     crates/* | apps/desktop/src-tauri/* | tests/*) return 0 ;;
+    # Rust-lane inputs outside every member: tests embed the seed (include_bytes!)
+    # and generate the bindings, from crates that cannot be named from the path.
+    # They map to no member, so they select the full workspace.
+    assets/seed/* | apps/desktop/src/bindings/*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -57,6 +63,9 @@ edges_tsv() {
 affected_args() {
   local files members edges
   files=$(cat)
+
+  # An unknown path beside crate edits would otherwise be dropped below.
+  if [ "${FULL_SUITE:-}" = true ]; then echo "ALL"; return 0; fi
 
   members=$(members_tsv)
   edges=$(edges_tsv)
@@ -145,9 +154,29 @@ self_test() {
   out=$(printf 'tests/orphan_top_level.rs\n' | affected_args)
   assert_eq "orphan rust file -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
 
+  # A seed or bindings change beside a crate edit cannot be scoped to that crate.
+  out=$(printf 'assets/seed/seed.json\ncrates/e2e-tests/src/lib.rs\n' | affected_args)
+  assert_eq "seed + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  out=$(printf 'apps/desktop/src/bindings/types.ts\n' | affected_args)
+  assert_eq "bindings edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  # The workflow input boundary: the changes job's CSV, decoded as ci.yml's Rust
+  # step does. A quoted seed name holding a comma must still select ALL.
+  out=$(printf '"assets/seed/a,b.json",crates/e2e-tests/src/lib.rs' \
+    | python3 "$(dirname "${BASH_SOURCE[0]}")/ci/csv-paths.py" | affected_args)
+  assert_eq "CSV with a quoted seed name + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  out=$(printf 'docs/x.md,crates/patterns/src/lib.rs' \
+    | python3 "$(dirname "${BASH_SOURCE[0]}")/ci/csv-paths.py" | affected_args)
+  assert_contains "CSV: the last record is kept" "-p patterns" "$out"
+
   # Mixed docs + one crate: docs ignored, crate scoped.
   out=$(printf 'docs/x.md\ncrates/patterns/src/lib.rs\n' | affected_args)
   assert_contains "mixed docs+crate scopes to crate" "-p patterns" "$out"
+
+  # An unknown path (FULL_SUITE=true) beside a crate edit forces ALL, not a subset.
+  out=$(printf 'crates/patterns/src/lib.rs\nDockerfile\n' | FULL_SUITE=true affected_args)
+  assert_eq "unknown path + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
+  out=$(printf 'crates/patterns/src/lib.rs\nDockerfile\n' | FULL_SUITE=false affected_args)
+  assert_contains "crate edit without FULL_SUITE stays scoped" "-p patterns" "$out"
 
   [ "$fail" -eq 0 ] && echo "ci-affected-crates self-test: PASS" || { echo "ci-affected-crates self-test: FAIL"; return 1; }
 }

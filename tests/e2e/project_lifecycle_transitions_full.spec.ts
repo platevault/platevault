@@ -3,8 +3,7 @@
 
 /**
  * Playwright mock-mode: Journey 5 (spec 008/009/017) — the FULL project
- * lifecycle state machine, extending the single processing→completed button
- * already covered by `lifecycle_transitions.spec.ts`.
+ * lifecycle state machine.
  *
  * Phase B / batch 3 of the E2E revalidation (docs/development/
  * e2e-mock-coverage-audit-2026-07-05.md).

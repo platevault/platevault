@@ -21,6 +21,7 @@ app_core = { path = "../../../crates/app/core" }
 # `wire` exports their event payloads to the library-shell bindings.
 desktop_services = { path = "../../../crates/desktop/services", features = ["wire"] }
 platevault_core = { path = "../../../crates/platevault-core", features = ["wire"] }
+platevault_solver_seiza = { path = "../../../crates/solver/seiza" }
 persistence_library = { path = "../../../crates/persistence/library", features = ["wire"] }
 camino = { workspace = true }
 workflow_profiles = { path = "../../../crates/workflow/profiles" }
@@ -36,7 +37,7 @@ targeting = { path = "../../../crates/targeting" }
 # target.moon_opposition.batch (#634): geocentric Sun/Moon position
 # (sun_position/moon_position — not re-exported by `targeting`, which only
 # re-exports the coordinate primitives).
-skymath = "0.7.2"
+skymath = "0.8.0"
 contracts_core = { path = "../../../crates/contracts/core" }
 domain_core = { path = "../../../crates/domain/core" }
 fs_inventory = { path = "../../../crates/fs/inventory" }

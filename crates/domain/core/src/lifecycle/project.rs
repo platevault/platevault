@@ -229,6 +229,11 @@ mod tests {
         for &(from, to) in forbidden {
             assert!(!is_allowed(from, to), "expected ({from:?} → {to:?}) to be forbidden");
         }
+        // No-op detection lives in the use case before the table is consulted
+        // (research.md §5): the table itself must not include identity edges.
+        for &(from, to) in TRANSITIONS {
+            assert_ne!(from, to, "identity edge {from:?} must be absent");
+        }
     }
 
     /// Verify specific edges from the spec (spot checks).

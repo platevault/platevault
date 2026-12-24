@@ -48,7 +48,7 @@ import { nameText, pathText } from "@/lib/path-text"
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
 const TOKENS = ["view"] as const
 
-export function kindText(m: Messages, kind: ProfileKind): string {
+function kindText(m: Messages, kind: ProfileKind): string {
   const words: Record<ProfileKind, string> = { wbpp: m.settings_app_kind_wbpp(), siril: m.settings_app_kind_siril(), seti: m.settings_app_kind_seti(), generic: m.apps_other() }
   return words[kind]
 }
@@ -313,7 +313,6 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
       <SelectField<ProfileKind> label={m.apps_col_application()} value={values.kind} options={KINDS.map((value) => ({ value, label: kindText(m, value) }))} onChange={(kind) => set({ kind }, [])} />
       <TextField
         label={m.apps_col_path()}
-        tip={m.apps_path_tip()}
         value={values.executable ? pathText(values.executable) : ""}
         onChange={() => {}}
         placeholder={m.apps_not_located()}

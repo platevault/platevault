@@ -22,7 +22,7 @@ use platevault_model::{
 };
 use uuid::Uuid;
 
-use crate::support::{file_fingerprint, folder_identity, root_scope, DiskProbe, Fixture};
+use super::support::{file_fingerprint, folder_identity, root_scope, DiskProbe, Fixture};
 
 /// One scan of `files` with their own metadata, grouped by `grouping`.
 pub async fn scan_files<G>(
@@ -168,7 +168,7 @@ pub fn group_by_night(assets: &[Asset]) -> GroupingResult {
             m.image_type.as_deref().unwrap_or("?").to_lowercase(),
             night.unwrap_or_default(),
             m.filter.as_deref().unwrap_or("?"),
-            m.exposure_seconds.map(|v| v.to_string()).unwrap_or_default(),
+            m.exposure_seconds.map_or_default(|v| v.to_string()),
             m.camera.as_deref().unwrap_or("?"),
         );
         sessions.entry(key).or_default().push(asset.id);

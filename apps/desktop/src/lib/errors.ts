@@ -86,12 +86,3 @@ function unfinishedExportPath(err: ContractError): string | null {
   const path = (details as Record<string, unknown>).path;
   return typeof path === 'string' && path.length > 0 ? path : null;
 }
-
-/**
- * Normalise any thrown value to a native `Error`, preserving the message.
- * Useful when an upstream API expects an `Error` instance.
- */
-export function asError(err: unknown): Error {
-  if (err instanceof Error) return err;
-  return new Error(errMessage(err));
-}

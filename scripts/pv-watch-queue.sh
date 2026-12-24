@@ -45,11 +45,8 @@ gh pr list -R "$REPO" --state open --base main --limit 100 \
 # the rollup as a StatusContext (`context`, `state`), not a CheckRun (`name`,
 # `status`, `conclusion`). It is normalised to the CheckRun shape first.
 jq -e '
-  ["Detect changes (CI)",
-   "Unit + integration (L1+L2) — ubuntu-latest",
-   "UI mock-mode (Playwright)",
+  ["ci-gate / verdict",
    "Real-UI smoke (L3) — ubuntu-latest",
-   "Supply chain (cargo-deny)",
    "Release Gate",
    "license/cla"] as $required
   | [ .[]

@@ -33,6 +33,7 @@ import { after, SUCCEEDED } from "./fixtures/results"
 import { OPEN_WORK_SAMPLES } from "./fixtures/open-work"
 import { VIEW_EMPTY, VIEW_GROUPS, VIEW_MIXED, VIEW_ONE_GROUP, VIEW_PANELS } from "./fixtures/view-tree"
 import { ComponentSection, Specimen } from "./specimen"
+import { d } from "./dev-copy"
 
 /** Rows after the host applied a change to the picked kinds, as the library would answer the next read. */
 function applied(rows: CalibrationChoiceRow[], ids: ReadonlySet<string>, next: (row: CalibrationChoiceRow) => Pick<CalibrationChoiceRow, "choice" | "source" | "sourceLink">): CalibrationChoiceRow[] {
@@ -71,11 +72,10 @@ type SampleState = "live" | "loading" | "empty" | "error"
 
 /** Loading, Empty and Error: each press shows that state in place of the live one; a second press returns to it. */
 function StateToggles({ value, onChange }: { value: SampleState; onChange: (next: SampleState) => void }) {
-  const m = useMessages()
   const states: Array<[SampleState, string]> = [
-    ["loading", m.catalogue_datatable_state_loading()],
-    ["empty", m.catalogue_datatable_state_empty()],
-    ["error", m.catalogue_datatable_state_error()],
+    ["loading", d.catalogue_datatable_state_loading()],
+    ["empty", d.catalogue_datatable_state_empty()],
+    ["error", d.catalogue_datatable_state_error()],
   ]
   return (
     <div className="flex flex-wrap gap-1.5">
@@ -89,8 +89,7 @@ function StateToggles({ value, onChange }: { value: SampleState; onChange: (next
 }
 
 function useSampleError(sample: SampleState, retry: () => void) {
-  const m = useMessages()
-  return sample === "error" ? { message: m.catalogue_f4_error_message(), onRetry: retry } : undefined
+  return sample === "error" ? { message: d.catalogue_f4_error_message(), onRetry: retry } : undefined
 }
 
 function Diagrams() {
@@ -98,20 +97,20 @@ function Diagrams() {
   const [sample, setSample] = useState<SampleState>("live")
   const error = useSampleError(sample, () => setSample("live"))
   return (
-    <ComponentSection components={["CalibrationDiagram", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "PlaceLink"]} description={m.catalogue_f4_diagram_desc()} level={3}>
+    <ComponentSection components={["CalibrationDiagram", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "PlaceLink"]} description={d.catalogue_f4_diagram_desc()} level={3}>
       <div className="space-y-4">
-        <Specimen caption={m.catalogue_f4_states()}>
+        <Specimen caption={d.catalogue_f4_states()}>
           <div className="w-full space-y-2">
             <StateToggles value={sample} onChange={setSample} />
             <CalibrationDiagram level={4} groups={sample === "empty" ? [] : DIAGRAM_ONE_GROUP} loading={sample === "loading"} error={error} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_diagram_groups()}>
+        <Specimen caption={d.catalogue_f4_diagram_groups()}>
           <div className="w-full">
             <CalibrationDiagram level={4} groups={DIAGRAM_GROUPS} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_diagram_what_if()}>
+        <Specimen caption={d.catalogue_f4_diagram_what_if()}>
           <div className="w-full">
             <CalibrationDiagram level={4} groups={DIAGRAM_MIXED} />
           </div>
@@ -127,7 +126,7 @@ function Diagrams() {
             />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_diagram_mosaic()}>
+        <Specimen caption={d.catalogue_f4_diagram_mosaic()}>
           <div className="w-full">
             <CalibrationDiagram level={4} groups={DIAGRAM_PANELS} />
           </div>
@@ -138,7 +137,6 @@ function Diagrams() {
 }
 
 function Choices() {
-  const m = useMessages()
   const follow = useFollowLink()
   const [selected, setSelected] = useState<string[]>([])
   const [sample, setSample] = useState<SampleState>("live")
@@ -147,13 +145,13 @@ function Choices() {
   const [oneRows, oneActions] = useLocalChoices(ONE_SESSION_ROWS)
   const addFiles = () => follow({ to: "/import" })
   return (
-    <ComponentSection components={["CalibrationChoices", "ReviewPick"]} description={m.catalogue_f4_choices_desc()} level={3}>
+    <ComponentSection components={["CalibrationChoices", "ReviewPick"]} description={d.catalogue_f4_choices_desc()} level={3}>
       <div className="space-y-4">
-        <Specimen caption={m.catalogue_f4_choices_live()}>
+        <Specimen caption={d.catalogue_f4_choices_live()}>
           <div className="w-full space-y-2">
             <StateToggles value={sample} onChange={setSample} />
             <CalibrationChoices
-              label={m.catalogue_f4_choices_live()}
+              label={d.catalogue_f4_choices_live()}
               rows={sample === "empty" ? [] : rows}
               loading={sample === "loading"}
               error={error}
@@ -163,14 +161,14 @@ function Choices() {
             />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_choices_one()}>
+        <Specimen caption={d.catalogue_f4_choices_one()}>
           <div className="w-full">
-            <CalibrationChoices label={m.catalogue_f4_choices_one()} rows={oneRows} onAddFiles={addFiles} {...oneActions} />
+            <CalibrationChoices label={d.catalogue_f4_choices_one()} rows={oneRows} onAddFiles={addFiles} {...oneActions} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_choices_read_only()}>
+        <Specimen caption={d.catalogue_f4_choices_read_only()}>
           <div className="w-full">
-            <CalibrationChoices label={m.catalogue_f4_choices_read_only()} rows={READ_ONLY_ROWS} changeable={false} onConfirm={() => SUCCEEDED} onPick={() => SUCCEEDED} onNo={() => SUCCEEDED} />
+            <CalibrationChoices label={d.catalogue_f4_choices_read_only()} rows={READ_ONLY_ROWS} changeable={false} onConfirm={() => SUCCEEDED} onPick={() => SUCCEEDED} onNo={() => SUCCEEDED} />
           </div>
         </Specimen>
       </div>
@@ -179,31 +177,30 @@ function Choices() {
 }
 
 function Trees() {
-  const m = useMessages()
   const [sample, setSample] = useState<SampleState>("live")
   const error = useSampleError(sample, () => setSample("live"))
   return (
-    <ComponentSection components={["ViewFolderTree"]} description={m.catalogue_f4_tree_desc()} level={3}>
+    <ComponentSection components={["ViewFolderTree"]} description={d.catalogue_f4_tree_desc()} level={3}>
       <div className="space-y-4">
-        <Specimen caption={m.catalogue_f4_states()}>
+        <Specimen caption={d.catalogue_f4_states()}>
           <div className="w-full space-y-2">
             <StateToggles value={sample} onChange={setSample} />
-            <ViewFolderTree label={m.catalogue_f4_tree_one_group()} tree={sample === "empty" ? VIEW_EMPTY : VIEW_ONE_GROUP} mode="copy" loading={sample === "loading"} error={error} />
+            <ViewFolderTree label={d.catalogue_f4_tree_one_group()} tree={sample === "empty" ? VIEW_EMPTY : VIEW_ONE_GROUP} mode="copy" loading={sample === "loading"} error={error} />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_tree_symlinks()}>
+        <Specimen caption={d.catalogue_f4_tree_symlinks()}>
           <div className="w-full">
-            <ViewFolderTree label={m.catalogue_f4_tree_symlinks()} tree={VIEW_GROUPS} mode="symlink" />
+            <ViewFolderTree label={d.catalogue_f4_tree_symlinks()} tree={VIEW_GROUPS} mode="symlink" />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_tree_mixed()}>
+        <Specimen caption={d.catalogue_f4_tree_mixed()}>
           <div className="w-full">
-            <ViewFolderTree label={m.catalogue_f4_tree_mixed()} tree={VIEW_MIXED} mode="copy" />
+            <ViewFolderTree label={d.catalogue_f4_tree_mixed()} tree={VIEW_MIXED} mode="copy" />
           </div>
         </Specimen>
-        <Specimen caption={m.catalogue_f4_tree_panels()}>
+        <Specimen caption={d.catalogue_f4_tree_panels()}>
           <div className="w-full">
-            <ViewFolderTree label={m.catalogue_f4_tree_panels()} tree={VIEW_PANELS} mode="symlink" />
+            <ViewFolderTree label={d.catalogue_f4_tree_panels()} tree={VIEW_PANELS} mode="symlink" />
           </div>
         </Specimen>
       </div>
@@ -213,10 +210,9 @@ function Trees() {
 
 /** F5's duplicates badge on a session row: one extra copy, and several. */
 function Duplicates() {
-  const m = useMessages()
   return (
-    <ComponentSection components={["DuplicatesBadge"]} description={m.catalogue_f4_duplicates_desc()} level={3}>
-      <Specimen caption={m.catalogue_f4_duplicates_counts()}>
+    <ComponentSection components={["DuplicatesBadge"]} description={d.catalogue_f4_duplicates_desc()} level={3}>
+      <Specimen caption={d.catalogue_f4_duplicates_counts()}>
         <DuplicatesBadge summary={{ session: { id: "ses_m31_0902" }, duplicates: { copies: 1, bytes: 52_000_000 } }} />
         <DuplicatesBadge summary={{ session: { id: "ses_m31_0902" }, duplicates: { copies: 12, bytes: 624_000_000 } }} />
       </Specimen>
@@ -226,10 +222,9 @@ function Duplicates() {
 
 /** A session row's readiness (C10, D-W100): Ready, each step it still needs, and Trashed. */
 function Readiness() {
-  const m = useMessages()
   return (
-    <ComponentSection components={["ReadinessBadge"]} description={m.catalogue_f4_readiness_desc()} level={3}>
-      <Specimen caption={m.catalogue_f4_readiness_states()}>
+    <ComponentSection components={["ReadinessBadge"]} description={d.catalogue_f4_readiness_desc()} level={3}>
+      <Specimen caption={d.catalogue_f4_readiness_states()}>
         <ReadinessBadge readiness="ready" unreviewed={0} trashed={false} />
         <ReadinessBadge readiness="needs_target" unreviewed={0} trashed={false} />
         <ReadinessBadge readiness="needs_rig" unreviewed={0} trashed={false} />
@@ -244,7 +239,7 @@ function Readiness() {
 function MasterAge() {
   const m = useMessages()
   return (
-    <ComponentSection components={["MasterAgeBadge"]} description={m.catalogue_f4_master_age_desc()} level={3}>
+    <ComponentSection components={["MasterAgeBadge"]} description={d.catalogue_f4_master_age_desc()} level={3}>
       <Specimen caption={m.flow_master_old({ n: 165 })}>
         <MasterAgeBadge ageDays={165} />
       </Specimen>
@@ -254,10 +249,9 @@ function MasterAge() {
 
 /** A Location's free space on Home's Status and Settings › Locations: plenty, low under the saved share, and unknown. */
 function FreeSpace() {
-  const m = useMessages()
   return (
-    <ComponentSection components={["LocationFreeSpace"]} description={m.catalogue_f4_free_space_desc()} level={3}>
-      <Specimen caption={m.catalogue_f4_free_space_states()}>
+    <ComponentSection components={["LocationFreeSpace"]} description={d.catalogue_f4_free_space_desc()} level={3}>
+      <Specimen caption={d.catalogue_f4_free_space_states()}>
         <LocationFreeSpace location={{ freeBytes: 900_000_000_000, lowSpace: false }} />
         <LocationFreeSpace location={{ freeBytes: 40_000_000_000, lowSpace: true }} />
         <LocationFreeSpace location={{ freeBytes: null, lowSpace: null }} />
@@ -266,13 +260,12 @@ function FreeSpace() {
   )
 }
 
-/** A rig picker with no saved rig: where rigs are added, as text until Settings › Equipment is registered. */
+/** A rig picker with no saved rig: it offers to add one. */
 function NoRigs() {
-  const m = useMessages()
   return (
-    <ComponentSection components={["NoSavedRigs"]} description={m.catalogue_f4_no_rigs_desc()} level={3}>
-      <Specimen caption={m.catalogue_f4_no_rigs_state()}>
-        <NoSavedRigs />
+    <ComponentSection components={["NoSavedRigs"]} description={d.catalogue_f4_no_rigs_desc()} level={3}>
+      <Specimen caption={d.catalogue_f4_no_rigs_state()}>
+        <NoSavedRigs onCreated={() => undefined} />
       </Specimen>
     </ComponentSection>
   )
@@ -280,9 +273,8 @@ function NoRigs() {
 
 /** Home's Open work cells: the five stages, a time goal, a frame goal, several goals and none. */
 function OpenWork() {
-  const m = useMessages()
   return (
-    <ComponentSection components={["StageCell", "GoalsCell", "ProjectCell"]} description={m.catalogue_f4_open_work_desc()} level={3}>
+    <ComponentSection components={["StageCell", "GoalsCell", "ProjectCell"]} description={d.catalogue_f4_open_work_desc()} level={3}>
       {OPEN_WORK_SAMPLES.map((sample) => (
         <Specimen key={sample.project.project.id} caption={sample.project.project.name}>
           <ProjectCell project={sample.project} />
@@ -295,9 +287,8 @@ function OpenWork() {
 }
 
 export function F4Catalogue() {
-  const m = useMessages()
   return (
-    <Section title={m.catalogue_f4_title()}>
+    <Section title={d.catalogue_f4_title()}>
       <Diagrams />
       <Choices />
       <Trees />

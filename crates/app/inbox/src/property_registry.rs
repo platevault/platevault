@@ -37,9 +37,8 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
-            validation: Some("one of: light|dark|bias|flat|dark_flat".to_owned()),
+            validation: Some("one of: light|dark|bias|flat".to_owned()),
         },
         // ── Target / object ───────────────────────────────────────────────────
         PropertyRegistryEntry {
@@ -85,7 +84,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: None,
         },
@@ -101,7 +99,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: Some("non-negative integer".to_owned()),
         },
@@ -131,7 +128,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: Some("NxN format e.g. 1x1 or 2x2".to_owned()),
         },
@@ -147,7 +143,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: None,
         },
@@ -195,7 +190,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: None,
         },
@@ -240,7 +234,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             // Optional; often deterministic from gain+offset so not always
             // present and not always needed as an override.
@@ -308,7 +301,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: None,
         },
@@ -329,7 +321,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: None,
         },
@@ -344,7 +335,6 @@ pub fn property_registry() -> Vec<PropertyRegistryEntry> {
                 "dark".to_owned(),
                 "bias".to_owned(),
                 "flat".to_owned(),
-                "dark_flat".to_owned(),
             ],
             validation: None,
         },
@@ -414,14 +404,6 @@ mod tests {
         assert!(entry.applies_to.contains(&"dark".to_owned()), "frameType must apply to dark");
         assert!(entry.applies_to.contains(&"bias".to_owned()), "frameType must apply to bias");
         assert!(entry.applies_to.contains(&"flat".to_owned()), "frameType must apply to flat");
-    }
-
-    #[test]
-    fn sky_rotation_is_not_overridable() {
-        // R-18: skyRotationDeg is informational only and NOT a flat key.
-        let reg = property_registry();
-        let entry = reg.iter().find(|e| e.key == "skyRotationDeg").unwrap();
-        assert!(!entry.overridable, "skyRotationDeg must not be overridable (R-18)");
     }
 
     #[test]

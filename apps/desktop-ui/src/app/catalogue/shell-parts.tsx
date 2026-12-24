@@ -9,12 +9,14 @@ import { Activity, Crosshair, FolderKanban, History, House, Layers, Palette, Set
 import { type ReactNode, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { type ChecklistSection, ChecklistRing } from "@/components/app/checklist"
+import { HelpMenu } from "@/components/app/help-menu"
 import { type NavListGroup, NavList } from "@/components/app/nav-list"
 import { ThemeMenuItems, ThemePicker } from "@/components/app/theme-picker"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { SAMPLE_PROJECTS } from "./fixtures/library"
 import { ComponentSection } from "./specimen"
+import { d } from "./dev-copy"
 
 function Row({ caption, children }: { caption: string; children: ReactNode }) {
   return (
@@ -116,8 +118,8 @@ function useChecklist(): ChecklistSection[] {
       id: "goals",
       title: m.home_goals(),
       items: [
-        { id: "goal-ha", label: m.catalogue_shell_goal({ target: "NGC 7000", channel: "Ha", hours: 10 }), done: true },
-        { id: "goal-oiii", label: m.catalogue_shell_goal({ target: "NGC 7000", channel: "OIII", hours: 10 }), done: false },
+        { id: "goal-ha", label: d.catalogue_shell_goal({ target: "NGC 7000", channel: "Ha", hours: 10 }), done: true },
+        { id: "goal-oiii", label: d.catalogue_shell_goal({ target: "NGC 7000", channel: "OIII", hours: 10 }), done: false },
       ],
     },
   ]
@@ -133,24 +135,24 @@ export function ShellPartsCatalogue() {
   const [dismissedChecklist, setDismissedChecklist] = useState(false)
   return (
     <>
-      <ComponentSection components={["NavList"]} description={m.catalogue_shell_nav_desc()}>
+      <ComponentSection components={["NavList"]} description={d.catalogue_shell_nav_desc()}>
         <div className="space-y-3">
-          <Row caption={m.catalogue_shell_sidebar_current()}>
+          <Row caption={d.catalogue_shell_sidebar_current()}>
             <Sidebar>
               <NavList label={m.shell_nav_main()} groups={navGroups} current="sessions" />
             </Sidebar>
           </Row>
-          <Row caption={m.catalogue_shell_sidebar_recent()}>
+          <Row caption={d.catalogue_shell_sidebar_recent()}>
             <Sidebar>
               <NavList label={m.shell_nav_main()} groups={navGroups} current={recentId} holds={["projects"]} />
             </Sidebar>
           </Row>
-          <Row caption={m.catalogue_shell_rail_current()}>
+          <Row caption={d.catalogue_shell_rail_current()}>
             <Sidebar collapsed>
               <NavList label={m.shell_nav_main()} groups={navGroups} current="home" collapsed />
             </Sidebar>
           </Row>
-          <Row caption={m.catalogue_shell_content_settings()}>
+          <Row caption={d.catalogue_shell_content_settings()}>
             <div className="w-56 rounded-lg border border-border">
               <NavList label={m.settings_sections()} groups={settingsGroups} current="appearance" surface="content" />
             </div>
@@ -158,9 +160,9 @@ export function ShellPartsCatalogue() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["ChecklistRing"]} description={m.catalogue_shell_checklist_desc()}>
+      <ComponentSection components={["ChecklistRing"]} description={d.catalogue_shell_checklist_desc()}>
         <div className="space-y-3">
-          <Row caption={m.catalogue_shell_expanded()}>
+          <Row caption={d.catalogue_shell_expanded()}>
             <Sidebar>
               <div className="flex flex-col gap-px p-2">
                 {dismissedChecklist ? (
@@ -174,7 +176,7 @@ export function ShellPartsCatalogue() {
               <NavList label={m.shell_nav_utilities()} groups={utilityGroups} current={null} />
             </Sidebar>
           </Row>
-          <Row caption={m.catalogue_shell_rail()}>
+          <Row caption={d.catalogue_shell_rail()}>
             <Sidebar collapsed>
               <div className="flex flex-col gap-px p-2">
                 <ChecklistRing title={m.onboarding_getting_started()} sections={checklist} collapsed />
@@ -185,14 +187,33 @@ export function ShellPartsCatalogue() {
         </div>
       </ComponentSection>
 
-      <ComponentSection components={["ThemePicker"]} description={m.catalogue_shell_theme_desc()}>
+      <ComponentSection components={["HelpMenu"]} description={d.catalogue_shell_help_desc()}>
         <div className="space-y-3">
-          <Row caption={m.catalogue_shell_form()}>
+          <Row caption={d.catalogue_shell_expanded()}>
+            <Sidebar>
+              <div className="flex flex-col gap-px p-2">
+                <HelpMenu collapsed={false} />
+              </div>
+            </Sidebar>
+          </Row>
+          <Row caption={d.catalogue_shell_rail()}>
+            <Sidebar collapsed>
+              <div className="flex flex-col gap-px p-2">
+                <HelpMenu collapsed />
+              </div>
+            </Sidebar>
+          </Row>
+        </div>
+      </ComponentSection>
+
+      <ComponentSection components={["ThemePicker"]} description={d.catalogue_shell_theme_desc()}>
+        <div className="space-y-3">
+          <Row caption={d.catalogue_shell_form()}>
             <div className="w-full max-w-3xl">
               <ThemePicker />
             </div>
           </Row>
-          <Row caption={m.catalogue_shell_menu_items()}>
+          <Row caption={d.catalogue_shell_menu_items()}>
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
                 <Palette aria-hidden="true" data-icon="inline-start" />

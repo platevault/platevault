@@ -8,7 +8,6 @@
 //! inputs that pass the hard checks, best first, each with the cautions that
 //! keep it from being pinned automatically. Only a top input with no caution
 //! is pinned; any other top input is a suggestion that needs confirmation.
-//! Dark flats are never an input (D-W93).
 
 use serde::{Deserialize, Serialize};
 use time::Date;

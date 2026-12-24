@@ -25,13 +25,12 @@ import { ActionError, toast } from "@/components/app/feedback"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
-import { formatCount, formatExposure, formatTime } from "@/lib/format"
+import { EMPTY, formatCount, formatExposure, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { useReviewWrites } from "./queries"
 import { pathText } from "@/lib/path-text"
 
 const NONE = "none"
-const DASH = "–"
 
 type Phase = { kind: "choose" } | { kind: "reading" } | { kind: "review"; review: ImportReview_Serialize } | { kind: "failed"; message: string }
 
@@ -49,7 +48,7 @@ export interface ImportMeasurementsProps {
  * read or differ from the digest PlateVault recorded (the basis fingerprint), or the library refused them as changed
  * since review. Mirrors the library's own hold at confirmation.
  */
-export function heldReason(m: Messages, row: ImportRow_Serialize, changed: ReadonlySet<string> = new Set()): string | null {
+function heldReason(m: Messages, row: ImportRow_Serialize, changed: ReadonlySet<string> = new Set()): string | null {
   if (row.assetId === null || row.basis === null) return null
   if (changed.has(row.assetId)) return m.importdlg_changed_since_review()
   if (row.basis.sha256 === null) return m.importdlg_row_not_attached_unreadable()
@@ -84,12 +83,11 @@ function matchWord(m: Messages, row: ImportRow_Serialize): string {
 /** A column's mapping in words: mapped columns sit next to their built-in metric; others say why they do not import. */
 function mappingWord(m: Messages, column: ImportColumn): string {
   if (column.class === "mapped") {
-    if (column.header === "FWHM") return m.importdlg_note_fwhm()
     if (column.header === "Eccentricity") return m.importdlg_note_eccentricity()
     if (column.header === "Stars") return m.importdlg_note_stars()
     return m.review_import_imported_unverified()
   }
-  if (column.class === "excluded" || column.reason === "decision_not_imported") return m.importdlg_note_approved()
+  if (column.class === "excluded" || column.reason === "decision_not_imported") return m.importdlg_not_imported()
   return `${m.importdlg_not_imported()} · ${unmappedReason(m, column.reason)}`
 }
 
@@ -99,8 +97,6 @@ function unmappedReason(m: Messages, reason: string | null): string {
     case "missing_units":
     case "no_declared_units":
       return m.review_import_reason_units()
-    case "circular_psf":
-      return m.review_import_reason_circular_psf()
     case "not_supported":
       return m.review_import_reason_not_supported()
     default:
@@ -205,7 +201,7 @@ export function ImportMeasurementsDialog({ open, onOpenChange, frames, writes, h
       static: true,
       cell: (row) => {
         if (row.assetId !== null) return nameOf(row.assetId)
-        if (row.match !== "ambiguous" || row.index === null) return DASH
+        if (row.match !== "ambiguous" || row.index === null) return EMPTY
         const index = row.index
         const others = taken(row)
         return (
@@ -226,14 +222,14 @@ export function ImportMeasurementsDialog({ open, onOpenChange, frames, writes, h
       cell: (row) => {
         const why = heldReason(m, row, changed)
         if (why) return row.basis?.sha256 === null ? m.importdlg_badge_unreadable() : m.importdlg_badge_changed()
-        return row.assetId === null && !choiceOf(row) ? m.importdlg_unattached() : DASH
+        return row.assetId === null && !choiceOf(row) ? m.importdlg_unattached() : EMPTY
       },
     },
   ]
 
   const mappingColumns: Column<ImportColumn>[] = [
     { id: "header", header: m.importdlg_col_csv(), rowHeader: true, static: true, cell: (column) => column.header },
-    { id: "unit", header: m.importdlg_col_unit(), static: true, cell: (column) => column.units ?? DASH },
+    { id: "unit", header: m.importdlg_col_unit(), static: true, cell: (column) => column.units ?? EMPTY },
     { id: "mapping", header: m.importdlg_col_mapping(), static: true, cell: (column) => mappingWord(m, column) },
   ]
 

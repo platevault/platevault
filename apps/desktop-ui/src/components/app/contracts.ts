@@ -70,7 +70,7 @@ export interface QuickUndo {
  * switch. Every runner (`useAction`) applies it, so pages declare both forms
  * and never read the switch.
  */
-export interface QuickAction {
+interface QuickAction {
   /**
    * One-click: `run` commits in place, without its `confirm`. `undo` is
    * called just before `run`, so it captures the state its Undo restores; the
@@ -237,22 +237,7 @@ interface ColumnBase<T> {
   hideable?: boolean
   /** A hideable column that starts hidden, until the user shows it from the Columns menu. */
   defaultHidden?: boolean
+  /** The header may wrap onto a second line, so a long label over short values does not widen the column. */
+  wrapHeader?: boolean
 }
 
-/**
- * "Add {value} to {rig}" in a session (PLAN-EQ-FR-04, D-W127): what Settings ›
- * Equipment offers for a FILTER value no filter of the session's confirmed rig
- * matches. Each filter record that already matches it, from another rig, is
- * offered as "Add {filter}" and reused; then a new filter, through the filter
- * dialog prefilled with the value and the bands it likely passes. The intake
- * Rig step (P3) hosts it; slice E implements it (`AddFilterToRig`), and the
- * route injects it.
- */
-export interface AddFilterToRigProps {
-  /** The unknown FILTER value and the rig it goes onto (the library's rig id); null while there is none, and the prompt offers nothing. */
-  unknown: { value: string; rigId: string } | null
-  /** Renders the host's action bar with the prompt's actions. */
-  children: (actions: Action[]) => ReactNode
-  /** Where focus goes once the filter is on the rig: adding removes the prompt that was used. */
-  focusAfterAdd: () => HTMLElement | null
-}

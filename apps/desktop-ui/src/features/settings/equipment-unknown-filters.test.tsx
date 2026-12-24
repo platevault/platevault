@@ -8,12 +8,12 @@ import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Rig, RigFilterInput, RigFilterValues, RigHiddenFilter } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
-import { DEFAULT_LOCALE, LOCALES, m } from "@/lib/i18n"
+import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, refusal, settingsHost } from "./__fixtures__/settings-host"
 import { guessBands } from "./equipment-unknown-filters"
@@ -93,13 +93,38 @@ describe("guessBands", () => {
     expect(guessBands("Lum")).toEqual(["L"])
     expect(guessBands("Clear")).toEqual([])
   })
-})
 
-describe.each(LOCALES)("Settings › Equipment unknown filters in %s", (locale) => {
-  beforeEach(() => {
-    act(() => setLocale(locale))
+  it("matches whole words only, not substrings", () => {
+    expect(guessBands("Sharpstar L")).toEqual(["L"])
+    expect(guessBands("Alpha")).toEqual([])
+    expect(guessBands("Shared")).toEqual([])
+    expect(guessBands("Antlia 3nm Ha")).toEqual(["Ha"])
+    expect(guessBands("H-alpha 7nm")).toEqual(["Ha"])
+    expect(guessBands("Baader O-III")).toEqual(["OIII"])
+    expect(guessBands("Red")).toEqual(["R"])
   })
 
+  it("treats digits and underscores as separators, not word characters", () => {
+    expect(guessBands("Ha7nm")).toEqual(["Ha"])
+    expect(guessBands("Ha_7nm")).toEqual(["Ha"])
+    expect(guessBands("Ha3nm")).toEqual(["Ha"])
+    expect(guessBands("OIII_3nm")).toEqual(["OIII"])
+    expect(guessBands("SII_3nm")).toEqual(["SII"])
+  })
+
+  it("keeps near-misses out", () => {
+    expect(guessBands("Halpha")).toEqual(["Ha"])
+    expect(guessBands("Luminance")).toEqual(["L"])
+    expect(guessBands("OIII")).toEqual(["OIII"])
+    expect(guessBands("Hb")).toEqual([])
+    expect(guessBands("Alpha")).toEqual([])
+    expect(guessBands("Lumen")).toEqual([])
+    expect(guessBands("Redshift")).toEqual([])
+    expect(guessBands("Shared")).toEqual([])
+  })
+})
+
+describe("Settings › Equipment unknown filters", () => {
   it(
     "Not now hides the notice under Hidden and Show brings it back, with the filter list unchanged",
     async () => {

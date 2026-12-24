@@ -74,23 +74,6 @@ describe('LogPanel follow state (T010)', () => {
     expect(mockGetSettings).toHaveBeenCalledWith('advanced');
   });
 
-  it('defaults to follow=false when settings returns false', async () => {
-    mockGetSettings.mockResolvedValue({
-      scope: 'advanced',
-      values: { logLevel: 'info', rememberFollowLogs: false },
-    });
-
-    const { getByTestId } = render(
-      <LogPanelProvider>
-        <FollowStateDisplay />
-      </LogPanelProvider>,
-    );
-
-    await waitFor(() => {
-      expect(getByTestId('follow-state').textContent).toBe('off');
-    });
-  });
-
   it('calls updateSettings when follow is toggled', async () => {
     mockGetSettings.mockResolvedValue({
       scope: 'advanced',

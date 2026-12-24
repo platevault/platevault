@@ -1,11 +1,10 @@
 # Managed CI: do not edit job logic here. Change parameters, or the shared workflows in sjors-agentic/ci-workflows.
 #
-# Shared blocks from sjors-agentic/ci-workflows: the runner selectors and the
-# supply-chain audit. The other jobs stay local: no shared block runs this
-# repository's lane planner (`changes`), ratchets, scoped test selection, Tauri
-# system libraries, Xvfb groups or the check-gates.sh aggregates that ruleset
-# 29349839 requires by name. Pool routing is best-effort: a routed job runs on
-# ubuntu-latest when the pool is busy or unreachable.
+# Shared block from sjors-agentic/ci-workflows: the supply-chain audit. The other
+# jobs stay local: no shared block runs this repository's lane planner
+# (`changes`), ratchets, scoped test selection, Tauri system libraries, Xvfb
+# groups or the check-gates.sh verdict that rulesets 29349839 and 25950814 require by
+# name. This is a public repository, so every job runs on ubuntu-latest.
 #
 # No fast gate: in the 30 merge groups of 2026-12-19 and 2026-12-20 the slow stage
 # took 10 minutes or more in 11 and a median of 2.9 minutes, so one stage stays
@@ -15,8 +14,8 @@ name: CI
 
 # Feature 037 — automated real-stack verification on every change.
 # - Unit + integration (L1+L2): real-backend integration + lint + bindings-drift
-#   gates, split into parallel Linux jobs behind one required aggregate context
-#   (the `integration` job). Pull requests, the merge queue and main run on
+#   gates, split into parallel Linux jobs behind the one required context of this
+#   workflow, "ci-gate / verdict" (the `verdict` job). Pull requests, the merge queue and main run on
 #   ubuntu-latest only; Windows and macOS run before a release, in
 #   platform-tests.yml (called by release-candidate.yml).
 # - Heavy tier (heavy.yml): mock-mode Playwright, the perf baseline, the MCP
@@ -28,16 +27,21 @@ name: CI
 # desktop_shell under the `e2e` feature flag — no external per-OS WebDriver
 # binary required. WebdriverIO has been retired.
 #
-# Pull requests run only the fast gates (guards, clippy, drift, lint, typecheck,
-# cargo-deny, copy). The queue lanes (Rust test shards, vitest, doctests, the
-# catalog Xvfb tests) run in the merge queue and on main, against the real merge
-# result (`heavy` output of `changes`; the name predates the heavy tier).
-# Required contexts still report on a PR because the
-# aggregates run under `always()` and a skipped job counts as passing.
+# Pull requests run the fast gates (guards, clippy, drift, lint, typecheck,
+# cargo-deny, copy) plus the tests the change affects: the Rust shards scoped to
+# the changed crates and their reverse dependencies (scripts/ci-affected-crates.sh)
+# and vitest scoped with `vitest related`. A full-suite trigger (workflows,
+# lockfiles, root manifests, Taskfile.yml, scripts, an unknown path) runs both whole
+# suites. Doctests and the catalog Xvfb tests run in the merge queue and on main
+# only. The merge queue and main run every test lane in full whatever the change
+# and whatever `changes` decided, even when it failed: their job guards read
+# `github.event_name`, not a lane output.
+# The required context still reports on a PR because the `verdict` job runs
+# under `always()` and decides which skipped jobs are idle by design.
 #
 # Path-aware gating (see the `changes` job): work that a change cannot affect is
 # skipped. Full-suite triggers (workflows, Cargo/lockfiles, package manifests,
-# justfile, scripts) force everything to run via `force_full`.
+# Taskfile.yml, scripts) force everything to run via `force_full`.
 #
 # A job that would have NOTHING meaningful left to do must be skipped at JOB
 # level, never step-by-step. A job whose every step is skipped still concludes
@@ -76,36 +80,13 @@ on:
   merge_group:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # Cancel superseded runs on branches, but never on `main` (#1203).
-  #
-  # Every main push shares one concurrency group, because `github.ref` is
-  # `refs/heads/main` for all of them. A blanket `true` therefore made each
-  # merge cancel the previous merge's run, and during a merge campaign no main
-  # run survived to report: `6e624adc` and `67f48ee9` landed five minutes apart
-  # and both concluded `cancelled,cancelled`.
-  #
-  # That silently emptied main's gate for unit, integration and mock-mode UI —
-  # the suites this workflow owns. It is worse than a plain outage because it is
-  # merge-rate dependent: when merges space out a run completes and main looks
-  # green, so the gap only opens during periods of highest change velocity,
-  # which is exactly when verification matters most.
-  #
-  # e2e.yml took the same fix in #1268; this is the other half.
-  #
-  # `cancelled` still appears on main, and that is expected — not a regression
-  # of #1203. With `false`, GitHub keeps the in-flight run plus ONE queued run
-  # per group and evicts intermediate pending runs. Measured on main minutes
-  # after this landed: `f3668b86` survived while `89025366`, `b37b072e` and
-  # `30e29bd1` were each evicted while queued.
-  #
-  # So the guarantee is "main always has a recent run that completes", NOT
-  # "every main commit is verified". Individual intermediate commits can still
-  # go unverified when merges land seconds apart. That is the bounded cost that
-  # keeps this from serialising the queue indefinitely.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
-  # Never cancel a merge-queue run either: each group has its own
-  # gh-readonly-queue ref, and the queue itself removes a run it no longer needs.
+  # One group per pull request, so a push replaces the run it supersedes. Every other
+  # event gets a group of its own (event, commit, run id) and is never cancelled, so no
+  # main push or merge-queue entry evicts or cancels another run (#1203: a shared main
+  # group left main with no completed run during a merge campaign, and a pending run in
+  # a shared group is evicted by the next one).
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.event_name, github.sha, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Incremental artifacts are not reusable across CI runs and only bloat the cache.
 env:
@@ -121,8 +102,8 @@ env:
   # part that actually matters when a test or journey fails -- while dropping
   # the type and variable debuginfo that dominates the size. A full strip would
   # be smaller still but loses backtrace line numbers, a bad trade for a test
-  # suite. Set here rather than as a `[profile.*]` in Cargo.toml so local
-  # developer builds keep full debuginfo. See issue #1250.
+  # suite. The root Cargo.toml sets the same `line-tables-only` for local
+  # dev and test builds and none for dependencies. See issue #1250.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
@@ -151,15 +132,26 @@ jobs:
       rust: ${{ steps.decide.outputs.rust }}
       frontend: ${{ steps.decide.outputs.frontend }}
       frontend_full: ${{ steps.decide.outputs.frontend_full }}
+      # Run the whole Rust and vitest suites, not the affected subset, whatever
+      # else changed beside it: a full-suite trigger (force_full_shared) or a
+      # changed path that matches no filter.
+      full_suite: ${{ steps.decide.outputs.full_suite }}
       docs_only: ${{ steps.decide.outputs.docs_only }}
+      # The cargo half of the drift check (`generated-drift`) runs only when a
+      # generator input changed. A Rust change confined to test files skips it.
+      drift_cargo: ${{ steps.decide.outputs.drift_cargo }}
       scripts: ${{ steps.filter.outputs.scripts }}
       spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
+      # How a pull request scopes the two vitest jobs (decide-lanes.sh). The
+      # merge queue and main run both in full and never read these. Each is
+      # full, related or none: none (a docs-only change) skips the job.
+      desktop_vitest: ${{ steps.decide.outputs.desktop_vitest }}
+      ui_vitest: ${{ steps.decide.outputs.ui_vitest }}
       all_files: ${{ steps.filter.outputs.all_files }}
-      # Queue lanes (Rust test shards, vitest, doctests, catalog Xvfb) run only
-      # in the merge queue and on main. A pull request keeps the fast gates, so
-      # the same suite is not paid for on every push and again in the queue.
-      # Required contexts still report: skipped jobs count as passing, and the
-      # two aggregates (check-gates.sh) expect these jobs only when this is true.
+      # True in the merge queue and on main. Lint (clippy, frontend-lint,
+      # catalog-copy) runs only when it is false, on the pull request. The test
+      # lanes do not read it: their guards read `github.event_name` directly, so
+      # the queue and main run them even when this job failed.
       # The name predates the heavy tier, which is `heavy_tier` below.
       heavy: ${{ github.event_name != 'pull_request' }}
       # The heavy tier (heavy.yml) on a pull request: true only when the PR has
@@ -173,7 +165,7 @@ jobs:
       # can have skipped them. The workspace tests, which seed no cache, are then
       # skipped: the queue ran them on the same
       # tree. Everything else still runs on the push, because the Rust and vitest
-      # jobs fill the caches that queue runs restore, and the aggregates need a
+      # jobs fill the caches that queue runs restore, and the verdict job needs a
       # green run of the exact main SHA (scripts/pv-watch-queue.sh). Absent,
       # failed or unreadable evidence reads as false and runs everything.
       queue_covered: ${{ steps.queue.outputs.covered || 'false' }}
@@ -199,26 +191,24 @@ jobs:
           filters: |
             all:
               - '**'
-            # force_full, split per lane: a dependency-graph change forces only
-            # the lane whose graph moved. A Cargo.lock bump does not invalidate
-            # the frontend suite, and a pnpm-lock.yaml bump does not invalidate
-            # the Rust suite. Shared drivers still force BOTH, because they can
-            # change how either lane executes.
-            #
-            # Deliberately NOT '.github/workflows/**': editing e2e.yml or
-            # release-please.yml cannot change how ci.yml runs its lanes, and
-            # treating every workflow edit as a full-suite trigger is what made
-            # a Rust-only refactor (#1169) run the entire frontend suite.
+            # force_full, split per lane: a crate or package manifest forces only
+            # the lane whose graph moved. Shared drivers force BOTH lanes and
+            # set full_suite, so both run their whole suite: the lockfiles and
+            # root manifests (they move every crate or package at once), the
+            # Taskfile.yml, scripts and ci.yml. Other workflow files match no filter,
+            # so `unclassified` runs both whole suites for them.
             force_full_shared:
-              - 'justfile'
+              - 'Taskfile.yml'
               - 'scripts/**'
               - '.github/workflows/ci.yml'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
             force_full_rust:
               - '**/Cargo.toml'
-              - 'Cargo.lock'
             force_full_frontend:
               - '**/package.json'
-              - 'pnpm-lock.yaml'
             # Frontend inputs the vitest module graph cannot see, so `vitest
             # related` would silently skip tests that depend on them: runner
             # config, the setup file, global styles/tokens, the i18n
@@ -241,6 +231,29 @@ jobs:
               # Without this entry a seed-refresh PR touching only these blobs
               # skips `integration` entirely, including the digest guard.
               - 'assets/seed/**'
+              # Generated by the Rust exporters (`task check-generated`). An
+              # edit of the artifact alone has to run them: the no-Rust
+              # `contracts-drift` job does not regenerate the bindings, so a
+              # hand edit would pass it.
+              - 'apps/desktop/src/bindings/**'
+            # What can change a generated artifact: the `rust` patterns minus the
+            # test directories, plus the inputs of the declaration generators
+            # (`task check-generated` reads specs/*/contracts and
+            # packages/contracts). Only plain directory globs are excluded. The
+            # desktop_shell test directory is not: `bindings.rs` there writes the
+            # bindings, and a character-class exclusion for it (`[!b]`) matched the
+            # wrong files under picomatch 2.3.1.
+            drift_inputs:
+              - 'crates/**'
+              - 'apps/desktop/src-tauri/**'
+              - '**/*.rs'
+              - 'assets/seed/**'
+              - 'apps/desktop/src/bindings/**'
+              - 'specs/*/contracts/**'
+              - 'packages/contracts/**'
+              - '!tests/**'
+              - '!crates/**/tests/**'
+              - '!crates/e2e-tests/**'
             frontend:
               - 'apps/desktop/src/**'
               - 'apps/desktop-ui/**'
@@ -250,6 +263,25 @@ jobs:
               - '**/*.ts'
               - '**/*.tsx'
               - '**/*.css'
+            # These three narrow other filters and scope the two vitest jobs on a
+            # pull request only (decide-lanes.sh). Each matches a changed file
+            # that `vitest related` cannot follow, so the job runs its whole
+            # suite: a desktop file outside the source modules and the Rust
+            # crate, a desktop-ui file outside its source modules, and the
+            # desktop-ui setup file, which every desktop-ui spec loads.
+            desktop_other:
+              - 'apps/desktop/**'
+              - '!apps/desktop/src/**/*.ts'
+              - '!apps/desktop/src/**/*.tsx'
+              - '!apps/desktop/src-tauri/**'
+              - '!**/*.md'
+            desktop_ui_other:
+              - 'apps/desktop-ui/**'
+              - '!apps/desktop-ui/src/**/*.ts'
+              - '!apps/desktop-ui/src/**/*.tsx'
+              - '!**/*.md'
+            desktop_ui_setup:
+              - 'apps/desktop-ui/src/test/**'
             scripts:
               - 'scripts/**'
             # Feeds the TypeScript declaration generator, so it has to trigger
@@ -268,18 +300,22 @@ jobs:
               - 'AGENTS.md'
             # True when some changed file matches none of the patterns above,
             # so a doc beside it cannot hide it. The '!' list is every pattern
-            # of the other filters (except `all`), verbatim;
+            # of the other filters (except `all` and the four that only narrow
+            # another: drift_inputs, desktop_other, desktop_ui_other, desktop_ui_setup),
+            # verbatim;
             # scripts/ci/test-decide-lanes.sh fails when the two drift.
             # Accepted gap: a filename containing a line break matches no filter, so it is not flagged here.
             unclassified:
               - '**'
-              - '!justfile'
+              - '!Taskfile.yml'
               - '!scripts/**'
               - '!.github/workflows/ci.yml'
-              - '!**/Cargo.toml'
+              - '!Cargo.toml'
               - '!Cargo.lock'
-              - '!**/package.json'
+              - '!package.json'
               - '!pnpm-lock.yaml'
+              - '!**/Cargo.toml'
+              - '!**/package.json'
               - '!apps/desktop/vitest.config.ts'
               - '!apps/desktop/vite.config.ts'
               - '!apps/desktop/vitest.setup.ts'
@@ -292,6 +328,7 @@ jobs:
               - '!tests/**'
               - '!**/*.rs'
               - '!assets/seed/**'
+              - '!apps/desktop/src/bindings/**'
               - '!apps/desktop/src/**'
               - '!apps/desktop-ui/**'
               - '!apps/desktop/public/**'
@@ -321,13 +358,18 @@ jobs:
           SCRIPTS: ${{ steps.filter.outputs.scripts }}
           DOCS: ${{ steps.filter.outputs.docs }}
           UNCLASSIFIED: ${{ steps.filter.outputs.unclassified }}
+          DRIFT_INPUTS: ${{ steps.filter.outputs.drift_inputs }}
+          SPEC_CONTRACTS: ${{ steps.filter.outputs.spec_contracts }}
+          DESKTOP_OTHER: ${{ steps.filter.outputs.desktop_other }}
+          DESKTOP_UI_OTHER: ${{ steps.filter.outputs.desktop_ui_other }}
+          DESKTOP_UI_SETUP: ${{ steps.filter.outputs.desktop_ui_setup }}
         run: |
           set -euo pipefail
           # These test the CI scripts and ci.yml's own `if:` expressions, not the
           # app (test-check-gates.sh alone is about 30 s). The drift test for the
           # filter lists is cheap and also guards `force_full_shared` itself, so
-          # it always runs. The other three run when a file they read changed:
-          # `justfile`, `scripts/**` or ci.yml, which is `force_full_shared`.
+          # it always runs. The other five run when a file they read changed:
+          # `Taskfile.yml`, `scripts/**` or ci.yml, which is `force_full_shared`.
           # A clean 'false' is the only value that skips them; an empty or
           # unexpected output runs them.
           bash scripts/ci/test-decide-lanes.sh
@@ -335,6 +377,8 @@ jobs:
             bash scripts/ci/test-check-gates.sh
             bash scripts/ci/test-rust-selection.sh
             bash scripts/ci/test-queue-covered.sh
+            bash scripts/ci/test-vitest-related-args.sh
+            bash scripts/ci/test-install-tauri-linux-deps.sh
           fi
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 
@@ -348,8 +392,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Linux-only CI, split into parallel jobs.
   #
-  # Pull requests, the merge queue and pushes to main run on the self-hosted pool
-  # when a runner is idle (routing is best-effort) and on ubuntu-latest otherwise.
+  # Pull requests, the merge queue and pushes to main run on ubuntu-latest.
   # Windows and macOS run before a release, in platform-tests.yml, which
   # release-candidate.yml calls for every candidate (owner ruling 2026-12-17: the
   # queue was waiting on a 33 min Windows leg and a 61 min macOS leg).
@@ -359,25 +402,24 @@ jobs:
   #
   #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
   #            +- clippy            both clippy runs
-  #            +- rust-tests (x3)   hash shards, each building its own slice
-  #            +- rust-selection    the whole selection was not empty by accident
+  #            +- rust-tests (x6)   hash shards, each building its own slice
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
-  #            +- generated-drift   just check-generated
-  #            +- contracts-drift   just check-contracts-ts (no Rust lane)
+  #            +- generated-drift   task check-generated
+  #            +- contracts-drift   task check-contracts-ts (no Rust lane)
   #            +- frontend-lint
   #            +- frontend-typecheck  typecheck + build + bundle size
   #            +- frontend-tests (x4) vitest shards
   #            +- frontend-workspace-tests  packages and desktop-ui
   #            +- ...
-  #   all of the above -- integration  the required aggregate, see below
+  #   all of the above -- verdict  the required aggregate, see below
   #
   # Every gate that ran before still runs, with the same condition, except the
   # release desktop_shell check, the MCP bridge tests, the perf baseline and
   # mock-mode Playwright: they moved to the heavy tier (heavy.yml, the `heavy`
   # job below). Each job
   # skips at JOB level when its lane is idle (never step by step; see the header
-  # for why), and `integration` turns the set into one required context.
+  # for why), and `verdict` turns the set into one required context.
   # ---------------------------------------------------------------------------
 
   # Fast greps and formatting. No compile, so no rust-cache. fetch-depth 2: the
@@ -387,14 +429,14 @@ jobs:
   # closed. Matches `dead-caller-main`.
   rust-guards:
     name: Rust guards (fmt + ratchets)
-    needs: [changes, select-runner-light]
+    needs: changes
     # `scripts` arms the ratchets too: a scripts-only edit that weakens one must
     # run it against itself.
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true') }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -405,7 +447,7 @@ jobs:
           shared-key: ci-guards-v1
           cache: 'false'
           components: rustfmt
-          tools: just
+          task: 'true'
 
       # `cargo fmt` only walks `mod` declarations, so it never reaches
       # bootstrap/specta.rs, which is `include!`d rather than `mod`-declared
@@ -425,7 +467,7 @@ jobs:
       # crates/persistence/db exceed the checked-in baseline. Pure grep, no
       # compile (docs/development/persistence-layer-hardening.md).
       - name: DB boundary ratchet
-        run: just db-boundary
+        run: task db-boundary
 
       # Dead-caller ratchet: fails if a module-level `pub fn` in crates/ has no
       # production caller. rustc's dead_code lint does not fire on `pub` items
@@ -433,32 +475,32 @@ jobs:
       # but never invoked. The script self-tests its own detector before
       # reporting success, so a green result cannot be vacuous.
       - name: Dead-caller ratchet
-        run: just dead-callers
+        run: task dead-callers
 
       # Hot-read ratchet (GF-23/GF-24): per-operation hot-read call sites in
       # crates/app/inbox/, crates/app/core/src/plan_apply/ and watcher.rs must
       # not exceed the checked-in baseline.
       - name: Hot-read ratchet
-        run: just hot-read
+        run: task hot-read
 
       # Lifecycle string-comparison ratchet: sealed at zero raw
       # `.lifecycle == "..."` comparisons in production Rust (#1534, #1556).
       - name: Lifecycle string ratchet
-        run: just lifecycle-strings
+        run: task lifecycle-strings
 
       # Test-target declaration guard: every *.rs at the root of tests/contract/
       # must have a [[test]] entry. Cargo auto-discovery only reaches
       # `<pkg>/tests/*.rs`, so an undeclared file there compiles never and
       # asserts nothing.
       - name: Test-target declaration guard
-        run: just test-targets
+        run: task test-targets
 
       # .pv-* selector ratchet: sealed at zero class selectors in e2e test files
       # (Playwright TS under tests/e2e/ and Rust journeys under
       # crates/e2e-tests/), which the eslint alm/require-root-testid rule cannot
       # reach.
       - name: .pv-* selector ratchet
-        run: just pv-selector-ratchet
+        run: task pv-selector-ratchet
 
       # The release gate runs this too, but only on release-please branches and
       # tags, so a change that ships the dev surface would reach main unobserved.
@@ -494,9 +536,37 @@ jobs:
       - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
         run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
 
+  # Fills the clippy cache. rust-setup saves a cache only on main, and clippy
+  # runs on pull requests only, so before this job no run ever saved
+  # `ci-clippy-v1`: every PR clippy started cold ("No cache found.") and compiled
+  # 313 crates and checked 569 more, 4.5 + 1.8 min (run 50983776745). This job
+  # runs the same two commands on a push to main, so PR clippy restores the
+  # dependency artifacts from main. It is not a gate: no aggregate lists it.
+  clippy-cache:
+    name: Clippy cache (main)
+    needs: changes
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'push'
+      && needs.changes.result == 'success'
+      && needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-clippy-v1
+          system-deps: 'true'
+          components: clippy
+      - name: Clippy (workspace, all targets, deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
+        run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
+
   # --- L1 (isolated units) + L2 (real-backend integration) ---
   #
-  # Three hash shards, each building and running its slice. Measured on this PR's
+  # Six hash shards, each building and running its slice. Measured on this PR's
   # first run: compiling every test binary took 13 min cold, and a nextest
   # archive of them was 4.9 GB, so sharing it cost each shard about 5 min to
   # download and extract before it ran a test. Building in the shard instead
@@ -504,10 +574,18 @@ jobs:
   # push run): a warm shard recompiles just the changed crates, a cold one
   # recompiles everything, in parallel with the other two.
   #
-  # Scope the run to the changed workspace members plus their
-  # reverse-dependency closure (see scripts/ci-affected-crates.sh). Any
-  # force_full trigger (Cargo.lock, workflows, ...) or a rust-relevant file
-  # outside every member yields the full-workspace fallback.
+  # The merge queue and main run the whole workspace, whatever the change and
+  # even when `changes` failed: the guard reads the event, not a lane output. A
+  # pull request on the Rust lane runs the changed workspace members plus their
+  # reverse-dependency closure (see scripts/ci-affected-crates.sh); a full-suite
+  # trigger (`full_suite`: Cargo.lock, ci.yml, scripts, an unknown path, ...) or
+  # a rust-relevant file outside every member yields the full workspace.
+  # A draft runs nothing: `changes` skips, so the pull-request branch is false.
+  #
+  # Six shards, not three: in run 50988439411 the 6,615 tests took 714, 700 and
+  # 740 CPU-seconds on the three shards (6% apart, so the hash split is already
+  # balanced by duration), about 3.2 min each on top of a build that every shard
+  # pays in full. Six shards halve the test half of each shard.
   #
   # nextest --profile ci: fail-fast off (report every failing leg), JUnit output,
   # and retries=2 scoped to the real-SQLite integration binaries only (see
@@ -517,27 +595,19 @@ jobs:
   # spread evenly whatever their binary. `count:` round-robins inside each
   # binary and would put every single-test binary in shard 1 (see e2e.yml).
   rust-tests:
-    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/3)
-    needs: [changes, select-runner-shard-1, select-runner-shard-2, select-runner-shard-3]
+    name: Rust tests (L1+L2, real SQLite) (${{ matrix.shard }}/6)
+    needs: changes
     if: >-
       ${{ !cancelled()
-      && needs.changes.result == 'success'
-      && needs.changes.outputs.rust == 'true'
-      && needs.changes.outputs.heavy == 'true' }}
+      && (github.event_name != 'pull_request'
+      || (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true')) }}
     strategy:
       # One failed shard already ejects the merge group, so the other shards stop
       # there. Pull requests and main keep every shard's result.
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: [1, 2, 3]
-    # Heavy class, one selector per shard (best-effort; see select-runner-light).
-    # Each shard reads its own selector's output, and falls back to ubuntu-latest
-    # when that selector failed, timed out or was skipped. The core tests run on
-    # fake volumes, so the pool's containers need no /dev/disk/by-uuid. The
-    # pool runs jobs as root, so the test step drops the capabilities that
-    # bypass file modes (see the step). If a shard fails there for a
-    # volume-identity reason, route it back to ubuntu-latest.
-    runs-on: ${{ fromJSON(needs[format('select-runner-shard-{0}', matrix.shard)].outputs.runs-on || '"ubuntu-latest"') }}
+        shard: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -549,15 +619,16 @@ jobs:
       # Some tests shell out to node for cross-language contract parity
       # (coverage.yml explains why), so the shards need the JS deps too.
       - uses: ./.github/actions/js-setup
-      - name: Rust tests, shard ${{ matrix.shard }}/3
+      - name: Rust tests, shard ${{ matrix.shard }}/6
         shell: bash
         # CHANGED_FILES is passed via env (never interpolated into the script
         # body) so an attacker-crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: '3'
+          SHARDS: '6'
           EVENT: ${{ github.event_name }}
+          FULL_SUITE: ${{ needs.changes.outputs.full_suite }}
         run: |
           set -euo pipefail
           # proptest draws a random seed per run by default. Fix it in the merge
@@ -567,7 +638,15 @@ jobs:
           if [ "$EVENT" = merge_group ]; then
             export PROPTEST_RNG_SEED=20261220
           fi
-          args=$(printf '%s' "$CHANGED_FILES" | tr ',' '\n' | bash scripts/ci-affected-crates.sh)
+          # The merge queue and main run the full workspace. On a pull request,
+          # FULL_SUITE=true (an unknown path) makes the script print ALL.
+          if [ "$EVENT" != pull_request ]; then
+            args=ALL
+          else
+            # csv-paths.py decodes the CSV (a quoted name may hold a comma); a
+            # decode failure fails the step under pipefail.
+            args=$(printf '%s' "$CHANGED_FILES" | python3 scripts/ci/csv-paths.py | bash scripts/ci-affected-crates.sh)
+          fi
           if [ "$(printf '%s' "$args" | tr -d '[:space:]')" = "ALL" ] || [ -z "$(printf '%s' "$args" | tr -d '[:space:]')" ]; then
             echo "Running the full workspace test suite."
             args="--workspace"
@@ -575,30 +654,16 @@ jobs:
             echo "Running scoped tests for: $args"
           fi
           echo "SCOPE=$(printf '%s' "$args" | tr '\n' ' ')" >> "$GITHUB_ENV"
-          # The pool runs jobs as root, and root's capabilities bypass file
-          # modes, so the tests that make a file or folder unreadable or
-          # read-only would fail there. Run nextest as root without those
-          # capabilities: the modes then bind root as they bind any owner.
-          # Hosted runners are not root and run nextest as is.
-          as_tester=()
-          if [ "$(id -u)" = 0 ]; then
-            as_tester=(setpriv --bounding-set '-dac_override,-dac_read_search,-fowner' --)
-            if ! "${as_tester[@]}" true; then
-              echo "::error::This runner is root, and setpriv could not drop the capabilities that bypass file modes. Run this shard on ubuntu-latest."
-              exit 1
-            fi
-            echo "Running nextest as root without cap_dac_override, cap_dac_read_search and cap_fowner."
-          fi
           # An empty partition is legal, so a shard never fails for having no
           # tests. Whether the WHOLE selection was empty is decided once, by the
-          # `rust-selection` job, from the counts the shards leave behind. (A
+          # `verdict` job, from the counts the shards leave behind. (A
           # `nextest list` count here would build every test binary a second
           # time, 1.3 min per shard.)
           #
           # $args is a word list of `-p <crate>` flags and has to split, so the
           # SC2086 quote would collapse it into one bad argument.
           # shellcheck disable=SC2086
-          "${as_tester[@]}" cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
+          cargo nextest run $args --profile ci --no-tests=pass --partition "hash:${SHARD}/${SHARDS}"
       # nextest always writes this report, with the count on the root element,
       # even for an empty partition. A report that is missing or has no valid count
       # fails the step: absent evidence is never read as 0 tests
@@ -616,48 +681,12 @@ jobs:
           path: rust-count.txt
           retention-days: 1
 
-  # Whether the whole selection was empty, decided once from the three shard counts.
-  # An empty partition is normal; an empty selection is not, except for the
-  # documented case: a scoped change whose crate set holds no runnable test, for
-  # example an e2e_tests-only change, since all of that crate's tests are #[ignore]d
-  # for the Layer-2 e2e.yml job. That is announced here, as it was before the
-  # split, and passes. A full-workspace run that selects nothing, or a shard that
-  # reported no count, fails: that is a broken scope or a broken run, never a
-  # quiet pass.
-  rust-selection:
-    name: Rust test selection
-    needs: [changes, rust-tests]
-    # !cancelled() replaces the implicit success() check; the shard result is
-    # tested explicitly, so a failed shard still skips the count check and fails
-    # the gate through rust-tests itself.
-    if: >-
-      ${{ !cancelled()
-      && needs.changes.result == 'success'
-      && needs.rust-tests.result == 'success'
-      && needs.changes.outputs.rust == 'true'
-      && needs.changes.outputs.heavy == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts/ci
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: rust-count-*
-          path: counts
-      - name: Check the selection was not empty by accident
-        shell: bash
-        env:
-          COUNTS_DIR: counts
-          SHARDS: '3'
-        run: bash scripts/ci/check-rust-selection.sh
-
-  # nextest does not run doctests; keep them in a dedicated job.
+  # nextest does not run doctests; keep them in a dedicated job. The merge queue
+  # and main only, whatever the change and whatever `changes` decided.
   rust-doctests:
     name: Rust doctests
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -670,11 +699,12 @@ jobs:
 
   # The catalog-owner process tests and the GTK refusal test need a display on
   # Linux; in the shards they report a skip. Here they run under Xvfb, and
-  # PV_REQUIRE_DISPLAY turns a skip into a failure.
+  # PV_REQUIRE_DISPLAY turns a skip into a failure. The merge queue and main
+  # only, like the doctests.
   catalog-xvfb:
     name: Catalog owner tests (Xvfb)
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.heavy == 'true'
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -699,10 +729,15 @@ jobs:
   # lane. The generator's output is OS-agnostic and every file it writes is
   # pinned to `eol=lf` in .gitattributes, so the verdict cannot differ per
   # platform.
+  #
+  # Runs when a generator input changed (`drift_cargo`): Rust outside the test
+  # files, a manifest, the lockfile or a shared driver. A Rust change confined to
+  # test files cannot move a generated artifact, so it skips this 6.7 min job and
+  # `contracts-drift` covers the declaration half. An empty `drift_cargo` runs it.
   generated-drift:
     name: Generated contract/binding drift
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.drift_cargo != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -711,9 +746,9 @@ jobs:
         with:
           shared-key: ci-drift-v1
           system-deps: 'true'
-          tools: just
+          task: 'true'
       - uses: ./.github/actions/js-setup
-      - run: just check-generated
+      - run: task check-generated
 
   # The declaration generator also reads `packages/contracts/schemas/` and
   # `specs/*/contracts/`, neither of which sets the `rust` filter. This job
@@ -721,115 +756,37 @@ jobs:
   # frontend-only change does not need.
   contracts-drift:
     name: Contract declaration drift (no Rust)
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
-      && needs.changes.outputs.rust != 'true'
+      && (needs.changes.outputs.rust != 'true' || needs.changes.outputs.drift_cargo == 'false')
       && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.spec_contracts == 'true') }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
-          tool: just
+          version: 3.55.0
+          repo-token: ${{ github.token }}
       - uses: ./.github/actions/js-setup
-      - run: just check-contracts-ts
-
-  # gh-runner-pool routing (best-effort). One selector job picks a runner for
-  # the light class, the jobs that name it in `needs`:
-  #   select-runner-light  frontend-lint, frontend-typecheck, rust-guards,
-  #                        contracts-drift, release-scripts   (min-idle 5)
-  # The heavy class is the three rust-tests shards, one selector each:
-  #   select-runner-shard-1..3  rust-tests shard 1..3   (heavy, min-idle 1)
-  # The shards read no /dev/disk/by-uuid any more: the core tests run on fake
-  # volumes (testing::volumes::FakeVolumes), and the real_volume_* probe tests
-  # are #[ignore]d and run hosted in platform-tests.yml and release-candidate.yml.
-  # A class goes to the org's self-hosted x64 pool (pool-x86, or
-  # pool-x86-large for heavy) only when at
-  # least min-idle runners (the number of jobs in the class) were idle at
-  # selection time; otherwise its jobs run on ubuntu-latest, as before. A
-  # selected idle runner is not reserved: another run can take it between
-  # selection and dispatch, and timeout-minutes bounds the run, not the queue
-  # wait. Routing applies to every event, merge_group and push to main included.
-  # Fork pull requests, Dependabot and pull_request_target always get
-  # ubuntu-latest (the selector's `untrusted` default), with no API call and no key.
-  # This is a public repository, so the fallback is never Blacksmith.
-  #
-  # Failure-safe: the shared selector (sjors-agentic/ci-workflows select-runner.yml)
-  # answers the fallback when its step fails or has no key, the selector jobs are
-  # never in a required gate's `needs`, and every routed job runs under
-  # `!cancelled()` with `|| '"ubuntu-latest"'` as the runs-on default. A selector
-  # that fails, times out or is skipped leaves an empty output, so its jobs run
-  # on ubuntu-latest. Cancelling the run still cancels them.
-  #
-  # Routed jobs run on the pool or on the hosted fallback, so each sets up the
-  # tools it needs. They use no Docker daemon and no service containers. Jobs that
-  # need one stay on ubuntu-latest.
-  select-runner-light:
-    name: Select runner (light)
-    if: ${{ !github.event.pull_request.draft }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: light
-      min-idle: 5 # the five routed jobs above
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
-  # One heavy selector per rust-tests shard. The shards run only when `heavy`
-  # is true (every event but pull_request), so the selectors skip on pull
-  # requests too; they test the event directly instead of needing `changes`,
-  # so they run alongside it and add no wait to the shards.
-  select-runner-shard-1:
-    name: Select runner (rust-tests 1/3)
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: heavy
-      min-idle: 1
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
-  select-runner-shard-2:
-    name: Select runner (rust-tests 2/3)
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: heavy
-      min-idle: 1
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
-
-  select-runner-shard-3:
-    name: Select runner (rust-tests 3/3)
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/select-runner.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
-    permissions: {}
-    with:
-      class: heavy
-      min-idle: 1
-    secrets:
-      app-private-key: ${{ secrets.RUNNER_SELECT_APP_KEY }}
+      - run: task check-contracts-ts
 
   # Frontend lint gates. Linux-only: Biome, ESLint, stylelint and the token/i18n
   # scripts read `.ts`/`.tsx`/`.css`, all pinned to `eol=lf` in .gitattributes,
   # so no rule can reach a per-OS difference.
   frontend-lint:
     name: Frontend lint
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && !github.event.pull_request.draft
       && needs.changes.result == 'success'
       && needs.changes.outputs.frontend == 'true'
       && needs.changes.outputs.heavy != 'true' }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
-    # Pool-routed runs have a shorter bound (observed 5 min).
-    timeout-minutes: ${{ contains(needs.select-runner-light.outputs.runs-on, 'self-hosted') && 10 || 20 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -896,12 +853,12 @@ jobs:
   # diagnostics for this project. Type errors surface before the slow build.
   frontend-typecheck:
     name: Frontend typecheck + build
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && needs.changes.outputs.frontend == 'true' }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -931,25 +888,41 @@ jobs:
   # catalogues, shared packages) set frontend_full and fall back to the whole
   # suite, see the `frontend_full` filter above.
   #
-  # The whole suite is split four ways with `vitest --shard`. A scoped run is a
-  # handful of specs, and `--shard` can leave a shard with nothing (vitest then
-  # exits non-zero) while `No test files found` is how the scoped run detects a
-  # change nothing tests. So a scoped run stays whole on shard 1 and the other
-  # shards stop at once.
+  # The merge queue and main run the complete suite whatever the change and even
+  # when `changes` failed, split four ways with `vitest --shard`. A pull request
+  # follows `desktop_vitest` from the planner (decide-lanes.sh): `full` runs the
+  # four shards; `related` (any other Rust, frontend or spec-contract change) is
+  # one job running `vitest related` over every changed file plus every spec
+  # that reads files from disk, since `--shard` can leave a scoped shard with
+  # nothing; `none` (docs only) skips the job.
   #
   # shortcut: a scoped run is not split, and when `vitest related` selects no
-  # specs shard 1 runs the whole suite alone (about 8 min); split that fallback
-  # if it shows up on the critical path.
+  # specs that one job runs the whole suite alone (about 6 min); split that
+  # fallback if it shows up on the critical path.
+  #
+  # max-parallel: two shards at a time, here and in the workspace tests. One
+  # merge group then peaks at 19 concurrent jobs, under the org's cap of 20: at
+  # most 7 single jobs here (rust-guards, a drift job, frontend-typecheck,
+  # release-scripts, the supply-chain audit, rust-doctests, catalog-xvfb), 6 Rust
+  # shards, 2 + 2 vitest shards, and one job each of e2e.yml and
+  # release-gate.yml. A pull request has no doctests or Xvfb job but adds clippy,
+  # frontend-lint and catalogue copy, so this workflow peaks at 18 jobs there.
+  # The vitest shards (1.5 to 3 min each) still end inside the Rust shards' wall.
   frontend-tests:
-    name: Frontend unit tests (${{ matrix.shard }}/4)
+    name: Frontend unit tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.heavy == 'true'
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name != 'pull_request'
+      || (needs.changes.result == 'success'
+      && (needs.changes.outputs.desktop_vitest == 'full' || needs.changes.outputs.desktop_vitest == 'related'))) }}
     strategy:
       # One failed shard already ejects the merge group, so the other shards stop
       # there. Pull requests and main keep every shard's result.
       fail-fast: ${{ github.event_name == 'merge_group' }}
+      max-parallel: 2
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.outputs.desktop_vitest == 'related' && '[1]' || '[1, 2, 3, 4]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -963,59 +936,45 @@ jobs:
         # body, so a crafted filename cannot inject shell commands.
         env:
           CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
-          FRONTEND_FULL: ${{ needs.changes.outputs.frontend_full }}
+          DESKTOP_VITEST: ${{ needs.changes.outputs.desktop_vitest }}
+          EVENT: ${{ github.event_name }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: '4'
+          SHARDS: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
           cd apps/desktop
 
-          # `apps/desktop` declares `"pretest": "pnpm i18n:compile"`, and
-          # `src/paraglide/` is gitignored. Invoking vitest through `pnpm exec`
-          # skips npm lifecycle hooks, so compile explicitly.
-          pnpm i18n:compile
+          # `src/paraglide/` is gitignored and `pnpm exec` skips the `pretest`
+          # hook. apps/desktop/vitest.globalSetup.ts is the only compile step: it
+          # runs once per vitest run and, under CI, fails the run if it cannot
+          # compile, so no step here compiles or passes a skip flag.
 
-          if [ "$FRONTEND_FULL" = "true" ]; then
-            echo "frontend_full=true -> running shard $SHARD/$SHARDS of the complete vitest suite."
+          # The merge queue and main run the complete suite; a pull request runs
+          # it too unless the planner scoped it to the related specs.
+          if [ "$EVENT" != pull_request ] || [ "$DESKTOP_VITEST" != related ]; then
+            echo "full run (desktop_vitest=${DESKTOP_VITEST:-none}, event=$EVENT) -> shard $SHARD/$SHARDS of the complete vitest suite."
             pnpm exec vitest run --shard="$SHARD/$SHARDS"
             exit 0
           fi
 
-          # Changed files under this package, rebased to package-relative paths
-          # and filtered to ones that exist (a deleted file has no dependents to
-          # resolve and makes `vitest related` error).
-          existing=()
-          while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            [ -f "$f" ] && existing+=("$f")
-          done < <(
-            printf '%s' "$CHANGED_FILES" | tr ',' '\n' \
-              | sed -n 's#^apps/desktop/##p' \
-              | grep -E '^src/.*\.(ts|tsx)$' || true
-          )
-
-          if [ ${#existing[@]} -eq 0 ]; then
-            echo "No existing apps/desktop/src TS files changed -> shard $SHARD/$SHARDS of the full suite (conservative)."
-            pnpm exec vitest run --shard="$SHARD/$SHARDS"
+          # Every changed file that still exists plus every spec that reads files
+          # from disk, which the import graph cannot see
+          # (scripts/ci/vitest-related-args.sh, run from the repository root). No
+          # usable selection runs the full suite.
+          if ! related=$(cd ../.. && bash scripts/ci/vitest-related-args.sh apps/desktop); then
+            echo "::notice::No related spec could be selected; running the full suite instead."
+            pnpm exec vitest run
             exit 0
           fi
-
-          # Every shard reaches this point with the same answer, so only shard 1
-          # does the scoped run.
-          if [ "$SHARD" != 1 ]; then
-            echo "Scoped run: shard 1 runs the ${#existing[@]} related spec file(s); nothing for shard $SHARD."
-            exit 0
-          fi
-
-          echo "Running specs related to ${#existing[@]} changed file(s):"
-          printf '  %s\n' "${existing[@]}"
+          mapfile -t args <<<"$related"
+          echo "Running the specs related to ${#args[@]} path(s):"
+          printf '  %s\n' "${args[@]}"
 
           # `vitest related` prints "No test files found, exiting with code 0"
-          # when a changed module has no dependent spec, a green result having
-          # run nothing. Treat that as unscopable and fall back to the full
-          # suite rather than reporting a vacuous pass.
+          # when no spec is selected, a green result having run nothing. Treat
+          # that as unscopable and fall back to the full suite.
           set +e
-          out=$(pnpm exec vitest related --run "${existing[@]}" 2>&1)
+          out=$(pnpm exec vitest related --run "${args[@]}" 2>&1)
           rc=$?
           set -e
           printf '%s\n' "$out"
@@ -1037,58 +996,128 @@ jobs:
   # default, but adding ANY --filter re-includes it. The root's `test` script is
   # `cargo test --workspace && pnpm -r --if-present test`, so omitting `!.` makes
   # this step run the entire Rust suite.
+  #
+  # The merge queue and main run them in full whatever the change and even when
+  # `changes` failed (a main push already covered by the queue skips them, see
+  # `queue_covered`, but only when `changes` succeeded). A pull request follows
+  # `ui_vitest` from the planner (decide-lanes.sh): `full` (a full-suite change, a
+  # spec contract, the setup file, or a desktop-ui file outside its source
+  # modules) runs the four shards of the whole set; `related` (any other Rust or
+  # frontend change) runs one job: the plain-node workspaces, then `vitest
+  # related` over every changed file (desktop-ui imports the desktop bindings)
+  # plus every desktop-ui spec that reads files from disk; `none` (docs only)
+  # skips the job.
+  # max-parallel: as for `frontend-tests`.
   frontend-workspace-tests:
-    name: Frontend workspace tests (${{ matrix.shard }}/4)
+    name: Frontend workspace tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: >-
-      needs.changes.outputs.frontend == 'true'
-      && needs.changes.outputs.heavy == 'true'
-      && needs.changes.outputs.queue_covered != 'true'
+      ${{ !cancelled()
+      && ((github.event_name != 'pull_request'
+      && (needs.changes.result != 'success' || needs.changes.outputs.queue_covered != 'true'))
+      || (github.event_name == 'pull_request' && needs.changes.result == 'success'
+      && (needs.changes.outputs.ui_vitest == 'full' || needs.changes.outputs.ui_vitest == 'related'))) }}
     strategy:
       # One failed shard already ejects the merge group, so the other shards stop
       # there. Pull requests and main keep every shard's result.
       fail-fast: ${{ github.event_name == 'merge_group' }}
+      max-parallel: 2
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.outputs.ui_vitest == 'related' && '[1]' || '[1, 2, 3, 4]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/js-setup
-      - name: Plain-node workspaces (shard 1)
-        if: matrix.shard == 1
-        run: pnpm --filter='!./apps/desktop' --filter='!./apps/desktop-ui' --filter='!.' -r --if-present test
-      - name: Desktop UI unit tests (shard ${{ matrix.shard }}/4)
-        run: pnpm --filter @platevault/desktop-ui exec vitest run --shard=${{ matrix.shard }}/4
+      - name: Workspace tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+        shell: bash
+        # CHANGED_FILES is passed via env, never interpolated into the script
+        # body, so a crafted filename cannot inject shell commands.
+        env:
+          CHANGED_FILES: ${{ needs.changes.outputs.all_files }}
+          UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
+          EVENT: ${{ github.event_name }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ] || [ "$UI_VITEST" != related ]; then
+            echo "full run (ui_vitest=${UI_VITEST:-none}, event=$EVENT) -> shard $SHARD/$SHARDS of the workspace tests."
+            if [ "$SHARD" = 1 ]; then
+              pnpm --filter='!./apps/desktop' --filter='!./apps/desktop-ui' --filter='!.' -r --if-present test
+            fi
+            pnpm --filter @platevault/desktop-ui exec vitest run --shard="$SHARD/$SHARDS"
+            exit 0
+          fi
 
-  # The one required context for every Linux gate above. Branch protection and
-  # the merge queue require "Unit + integration (L1+L2) — ubuntu-latest", and
-  # that name is published here and nowhere else, so the set of jobs behind it
-  # can change (shard counts, new gates) without touching the ruleset.
+          # The plain-node workspaces (packages/contracts, packages/tokens) run in
+          # full in related mode too: their tests read Rust sources and spec
+          # contracts from disk (calibration.type.parity.test.mjs reads a Rust
+          # enum), and they take seconds.
+          pnpm --filter='!./apps/desktop' --filter='!./apps/desktop-ui' --filter='!.' -r --if-present test
+
+          # Every changed file that still exists plus every desktop-ui spec that
+          # reads files from disk, which the import graph cannot see
+          # (scripts/ci/vitest-related-args.sh). No usable selection runs the
+          # whole desktop-ui suite.
+          if ! related=$(bash scripts/ci/vitest-related-args.sh apps/desktop-ui); then
+            echo "::notice::No related desktop-ui spec could be selected; running the whole desktop-ui suite instead."
+            pnpm --filter @platevault/desktop-ui exec vitest run
+            exit 0
+          fi
+          mapfile -t args <<<"$related"
+          echo "Running the desktop-ui specs related to ${#args[@]} path(s):"
+          printf '  %s\n' "${args[@]}"
+
+          set +e
+          out=$(pnpm --filter @platevault/desktop-ui exec vitest related --run "${args[@]}" 2>&1)
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+
+          if grep -q 'No test files found' <<<"$out"; then
+            echo "::notice::vitest related selected no desktop-ui spec; running the whole desktop-ui suite instead."
+            pnpm --filter @platevault/desktop-ui exec vitest run
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+
+  # The one required context for this workflow. Branch protection and the merge
+  # queue require "ci-gate / verdict", and that name is published here and
+  # nowhere else, so the set of jobs behind it can change (shard counts, new
+  # gates) without touching the ruleset. It replaced four required contexts, each a
+  # job of a few seconds: "Unit + integration (L1+L2) — ubuntu-latest" (the Linux
+  # gates below), "UI mock-mode (Playwright)" (the heavy tier and the release
+  # scripts), "Supply chain (cargo-deny)" (the shared audit) and "Detect changes
+  # (CI)" (`changes`, whose result this job reads and fails on). Their checks are the
+  # three groups of scripts/ci/check-gates.sh, run in one call below. "Real-UI smoke
+  # (L3) — ubuntu-latest" (e2e.yml) and "Release Gate" (release-gate.yml) stay
+  # required under their own names: they belong to other workflows, which have
+  # other triggers, and a job cannot `needs` a job of another workflow.
   #
   # It always runs and always concludes success or failure. scripts/ci/check-gates.sh
   # decides: change detection must have succeeded, every job the change needs
   # (from the lane outputs of `changes`) must have concluded `success`, and every
   # other job must be `success` or `skipped`. A needed job that is skipped fails,
-  # so a skipped lane cannot pass as an idle one. The queue lanes (Rust and vitest
-  # tests, doctests, catalog Xvfb)
-  # are needed only when `github.event_name` is merge_group or push, read from the
-  # event itself and never from a `changes` output. On those events a missing,
+  # so a skipped lane cannot pass as an idle one. The test lanes (Rust and
+  # vitest tests, doctests, catalog Xvfb) are needed on every merge_group and
+  # push, whatever the lanes, read from `github.event_name` and never from a
+  # `changes` output; on a pull request the Rust and vitest tests follow their
+  # lane. A missing,
   # empty, skipped, failed or cancelled needed job fails, and so does a lane
-  # output that is not exactly true or false. A docs-only change has no needed
-  # job and passes; a draft fails with its own message. This also
+  # output that is not exactly true or false. A docs-only pull request has no
+  # needed job and passes; a draft fails with its own message. This also
   # replaces the old `integration-idle` shim: the old matrix job published
   # nothing at all when it was skipped, so a docs-only PR needed a stand-in to
   # make the required contexts appear. A plain job with `if: always()` never has
   # that problem.
-  integration:
-    name: Unit + integration (L1+L2) — ubuntu-latest
+  verdict:
+    name: ci-gate / verdict
     needs:
       - changes
       - rust-guards
       - clippy
       - rust-tests
-      - rust-selection
       - rust-doctests
       - catalog-xvfb
       - generated-drift
@@ -1098,29 +1127,59 @@ jobs:
       - frontend-tests
       - frontend-workspace-tests
       - catalog-copy
+      - supply-chain-audit
+      - heavy
+      - release-scripts
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # Only scripts/ci is needed, so the checkout stays tiny.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: scripts/ci
       - name: Every job this change needs succeeded
         shell: bash
         env:
-          GATE: integration
+          # integration: the Linux gates. ui: the heavy tier and the release
+          # scripts. supply-chain: the shared audit, needed except on a push.
+          GATE: integration,ui,supply-chain
           NEEDS: ${{ toJSON(needs) }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
           EVENT: ${{ github.event_name }}
           QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
           HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
+          UI_VITEST: ${{ needs.changes.outputs.ui_vitest }}
+          DESKTOP_VITEST: ${{ needs.changes.outputs.desktop_vitest }}
           RUST: ${{ needs.changes.outputs.rust }}
           FRONTEND: ${{ needs.changes.outputs.frontend }}
           SCRIPTS: ${{ needs.changes.outputs.scripts }}
           SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
+          DRIFT_CARGO: ${{ needs.changes.outputs.drift_cargo }}
           ALL_FILES: ${{ needs.changes.outputs.all_files }}
         run: bash scripts/ci/check-gates.sh
+      # Whether the whole Rust selection was empty, decided once from the shard
+      # counts. An empty partition is normal; an empty selection is not,
+      # except for the documented case: a scoped change whose crate set holds no
+      # runnable test, for example an e2e_tests-only change, since all of that
+      # crate's tests are #[ignore]d for the Layer-2 e2e.yml job. That is
+      # announced and passes. A full-workspace run that selects nothing, or a
+      # shard that reported no count, fails: that is a broken scope or a broken
+      # run, never a quiet pass. It runs here, in the required aggregate, so no
+      # extra runner is allocated for a seconds-long check. A failed or skipped
+      # shard leaves no counts; the gate step above already fails for it.
+      - if: ${{ !cancelled() && needs.rust-tests.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: rust-count-*
+          path: counts
+      - name: Check the Rust test selection was not empty by accident
+        if: ${{ !cancelled() && needs.rust-tests.result == 'success' }}
+        shell: bash
+        env:
+          COUNTS_DIR: counts
+          SHARDS: '6'
+        run: bash scripts/ci/check-rust-selection.sh
 
   # Copy lint (spec 063 FR-030): slopvac over the en-GB UI catalogue. Fails the
   # pull request on a finding. Runs on a pull request whenever the frontend lane is active.
@@ -1151,7 +1210,7 @@ jobs:
     name: Supply chain audit
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@c3d6ed12c9378107268af42601b5b90135ec73c3 # v1.5.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@9f86604649a5cad272cb04a3dac973af9d42e1a5 # v3.1.0
     permissions:
       contents: read
     with:
@@ -1166,28 +1225,6 @@ jobs:
       # shared planner alone would audit Rust only when a Rust manifest,
       # lockfile or policy file changed.
       full-scan-reason: ${{ needs.changes.outputs.rust == 'true' && 'the Rust lane is active' || '' }}
-
-  # Stays local as a thin wrapper: ruleset 29349839 requires the context
-  # "Supply chain (cargo-deny)", and a reusable-workflow call reports as
-  # "<caller> / <job>". It passes only when the audit above succeeded.
-  supply-chain:
-    name: Supply chain (cargo-deny)
-    needs: [changes, supply-chain-audit]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: The supply-chain audit succeeded
-        env:
-          RESULT: ${{ needs.supply-chain-audit.result }}
-          VERDICT: ${{ needs.supply-chain-audit.outputs.verdict }}
-        run: |
-          echo "supply-chain audit: result ${RESULT:-none}, verdict ${VERDICT:-none}"
-          if [ "$RESULT" != success ]; then
-            echo "::error::The supply-chain audit did not succeed (result: ${RESULT:-none}). Open the Supply chain audit job for the findings."
-            exit 1
-          fi
 
   # The heavy tier (heavy.yml): mock-mode Playwright, the perf baseline, the MCP
   # bridge tests, the release desktop_shell check and the Real-UI smoke subset.
@@ -1208,54 +1245,6 @@ jobs:
     with:
       real-ui-smoke: false
 
-  # Gate for the heavy tier on a PR, and for the release scripts. Published as
-  # "UI mock-mode (Playwright)" — the context required by branch protection. The
-  # name stayed when mock-mode Playwright moved into the heavy tier, so the
-  # ruleset needs no change.
-  #
-  # The jobs it waits for skip on most runs: `heavy` without the `ci:heavy`
-  # label (always in the merge queue and on main), release-scripts when no
-  # release script changed. A
-  # `skipped` conclusion does NOT satisfy a required check on GitHub — only
-  # `success` does. Splitting the actual work from the required-context gate lets
-  # the gate always report `success` on a legitimate skip while still reporting
-  # `failure` when a job fails or is unexpectedly absent. The run check lives in
-  # the step so the `if: always()` keeps this job reporting a definitive
-  # conclusion on every PR regardless of the lane.
-  ui-e2e-gate:
-    name: UI mock-mode (Playwright)
-    # A failed or cancelled heavy or release-scripts run fails this context,
-    # and so does a skipped one when the change needs it (`heavy` on a labelled
-    # PR). Nothing here
-    # waits on Windows or macOS: those run in platform-tests.yml before a
-    # release. scripts/ci/check-gates.sh decides, from the lane outputs of
-    # `changes`: change detection must have succeeded, a draft fails with its own
-    # message, every needed job must have concluded `success`, and a docs-only
-    # change has no needed job.
-    needs: [changes, heavy, release-scripts]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts/ci
-      - name: Every job this change needs succeeded
-        shell: bash
-        env:
-          GATE: ui
-          NEEDS: ${{ toJSON(needs) }}
-          DRAFT: ${{ github.event.pull_request.draft == true }}
-          EVENT: ${{ github.event_name }}
-          QUEUE_COVERED: ${{ needs.changes.outputs.queue_covered }}
-          HEAVY_TIER: ${{ needs.changes.outputs.heavy_tier }}
-          RUST: ${{ needs.changes.outputs.rust }}
-          FRONTEND: ${{ needs.changes.outputs.frontend }}
-          SCRIPTS: ${{ needs.changes.outputs.scripts }}
-          SPEC_CONTRACTS: ${{ needs.changes.outputs.spec_contracts }}
-          ALL_FILES: ${{ needs.changes.outputs.all_files }}
-        run: bash scripts/ci/check-gates.sh
-
   # The release publishing scripts, keyless. They are Node scripts that run on
   # Linux here; the Windows and macOS runs (real Windows paths with spaces and
   # CRLF checkouts, macOS's runner) are in platform-tests.yml, before a release.
@@ -1266,21 +1255,21 @@ jobs:
   # reads no secret and writes no release.
   release-scripts:
     name: Release scripts (ubuntu-latest)
-    needs: [changes, select-runner-light]
+    needs: changes
     if: >-
       ${{ !cancelled()
       && needs.changes.result == 'success'
       && (needs.changes.outputs.scripts == 'true'
       || contains(needs.changes.outputs.all_files, '.github/workflows/build-installers.yml')
       || contains(needs.changes.outputs.all_files, '.github/workflows/signed-build-check.yml')) }}
-    runs-on: ${{ fromJSON(needs.select-runner-light.outputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/js-setup
-      # Script tests that `just test` runs and CI never did. The ESLint baseline
+      # Script tests that `task test` runs and CI never did. The ESLint baseline
       # test spawns eslint, so this job installs the JS deps.
       - name: ESLint baseline ratchet tests
         run: node scripts/check-eslint-baseline.test.mjs
@@ -1317,7 +1306,7 @@ jobs:
   # `rust-guards` on Rust-touching PRs.
   #
   # The check is pure grep (no Rust toolchain, no compile) — just checkout +
-  # `just` — so it adds negligible wall-clock time to the post-merge queue.
+  # `task` — so it adds negligible wall-clock time to the post-merge queue.
   # It is NOT a branch-protection required check; it is a canary that surfaces
   # accumulated debt on main before it can block a contributor's PR.
   dead-caller-main:
@@ -1332,8 +1321,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
-          tool: just
+          version: 3.55.0
+          repo-token: ${{ github.token }}
       - name: Dead-caller ratchet
-        run: just dead-callers
+        run: task dead-callers

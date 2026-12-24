@@ -76,7 +76,7 @@ function leadAmount(minutes: number): { amount: number; unit: LeadUnit } {
 }
 
 /** The lead time in minutes, or null when it is not a whole amount over 30 minutes and at most 7 days. */
-export function leadMinutes(amount: number | null, unit: LeadUnit): number | null {
+function leadMinutes(amount: number | null, unit: LeadUnit): number | null {
   if (amount === null || !Number.isInteger(amount)) return null
   const minutes = amount * UNIT_MINUTES[unit]
   return minutes > LEAD_MIN && minutes <= LEAD_MAX ? minutes : null

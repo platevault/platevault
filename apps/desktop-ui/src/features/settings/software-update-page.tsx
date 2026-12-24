@@ -41,7 +41,7 @@ const PREFERENCES_KEY = libraryKey("libraryPreferences")
 const INSTALLABLE: ReadonlySet<UpdatePhase> = new Set(["available", "download-failed", "install-failed", "install-on-quit"])
 
 /** Why a step failed, in the reader's language; the host's English detail stays in its log. */
-export function updateFailureText(m: Messages, failure: UpdateFailure | null): string {
+function updateFailureText(m: Messages, failure: UpdateFailure | null): string {
   switch (failure?.code) {
     case undefined:
       return m.update_error_unknown()
@@ -69,7 +69,7 @@ export function updateFailureText(m: Messages, failure: UpdateFailure | null): s
 }
 
 /** The status line for `status`. */
-export function updateStatusText(m: Messages, status: UpdateStatus): string {
+function updateStatusText(m: Messages, status: UpdateStatus): string {
   const version = status.version ?? ""
   switch (status.phase) {
     case "idle":
@@ -113,7 +113,7 @@ function updateActions(m: Messages, status: UpdateStatus, includeCandidates: boo
       id: "update-install-now",
       label: m.updates_install_now_action(),
       kind: "primary",
-      confirm: { title: m.updates_restart_title({ version }), summary: m.updates_restart_summary(), confirm: { label: m.updates_restart_confirm_action() } },
+      confirm: { title: m.updates_restart_title({ version }), confirm: { label: m.updates_restart_confirm_action() } },
       run: () => after(library.libraryUpdateInstallNow()),
     })
     if (status.phase !== "install-on-quit") {
@@ -180,7 +180,7 @@ export function SoftwareUpdatePage() {
     <SettingsPage title={m.settings_updates()}>
       <SettingsSection title={m.settings_updates()}>
         <SettingsRow label={m.about_version()}>
-          {version.data ?? <UnknownValue reason={m.settings_about_version_unknown()} />}
+          {version.data ?? <UnknownValue />}
         </SettingsRow>
         {noUpdater ? (
           <SettingsRow label={m.updates_status_label()}>

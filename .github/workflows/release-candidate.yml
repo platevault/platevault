@@ -15,10 +15,11 @@ name: Release candidate
 #   - The installers are built the way the release will build them
 #     (build-installers.yml) and published on a GitHub prerelease for the tag.
 #     They are stamped with the candidate's version, X.Y.Z-rc.N, so an
-#     installed candidate is offered X.Y.Z once that is released. After all
-#     release suites and installers pass, the workflow announces the RC in the
-#     latest stable release's updater manifest; opting into candidates in-app
-#     is required to offer it. Older clients ignore that optional entry.
+#     installed candidate is offered X.Y.Z once that is released. The
+#     prerelease stays a draft until every release suite and the installers
+#     pass; then `publish-prerelease` attaches the candidate's own latest.json
+#     and publishes it. Copies with "Include release candidates" on find it
+#     through the GitHub release list; no stable release's assets change.
 #   - `verdict` posts the `release/rc` commit status on the tagged commit:
 #     success only when every suite and the build passed. Release Gate and
 #     release-please.yml's `release` job (scripts/release/check-rc-provenance.mjs) read it.
@@ -69,7 +70,7 @@ jobs:
           fi
           version="${BASH_REMATCH[1]}"
           number="${BASH_REMATCH[2]}"
-          notes="Release candidate ${number} for v${version}, at ${GITHUB_SHA}. This is not a release: installed copies are not offered it."
+          notes="Release candidate ${number} for v${version}, at ${GITHUB_SHA}. This is not a release: only copies with Include release candidates on are offered it."
           {
             echo "tag=$GITHUB_REF_NAME"
             echo "app_version=${version}-rc.${number}"
@@ -102,6 +103,18 @@ jobs:
     name: Coverage
     needs: candidate
     uses: ./.github/workflows/coverage.yml
+
+  # CodSpeed benchmarks of the candidate (bench.yml). Report-only: the verdict
+  # does not need this job, so a CodSpeed outage never fails a candidate.
+  bench:
+    name: CodSpeed benchmarks
+    needs: candidate
+    uses: ./.github/workflows/bench.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      release: true
   # Windows and macOS run the Layer-1 suite and the release-script tests here,
   # not on pull requests, in the merge queue or on main (ci.yml is Linux only).
   platforms:
@@ -111,7 +124,7 @@ jobs:
 
   # The real Linux volume probe (mountinfo, /dev/disk/by-uuid, fs kind) on a
   # hosted runner with real disks. The `real_volume_*` tests are #[ignore]d, so
-  # the pool-routed L1+L2 shards skip them (docs/development/real-volume-tests.md).
+  # the L1+L2 shards skip them (docs/development/real-volume-tests.md).
   real-volume-probe:
     name: Real volume probe (Linux)
     needs: candidate
@@ -121,7 +134,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "rust-real-volume-probe-v1"
@@ -131,24 +144,31 @@ jobs:
       - name: Real volume probe tests
         run: cargo nextest run -p platevault_core --lib --run-ignored only -E 'test(real_volume)'
 
+  # Draft first, publish last: a published immutable release takes no more assets,
+  # so the installers and latest.json upload to a draft and `publish-prerelease`
+  # publishes it.
   prerelease:
-    name: Create the prerelease
+    name: Create the draft prerelease
     needs: candidate
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Create the GitHub prerelease
+      - name: Create the draft GitHub prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.candidate.outputs.tag }}
           NOTES: ${{ needs.candidate.outputs.notes }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "$TAG already has a release; a re-run uploads to it."
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" = true ]; then
+              echo "$TAG already has a draft release; a re-run uploads to it."
+            else
+              echo "$TAG is already published; it is read-only, and the jobs after this write nothing to it."
+            fi
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
               --title "$TAG" --notes "$NOTES"
           fi
 
@@ -166,24 +186,22 @@ jobs:
       tag_name: ${{ needs.candidate.outputs.tag }}
       prerelease: true
       app_version: ${{ needs.candidate.outputs.app_version }}
-  # Announce an RC only after all suites and the candidate build succeed.
-  publish-candidate-manifest:
-    name: Publish candidate to stable updater manifest
+  # Publishes the candidate, only after all suites and the candidate build pass.
+  # Its own latest.json goes on the draft first: the stable manifest format,
+  # assembled from the uploaded assets with every signature verified for the
+  # candidate's X.Y.Z-rc.N, the version its trusted comments must name. A
+  # published prerelease is how opted-in clients find the candidate (the
+  # GitHub release list), so it is published last, with latest.json in place.
+  # No `if:`: the default runs it only when every job in `needs` succeeded. Every
+  # job the verdict counts, apart from this one, is in `needs`
+  # (scripts/release/release-publish.test.mjs checks both).
+  publish-prerelease:
+    name: Publish the prerelease with its updater manifest
     needs: [candidate, e2e, heavy, coverage, platforms, real-volume-probe, build]
-    concurrency:
-      group: updater-latest-json
-      cancel-in-progress: false
-    if: >-
-      ${{ !cancelled()
-        && needs.candidate.result == 'success'
-        && needs.e2e.result == 'success'
-        && needs.heavy.result == 'success'
-        && needs.coverage.result == 'success'
-        && needs.platforms.result == 'success'
-        && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write
+      contents: write # latest.json upload and publish, on the draft only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -193,49 +211,58 @@ jobs:
         with:
           node-version: 24
 
-      - name: Resolve stable release and download candidate assets
-        id: releases
+      # A published prerelease is read-only. A re-run checks it instead of writing:
+      # complete passes, and a missing latest.json, installer or signature fails.
+      # Each write below reads the release again immediately before it
+      # (scripts/release/release-write.mjs); this saved result only decides
+      # whether the read-only work runs.
+      - name: Check the prerelease's state
+        id: state
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+        run: node scripts/release/release-state.mjs check --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
+
+      - name: Download the draft's assets
+        if: steps.state.outputs.draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.candidate.outputs.tag }}
         run: |
           set -euo pipefail
-          stable_tag=$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --exclude-pre-releases --order desc \
-            --limit 100 --json tagName --jq '.[0].tagName // empty')
-          if [ -z "${stable_tag}" ]; then
-            echo "::error::no published stable release is available for candidate announcement"
-            exit 1
-          fi
-          echo "stable_tag=${stable_tag}" >> "${GITHUB_OUTPUT}"
-          mkdir -p candidate-assets stable-assets
-          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets,body,publishedAt > candidate-release.json
-          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir candidate-assets
-          gh release download "${stable_tag}" --repo "${GITHUB_REPOSITORY}" --pattern latest.json --dir stable-assets
-          cp stable-assets/latest.json stable-latest.json
+          # A draft's asset URLs point at an `untagged-...` path, so rewrite them to the
+          # tag's download URLs, which are the ones that work once the release is published.
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets,body \
+            | jq --arg base "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
+                '.assets |= map(.url = "\($base)/\(.name | @uri)")' > release.json
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir release-assets
 
-      - name: Assemble and verify candidate entry
+      - name: Assemble and verify the candidate's latest.json
+        if: steps.state.outputs.draft == 'true'
         env:
           APP_VERSION: ${{ needs.candidate.outputs.app_version }}
         run: |
           set -euo pipefail
           node scripts/assemble-updater-manifest.mjs \
-            --candidate-release candidate-release.json \
-            --candidate-version "${APP_VERSION}" \
-            --stable-manifest stable-latest.json \
-            --assets candidate-assets \
+            --release release.json \
+            --assets release-assets \
             --tauri-conf apps/desktop/src-tauri/tauri.conf.json \
+            --candidate-version "${APP_VERSION}" \
             --out latest.json
 
-      - name: Upload candidate to the stable release
+      - name: Upload latest.json and publish the prerelease
+        if: steps.state.outputs.draft == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.releases.outputs.stable_tag }}
-        run: gh release upload "${TAG}" latest.json --repo "${GITHUB_REPOSITORY}" --clobber
-
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/release/release-write.mjs upload --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" latest.json
+          node scripts/release/release-write.mjs publish --repo "${GITHUB_REPOSITORY}" --tag "${TAG}" --prerelease
 
   verdict:
     name: Release candidate verdict
-    needs: [candidate, e2e, heavy, coverage, platforms, real-volume-probe, build]
+    needs: [candidate, e2e, heavy, coverage, platforms, real-volume-probe, build, publish-prerelease]
     if: ${{ always() && needs.candidate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -252,6 +279,7 @@ jobs:
           PLATFORMS: ${{ needs.platforms.result }}
           REAL_VOLUME: ${{ needs.real-volume-probe.result }}
           BUILD: ${{ needs.build.result }}
+          PUBLISH: ${{ needs.publish-prerelease.result }}
         run: |
           set -euo pipefail
           state=success
@@ -266,8 +294,9 @@ jobs:
             echo "| Windows and macOS tests | ${PLATFORMS} |"
             echo "| Real volume probe (Linux) | ${REAL_VOLUME} |"
             echo "| Installers | ${BUILD} |"
+            echo "| Prerelease published | ${PUBLISH} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for result in "$E2E" "$HEAVY" "$COVERAGE" "$PLATFORMS" "$REAL_VOLUME" "$BUILD"; do
+          for result in "$E2E" "$HEAVY" "$COVERAGE" "$PLATFORMS" "$REAL_VOLUME" "$BUILD" "$PUBLISH"; do
             [ "$result" = success ] || state=failure
           done
           gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \

@@ -86,7 +86,7 @@ export type MasterSortCol =
   | 'binning'
   | 'usage'
   | 'created';
-export type SortDir = 'asc' | 'desc';
+type SortDir = 'asc' | 'desc';
 
 export interface MasterSort {
   col: MasterSortCol;
@@ -255,7 +255,7 @@ function compareMasters(
 
 // ── Multi-level grouping accessors ────────────────────────────────────────────
 
-export const MASTER_ACCESSORS: Readonly<
+const MASTER_ACCESSORS: Readonly<
   Record<string, DimensionAccessor<CalibrationMaster>>
 > = {
   kind: (m) => m.kind.toLowerCase(),

@@ -38,8 +38,9 @@ assigned through an explicit, confirmable action — never silently.
 - **Expect:** Master naming is recognised by delimiter-bounded tokens, not by
   substring: `masterDark.xisf` and a `Masters/` folder are masters, while a
   light frame filed under `Grandmaster Nebula/` or `masterclass_notes/` is
-  not. A frame type spelled `dark_flat` is read as `dark_flat`, never as
-  `dark`, and reordering the words does not flip the verdict.
+  not. A frame type matching the dark/flat pair rule (spec 068 CAL-FR-29),
+  such as `Dark Flat`, reads Unknown,
+  never `dark` or `flat`, and reordering the words does not flip the verdict.
 - **Expect (negative):** A folder of masters never classifies as one
   folder-level aggregate item; a raw (non-stacked) dark/flat/bias with an
   ordinary filename, no master naming, and no decisive stack count never
@@ -124,7 +125,7 @@ assigned through an explicit, confirmable action — never silently.
   Composed identifying strings (meta lines, cells) omit absent
   tokens rather than showing a placeholder inside the joined string. Master
   *light* frames never appear here. Only dark/flat/bias kinds surface in
-  this v1 — `dark_flat` and `bad_pixel_map` are out of scope by design.
+  this v1 — `bad_pixel_map` is out of scope by design, and there are no dark flats (CAL-FR-29).
 - **Expect (negative):** A metadata-less master never shows a fabricated
   value such as "Gain 0 · Exposure 0s · Size 0 KB"; no missing numeric ever
   renders as 0; a missing value never carries a source pill, while a real 0
@@ -142,50 +143,56 @@ assigned through an explicit, confirmable action — never silently.
   `0 AS size_bytes` view column).
 
 ### S4 — Open master detail {#S4}
-- **Do:** Open a master's detail panel. Resize the window across the
-  wide-window threshold.
+- **Do:** Open a master's detail panel by clicking its row (the open master is kept in the `?master=` address). Resize the window across the wide-window threshold.
 - **Expect:** The master detail uses the same adaptive dock as other list
-  pages (see J04/S4): a full-height, drag-resizable side panel on a wide
-  window (width and a per-page pin both persist across restarts), a bottom
-  dock when narrow. The panel leads with information not already on the list row
-  (full metadata, provenance, related entities, history, actions) and trims
-  echoed list columns to a small identifying summary. A "Used by" list of
-  the sessions the master is assigned to opens and navigates, and a
-  "Compatible" list names the sessions this master could calibrate. Age/created
-  date is visible as a value, not only as an aging warning. A metadata-less
-  field renders an explicit unresolved chip, never a plausible-looking zero.
+  pages (see J04/S4): a drag-resizable side panel from 1400 px wide, a bottom
+  dock when narrower. Width and the per-page pin (id `calibration-masters`)
+  persist across restarts. The panel header names the master and shows its
+  availability badge, with **Hide master** and **Move to Trash** as its actions.
+- **Expect:** The body shows a short key/value summary (Kind, Camera, Frames,
+  **Used by**), the **Versions** table (one row per version file: capture
+  date, SHA-256, origin), **Add version**, and **Assign to session**, the
+  light sessions each with the master it currently carries for this kind
+  (S5). **Used by** is plain text: the labels of the sessions pinned to this
+  master, comma-separated, or a dash when none. It is not a link list and
+  there is no "Compatible" list; the sessions a master could serve are
+  reached through each session's own match offers (S6). A field the master does not record
+  (camera, frame count) renders as a dash, never a plausible-looking zero.
+  The age badge appears in the list's **Age** column, not in the panel.
 - **Expect (negative):** The panel is never a raw dump of every available
   field with no more information than its row.
-- **Trace:** issue-619, spec-030 FR-135-FR-140; PR #849. Corrected:
-  "Used by" links sessions only, not projects — the panel's only other
-  linked-entity list is "Compatible" sessions, which is now real: `masters_get`
-  computes it (`crates/app/calibration/src/matching/masters.rs:129`,
-  `:165`) and the panel renders those session labels
-  (`apps/desktop/src/features/calibration/useMasterDetail.ts:191-193` →
-  `MasterDetail.tsx:231`). `MasterDetail.tsx`'s own file-header comment still
-  says the field is an empty stub — that comment is stale, tracked as
-  astro-plan-i0z00. spec-054/FR-001, FR-004 (adaptive side/bottom dock,
-  resizable+persistent width, per-page pin).
+- **Trace:** issue-619, spec-030 FR-135-FR-140; PR #849; spec-054/FR-001, FR-004
+  (adaptive side/bottom dock, resizable+persistent width, per-page pin);
+  `apps/desktop-ui/src/features/library/calibration-page.tsx` (`MasterDetail`,
+  `useMasterUsage`), `master-versions.tsx`,
+  `apps/desktop-ui/src/components/templates/dock.ts`.
 
 ### S5 — Use master actions {#S5}
-- **Do:** Trigger "Use in project", "Replace master", and the platform-native
-  reveal-in-file-manager action from master detail.
+- **Do:** Open a master on the Calibration page and read its detail actions:
+  **Hide master**, **Move to Trash**, **Add version**, and the per-session
+  **Assign** (or **Remove** where the session already uses this master).
 - **Expect:** Each performs its documented action with an answer-back, or is
-  absent entirely — a rendered button with no behavior is a failing state.
-  The reveal action opens the master's own folder using the OS-native label
-  (e.g. "Show in File Explorer" on Windows).
+  unavailable with the reason named — a rendered button with no behavior is a
+  failing state. **Hide master** and **Move to Trash** each open a
+  confirmation that names the sessions the action releases, and each is
+  refused while a Project uses the master. **Assign** pins this master on
+  that session only; a cautioned offer opens its review first (S6), and no
+  assignment is written without an explicit confirm.
+- **Expect (negative):** Master detail has no "Use in project" or "Replace
+  master" action. Replacing a master for one session is **Choose** on that
+  session's Calibration box (S6), which changes that session only.
 
 ### S6 — Read a session's matches and why {#S6}
-- **Do:** Open a light session and read its Calibration region, then look for **Why this match** for a pinned or suggested master (see the gap below). Open the session's Project and its Calibrate step.
+- **Do:** Open a light session and read its Calibration region, then expand a kind's row (**Details for** the kind) to read **Why this match** for a pinned or suggested master. Open the session's Project and its Calibrate step.
 - **Expect:** Matching runs at session ingestion, once per kind (dark, flat, bias), and again for a session still waiting when masters are imported later. A match that passes every check inside its window is pinned; any other match stays a suggestion that needs confirmation. A kind with nothing yet reads **waiting**.
 - **Expect:** **Why this match** lists compatible, incompatible and unknown criteria for each pinned and suggested master, with the dates of both sides, and stays available after pinning. Absent context never fabricates a value (no "1x1" binning placeholder, no empty-string camera); absence renders as an explicit unresolved state.
-- **Gap:** Today the session Calibration section renders three values and a pending notice, with no control that opens the explanation (`apps/desktop-ui/src/features/library/session-page.tsx:117-122,135-142`). The Why this match requirement (`068 CAL-FR-03`) stays; the missing entry point is G5.
+- **Expect:** Each kind's row offers **Confirm** for a suggestion, **Choose** to pick another input matching offers (a cautioned choice opens its review first and pins only on **Confirm**), and **No darks**, **No flats** or **No bias**, which needs no reason. A kind with a better-ranked input shows a passive **Better match available** hint and nothing repins. A pinned master reads as plain text, not a link; a raw set links to its session.
 - **Expect:** A Project's Calibrate step is read-only: it shows the calibration each group's nights get and offers no assignment. The Project never matches calibration itself.
 - **Expect:** Camera body identity is compared as its own dimension. Two frames whose headers carry different body serials never match each other — that is a hard exclusion, and forcing the assignment past it (S7) lists it among the violations. When neither side records a body the dimension is skipped and the score is unchanged. When exactly one side records one, the match stays at 0.1 below the confidence it would otherwise have, with a "metadata missing" entry against the camera dimension.
 - **Expect:** The suggestion status summarising a multi-kind request is reduced per kind, so a dark's confidence is never compared against a bias's.
 - **Expect (negative):** No ranked candidate list of Projects or sessions is offered from a master; selection starts at the session. Matching results are unaffected by missing-value display handling — ranking is computed on option-typed session/master info, never on the display DTO.
 - **Expect (negative):** A body serial is claimed only where the header supports one: a `CAMERAID` equal to the `INSTRUME` model, or with an empty trailing segment, or absent, yields no identity, and the dimension is then skipped rather than compared against a fabricated value.
-- **Trace:** `068 CAL-FR-02,03,09,10` (`specs/068-calibration-inputs/spec.md:79-80,86-87`); `apps/desktop-ui/src/features/library/session-page.tsx:117-141`; issue-620, spec-030 FR-135-FR-140; PR #849;
+- **Trace:** `068 CAL-FR-02,03,09,10` (`specs/068-calibration-inputs/spec.md:79-80,86-87`); `apps/desktop-ui/src/features/library/session-calibration.tsx`, `apps/desktop-ui/src/components/domain/calibration-choices.tsx` (evidence expand, Confirm, Choose, No kind), `session-calibration.test.tsx` ("opens Why this match with both sides' dates and every check"), `calibration-page.tsx` (master detail actions); issue-620, spec-030 FR-135-FR-140; PR #849;
   `crates/calibration/core/src/rules/mod.rs:49` (`UNKNOWN_CAMERA_BODY_PENALTY = 0.1`), `:51-61` (`camera_bodies_conflict`), `:63-99` (`optional_camera_rule`), used by `rules/dark.rs:56`, `rules/bias.rs:59`, `rules/flat.rs:67`; `crates/calibration/core/src/assign.rs:113-123`; `crates/calibration/core/src/candidate.rs:72`, `:111-114` (`MismatchReason::MetadataMissing`); PR #1742. Per-kind status reduction: `crates/app/calibration/src/matching/suggest.rs` (`multi_kind_suggest_status`), PR #1730.
 
 ### S7 — Assign a master to a session {#S7}
@@ -247,11 +254,8 @@ assigned through an explicit, confirmable action — never silently.
 - G2: A corrupt session blocks raw sub-frame cleanup library-wide with no
   in-app repair path (J06/G10, astro-plan-dq9r3). It does not block this
   journey's lists (S3), but a library in that state cannot complete J06.
-- G3: Out of scope: no step covers the `dark_flat` or `bad_pixel_map` kinds.
-  `crates/calibration/core/src/lib.rs:39-40` records that `DarkFlat` is
-  reserved for forward compatibility and MUST NOT be matched, suggested, or
-  assigned in v1, and `:299` returns no evaluation for it.
-- G5: The session page has no control that opens Why this match (S6); CAL-FR-03 is not yet reachable from the UI.
+- G3: Out of scope: no step covers the `bad_pixel_map` kind. There is no dark flat kind (CAL-FR-29, owner 2026-12-23).
+- G5: (dissolved 2026-12-21): the session Calibration box opens Why this match from each kind's row (S6).
 - G4: The camera-body dimension (S6) is validatable only with fixtures whose
   headers carry a `CAMERAID` with a real serial segment — a vendor-dependent
   shape (Player One writes one, ZWO writes the bare model or an empty trailing
@@ -320,7 +324,7 @@ assigned through an explicit, confirmable action — never silently.
   Master inference now claims only what its evidence supports: the path check
   matches a delimiter-bounded `master` token instead of the substring, so
   frames under `Grandmaster Nebula/` or `masterclass_notes/` are no longer
-  masters; frame types are parsed from whole tokens, so `dark_flat` is no
+  masters; frame types are parsed from whole tokens, so a two-word `Dark Flat` is no
   longer read as `dark`; the PixInsight detector reports and honours a
   stack-count header like the Siril one; and a multi-kind suggestion status is
   reduced per kind instead of comparing a dark's confidence against a bias's.

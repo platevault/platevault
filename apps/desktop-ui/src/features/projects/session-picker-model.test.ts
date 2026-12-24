@@ -1,10 +1,13 @@
+// @vitest-environment node
 /**
  * The picker's rows, filters and selection (066 VSEL-FR-03 to 06, J21
  * S3-S8), from the Library's picker read and session reads.
  */
 import { describe, expect, it } from "vitest"
+import type { PickerRow as ReadRow } from "@/api/ipc"
 import { asset, HEADER_FOV, row } from "./session-picker-fixture"
-import { captureInstant, filterRows, hiddenSelected, MISSING_OBJECT, selectMatching } from "./session-picker-model"
+import { captureInstant } from "@/lib/capture-time"
+import { filterRows, hiddenSelected, MISSING_OBJECT, pickerActions, pickerReads, type ReadSnapshot, selectMatching } from "./session-picker-model"
 
 describe("geometry evidence (VSEL-FR-04)", () => {
   it("draws a footprint only with a pointing, a sky angle and the read's field", () => {
@@ -73,5 +76,53 @@ describe("filters and selection (VSEL-FR-05/06)", () => {
   it("splits a row's frames into verified and last-observed", () => {
     const r = row({ id: "mixed", qualities: ["usable", "usable", "usable"], assets: [asset("m0", "available"), asset("m1", "offline"), asset("m2", "offline")] })
     expect([r.verifiedFrames, r.lastObservedFrames]).toEqual([1, 2])
+  })
+})
+
+/**
+ * Add waits for every read (VSEL-FR-06, 09). These cases stand for the DOM matrix this replaced: each state a
+ * read can be in, for the list read and for a session read, and what Add and Select matching then do.
+ */
+describe("picker reads and the actions they allow (VSEL-FR-06, 09)", () => {
+  const read = (sessionId: string) => ({ sessionId }) as ReadRow
+  const snapshot = (state: "first" | "refetch" | "failed" | "retry" | "ready"): ReadSnapshot<{ id: string }> => ({
+    data: state === "first" ? undefined : { id: "d" },
+    error: state === "failed" || state === "retry" ? new Error("refused") : null,
+    fetchStatus: state === "first" || state === "refetch" || state === "retry" ? "fetching" : "idle",
+  })
+  const rowsOf = (list: ReturnType<typeof snapshot>, details: ReturnType<typeof snapshot>[]) =>
+    pickerReads({ ...list, data: list.data && { rows: [read("a"), read("b")] } }, details, (r) => row({ id: r.sessionId }))
+
+  it.each([
+    ["every read settled", "ready", ["ready", "ready"], "ready", ["a", "b"]],
+    ["the list read in flight for the first time", "first", ["ready", "ready"], "pending", []],
+    ["the list read refetching", "refetch", ["ready", "ready"], "pending", []],
+    ["the list read failed", "failed", ["ready", "ready"], "error", []],
+    ["a session read in flight for the first time", "ready", ["ready", "first"], "pending", ["a"]],
+    ["a session read refetching", "ready", ["refetch", "ready"], "pending", ["b"]],
+    ["a session read failed", "ready", ["ready", "failed"], "error", ["a"]],
+    ["a session read failed and being retried", "ready", ["ready", "retry"], "pending", ["a"]],
+    ["one session read failed while another is in flight", "ready", ["first", "failed"], "error", []],
+    ["a session read not started", "ready", ["ready"], "pending", ["a"]],
+  ] as const)("%s", (_, list, details, status, ids) => {
+    const reads = rowsOf(snapshot(list), details.map(snapshot))
+    expect(reads.status).toBe(status)
+    expect(reads.rows.map((r) => r.sessionId)).toEqual(ids)
+  })
+
+  it.each([
+    ["ready", ["ready", "ready"], ["a"], null, null],
+    ["ready", ["ready", "ready"], [], null, "none"],
+    ["ready", ["ready", "ready"], ["a", "gone"], null, "superseded"],
+    ["ready", ["refetch", "ready"], ["a"], "loading", "loading"],
+    ["refetch", ["ready", "ready"], ["a"], "loading", "loading"],
+    ["ready", ["failed", "ready"], ["a"], "failed", "failed"],
+    ["failed", ["first", "ready"], [], "failed", "failed"],
+  ] as const)("with list %s and session reads %j, selecting %j: Select matching is held %s, Add is held %s", (list, details, selected, selectHold, addHold) => {
+    const reads = rowsOf(snapshot(list), details.map(snapshot))
+    const actions = pickerActions(reads, selected, {}, "")
+    expect([actions.selectMatching, actions.add]).toEqual([selectHold, addHold])
+    expect(actions.shown).toHaveLength(selectHold === null ? 2 : 0)
+    expect(actions.submit.map((r) => r.sessionId)).toEqual(addHold === null ? selected : selected.filter((id) => reads.rows.some((r) => r.sessionId === id)))
   })
 })
