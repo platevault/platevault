@@ -312,6 +312,29 @@ fn the_rendered_text_claims_only_astronomy() {
     }
 }
 
+/// A curve's separation is an arbitrary float. The description states it to
+/// one decimal, rounded up so "at least" never understates the limit.
+#[test]
+fn a_curve_limit_is_stated_to_one_decimal_rounded_up() {
+    for (limit, text) in [(26.953_127_f64, "27.0"), (12.3, "12.3"), (6.241, "6.3")] {
+        let snapshot = CalendarSnapshot {
+            moon_limits: vec![NightMoonLimit {
+                night: date!(2026 - 10 - 24),
+                band: Band::Ha,
+                moon: MoonCriterion::MinSeparation { min_separation_deg: limit },
+            }],
+            ..snapshot()
+        };
+        let lines = unfold(&render_ics(&snapshot, STAMP));
+        let descriptions = values(&lines, "DESCRIPTION");
+        assert!(
+            descriptions[0].contains(&format!("Moon at least {text} degrees away while up")),
+            "{limit}: {}",
+            descriptions[0]
+        );
+    }
+}
+
 /// PLAN-FR-02: a night planned under a saved band curve states that curve's
 /// Moon limit, not the stored Moon criterion it did not use.
 #[test]
