@@ -495,7 +495,7 @@ impl Library {
     /// its review and calibration again, so such a session is confirmed but
     /// left out, with its blockers named.
     ///
-    /// shortcut: the rig confirmations and the add are separate writes. Move
+    /// shortcut: the rig confirmations and the add are separate writes (VSEL-FR-22). Move
     /// both into one catalog transaction when rig confirmation gains one.
     ///
     /// # Errors

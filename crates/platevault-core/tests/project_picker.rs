@@ -348,3 +348,43 @@ async fn a_session_whose_rig_regroups_nothing_joins_in_the_same_command() {
     assert_eq!(done.left_out, Vec::new());
     assert_eq!(done.desired.sessions.len(), 1);
 }
+
+/// VSEL-FR-22: the rig confirmations and the add are separate writes. When
+/// the add fails, nothing is added and the Project keeps its revision, and the
+/// rig stays confirmed (the user's decision); the error reaches the caller.
+#[tokio::test]
+async fn a_failed_add_leaves_the_rig_confirmed_and_the_project_untouched() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let ha = world.admissible(HA[0]).await;
+    world
+        .sql(
+            "UPDATE associations SET state = 'suggested' WHERE session_id = ?1 AND kind = 'equipment'",
+            &[&ha.id.to_string()],
+        )
+        .await;
+    world
+        .sql("UPDATE equipment SET pixel_size_um = NULL WHERE id = ?1", &[&world.rig.to_string()])
+        .await;
+    world
+        .sql(
+            "CREATE TRIGGER inject_add_failure BEFORE INSERT ON project_sessions \
+             BEGIN SELECT RAISE(ABORT, 'injected add failure'); END",
+            &[],
+        )
+        .await;
+
+    let before = world.catalog().project_desired(world.project).await.unwrap();
+    let failed = world
+        .library
+        .confirm_and_add_project_sessions(world.project, before.revision, &[ha.id])
+        .await;
+    assert!(failed.is_err(), "the add failure reaches the caller: {failed:?}");
+
+    let after = world.catalog().project_desired(world.project).await.unwrap();
+    assert_eq!(after.revision, before.revision, "a failed add bumps no revision");
+    assert!(after.sessions.is_empty(), "nothing was added");
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+    assert!(picker.confirmable.is_empty(), "the rig stays confirmed, as FR-22 says");
+}
