@@ -22,10 +22,9 @@ import { ActionButton } from "@/components/app/actions"
 import { useFollowLink } from "@/components/app/links"
 import { useDialogForm } from "@/components/app/form-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureText } from "@/components/app/run-result"
 import { addState, type SelectionRead } from "@/components/domain/add-selection"
 import { AddToProjectShell, additionItems, openProjects, openProjectsQuery, projectOptions } from "@/components/domain/add-to-project-dialog"
-import { readError } from "./parts"
 import { createProjectLink } from "./create-project"
 import { admissionQuery, homeWrite, sessionQuery } from "./queries"
 import { confirmedTarget } from "./session-intake"
@@ -75,7 +74,7 @@ export function AddToProjectDialog({
   const createReadError = admission.error ?? (target === null ? read.error : null)
   const retryCreateReads = () => void Promise.all([admission.refetch(), ...(target === null ? [read.refetch()] : [])])
   const ready = addition !== undefined && named !== null && !changed
-  const reason = noOpenProject ? m.target_no_open_project() : preview.error ? readError(m, preview.error) : read.error ? readError(m, read.error) : changed ? m.session_target_changed() : m.home_reading()
+  const reason = noOpenProject ? m.target_no_open_project() : preview.error ? readFailureText(m, preview.error) : read.error ? readFailureText(m, read.error) : changed ? m.session_target_changed() : m.home_reading()
   const unavailable = !ready ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
     <AddToProjectShell
@@ -98,8 +97,8 @@ export function AddToProjectDialog({
       {noOpenProject ? (
         <>
           <p>{m.target_no_open_project()}</p>
-          {createReadError ? <ActionError message={readError(m, createReadError)} onRetry={retryCreateReads} /> : null}
-          <ActionButton action={{ id: "create-project", label: m.newproject_create(), opensDialog: true, unavailable: createReadError ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: readError(m, createReadError), blockers: [] } : admission.isPending || (read.isLoading && target === null) ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: m.home_reading(), blockers: [] } : undefined, run: () => { onOpenChange(false); follow(createProjectLink(named, admission.data?.intake.rigId)) } }} />
+          {createReadError ? <ActionError message={readFailureText(m, createReadError)} onRetry={retryCreateReads} /> : null}
+          <ActionButton action={{ id: "create-project", label: m.newproject_create(), opensDialog: true, unavailable: createReadError ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: readFailureText(m, createReadError), blockers: [] } : admission.isPending || (read.isLoading && target === null) ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: m.home_reading(), blockers: [] } : undefined, run: () => { onOpenChange(false); follow(createProjectLink(named, admission.data?.intake.rigId)) } }} />
         </>
       ) : null}
       <KeyValueList items={[{ label: m.sessions_column_target(), value: named ? named.designation : "–" }, ...additionItems(m, addition ? [addition] : [])]} />

@@ -49,7 +49,7 @@ import { getLocale, type MessageRef, type Messages, msg } from "@/lib/i18n"
 import { dayInWeek, WEEK_START } from "@/lib/week"
 import { libraryQuery } from "@/api/query"
 import { ROWS } from "./ingestions"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { calendarQuery } from "./queries"
 
 type Follow = (link: StepLink) => void
@@ -268,7 +268,7 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
   const missing = plannedRows.data ? [...new Set((data?.nights ?? []).flatMap((n) => n.plannedTargets))].filter((id) => !known.has(id)) : []
   const extra = useQueries({ queries: missing.map((id) => libraryQuery("targetsGet", id, null)) })
   if (!tonight) return reason ? <PlanningUnavailable reason={reason} /> : null
-  if (calendar.error) return <ActionError message={readError(m, calendar.error)} onRetry={() => void calendar.refetch()} />
+  if (calendar.error) return <ActionError message={readFailureText(m, calendar.error)} onRetry={() => void calendar.refetch()} />
   if (!data) return null
   if (data.unavailableReason) return <PlanningUnavailable reason={data.unavailableReason} />
   const { site, timeZone } = data
@@ -283,7 +283,7 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
   // A night's plan in schedule order; its names wait on their read.
   const plannedNames = (ids: string[]) => {
     if (ids.length === 0) return "–"
-    if (plannedRows.error) return <ActionError message={readError(m, plannedRows.error)} onRetry={() => void plannedRows.refetch()} />
+    if (plannedRows.error) return <ActionError message={readFailureText(m, plannedRows.error)} onRetry={() => void plannedRows.refetch()} />
     if (!plannedRows.data) return <UnknownValue label={m.calendar_plan_unknown()} />
     // Every planned Target is listed: one not yet named, or whose read failed, shows its id.
     return formatList(ids.map((id) => designations.get(id) ?? id))

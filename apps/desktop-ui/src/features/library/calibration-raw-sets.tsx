@@ -13,7 +13,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
-import { type ActionResult, type CalibrationInputSummary_Serialize, type CalibrationProcess, type ErrorResponse, type InputKind, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type CalibrationProcess, type InputKind, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column } from "@/components/app/contracts"
@@ -23,11 +23,9 @@ import type { PageViews } from "@/components/templates/parts"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { processActions, processState, processStatusText, processStepsText, StackDialog } from "./calibration-process"
-import { readError } from "./parts"
+import { conflictError, readFailureText } from "@/components/app/run-result"
 import { allRawSetInputsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 
-/** What the confirmation's fresh read found that it had not shown: reviewed in the dialog, then confirmed again. */
-const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 
 export function kindLabel(m: Messages, kind: InputKind): string {
   return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
@@ -94,7 +92,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
     const label = m.calibration_trash_raws()
     const found = retirementOf.get(row.id)
     const read = found?.read
-    if (!read) return { id: `trash-raws-${row.id}`, label, run: async () => ({ ok: false, failure: { source: "library", command: "calibrationRawsRetirement", error: CHANGED_ELSEWHERE } }), unavailable: { action: label, reason: found?.error ? readError(m, found.error) : m.common_loading(), blockers: [] } }
+    if (!read) return { id: `trash-raws-${row.id}`, label, run: async () => ({ ok: false, failure: { source: "library", command: "calibrationRawsRetirement", error: conflictError() } }), unavailable: { action: label, reason: found?.error ? readFailureText(m, found.error) : m.common_loading(), blockers: [] } }
     const hard = read.blockers.filter((b) => !b.confirmable)
     const soft = read.blockers.filter((b) => b.confirmable)
     return {
@@ -111,7 +109,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
         const fresh = await client.fetchQuery({ ...libraryQuery("calibrationRawsRetirement", row.id), staleTime: 0 })
         if (fresh.revision !== read.revision) {
           await invalidateLibraryReads(client)
-          return { ok: false, failure: { source: "library", command: "calibrationRawsRetirement", error: CHANGED_ELSEWHERE } }
+          return { ok: false, failure: { source: "library", command: "calibrationRawsRetirement", error: conflictError() } }
         }
         const result = await homeWrite(client, () => library.calibrationTrashRaws(row.id, read.revision, soft.length > 0))
         if (!result.ok) await invalidateLibraryReads(client)
@@ -134,7 +132,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
     <>
     <ListPage
       title={m.nav_calibration()}
-      notice={notice ?? (processes.error ? { tone: "warning", title: readError(m, processes.error) } : null)}
+      notice={notice ?? (processes.error ? { tone: "warning", title: readFailureText(m, processes.error) } : null)}
       views={views}
       table={{
         label: m.calibration_raw_sets(),
@@ -146,7 +144,7 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
         primaryRowAction: trash,
         rowActions: (r) => process(r).more,
         loading: processes.isPending,
-        error: processes.error ? { message: readError(m, processes.error), onRetry: () => void processes.refetch() } : undefined,
+        error: processes.error ? { message: readFailureText(m, processes.error), onRetry: () => void processes.refetch() } : undefined,
         toolbar: { matchCount: rows.length },
         empty: <EmptyState icon={Layers} title={m.calibration_no_raw_sets()} action={null} />,
       }}

@@ -23,7 +23,7 @@ import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/for
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
@@ -62,7 +62,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   if (failed) {
     return (
       <ActionError
-        message={readError(m, failed.error)}
+        message={readFailureText(m, failed.error)}
         onRetry={() => {
           if (unknown.isError) void unknown.refetch()
           if (hidden.isError) void hidden.refetch()

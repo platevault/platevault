@@ -47,7 +47,7 @@ import { formatCount, formatDateTime, formatExposure, formatNight } from "@/lib/
 import type { Messages } from "@/lib/i18n"
 import { AddSessionsToProjectDialog, AddToProjectDialog, type NewProjectSheet } from "./add-to-project"
 import { EditSessionById } from "./edit-session"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
@@ -136,7 +136,7 @@ function TrashedFrames({ sessionId, label }: { sessionId: string; label: string 
         getRowId={(t) => t.asset.id}
         scroll="none"
         loading={read.isPending}
-        error={read.error ? { message: readError(m, read.error), onRetry: () => void read.refetch() } : undefined}
+        error={read.error ? { message: readFailureText(m, read.error), onRetry: () => void read.refetch() } : undefined}
       />
       {read.hasNextPage ? <ActionButton size="xs" action={{ id: `trashed-more-${sessionId}`, label: m.common_more(), run: () => void read.fetchNextPage() }} /> : null}
     </>
@@ -161,7 +161,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   // Add to Project names each session's Target, so the selected sessions are read once for it.
   const addReads = useQueries({ queries: (adding ?? []).map((id) => sessionQuery(id)) })
   const addFailed = addReads.find((r) => r.error)
-  const addUnread = addFailed ? readError(m, addFailed.error) : addReads.some((r) => r.isPending) ? m.home_reading() : undefined
+  const addUnread = addFailed ? readFailureText(m, addFailed.error) : addReads.some((r) => r.isPending) ? m.home_reading() : undefined
   // The row's session is read from the list while the dialog is open, so a refresh after a refused add shows the row as it is now.
   const [addingOne, setAddingOne] = useState<{ id: string; name: string } | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -398,7 +398,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
               },
         loading: (browse.isPending || browse.isPlaceholderData || awaitingPending) && !failed,
         // A failed page of any paged read (sessions, calibration, dashboard) is an error with Retry, never "No light sessions".
-        error: failed ? { message: readError(m, failed.error), onRetry: () => void failed.refetch() } : undefined,
+        error: failed ? { message: readFailureText(m, failed.error), onRetry: () => void failed.refetch() } : undefined,
         toolbar: {
           search: { label: m.sessions_search(), placeholder: m.sessions_search_placeholder(), value: query, onChange: (q) => setParams({ q }) },
           facets: {

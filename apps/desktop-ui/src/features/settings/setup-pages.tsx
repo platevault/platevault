@@ -49,7 +49,7 @@ import { formatCount, formatList } from "@/lib/format"
 import { DeveloperModeCheck } from "./developer-mode"
 import { LanguageField } from "./language-field"
 import { AddLocationDialog, failureDetail, isScanning, type LocationRow, locationColumns, ROLES, roleTitle, useLocationActions, useLocationRows } from "./locations"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { settingsWrite } from "./queries"
 import { startWalk } from "./walk"
 
@@ -165,7 +165,7 @@ export function SetupPage() {
         step={
           <>
             <LanguageField />
-            {error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null}
+            {error ? <ActionError message={readFailureText(m, error)} onRetry={retry} /> : null}
             {ROLES.map((role) => {
               const copy = roleTitle(m, role)
               const required = role === "captures"
