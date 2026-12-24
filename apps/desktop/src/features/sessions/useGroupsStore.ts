@@ -13,26 +13,18 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { UseQueryResult, UseMutationResult } from '@tanstack/react-query';
 import { queryKeys } from '@/data/queryKeys';
 import {
-  panelGroupQuery,
   panelGroupList,
-  mosaicQuery,
   mosaicEdgeList,
   mosaicObjectEvidenceList,
   relationProposalList,
-  relationProposalQuery,
   relationProposalManualCreate,
-  relationProposalAccept,
-  relationProposalReject,
   matchingSettingsGet,
-  matchingSettingsValidate,
   matchingSettingsUpdate,
 } from './sessionsGroupsIpc';
 import type {
   MosaicEdgeItem_Serialize,
   MosaicObjectEvidenceItem,
-  MosaicQueryResponse_Serialize,
   Page_Serialize,
-  PanelGroupQueryResponse_Serialize,
   PanelGroupRevision_Serialize,
 } from '@/bindings/index';
 import type {
@@ -46,16 +38,6 @@ import type {
 
 // ── Panel group hooks ──────────────────────────────────────────────────────────
 
-export function usePanelGroup(
-  panelGroupId: string | undefined,
-): UseQueryResult<PanelGroupQueryResponse_Serialize> {
-  return useQuery({
-    queryKey: queryKeys.sessions.panelGroup(panelGroupId ?? ''),
-    queryFn: () => panelGroupQuery({ panelGroupId: panelGroupId! }),
-    enabled: panelGroupId != null && panelGroupId !== '',
-  });
-}
-
 export function usePanelGroupList(filters?: {
   targetId?: string;
   sessionId?: string;
@@ -68,16 +50,6 @@ export function usePanelGroupList(filters?: {
 }
 
 // ── Mosaic hooks ───────────────────────────────────────────────────────────────
-
-export function useMosaic(
-  mosaicId: string | undefined,
-): UseQueryResult<MosaicQueryResponse_Serialize> {
-  return useQuery({
-    queryKey: queryKeys.sessions.mosaic(mosaicId ?? ''),
-    queryFn: () => mosaicQuery({ mosaicId: mosaicId! }),
-    enabled: mosaicId != null && mosaicId !== '',
-  });
-}
 
 export function useMosaicEdges(
   mosaicId: string | undefined,
@@ -127,16 +99,6 @@ export function useRelationProposals(filters?: {
   });
 }
 
-export function useRelationProposal(
-  proposalId: string | undefined,
-): UseQueryResult<RelationProposal> {
-  return useQuery({
-    queryKey: queryKeys.sessions.proposal(proposalId ?? ''),
-    queryFn: () => relationProposalQuery({ proposalId: proposalId! }),
-    enabled: proposalId != null && proposalId !== '',
-  });
-}
-
 export function useRelationProposalManualCreate(): UseMutationResult<
   { proposal: RelationProposal; auditId: string },
   unknown,
@@ -153,57 +115,6 @@ export function useRelationProposalManualCreate(): UseMutationResult<
   });
 }
 
-export function useRelationProposalAccept(): UseMutationResult<
-  {
-    proposal: RelationProposal;
-    decisionSnapshotId: string;
-    crossTargetAssociationId?: string;
-    auditId: string;
-  },
-  unknown,
-  Parameters<typeof relationProposalAccept>[0]
-> {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: relationProposalAccept,
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.sessions.proposals(),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.sessions.proposal(vars.proposalId),
-      });
-      // Panel group and mosaic heads may have changed
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.sessions.panelGroupList(),
-      });
-    },
-  });
-}
-
-export function useRelationProposalReject(): UseMutationResult<
-  {
-    proposal: RelationProposal;
-    suppressionFingerprint: string;
-    auditId: string;
-  },
-  unknown,
-  Parameters<typeof relationProposalReject>[0]
-> {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: relationProposalReject,
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.sessions.proposals(),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.sessions.proposal(vars.proposalId),
-      });
-    },
-  });
-}
-
 // ── Matching settings hooks ────────────────────────────────────────────────────
 
 export function useMatchingSettings(
@@ -213,22 +124,6 @@ export function useMatchingSettings(
     queryKey: queryKeys.sessions.matchingSettings(revision),
     queryFn: () =>
       matchingSettingsGet(revision != null ? { revision } : undefined),
-  });
-}
-
-/**
- * Validate a settings patch. Returns a stale result while re-validating; the
- * caller can use `isFetching` to show a spinner.
- */
-export function useMatchingSettingsValidate(
-  baseRevision: number | undefined,
-  patch: Partial<MatchingSettings> | undefined,
-): UseQueryResult<SettingsValidation> {
-  return useQuery({
-    queryKey: ['sessions', 'matchingSettings', 'validate', baseRevision, patch],
-    queryFn: () =>
-      matchingSettingsValidate({ baseRevision: baseRevision!, patch: patch! }),
-    enabled: baseRevision != null && patch != null,
   });
 }
 
@@ -261,26 +156,15 @@ export function useMatchingSettingsUpdate(): UseMutationResult<
 // ── Re-exports so callers only need this file ──────────────────────────────────
 
 export type {
-  PanelGroupRevision,
-  MosaicRevision,
-  MosaicEdge,
-  MosaicObjectEvidenceItem,
   RelationProposal,
   ProposalState,
   ProposalKind,
   MatchingSettings,
   SettingsValidation,
-  SettingsIssue,
   Page,
-  ManualRelationReview,
-  RelationEvidence,
-  ThresholdMeasurement,
 } from './groupsTypes';
 
-export {
-  MATCHING_SETTINGS_BOUNDS,
-  CALIBRATION_AGE_DEFAULTS,
-} from './groupsTypes';
+export { MATCHING_SETTINGS_BOUNDS } from './groupsTypes';
 
 // ── Validation helpers ─────────────────────────────────────────────────────────
 

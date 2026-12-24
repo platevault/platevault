@@ -75,7 +75,7 @@ export function renderAt(url: string) {
   return { history }
 }
 
-export const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 beforeAll(() => {
   globalThis.ResizeObserver = class {
     observe() {}

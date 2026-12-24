@@ -102,7 +102,7 @@ export function DateText({ at }: { at: string }) {
 }
 
 /** Frames and their integration time, in seconds. */
-export interface FrameTotals {
+interface FrameTotals {
   frames: number
   seconds: number
 }

@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::locations::overlapping_location_in;
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
 
@@ -268,6 +269,15 @@ pub(super) async fn unresolved_inputs(
     Ok(unresolved)
 }
 
+/// The name of the registered location the processing location overlaps.
+async fn parent_overlap(
+    conn: &mut SqliteConnection,
+    parent: Option<&NativePath>,
+) -> Result<Option<String>> {
+    let Some(parent) = parent else { return Ok(None) };
+    Ok(overlapping_location_in(conn, parent).await?.map(|location| location.name))
+}
+
 pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Result<ApplyInputs> {
     let project = read_project(conn, project_id).await?;
     let (subjects, rigs) = subject_rig_counts(conn, project_id).await?;
@@ -292,6 +302,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         Some(manifest) => installed_view(conn, project_id, manifest.generation).await?,
         None => None,
     };
+    let parent_overlap = parent_overlap(conn, project.parent.as_ref()).await?;
     let basis_digest = digest(&Digested {
         desired_revision: project.desired_revision,
         applied_generation: installed.as_ref().map(|manifest| manifest.generation),
@@ -309,6 +320,7 @@ pub async fn read_inputs(conn: &mut SqliteConnection, project_id: Uuid) -> Resul
         desired_revision: project.desired_revision,
         subjects: usize::try_from(subjects).unwrap_or(usize::MAX),
         rigs: usize::try_from(rigs).unwrap_or(usize::MAX),
+        parent_overlap,
         parent: project.parent,
         profile,
         basis,
@@ -341,8 +353,7 @@ pub(super) async fn settings_keywords(conn: &mut SqliteConnection) -> Result<Gro
     let keywords = settings
         .map(|text| crate::workflow_settings::decode_document(&text))
         .transpose()?
-        .map(|settings| settings.keywords)
-        .unwrap_or_default();
+        .map_or_default(|settings| settings.keywords);
     keywords.check_recorded().map_err(|error| {
         LibraryError::PersistenceFailure(format!("recorded workflow settings: {error}"))
     })?;

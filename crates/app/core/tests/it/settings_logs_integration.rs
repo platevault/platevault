@@ -9,7 +9,6 @@
 //! applied via the shared `support::setup()` harness.
 
 use crate::support;
-use app_core::log_stream::{self, RecentOptions};
 use app_core::settings;
 use app_core_cache::SnapshotCache;
 use audit::event_bus::{TOPIC_SETTINGS_CHANGED, TOPIC_SETTINGS_SNAPSHOT};
@@ -17,6 +16,7 @@ use contracts_core::settings::{
     RestoreDefaultsRequest, RestoreDefaultsStatus, SettingsUpdateRequest, SettingsUpdateStatus,
 };
 use contracts_core::JsonAny;
+use desktop_services::log_export::{self as log_stream, RecentOptions};
 use domain_core::settings::SettingsState;
 
 // ── settings: update + get round-trip ────────────────────────────────────────

@@ -64,14 +64,11 @@ pub(super) fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         basis_digest: inputs.basis_digest.clone(),
         project_folder: checked.project.as_deref().map(NativePath::from_path),
         project_root: checked.root,
-        layout: checked
-            .project
-            .as_deref()
-            .zip(inputs.profile.as_ref())
-            .map(|(project, profile)| {
+        layout: checked.project.as_deref().zip(inputs.profile.as_ref()).map_or_default(
+            |(project, profile)| {
                 layout_preview(project, &layout::tool_folder(profile.kind, &profile.name))
-            })
-            .unwrap_or_default(),
+            },
+        ),
         mode: inputs.basis.mode,
         application: inputs.profile.as_ref().map(|profile| crate::ApplyApplication {
             name: profile.name.clone(),
@@ -85,7 +82,7 @@ pub(super) fn preview(inputs: &ApplyInputs, os: Os) -> ApplyPreview {
         unsupported,
         entries,
         footprint,
-        installed_footprint: inputs.installed.as_ref().map(manifest_footprint).unwrap_or_default(),
+        installed_footprint: inputs.installed.as_ref().map_or_default(manifest_footprint),
         free_bytes: free.0,
         free_unreadable: free.1,
         foreign,
@@ -300,9 +297,15 @@ pub(super) fn check(inputs: &ApplyInputs, os: Os) -> Checked {
     let mut found = Found::default();
     match &inputs.parent {
         None => blockers.push(ApplyBlocker::NoProcessingLocation),
-        Some(parent) => match location(parent, &inputs.name) {
+        Some(chosen) => match location(chosen, &inputs.name) {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
+                if let Some(refusal) = (os.parent_guard)(chosen, inputs.parent_overlap.as_deref()) {
+                    blockers.push(ApplyBlocker::ProcessingLocationUnavailable {
+                        path: chosen.clone(),
+                        detail: refusal.describe(),
+                    });
+                }
                 let (kind, identity) = project_root(inputs, &folder, &mut blockers);
                 root = Some(kind);
                 root_identity = identity;

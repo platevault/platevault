@@ -22,16 +22,28 @@
 #                         rebase per PR would only add churn.
 #
 # Required contexts, and the job that publishes each:
-#   Detect changes (CI)                          ci.yml `changes`
-#   Unit + integration (L1+L2) — ubuntu-latest   ci.yml `integration`, which
-#                                                needs every Linux gate job
-#                                                and always runs, so it is
-#                                                published for idle lanes too
-#   UI mock-mode (Playwright)                    ci.yml `ui-e2e-gate`
+#   ci-gate / verdict                            ci.yml `verdict`, which needs
+#                                                `changes`, every Linux gate
+#                                                job, the heavy tier, the
+#                                                release scripts and the shared
+#                                                supply-chain audit, and always
+#                                                runs, so it is published for
+#                                                idle lanes too. It replaced
+#                                                "Detect changes (CI)", "Unit +
+#                                                integration (L1+L2) —
+#                                                ubuntu-latest", "UI mock-mode
+#                                                (Playwright)" and "Supply chain
+#                                                (cargo-deny)" (2026-12-23). Their
+#                                                jobs still run, as `changes`,
+#                                                the Linux gates, `heavy` and
+#                                                `supply-chain-audit`; the
+#                                                verdict fails when one fails.
 #   Real-UI smoke (L3) — ubuntu-latest           e2e.yml `e2e-smoke-gate-ubuntu`
-#   Supply chain (cargo-deny)                    ci.yml `supply-chain`, a wrapper
-#                                                over the shared supply-chain
-#                                                audit (`supply-chain-audit`)
+#                                                (a separate workflow: a job
+#                                                cannot `needs` another
+#                                                workflow's job, and e2e.yml is
+#                                                also a reusable workflow with
+#                                                its own triggers)
 #   Release Gate                                 release-gate.yml `release-gate-result`
 #                                                (passes at once unless the PR is
 #                                                a release PR; docs/release/release-candidates.md)
@@ -82,14 +94,14 @@
 # Every required context has to be published under its exact name on every PR.
 # The Linux aggregate is a plain job under `always()`, so it never depends on a
 # matrix expanding. The other gates do
-# not rely on a `skipped` conclusion either: `ui-e2e-gate` (ci.yml) and
+# not rely on a `skipped` conclusion either: `verdict` (ci.yml) and
 # `e2e-smoke-gate-ubuntu` (e2e.yml) run under `always()` and decide inside
 # their step whether there was work, so they always publish a definitive
 # result (see the comments on those jobs). Keep required gates in that shape;
-# do not move their condition back to a job-level `if:`. The one exception
-# today is `Supply chain (cargo-deny)`, which skips at job level when
-# `changes` did not succeed (a draft) and on push to main. It runs on every
-# other PR and merge group, and passes only when the shared audit succeeded.
+# do not move their condition back to a job-level `if:`. The shared
+# supply-chain audit skips at job level when `changes` did not succeed (a
+# draft) and on push to main; `verdict` reads that as idle only on a push and
+# fails it on a pull request or a merge group.
 #
 # Usage:
 #   scripts/branch-protection-main.sh show            # the ruleset's required checks

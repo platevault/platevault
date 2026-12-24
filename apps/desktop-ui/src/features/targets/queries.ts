@@ -16,14 +16,14 @@
  * keeps the reads and the draft as they are.
  */
 import { type QueryClient, type QueryKey, queryOptions, skipToken, useQuery } from "@tanstack/react-query"
-import { type ActionResult, data, library, type LibraryArgs, type LibraryCommand, type PlanCriteriaValues, type PlanMoonAvoidance, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
+import { type ActionResult, data, libraryReads, type LibraryArgs, type LibraryCommand, type PlanCriteriaValues, type PlanMoonAvoidance, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 
 /** `libraryQuery` while its arguments are known; until then the query waits and reads nothing. */
 export function libraryQueryWhen<C extends LibraryCommand>(command: C, args: LibraryArgs<C> | null) {
   return queryOptions({
     queryKey: ["library", command, ...(args ?? [])] as readonly unknown[],
-    queryFn: args ? () => data(library[command](...args)) : skipToken,
+    queryFn: args ? () => data(libraryReads[command](...args)) : skipToken,
   })
 }
 
@@ -54,13 +54,8 @@ const REMINDER_PAGE = 500
 export const sitesQuery = () => libraryQuery("planningListSites")
 /** The saved rigs by name: the rig selector's single rigs. */
 export const equipmentQuery = () => libraryQuery("libraryListEquipment")
-export const targetRowsQuery = (query: TargetsQuery_Deserialize) => libraryQuery("planningTargetRows", query)
 export const presetsQuery = (rigs: RigSelection) => libraryQuery("targetsPresetsList", rigs)
-export const searchQuery = (text: string) => libraryQuery("targetsSearch", text)
-export const windowsQuery = (targetId: string, siteId: string, firstNight: string, criteria: PlanCriteriaValues | null, moonCurves: RigSelection) =>
-  libraryQuery("planningComputeWindows", { targetId, siteId, firstNight, nights: PLAN_NIGHTS, criteria, moonCurves })
 export const gapsQuery = (targetId: string) => libraryQuery("planningTargetGaps", targetId)
-export const tonightQuery = (night: string | null) => libraryQuery("planningTonight", { night })
 export const reminderStatusQuery = () => libraryQuery("planningReminderStatus", 0, REMINDER_PAGE)
 /** The stored lead time a new reminder starts from (PLAN-FR-06). */
 export const reminderLeadTimeQuery = () => libraryQuery("planningReminderLeadTime")
@@ -107,7 +102,7 @@ export function invalidateTargetReads(client: QueryClient): Promise<void> {
 }
 
 /** True for the library's stale-revision answer. */
-export function isConflict(result: ActionResult<unknown>): boolean {
+function isConflict(result: ActionResult<unknown>): boolean {
   return !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 }
 

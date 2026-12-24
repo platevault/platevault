@@ -12,10 +12,10 @@ import { formatCount } from "@/lib/format"
 import { Histogram, type HistogramData } from "./histogram"
 
 /** The masked samples that stay visible, in the order the plate names them. */
-export const MASK_KINDS = ["saturated", "nan", "posInf", "negInf", "blank"] as const satisfies readonly (keyof MaskCounts)[]
+const MASK_KINDS = ["saturated", "nan", "posInf", "negInf", "blank"] as const satisfies readonly (keyof MaskCounts)[]
 
 /** The level-0 tiles a zoomed plate or the corner inspector asked for. */
-export interface DetailState {
+interface DetailState {
   total: number
   loaded: number
   failed: number

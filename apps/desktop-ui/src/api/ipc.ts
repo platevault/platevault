@@ -64,8 +64,8 @@ export {
   NEW_CAPTURES_EVENT,
   REMINDER_OPEN_EVENT,
   SCAN_PROGRESS_EVENT,
-  STARTUP_STATUS_EVENT,
-  STARTUP_STATUS_REQUEST_EVENT,
+  
+  
 } from "../../../desktop/src/bindings/library-index"
 
 type Commands = typeof generated.commands
@@ -109,16 +109,68 @@ type LibraryClient = {
   readonly [C in LibraryCommand]: (...args: LibraryArgs<C>) => Promise<ActionResult<LibraryData<C>>>
 }
 
+/** Listeners told of each successful library call that may have changed the catalog. */
+const writeListeners = new Set<(command: LibraryCommand) => void>()
+
+/**
+ * Call `listener` after every successful `library.*` call. Reads through
+ * `libraryReads` (what `libraryQuery` uses) do not count, so a refresh that
+ * re-reads cannot announce itself again.
+ */
+export function onLibraryWrite(listener: (command: LibraryCommand) => void): () => void {
+  writeListeners.add(listener)
+  return () => void writeListeners.delete(listener)
+}
+
+/**
+ * Commands that only read, preview, pick or talk to the shell, so they never change the catalog.
+ * A call to one is not announced: a read made by a refresh must not trigger the
+ * next refresh, and a picker or preview is no reason to refetch every page.
+ * Anything not listed counts as a write (the safe default).
+ */
+const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
+  "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
+  "librarySessionDuplicates", "libraryPreviewMetadata", "librarySearchTargets", "libraryResolveTarget",
+  "libraryListEquipment", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
+  "libraryListOperations", "libraryLocationFootprints", "libraryUnreadScopes", "libraryDataLocation",
+  "libraryBuildIdentity", "libraryDeveloperMode", "librarySessionFilterCounts", "librarySessionsBrowse",
+  "libraryCheckSymlinks", "libraryCleanupReview", "calibrationListInputs", "calibrationInput",
+  "calibrationReviewAdoption", "calibrationImportMastersPreview", "calibrationImportMastersPick",
+  "calibrationReviewOwnCopyTrash", "calibrationTrashMasterReview", "calibrationListAdoptions",
+  "calibrationCustodyFacts", "calibrationNeeds", "calibrationBetterMatches", "calibrationCandidates",
+  "calibrationMasterVersions", "calibrationMasterUse", "calibrationProcesses", "calibrationRawsRetirement",
+  "importSourcesList", "importStatus", "importList", "importSplitPreview", "importDevicesList",
+  "libraryListRigFilters", "libraryListCameras", "libraryListRigVersions", "libraryListTelescopes",
+  "libraryListReducers", "libraryListFilters", "libraryNormalizeFilterValues", "libraryIssues",
+  "libraryPreferences", "librarySetupState", "libraryBrowseRoots", "libraryBrowseFolder", "libraryPickFolder",
+  "libraryPickFile", "libraryPickFileIn", "libraryReveal", "libraryUpdateStatus", "libraryUpdateOffer",
+  "libraryUpdateCheck", "libraryUpdateCheckOnStartup", "libraryNativeMenuSetLabels", "libraryNativeQuitAnswer",
+  "libraryReminderOpenTake", "libraryOpenDeveloperSettings", "projectInputs", "projectApplyStatus",
+  "projectApplyLatest",
+])
+
+function libraryClient(announce: boolean): LibraryClient {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(generated.commands).map(([command, call]) => [
+        command,
+        async (...args: unknown[]) => {
+          const result = await settle(command as LibraryCommand, () =>
+            (call as (...callArgs: unknown[]) => Promise<unknown>)(...args),
+          )
+          if (announce && result.ok && !READS.has(command as LibraryCommand)) for (const listener of [...writeListeners]) listener(command as LibraryCommand)
+          return result
+        },
+      ]),
+    ),
+  ) as LibraryClient
+}
+
 /** Every registered command, resolving an `ActionResult` instead of rejecting. */
-export const library: LibraryClient = Object.freeze(
-  Object.fromEntries(
-    Object.entries(generated.commands).map(([command, call]) => [
-      command,
-      (...args: unknown[]) =>
-        settle(command as LibraryCommand, () => (call as (...callArgs: unknown[]) => Promise<unknown>)(...args)),
-    ]),
-  ),
-) as LibraryClient
+export const library: LibraryClient = libraryClient(true)
+
+/** The same commands for reads that must not count as a change (`libraryQuery`'s `queryFn`). */
+export const libraryReads: LibraryClient = libraryClient(false)
 
 /** The data of a successful call; a failed one throws its `LibraryError`. */
 export async function data<T>(pending: Promise<ActionResult<T>>): Promise<T> {

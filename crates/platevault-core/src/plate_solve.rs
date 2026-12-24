@@ -33,8 +33,8 @@ pub const FRAME_TIME_BUDGET: Duration = Duration::from_secs(20);
 /// confidence is accepted on its own verdict.
 const MIN_CONFIDENCE: f64 = 0.999;
 
-/// Arcseconds per radian over 1000: `scale = 206.265 * pixel_um / focal_mm`.
-const ARCSEC_PER_RAD_K: f64 = 206.265;
+/// Arcseconds per radian over 1000: `scale = 206.2648 * pixel_um / focal_mm`.
+const ARCSEC_PER_RAD_K: f64 = skymath::ARCSEC_PER_RADIAN / 1000.0;
 
 /// The hinted request for `path`, or `None` when the frame already has a sky
 /// angle or its header lacks pointing, image size or optics.
@@ -361,7 +361,7 @@ mod tests {
         assert!((solution.rotation_deg - 123.5).abs() < f64::EPSILON);
         let sent = solver.last.lock().unwrap().clone().unwrap();
         assert!(sent.hinted_only);
-        // 206.265 * 3.76 * 2 / 500
+        // 206.2648 * 3.76 * 2 / 500
         let scale = sent.hints.scale_estimate_arcsec_per_px.unwrap();
         assert!((scale - 3.102_226).abs() < 1e-4, "{scale}");
         assert_eq!((sent.hints.ra_deg, sent.hints.dec_deg), (Some(83.8), Some(-5.4)));

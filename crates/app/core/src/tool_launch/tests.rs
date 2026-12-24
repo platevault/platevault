@@ -549,3 +549,17 @@ fn discover_does_not_panic() {
         assert!(std::path::Path::new(&e.path).is_absolute());
     }
 }
+
+#[tokio::test]
+async fn watch_extensions_default_follows_global_setting_without_jpeg() {
+    let db = setup_db().await;
+    let pool = db.pool();
+    let defaults = read_watch_extensions(pool, "pixinsight").await;
+    assert!(!defaults.iter().any(|e| e == ".jpeg"));
+    assert!(defaults.iter().any(|e| e == ".jpg"));
+
+    settings_repo::set_raw(pool, "toolWatchExtensions", &serde_json::json!([".xisf"]))
+        .await
+        .unwrap();
+    assert_eq!(read_watch_extensions(pool, "pixinsight").await, vec![".xisf".to_owned()]);
+}

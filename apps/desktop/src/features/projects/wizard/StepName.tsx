@@ -20,7 +20,7 @@ import {
  * `TargetDetailV3` shapes both possible sources (`TargetSearch`'s picker,
  * `WizardPage`'s `?targetId=` resolve) can produce.
  */
-export interface WizardTargetContext {
+interface WizardTargetContext {
   targetId: string;
   primaryDesignation: string;
   commonName: string | null;
@@ -42,7 +42,7 @@ export interface StepNameData extends WizardNameValues {
  * radio group is what maps onto the backend `tool` enum at create time — this
  * step is the only place a `tool.*` error can be actionable.
  */
-export interface StepNameServerError {
+interface StepNameServerError {
   field: 'name' | 'tool';
   message: string;
 }

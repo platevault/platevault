@@ -76,7 +76,7 @@ pub(super) fn platform_writability(root: &Path) -> Writability {
 
 /// Open the folder itself for the rights the import uses below it (new files
 /// and new template folders). The open runs the folder's access check, and a
-/// write-protected volume refuses it, without writing anything. PlateVault
+/// write-protected volume refuses it, without writing anything. `PlateVault`
 /// enables no backup privilege, so the backup-semantics flag that lets a
 /// folder be opened bypasses no check.
 #[cfg(windows)]

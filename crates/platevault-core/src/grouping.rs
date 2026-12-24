@@ -366,6 +366,7 @@ fn derive(meta: &CaptureMetadata, site_zone: Option<&str>) -> Capture {
     key.integer("height", meta.height, Some("NAXIS2"));
     key.text("readout", meta.readout_mode.as_deref(), Some("READOUTM"));
     key.decimal("set_temp_c", meta.set_temperature_c, None);
+    stacked_light(meta, &mut key);
 
     Capture {
         key: CaptureKey(key.key),
@@ -373,6 +374,59 @@ fn derive(meta: &CaptureMetadata, site_zone: Option<&str>) -> Capture {
         light: meta.is_light() == Some(true),
         provisional: key.provisional,
     }
+}
+
+/// A light frame that is itself an integration of several (astro_plan-4k8ql).
+///
+/// The rule reads header evidence only, never a file name: an integration
+/// count (`STACKCNT`, else `NCOMBINE`, else `NIMAGES`) above 1, or, with no
+/// count at all, a `master` token in `IMAGETYP`. That is the rule calibration
+/// masters use ([`crate::calibration`]); a present count decides alone. Such a
+/// frame gets a `stacked=...` part in its key, so it never joins the sessions
+/// of the single exposures it shares every other value with, and a note that
+/// says what it looks like. The note reaches the user through the Sessions
+/// list (`session.provisional`).
+///
+/// Known gap (shortcut): a stack that carries none of these keywords, such as
+/// a Dwarf `stacked-*.fits`, is not caught. Other markers (total `EXPTIME`
+/// against per-sub `EXPOSURE`, a three-axis image from a raw camera, the
+/// stacker named in `SWCREATE`, a cropped size) are not in the stored
+/// metadata. Add them when the extractors keep those keywords.
+fn stacked_light(meta: &CaptureMetadata, key: &mut KeyWriter<'_>) {
+    // `Master Light` is no recognised frame type, so it is not `is_light`.
+    let master_light = meta.image_type.as_deref().is_some_and(is_master_light);
+    if meta.is_light() != Some(true) && !master_light {
+        return;
+    }
+    match meta.stack_count {
+        Some(count) if count > 1 => {
+            key.known("stacked", &count.to_string());
+            key.note(format!(
+                "stack: looks like a stacked image of {count} frames, not a single light"
+            ));
+        }
+        None if master_light => {
+            key.known("stacked", "master");
+            key.note(
+                "stack: looks like a stacked image (IMAGETYP says master), not a single light"
+                    .to_owned(),
+            );
+        }
+        _ => {}
+    }
+}
+
+/// `IMAGETYP` naming a master of lights (`Master Light`, `MasterLight`, bare
+/// `Master`), not a master dark, flat or bias.
+fn is_master_light(image_type: &str) -> bool {
+    let lower = image_type.to_ascii_lowercase();
+    let tokens: Vec<&str> =
+        lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
+    crate::calibration::has_master_token(image_type)
+        && (tokens == ["master"]
+            || tokens
+                .iter()
+                .any(|t| matches!(*t, "light" | "lights" | "masterlight" | "masterlights")))
 }
 
 /// Builds the injective `capture-v1|name=value|name?` encoding.

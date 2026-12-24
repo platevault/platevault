@@ -215,8 +215,7 @@ fn reviewed_frame_and_stranger(
 #[cfg(target_os = "linux")]
 fn trashed(root: &Path) -> Vec<std::ffi::OsString> {
     std::fs::read_dir(root.join("share/Trash/files"))
-        .map(|dir| dir.map(|item| item.unwrap().file_name()).collect())
-        .unwrap_or_default()
+        .map_or_default(|dir| dir.map(|item| item.unwrap().file_name()).collect())
 }
 
 /// The Trash folder's entries, and every entry beside `entry`.
@@ -597,8 +596,7 @@ fn run_failure_case(case: &FailureCase) -> Vec<String> {
         case.name,
         in_trash.len()
     );
-    let records =
-        std::fs::read_dir(root.join("share/Trash/info")).map(Iterator::count).unwrap_or_default();
+    let records = std::fs::read_dir(root.join("share/Trash/info")).map_or_default(Iterator::count);
     check!(records == in_trash.len(), "{}: {records} Trash records", case.name);
     problems.extend(outcome_problems(case, outcome, &entry, &root, &files));
     problems
@@ -692,8 +690,7 @@ fn assert_nothing_trashed_nothing_lost(root: &Path, kept: &[&[u8]]) {
     let in_trash: Vec<_> =
         files.iter().filter(|(path, _)| path.starts_with(root.join("share"))).collect();
     assert!(in_trash.is_empty(), "unchosen bytes in the Trash: {in_trash:?}");
-    let records =
-        std::fs::read_dir(root.join("share/Trash/info")).map(Iterator::count).unwrap_or_default();
+    let records = std::fs::read_dir(root.join("share/Trash/info")).map_or_default(Iterator::count);
     assert_eq!(records, 0, "a Trash record for an entry that is not in the Trash");
     for bytes in kept {
         assert!(files.iter().any(|(_, found)| found == bytes), "{bytes:?} lost: {files:?}");

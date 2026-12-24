@@ -148,7 +148,7 @@ impl Library {
             .collect();
         let entries = self.catalog.correction_entry_assets(&correction_ids).await?;
         let has_basis = basis.is_some();
-        let prior = basis.map(|basis| basis.refusals).unwrap_or_default();
+        let prior = basis.map_or_default(|basis| basis.refusals);
         let mut refusals = prior;
         let mut frames = HashMap::with_capacity(entries.len());
         for entry in entries {

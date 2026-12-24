@@ -38,6 +38,7 @@ pub use adoption_io::*;
 mod attempt;
 #[allow(clippy::wildcard_imports)]
 use attempt::*;
+mod in_place;
 mod own_copy;
 pub use own_copy::*;
 mod reviews;
@@ -200,7 +201,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
         let results_root = dir.path().join("Processing");
-        let results = location(&catalog, &results_root, LocationRole::Results).await;
+        let results = location(&catalog, &results_root, LocationRole::Captures).await;
         let relative = "NGC7000/output/master_flat_Ha.fit";
         let path = results_root.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

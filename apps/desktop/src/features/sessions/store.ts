@@ -28,7 +28,6 @@ import type {
 } from '@/bindings/index';
 
 export type { InventoryListResponse };
-export type { InventorySource, InventorySession } from '@/bindings/index';
 
 // Local IPC helper — migrated off the hand-written @/api/commands wrapper
 // (spec 037) onto the generated bindings. unwrap() turns the generated Result
@@ -136,13 +135,3 @@ export function useInvalidateInventory() {
 // module level. Those callers now pass filters via useInventorySources(filters)
 // and invalidate via useInvalidateInventory(). Provide stubs so any remaining
 // static call sites compile without change until they are migrated.
-
-/** @deprecated Pass filters directly to useInventorySources(filters). */
-export function setInventoryFilters(_filters: InventoryFilters): void {
-  // no-op: filters are now embedded as query key params
-}
-
-/** @deprecated Use useInvalidateInventory() hook inside a component. */
-export function invalidateInventory(): void {
-  // no-op stub for legacy callers; invalidation is query-client-driven
-}

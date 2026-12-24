@@ -105,7 +105,6 @@ export const STATUS = {
   role: {
     captures: s(m.status_role_captures, "neutral", CircleDot),
     calibration: s(m.status_role_calibration, "neutral", CircleDot),
-    results: s(m.status_role_results, "neutral", CircleDot),
     archive: s(m.status_role_archive, "neutral", Archive),
     unset: s(m.status_not_set, "muted", CircleDashed),
   },

@@ -12,7 +12,7 @@ pub mod optic_train;
 
 pub use camera_body::camera_body_id;
 pub use clustering::{
-    angular_separation_deg, circular_mean_deg, derive_clustering, fov_diagonal_deg,
+    angular_separation_deg, circular_mean_deg, derive_clustering, fov_angle_deg, fov_diagonal_deg,
     rotation_axial_distance_deg, Assignment, ClusteringResult, ExistingFraming, NewFramingGroup,
     SessionGeometry, ToleranceParams, UnassignedReason,
 };

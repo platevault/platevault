@@ -47,6 +47,13 @@ describe("ActionMenu", () => {
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument())
     expect(trigger).toHaveFocus()
   })
+
+  it("names the open menu after its trigger, as Project ▾ on a Project page (F-49)", async () => {
+    const user = userEvent.setup()
+    render(<ActionMenu label="Project" items={ITEMS} />)
+    await user.click(screen.getByRole("button", { name: "Project" }))
+    expect(await screen.findByRole("menu", { name: "Project" })).toBeInTheDocument()
+  })
 })
 
 describe("ActionButton", () => {

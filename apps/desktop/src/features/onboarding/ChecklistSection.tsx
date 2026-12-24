@@ -37,8 +37,6 @@ import { m } from '@/lib/i18n';
 import type { OnboardingPage } from '@/bindings/index';
 import './checklist.css';
 import { setOnboardingSection, useVisibleOnboardingState } from './store';
-// Re-export so existing imports from ChecklistSection still resolve.
-export { useVisibleOnboardingState } from './store';
 import { useCompletionChoreography } from './choreography';
 import { FindSpotlight, clearFind, useActiveFindItem } from './FindSpotlight';
 import { PAGE_ORDER, itemLabel, pagePath } from './onboarding-labels';
@@ -47,12 +45,7 @@ import { ChecklistGroup } from './ChecklistGroup';
 
 // Re-export the label/path helpers so existing callers (FindSpotlight, tests)
 // that import these from ChecklistSection still resolve.
-export {
-  ONBOARDING_PAGE_PATHS,
-  itemLabel,
-  itemTooltip,
-  prerequisiteReason,
-} from './onboarding-labels';
+export { prerequisiteReason } from './onboarding-labels';
 
 // Re-export item helpers and ChecklistItemRow so existing callers that import
 // them from ChecklistSection continue to resolve (backward-compat re-exports).
@@ -61,7 +54,6 @@ export {
   completedChecklistItems,
 } from './checklist-item-helpers';
 export { ChecklistItemRow } from './ChecklistItemRow';
-export type { ChecklistItemRowProps } from './ChecklistItemRow';
 
 function pageForPath(pathname: string): OnboardingPage | null {
   return PAGE_ORDER.find((p) => pathname.startsWith(pagePath(p))) ?? null;

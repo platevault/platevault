@@ -9,8 +9,7 @@
 //! on the sampled median level, the sampled range and the exposure (FR-002):
 //! never on headers, names or folders. A suggestion is advisory; accepting it
 //! is the caller's explicit action, recorded with `heuristic_suggestion`
-//! provenance and its confidence (FR-010). `dark_flat` is never suggested
-//! (FR-013): [`SuggestedFrameType`] has no such variant.
+//! provenance and its confidence (FR-010).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -52,7 +51,7 @@ pub const NORMALIZED_MIN: f64 = -0.5;
 /// records its own range (research 078 open item #1).
 const FLOAT_RAW_FULL_SCALE: f64 = 65535.0;
 
-/// A type the heuristic may suggest. No `dark_flat` (FR-013).
+/// A type the heuristic may suggest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]

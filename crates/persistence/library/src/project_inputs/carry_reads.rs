@@ -182,8 +182,7 @@ pub(super) fn carried_consequences(
         .map(|place| {
             let successors: Vec<Uuid> = contributions
                 .get(&place.session_id)
-                .map(|taken| taken.iter().copied().collect())
-                .unwrap_or_default();
+                .map_or_default(|taken| taken.iter().copied().collect());
             let mut successor_keys: Vec<String> =
                 successors.iter().map(|successor| keys[successor].clone()).collect();
             successor_keys.sort();

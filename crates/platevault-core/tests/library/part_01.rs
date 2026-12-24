@@ -220,6 +220,72 @@ async fn retry_runs_a_real_scoped_worker_and_offline_scan_retains_observations()
     assert_eq!(retained.fingerprint, asset.fingerprint);
 }
 
+/// F-32 (rc.4 walk): a root moved aside and moved back, same path and folder ID,
+/// reads Available again after one rescan (the row's Retry), with no reselect.
+#[tokio::test]
+async fn a_root_that_returns_reads_available_after_one_rescan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir_all(root.join("night")).unwrap();
+    support::fits(&root.join("night/light.fits"), &[("IMAGETYP", "'LIGHT'"), ("EXPTIME", "60")])
+        .unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let aside = temp.path().join("captures.offline");
+    std::fs::rename(&root, &aside).unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Failed);
+    assert_eq!(
+        library.catalog().location(location.id).await.unwrap().availability,
+        Availability::Offline
+    );
+    std::fs::rename(&aside, &root).unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    assert_eq!(
+        library.catalog().location(location.id).await.unwrap().availability,
+        Availability::Available
+    );
+}
+
+/// F-32 / J38 S5: with no action from the user, the availability check takes a
+/// location whose root went away Offline, starting no scan, and brings it back
+/// to Available once the same folder returns.
+#[tokio::test]
+async fn the_availability_check_follows_a_root_away_and_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("captures");
+    std::fs::create_dir_all(root.join("night")).unwrap();
+    support::fits(&root.join("night/light.fits"), &[("IMAGETYP", "'LIGHT'"), ("EXPTIME", "60")])
+        .unwrap();
+    let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
+    let location = library
+        .register_location(NativePath::from_path(&root), "Captured".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(scan_to_end(&library, location.id).await.state, ScanState::Completed);
+    let availability =
+        || async { library.catalog().location(location.id).await.unwrap().availability };
+    let aside = temp.path().join("captures.offline");
+    std::fs::rename(&root, &aside).unwrap();
+    let scans_before = library.catalog().list_operations(None, 0, 50).await.unwrap().len();
+    library.check_location_availability().await;
+    assert_eq!(availability().await, Availability::Offline);
+    let scans_after = library.catalog().list_operations(None, 0, 50).await.unwrap().len();
+    assert_eq!(scans_after, scans_before, "going offline starts no scan, so no failed one");
+    std::fs::rename(&aside, &root).unwrap();
+    let watch = ScanWatch::new(&library);
+    let started = library.check_location_availability().await;
+    assert_eq!(started.len(), 1, "the returned root is scanned once");
+    assert_eq!(watch.terminal(started[0].id, PATIENCE).await.state, ScanState::Completed);
+    assert_eq!(availability().await, Availability::Available);
+    assert!(library.check_location_availability().await.is_empty(), "an online root is left be");
+    // The app spawns the watch on its runtime, which needs a Send + 'static future.
+    tokio::spawn(Arc::clone(&library).watch_location_availability()).abort();
+}
+
 #[tokio::test]
 async fn malformed_headers_are_visible_file_issues_and_valid_siblings_commit() {
     let temp = tempfile::tempdir().unwrap();

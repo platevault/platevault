@@ -306,10 +306,7 @@ impl Library {
 
     pub(super) async fn active_locations(&self) -> Result<Vec<Location>, LibraryError> {
         let mut locations = self.catalog().list_locations().await?;
-        locations.retain(|location| {
-            location.lifecycle == LocationLifecycle::Active
-                && location.role != LocationRole::Results
-        });
+        locations.retain(|location| location.lifecycle == LocationLifecycle::Active);
         Ok(locations)
     }
 }

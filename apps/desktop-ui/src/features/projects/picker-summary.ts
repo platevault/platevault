@@ -15,7 +15,7 @@ export interface Totals {
   seconds: number | null
 }
 
-export interface Unresolved {
+interface Unresolved {
   row: PickerRow
   /** Logical captures with no live copy: last-observed only. */
   lastObserved: number

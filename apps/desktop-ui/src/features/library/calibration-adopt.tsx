@@ -35,9 +35,9 @@ import { allCandidatesQuery, homeWrite, locationsQuery } from "./queries"
 
 export type Candidate = CalibrationInputSummary_Serialize
 
-export const candidateAssetId = (row: Candidate) => (row.input.form === "candidate" ? row.input.assetId : "")
+const candidateAssetId = (row: Candidate) => (row.input.form === "candidate" ? row.input.assetId : "")
 
-export function candidateName(row: Candidate): string {
+function candidateName(row: Candidate): string {
   return (row.origin ? nameText(row.origin.relativePath) : "") || candidateAssetId(row)
 }
 

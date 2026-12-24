@@ -12,7 +12,7 @@ import { Pill } from '@/ui';
 import type { PillVariant } from '@/ui';
 import { m } from '@/lib/i18n';
 
-export type EvidenceSeverity = 'ok' | 'yellow' | 'red' | 'missing';
+type EvidenceSeverity = 'ok' | 'yellow' | 'red' | 'missing';
 
 function severityToPillVariant(s: EvidenceSeverity): PillVariant {
   if (s === 'yellow') return 'warn';

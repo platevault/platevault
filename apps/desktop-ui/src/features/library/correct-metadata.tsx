@@ -43,7 +43,7 @@ function fieldLabel(m: Messages, field: Field): string {
 }
 
 /** The frames as the correction must name them: each with the revision and fingerprint the session read. */
-export function expectedAssets(session: LibrarySession_Serialize): ExpectedAsset_Deserialize[] {
+function expectedAssets(session: LibrarySession_Serialize): ExpectedAsset_Deserialize[] {
   return expectedFrom(session.detail.assets)
 }
 
@@ -53,7 +53,7 @@ export function expectedFrom(assets: Asset_Serialize[]): ExpectedAsset_Deseriali
 }
 
 /** The typed value as the library takes it: blank clears the field; a numeric field takes a finite number. */
-export function correctionValue(field: Field, text: string): { ok: true; value: JsonValueWire } | { ok: false } {
+function correctionValue(field: Field, text: string): { ok: true; value: JsonValueWire } | { ok: false } {
   const trimmed = text.trim()
   if (trimmed === "") return { ok: true, value: null }
   if (!NUMERIC.has(field)) return { ok: true, value: trimmed }

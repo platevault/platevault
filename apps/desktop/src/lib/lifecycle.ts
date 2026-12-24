@@ -20,8 +20,6 @@ export const PROJECT_LIFECYCLE = [
   'archived',
 ] as const;
 
-export type ProjectLifecycleStep = (typeof PROJECT_LIFECYCLE)[number];
-
 // The state→display maps below are keyed by the generated `ProjectState` /
 // `SessionState` unions (not `string`), so they are *exhaustive*: adding or
 // removing a variant in the Rust contract makes these objects a compile error

@@ -661,8 +661,7 @@ impl RetryQueue {
             .expect("retry-queue mutex poisoned")
             .queue
             .as_mut()
-            .map(|set| set.drain().collect())
-            .unwrap_or_default()
+            .map_or_default(|set| set.drain().collect())
     }
 
     /// Close the queue only if nothing is queued. Returns `true` when it is

@@ -9,7 +9,6 @@ autotests = false
 [dependencies]
 platevault_model = { path = "../platevault-model" }
 platevault_pixels = { path = "../platevault-pixels" }
-sessions = { path = "../sessions" }
 persistence_library = { path = "../persistence/library" }
 calibration_master_detect = { path = "../calibration/master-detect" }
 metadata_core = { path = "../metadata/core" }
@@ -26,7 +25,10 @@ fs_inventory = { path = "../fs/inventory" }
 workflow_artifacts = { path = "../workflow/artifacts" }
 # Shared PRJ-FR-29 panel overlap band tolerance.
 targeting = { version = "0.1.0", path = "../targeting" }
+# The one rectilinear field-of-view formula (`sessions::fov_angle_deg`).
+sessions = { path = "../sessions" }
 camino.workspace = true
+dunce.workspace = true
 tracing.workspace = true
 patterns = { path = "../patterns" }
 safe-filename = { path = "../safe-filename" }
@@ -45,7 +47,7 @@ base64 = "0.22.1"
 # Import previews each destination volume's free space (STO-IMP-FR-03).
 fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
 simbad-resolver = "0.5.1"
-skymath = "0.7.2"
+skymath = { version = "0.8.0", features = ["tz"] }
 target-match = "0.5.1"
 # Spec 072 R3: the bundled IANA database only, so every platform and test
 # resolves the same zone rules for nights, local times and calendar text.

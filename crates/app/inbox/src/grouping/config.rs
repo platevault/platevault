@@ -67,7 +67,6 @@ impl GroupingConfig {
     ///   exposure excluded (≈0).
     /// - **flat**: camera + optic-train + filter + gain + offset + binning +
     ///   rotation + night; readout optional; exposure excluded; filter required.
-    /// - **dark_flat**: treated like a dark (set-temp + exposure key), no optics.
     #[must_use]
     pub fn default_for(frame_type: FrameType) -> Self {
         use Dimension::{
@@ -86,9 +85,7 @@ impl GroupingConfig {
                 Rotation,
                 ObservingNight,
             ],
-            FrameType::Dark | FrameType::DarkFlat => {
-                vec![Camera, Exposure, Gain, Offset, SetTemp, Binning]
-            }
+            FrameType::Dark => vec![Camera, Exposure, Gain, Offset, SetTemp, Binning],
             FrameType::Bias => vec![Camera, Gain, Offset, Binning, ObservingNight],
             FrameType::Flat => {
                 vec![Camera, OpticTrain, Filter, Gain, Offset, Binning, Rotation, ObservingNight]

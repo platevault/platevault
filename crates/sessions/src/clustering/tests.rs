@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// 23.5 x 15.7 mm APS-C at 400 mm: the per-axis angles and the diagonal come
+/// from the one formula, `2 * atan(extent / (2 * focal))`.
+#[test]
+fn fov_angle_is_the_rectilinear_formula() {
+    let width = fov_angle_deg(23.5, 400.0);
+    assert!((width - 3.36516).abs() < 1e-4, "{width}");
+    // 3000 x 2000 px at 4 um is 12 x 8 mm: diagonal 14.4222 mm.
+    let diagonal = fov_diagonal_deg(400.0, 4.0, 3000, 2000).unwrap();
+    assert_eq!(diagonal, fov_angle_deg(12.0_f64.hypot(8.0), 400.0));
+}
+
 fn id(byte: u8) -> EntityId {
     EntityId::from_uuid(uuid::Uuid::from_bytes([byte; 16]))
 }

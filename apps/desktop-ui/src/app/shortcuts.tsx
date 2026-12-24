@@ -80,7 +80,9 @@ function popupOpen(): boolean {
  * `goSequenceWouldClaim` both use it.
  */
 function shellMayHandleSingleKey(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return false
+  if (event.metaKey || event.ctrlKey || event.altKey) return false
+  // A focusable-when-disabled button (Forward at the end of history) has its keys prevented by Base UI, which handled nothing.
+  if (event.defaultPrevented && !(event.target instanceof Element && event.target.closest("button[aria-disabled='true']"))) return false
   // A key that is part of an IME composition is text being composed, never a shortcut.
   if (event.isComposing || event.keyCode === 229) return false
   if (!getPreferences().singleKeyShortcuts) return false

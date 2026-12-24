@@ -2864,7 +2864,8 @@ export const commands = {
 	 */
 	libraryBrowseFolder: (path: NativePathWire) => typedError<FolderListing, ErrorResponse>(__TAURI_INVOKE("library_browse_folder", { path })),
 	/**
-	 *  Pick a folder.
+	 *  Pick a folder. A request made while another picker is open returns
+	 *  `Ok(None)`, as a cancelled picker does: the first one is already visible.
 	 * 
 	 *  # Errors
 	 *  `SourceUnavailable` when the picker could not run; `InvalidInput` when it
@@ -3394,8 +3395,10 @@ export type ApplyBlocker =
 /**  No processing location chosen yet; there is no assumed root. */
 { blocker: "no_processing_location" } | 
 /**
- *  The chosen processing location is missing, not a real folder or not
- *  writable; another must be chosen, never substituted (PREP-AC-09).
+ *  The chosen processing location is missing, not a real folder, not
+ *  writable, or refused by the Project folder guard (it overlaps a
+ *  registered location or is a system folder, PREP-FR-22); another must be
+ *  chosen, never substituted (PREP-AC-09).
  */
 { blocker: "processing_location_unavailable"; path: NativePathWire; detail: string } | 
 /**
@@ -5071,7 +5074,7 @@ export type CaptureLayout =
 "asiair" | 
 /**
  *  N.I.N.A.: frame-type folders in capitals (`LIGHT/`, `FLAT/`, `DARK/`,
- *  `BIAS/`, `DARKFLAT/`), as its default `$$IMAGETYPE$$` path writes them.
+ *  `BIAS/`), as its default `$$IMAGETYPE$$` path writes them.
  */
 "nina" | 
 /**
@@ -6157,7 +6160,13 @@ export type EvidenceField = "image_type" | "camera" | "camera_id" | "width" | "h
 
 export type EvidenceId = "measured_temperature" | "readout_mode" | "night_distance" | "availability" | "quality";
 
-export type EvidenceItem = { kind: "alias"; normalized: string; agrees: boolean } | { kind: "coordinates"; ra_deg: number | null; dec_deg: number | null; qualified: boolean } | { kind: "footprint"; overlap: number | null; qualified: boolean } | { kind: "header"; field: string; value: string } | { kind: "unknown"; field: string } | { kind: "conflict"; field: string; values: string[] };
+export type EvidenceItem = { kind: "alias"; normalized: string; agrees: boolean } | { kind: "coordinates"; ra_deg: number | null; dec_deg: number | null; qualified: boolean } | { kind: "footprint"; overlap: number | null; qualified: boolean } | 
+/**
+ *  The frames' field(s) against the object's extent: `cover` is the share of
+ *  the object inside the field(s), `fill` the share of the field(s) the object
+ *  occupies, `part` that the frames show only a part of the object.
+ */
+{ kind: "coverage"; cover: number | null; fill: number | null; part: boolean } | { kind: "header"; field: string; value: string } | { kind: "unknown"; field: string } | { kind: "conflict"; field: string; values: string[] };
 
 /**  Evidence shown beside the criteria without a verdict. */
 export type EvidenceRow = {
@@ -8212,10 +8221,8 @@ export type InputGroup = {
 };
 
 /**
- *  The calibration kinds CAL matches (R2). Dark flats stay outside matching:
- *  the shared v1 IMAGETYP table reserves them and D13 names no criterion that
- *  pairs a dark flat with a flat set. 065's `missing_calibration` item keeps its
- *  own kind set and reads unknown for dark flats.
+ *  The calibration kinds CAL matches (R2): dark, flat and bias
+ *  only (CAL-FR-29). A flat is calibrated with a master bias only.
  */
 export type InputKind = "bias" | "dark" | "flat";
 
@@ -8464,8 +8471,6 @@ export type LayoutMarker =
 "dark_folder" | 
 /**  N.I.N.A.'s `BIAS/` folder. */
 "bias_folder" | 
-/**  N.I.N.A.'s `DARKFLAT/` folder. */
-"darkflat_folder" | 
 /**  The `SharpCap Captures/` folder. */
 "sharpcap_captures_folder" | 
 /**  `SharpCap`'s `*.CameraSettings.txt` sidecars. */
@@ -8670,7 +8675,7 @@ export type LocationFootprint = {
  */
 export type LocationLifecycle = "active" | "retired";
 
-export type LocationRole = "captures" | "calibration" | "results";
+export type LocationRole = "captures" | "calibration";
 
 /**  A registered location with its last recorded access failure, if any. */
 export type LocationState = {
@@ -12158,6 +12163,12 @@ export type ReviewFrame_Deserialize = {
 	/**  The capture's other copies outside the Trash. */
 	otherCopies: string[],
 	state: FrameState_Deserialize,
+	/**
+	 *  Arcseconds per pixel from the copy's focal length, pixel size and frame
+	 *  size; `None` when any is unknown. Rust owns the conversion, so a client
+	 *  converts a pixel measurement to arcseconds through this and no port.
+	 */
+	pixelScaleArcsec: number | null,
 };
 
 /**
@@ -12175,6 +12186,12 @@ export type ReviewFrame_Serialize = {
 	/**  The capture's other copies outside the Trash. */
 	otherCopies: string[],
 	state: FrameState_Serialize,
+	/**
+	 *  Arcseconds per pixel from the copy's focal length, pixel size and frame
+	 *  size; `None` when any is unknown. Rust owns the conversion, so a client
+	 *  converts a pixel measurement to arcseconds through this and no port.
+	 */
+	pixelScaleArcsec: number | null,
 };
 
 /**  `pix_review_list`: the context's frames the filter admits, sorted. */
@@ -13560,7 +13577,7 @@ export type SubscriptionState =
 /**  Explicitly disabled. */
 "disabled";
 
-/**  A type the heuristic may suggest. No `dark_flat` (FR-013). */
+/**  A type the heuristic may suggest. */
 export type SuggestedFrameType = "light" | "dark" | "flat" | "bias";
 
 /**

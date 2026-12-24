@@ -77,15 +77,18 @@ fn copying() -> MutexGuard<'static, HashSet<Uuid>> {
 
 /// The copy fence on one process, released when the last owner drops it.
 /// Every thread and owned task that touches the claim file holds a clone
-/// until it has returned.
+/// until it has returned. Only the Linux and macOS copy install takes it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Copying(Uuid);
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Copying {
     fn take(id: Uuid) -> Option<Arc<Self>> {
         copying().insert(id).then(|| Arc::new(Self(id)))
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for Copying {
     fn drop(&mut self) {
         copying().remove(&self.0);
