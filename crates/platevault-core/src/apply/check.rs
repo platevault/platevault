@@ -297,9 +297,15 @@ pub(super) fn check(inputs: &ApplyInputs, os: Os) -> Checked {
     let mut found = Found::default();
     match &inputs.parent {
         None => blockers.push(ApplyBlocker::NoProcessingLocation),
-        Some(parent) => match location(parent, &inputs.name) {
+        Some(chosen) => match location(chosen, &inputs.name) {
             Err(blocker) => blockers.push(blocker),
             Ok((parent, folder)) => {
+                if let Some(refusal) = (os.parent_guard)(chosen, inputs.parent_overlap.as_deref()) {
+                    blockers.push(ApplyBlocker::ProcessingLocationUnavailable {
+                        path: chosen.clone(),
+                        detail: refusal.describe(),
+                    });
+                }
                 let (kind, identity) = project_root(inputs, &folder, &mut blockers);
                 root = Some(kind);
                 root_identity = identity;

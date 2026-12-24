@@ -18,7 +18,7 @@ import { libraryKey, libraryQuery } from "@/api/query"
 /** How many sessions one Sessions read lists; the page names the rest it does not show. */
 export const SESSION_PAGE = 500
 /** How many Trashed frames one read lists; More reads the next page. */
-export const TRASHED_PAGE = 500
+const TRASHED_PAGE = 500
 
 /** The Sessions filters the library computes (LIB-FR-17, LIB-FR-18), `null` for all light sessions. */
 export type SessionFilter = "needs_target" | "not_in_any_project" | "needs_calibration" | "duplicates" | "trashed"
@@ -29,9 +29,8 @@ export const holdingProjectsQuery = (sessionId: string) => libraryQuery("project
 export const newCapturesQuery = () => libraryQuery("libraryNewCaptures")
 /** One Captures location's last scan: `library_list_operations` lists newest first, so the first row is it. */
 export const lastScanQuery = (locationId: string) => libraryQuery("libraryListOperations", locationId, 0, 1)
-export const filterCountsQuery = () => libraryQuery("librarySessionFilterCounts")
 /** One page of the Sessions read, `offset` sessions in. */
-export const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
+const sessionsPageQuery = (filter: SessionFilter | null, offset: number) => libraryQuery("libraryListSessions", null, false, filter, offset, SESSION_PAGE)
 export const sessionsQuery = (filter: SessionFilter | null) => sessionsPageQuery(filter, 0)
 /** Every session of `filter`, all pages: the Calibration master detail lists every session to assign to. */
 export const allSessionsQuery = (filter: SessionFilter | null) =>
@@ -74,10 +73,10 @@ export const trashedFramesQuery = (sessionId: string) =>
   })
 export const sessionQuery = (sessionId: string) => libraryQuery("librarySession", sessionId)
 /** The adopted masters the Calibration page lists, every kind (`?master=` opens one); hidden masters stay out. */
-export const mastersPageQuery = (offset: number) => libraryQuery("calibrationListInputs", null, "master", null, false, offset, SESSION_PAGE)
+const mastersPageQuery = (offset: number) => libraryQuery("calibrationListInputs", null, "master", null, false, offset, SESSION_PAGE)
 
 /** Every row of a paged read: pages of `SESSION_PAGE` until one comes back short. */
-export async function readAllPages<T>(page: (offset: number) => Promise<T[]>): Promise<T[]> {
+async function readAllPages<T>(page: (offset: number) => Promise<T[]>): Promise<T[]> {
   const all: T[] = []
   for (;;) {
     const rows = await page(all.length)
@@ -90,6 +89,12 @@ export async function readAllPages<T>(page: (offset: number) => Promise<T[]>): P
 export const allCandidatesQuery = (client: QueryClient) => ({
   queryKey: ["library", "calibrationListInputs", "all-candidate-pages"] as const,
   queryFn: () => readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "candidate", null, false, offset, SESSION_PAGE), staleTime: 0 })),
+})
+
+/** Every raw calibration set, all pages: what names a raw-set process's camera, filter and night. */
+export const allRawSetInputsQuery = (client: QueryClient) => ({
+  queryKey: ["library", "calibrationListInputs", "all-raw-set-pages"] as const,
+  queryFn: () => readAllPages((offset) => client.fetchQuery({ ...libraryQuery("calibrationListInputs", null, "raw_set", null, false, offset, SESSION_PAGE), staleTime: 0 })),
 })
 
 /** Every adopted master, all pages; under `calibrationListInputs`, so a library write refreshes it. */

@@ -455,11 +455,12 @@ use row_decoders::{
     asset_from_row, association_from_row, location_failure_from_row, location_from_row,
     read_availability, scan_asset_from_row,
 };
-use stale_roots::{plan_overlap, recheck_overlap, search_again, StaleRoots};
 #[cfg(test)]
+use stale_roots::CanonicalRoot;
+use stale_roots::{plan_overlap, recheck_overlap, search_again, StaleRoots};
+#[cfg(all(test, unix))]
 use stale_roots::{
-    search_folders, CanonicalRoot, FolderSearch, SearchBounds, STALE_ROOT_SEARCH,
-    STALE_ROOT_SEARCH_ATTEMPTS,
+    search_folders, FolderSearch, SearchBounds, STALE_ROOT_SEARCH, STALE_ROOT_SEARCH_ATTEMPTS,
 };
 mod association_rows;
 use association_rows::{
@@ -525,7 +526,7 @@ pub use trash::{TrashEpisode, TrashedAsset, TrashedFrame, TrashedPage, TrashedQu
 mod frame_thumbnails;
 mod measurements;
 mod projects;
-pub use projects::ProgressBasis;
+pub use projects::{pixel_scale_arcsec, ProgressBasis};
 
 pub use frame_thumbnails::{StoredThumbnail, ThumbnailBasis};
 pub use measurements::{validity, ContentIdentity, FrameRecordBasis, ImportReviewInput};

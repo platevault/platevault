@@ -9,25 +9,24 @@ import type { ReactNode } from "react"
 import type { ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
-import { formatDateTime, formatDecimal, formatExposure } from "@/lib/format"
+import { EMPTY, formatDecimal, formatExposure } from "@/lib/format"
+import { localCaptureTime } from "@/lib/capture-time"
 import { QualityLabel } from "./columns"
 import { pathText } from "@/lib/path-text"
-
-const DASH = "–"
 
 export function FrameInspector({ frame, stars }: { frame: ReviewFrame_Serialize; stars?: ReactNode }) {
   const m = useMessages()
   const meta = frame.asset.effective
-  const num = (value: number | null | undefined, digits = 0) => (value === null || value === undefined ? DASH : formatDecimal(value, digits))
+  const num = (value: number | null | undefined, digits = 0) => (value === null || value === undefined ? EMPTY : formatDecimal(value, digits))
   const items: KeyValueItem[] = [
     { label: m.review_col_quality(), value: <QualityLabel frame={frame} /> },
     { label: m.location_path(), value: pathText(frame.display.path), mono: true },
-    { label: m.session_column_sha(), value: frame.asset.fingerprint.contentSha256 ?? DASH, mono: true },
-    { label: m.review_col_time(), value: meta.dateObs ? formatDateTime(meta.dateObs) : DASH },
-    { label: m.session_filter(), value: meta.filter ?? DASH },
-    { label: m.review_col_exposure(), value: meta.exposureSeconds !== null ? formatExposure(meta.exposureSeconds) : DASH },
-    { label: m.session_camera(), value: meta.camera ?? DASH },
-    { label: m.session_telescope(), value: meta.telescope ?? DASH },
+    { label: m.session_column_sha(), value: frame.asset.fingerprint.contentSha256 ?? EMPTY, mono: true },
+    { label: m.review_col_time(), value: localCaptureTime(meta.dateObs) },
+    { label: m.session_filter(), value: meta.filter ?? EMPTY },
+    { label: m.review_col_exposure(), value: meta.exposureSeconds !== null ? formatExposure(meta.exposureSeconds) : EMPTY },
+    { label: m.session_camera(), value: meta.camera ?? EMPTY },
+    { label: m.session_telescope(), value: meta.telescope ?? EMPTY },
     { label: m.session_field_gain(), value: num(meta.gain) },
     { label: m.session_field_offset(), value: num(meta.offset) },
     { label: m.domain_criterion_binning(), value: num(meta.binningX) },

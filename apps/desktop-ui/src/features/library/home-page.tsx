@@ -320,7 +320,7 @@ function OpenWorkTable({ projects, follow }: { projects: HomeProject[]; follow: 
             { id: "open", label: m.target_open_project(), run: () => follow(projectLink(p.project.id)) },
           ]
         }}
-        onRowClick={(p) => follow(projectNextStep(m, p.project.id, p.next).link)}
+        onRowClick={(p) => follow(projectLink(p.project.id))}
         empty={<EmptyState icon={FolderPlus} title={m.home_no_projects_in_progress()} action={<ActionButton action={{ id: "new-project", label: m.newproject_open_ellipsis(), opensDialog: true, run: () => follow({ to: "/projects", search: { new: "open" } }) }} />} />}
       />
     </>

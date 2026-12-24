@@ -18,15 +18,15 @@ import type { RegionRect, RegionStar, RegionStats } from "@/components/domain/co
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 
 /** The library's largest tile side (`MAX_TILE_SIDE`). */
-export const MAX_TILE_SIDE = 1024
+const MAX_TILE_SIDE = 1024
 /** The library's coarsest level (`MAX_TILE_LEVEL`). */
-export const MAX_LEVEL = 8
+const MAX_LEVEL = 8
 /** Level-0 detail is fetched in blocks of this side, aligned to it, so a pan reuses the blocks it already has. */
-export const DETAIL_BLOCK = 512
+const DETAIL_BLOCK = 512
 /** CornerGrid's largest tile side: the corner inspector fetches its nine regions at this size. */
-export const CORNER_SIDE = 320
+const CORNER_SIDE = 320
 /** A zone with fewer fitted stars reads no median (CornerGrid shows "–"). */
-export const MIN_ZONE_STARS = 3
+const MIN_ZONE_STARS = 3
 
 /** One decoded display tile in level coordinates. */
 export interface GrayTile {

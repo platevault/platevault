@@ -92,8 +92,9 @@ fn key_watch_extensions(tool_id: &str) -> String {
 /// Read the configured artifact-watch extension allow-list for a tool
 /// (spec 012 T007b / R-ExtAllow).
 ///
-/// Falls back to `workflow_artifacts::DEFAULT_WATCH_EXTENSIONS` when unset,
-/// empty, or malformed.
+/// Falls back to the global `toolWatchExtensions` setting when unset, empty,
+/// or malformed (and to `workflow_artifacts::DEFAULT_WATCH_EXTENSIONS` only if
+/// the settings cannot be read).
 pub async fn read_watch_extensions(pool: &SqlitePool, tool_id: &str) -> Vec<String> {
     let raw = settings_repo::get_raw(pool, &key_watch_extensions(tool_id)).await.ok().flatten();
     let configured: Option<Vec<String>> = raw.and_then(|v| {
@@ -101,9 +102,14 @@ pub async fn read_watch_extensions(pool: &SqlitePool, tool_id: &str) -> Vec<Stri
         let exts: Vec<String> = arr.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect();
         (!exts.is_empty()).then_some(exts)
     });
-    configured.unwrap_or_else(|| {
-        workflow_artifacts::DEFAULT_WATCH_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect()
-    })
+    if let Some(exts) = configured {
+        return exts;
+    }
+    // One default source: the global `toolWatchExtensions` setting (spec 018).
+    match settings_repo::load_settings(pool).await {
+        Ok(s) if !s.tool_watch_extensions.is_empty() => s.tool_watch_extensions,
+        _ => workflow_artifacts::DEFAULT_WATCH_EXTENSIONS.iter().map(|s| (*s).to_owned()).collect(),
+    }
 }
 
 /// Read a nullable string setting value.

@@ -4,7 +4,7 @@
 #
 # Scripted cases for scripts/ci/rust-junit-count.py and
 # scripts/ci/check-rust-selection.sh (the `rust-tests` count step and the
-# `integration` gate in ci.yml). Offline. Needs bash and python3.
+# `verdict` job in ci.yml). Offline. Needs bash and python3.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -90,17 +90,17 @@ printf '0\n-p other\n' >"$tmp/k/rust-count-3/rust-count.txt"
 expect "selection: the shards disagree on the scope" 1 - -- sel "$tmp/k"
 
 # ci.yml runs several shards: the `rust-tests` matrix, its SHARDS value and shard
-# denominators, and the SHARDS value of the `integration` gate that checks the
+# denominators, and the SHARDS value of the `verdict` job that checks the
 # counts must all name the same number. The cases below run the selection check
 # with that many reports.
 job_block() { awk -v job="  $1:" '$0 == job { on = 1; next } on && /^  [a-z0-9-]+:$/ { exit } on' .github/workflows/ci.yml; }
 rust_tests_block=$(job_block rust-tests)
-integration_block=$(job_block integration)
+verdict_block=$(job_block verdict)
 matrix_line=$(printf '%s\n' "$rust_tests_block" | grep -m1 -E '^\s+shard: \[[0-9, ]+\]$' | sed -E 's/.*\[(.*)\]/\1/')
 matrix_count=$(printf '%s' "$matrix_line" | tr ',' '\n' | grep -c '[0-9]')
 shards_values=$(printf '%s\n' "$rust_tests_block" | grep -E "^\s+SHARDS: '[0-9]+'$" | sed -E "s/.*'([0-9]+)'/\1/" | sort -u)
 denominators=$(printf '%s\n' "$rust_tests_block" | grep -oE 'matrix\.shard \}\}/[0-9]+' | sed 's#.*/##' | sort -u)
-gate_shards=$(printf '%s\n' "$integration_block" | grep -E "^\s+SHARDS: '[0-9]+'$" | sed -E "s/.*'([0-9]+)'/\1/" | sort -u)
+gate_shards=$(printf '%s\n' "$verdict_block" | grep -E "^\s+SHARDS: '[0-9]+'$" | sed -E "s/.*'([0-9]+)'/\1/" | sort -u)
 for what in shards_values denominators gate_shards; do
   if [ "${!what}" = "$matrix_count" ]; then
     echo "ok   ci.yml: the rust-tests matrix has $matrix_count shards and its $what agree"

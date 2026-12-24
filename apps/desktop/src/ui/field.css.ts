@@ -18,18 +18,6 @@ export const label = style({
   marginBottom: uvars.sp1,
 });
 
-export const hint = style({
-  color: vars.textFaint,
-  fontWeight: 400,
-});
-
-export const error = style({
-  display: 'block',
-  fontSize: uvars.textXs,
-  color: vars.danger,
-  marginTop: uvars.sp1,
-});
-
 export const input = style({
   width: '100%',
   height: uvars.controlH,

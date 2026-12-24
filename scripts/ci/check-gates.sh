@@ -4,9 +4,11 @@
 #
 # Decide the verdict of a required aggregate job in ci.yml.
 #
-# The aggregates (`integration`, published as "Unit + integration (L1+L2) —
-# ubuntu-latest", and `ui-e2e-gate`, published as "UI mock-mode (Playwright)")
-# run under `always()`, so they report on every PR even when their lane is idle.
+# The `verdict` job (published as "ci-gate / verdict") runs under `always()`, so it
+# reports on every PR even when a lane is idle. It checks three groups of jobs in one
+# call (GATE=integration,ui,supply-chain): the Linux gates, the heavy tier with the
+# release scripts, and the supply-chain audit. Each group name alone also works, and
+# is what the cases in test-check-gates.sh use.
 # That makes "skipped" ambiguous: a job the change does not need is skipped on
 # purpose, but a job it DOES need can also end up skipped (an `if:` that drifted,
 # or an upstream job that never started), and a skipped job must not read as a
@@ -26,7 +28,8 @@
 # combination and fails when the two disagree, so they cannot drift apart.
 #
 # Input (environment):
-#   GATE            integration | ui
+#   GATE            integration, ui and supply-chain, alone or as a comma-separated
+#                   list. It names the groups whose jobs must all appear in NEEDS.
 #   NEEDS           the aggregate's `needs` context as JSON (toJSON(needs))
 #   DRAFT           'true' on a draft pull request
 #   RUST FRONTEND SCRIPTS SPEC_CONTRACTS
@@ -59,6 +62,8 @@
 #                   is confined to test files: `generated-drift` is then not needed
 #                   and `contracts-drift` covers the declaration half. Anything but
 #                   'false' (empty, unreadable) means a generator input changed.
+#   EVENT also decides supply-chain-audit: it is needed on pull_request and
+#                   merge_group and skipped by design on push (nightly.yml audits).
 # Exit: 0 pass, 1 fail, 2 bad input.
 set -euo pipefail
 
@@ -140,6 +145,11 @@ expected() {
     heavy)
       # The heavy tier (heavy.yml) runs in full on a `ci:heavy` PR, whatever the lanes.
       [ "${HEAVY_TIER:-}" = true ] ;;
+    # The shared audit runs on every pull request and merge group once `changes`
+    # succeeded (checked before the table is read), and is skipped on a push.
+    # `${EVENT:-}` because the drift test sources this function alone.
+    supply-chain-audit)
+      [ "${EVENT:-}" != push ] ;;
     release-scripts)
       # Actions `contains()` ignores case, and this must decide exactly as the job's
       # own `if:` does, so both sides are lowercased before matching.
@@ -151,10 +161,12 @@ expected() {
   esac
 }
 
-case "$GATE" in
-  integration | ui) ;;
-  *) echo "::error::GATE must be integration or ui, got '$GATE'." >&2; exit 2 ;;
-esac
+for group in ${GATE//,/ }; do
+  case "$group" in
+    integration | ui | supply-chain) ;;
+    *) echo "::error::GATE must list integration, ui or supply-chain, got '$group'." >&2; exit 2 ;;
+  esac
+done
 
 jq -r 'to_entries[] | "\(.key)=\(.value.result)"' <<<"$NEEDS"
 
@@ -191,11 +203,19 @@ if [ "$HEAVY_TIER" = true ] && [ "$EVENT" != pull_request ]; then
 fi
 # A job dropped from `needs` would never be inspected, so the gate names the jobs
 # it has to see.
-case "$GATE" in
-  integration)
-    must_need="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
-  ui) must_need="heavy release-scripts" ;;
-esac
+must_need=""
+for group in ${GATE//,/ }; do
+  case "$group" in
+    integration)
+      must_need="$must_need rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
+    ui) must_need="$must_need heavy release-scripts" ;;
+    supply-chain) must_need="$must_need supply-chain-audit" ;;
+  esac
+done
+if [ -z "${must_need// /}" ]; then
+  echo "::error::GATE '$GATE' names no group, so no job would be checked." >&2
+  exit 2
+fi
 for job in $must_need; do
   if [ "$(jq -r --arg j "$job" 'has($j)' <<<"$NEEDS")" != true ]; then
     echo "::error::the $GATE gate does not list '$job' in its needs, so it would never be checked."

@@ -29,8 +29,10 @@ async fn a_copy_of_a_master_adopted_with_no_camera_is_adopted_with_none() {
     .unwrap();
     assert_eq!(first.state, AdoptionState::Completed, "{first:#?}");
     fs::create_dir_all(fixture.calibration.join("elsewhere")).unwrap();
+    // The first master is adopted where the scan found it (CAL-FR-06).
+    let one = first.master.as_ref().expect("the adopted master").relative_path.relative_path();
     fs::copy(
-        fixture.calibration.join("adopted/one.fits"),
+        fixture.calibration.join(one.unwrap()),
         fixture.calibration.join("elsewhere/two.fits"),
     )
     .unwrap();

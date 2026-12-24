@@ -13,7 +13,7 @@ import { data, libraryReads, type DarknessWindow_Serialize, type NightMoon_Seria
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many nights the box reads: tonight and the week after, as a Target's Plan area does. */
-export const PROJECT_PLAN_NIGHTS = 7
+const PROJECT_PLAN_NIGHTS = 7
 
 export type ProjectPlanningState =
   | { state: "loading" }

@@ -489,6 +489,7 @@ fn exceeds_windows_long_path_limit_is_true_at_and_above_260() {
 
 /// Seed project `p1` at `<dir>/proj` with one selected light frame stored in
 /// root `root1` at `dir`, and return the project path.
+#[cfg(unix)]
 async fn seed_one_light_project(db: &Database, dir: &std::path::Path) -> String {
     let root = dir.to_str().unwrap();
     let project_path = format!("{root}/proj");
@@ -504,6 +505,7 @@ async fn seed_one_light_project(db: &Database, dir: &std::path::Path) -> String 
 
 /// Every entry directly in `dir` with its link target or file bytes, read
 /// without following a link.
+#[cfg(unix)]
 fn snapshot(dir: &str) -> Vec<(String, Option<std::path::PathBuf>, Option<Vec<u8>>)> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .unwrap()

@@ -36,7 +36,7 @@ interface PendingRow {
 }
 
 /** How a pending change is taken back before Apply (J25 S4, D-W109). */
-export function pendingUndo(m: Messages, client: QueryClient, projectName: string, desired: ProjectDesired_Serialize, change: PendingChange_Serialize): MenuItem[] {
+function pendingUndo(m: Messages, client: QueryClient, projectName: string, desired: ProjectDesired_Serialize, change: PendingChange_Serialize): MenuItem[] {
   const { projectId, revision } = desired
   if (changeSource(change) === "project") {
     return [{ id: "discard", label: m.project_discard(), icon: Undo2, run: () => projectWrite(client, () => library.projectDiscardChange(projectId, revision, change)) }]

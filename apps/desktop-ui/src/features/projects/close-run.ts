@@ -10,28 +10,25 @@
  *   settle (a stop) leaves the Project Closing; the next start resumes it.
  */
 import type { QueryClient } from "@tanstack/react-query"
-import { useSyncExternalStore } from "react"
 import { type ActionResult, type CloseReport_Serialize, type CloseRequest, library } from "@/api/ipc"
+import { createStore } from "@/lib/store"
 import { projectWrite } from "./queries"
 
 export type CloseRun = { phase: "running" } | { phase: "settled"; result: ActionResult<CloseReport_Serialize> }
 
-const runs = new Map<string, CloseRun>()
-const listeners = new Set<() => void>()
+const runs = createStore<ReadonlyMap<string, CloseRun>>(new Map())
 
 function set(projectId: string, run: CloseRun | null) {
-  if (run) runs.set(projectId, run)
-  else runs.delete(projectId)
-  for (const listener of listeners) listener()
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  return () => listeners.delete(listener)
+  runs.set((previous) => {
+    const next = new Map(previous)
+    if (run) next.set(projectId, run)
+    else next.delete(projectId)
+    return next
+  })
 }
 
 export function useCloseRun(projectId: string): CloseRun | null {
-  return useSyncExternalStore(subscribe, () => runs.get(projectId) ?? null)
+  return runs.use((all) => all.get(projectId) ?? null)
 }
 
 /** Close the Project as reviewed; resolves the call's result, which the run also keeps. */
@@ -51,6 +48,5 @@ export async function stopClose(projectId: string): Promise<ActionResult<null> |
 
 /** Test seam: forget every run. */
 export function resetCloseRuns(): void {
-  runs.clear()
-  for (const listener of listeners) listener()
+  runs.set(new Map())
 }

@@ -70,7 +70,15 @@ export interface Issue {
   dismissable: boolean
 }
 
-export const ISSUE_SEVERITY_ICON: Record<IssueSeverity, LucideIcon> = { danger: OctagonX, warning: TriangleAlert, info: Info }
+/** Most severe first: the order the status bar counts and the Sessions filter lists. */
+export const ISSUE_SEVERITIES: readonly IssueSeverity[] = ["danger", "warning", "info"]
+
+/** One glyph and text colour per severity. A form field's error keeps its own `CircleAlert`. */
+export const SEVERITY: Record<IssueSeverity, { icon: LucideIcon; text: string }> = {
+  danger: { icon: OctagonX, text: "text-destructive" },
+  warning: { icon: TriangleAlert, text: "text-warning" },
+  info: { icon: Info, text: "text-info" },
+}
 
 /**
  * The issue's terse label and its one action, in the chosen language:

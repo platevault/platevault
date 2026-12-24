@@ -12,7 +12,7 @@ export type ListView = "table" | "filmstrip" | "grid"
 export type TableHeight = WorkspaceListHeight
 
 /** T from about 8 rows: the one-line strip, then full height, then the rows again (PIX-AC-15). */
-export const HEIGHT_NEXT: Record<TableHeight, TableHeight> = { rows: "strip", strip: "full", full: "rows" }
+const HEIGHT_NEXT: Record<TableHeight, TableHeight> = { rows: "strip", strip: "full", full: "rows" }
 
 /** ⌥1 to ⌥4, in order (D-W14). */
 export const FILTER_ORDER: readonly ReviewFilter[] = ["all", "picked", "rejected", "unreviewed"]
@@ -44,7 +44,7 @@ function countKey(bucket: Bucket): Exclude<keyof ReviewCounts, "all"> {
 }
 
 /** How the selection was made: a mark on an "all" (⌘A) or "threshold" (Select by threshold…) selection asks first, whatever its count (PIX-FR-14). */
-export type SelectionOrigin = "hand" | "all" | "threshold"
+type SelectionOrigin = "hand" | "all" | "threshold"
 
 export interface Selection {
   ids: ReadonlySet<string>

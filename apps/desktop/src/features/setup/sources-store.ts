@@ -64,7 +64,7 @@ export interface DeduplicationResult {
   crossKindConflict?: SourceKind;
 }
 
-export interface FlushRowResult {
+interface FlushRowResult {
   kind: SourceKind;
   path: string;
   success: boolean;

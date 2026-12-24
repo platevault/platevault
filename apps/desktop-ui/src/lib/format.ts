@@ -7,6 +7,14 @@
  */
 import { getLocale, type Locale } from "@/paraglide/runtime"
 
+/** The placeholder for a value that is absent. */
+export const EMPTY = "–"
+
+/** `fmt(value)`, or the placeholder when the value is null or undefined. */
+export function orEmpty<T>(value: T | null | undefined, fmt: (value: T) => string = String): string {
+  return value === null || value === undefined ? EMPTY : fmt(value)
+}
+
 const numberFormats = new Map<string, Intl.NumberFormat>()
 
 function numberFormat(minDigits: number, maxDigits = minDigits): Intl.NumberFormat {
@@ -132,6 +140,21 @@ export function formatTime(iso: string, timeZone?: string): string {
   )
 }
 
+/** The abbreviation of the viewer's own time zone at an instant: "CEST". */
+function localZoneAbbreviation(iso: string): string {
+  return zoneAbbreviation(iso, Intl.DateTimeFormat().resolvedOptions().timeZone)
+}
+
+/** Clock time in the viewer's zone, zone named: "22:59 CEST". */
+export function formatLocalTime(iso: string): string {
+  return `${formatTime(iso)} ${localZoneAbbreviation(iso)}`
+}
+
+/** Date and time in the viewer's zone, zone named: "18 Sep 2026, 22:59 CEST". */
+export function formatLocalDateTime(iso: string): string {
+  return `${formatDateTime(iso)} ${localZoneAbbreviation(iso)}`
+}
+
 /** Right ascension in degrees to "20h 59m 00s". */
 export function formatRa(raDeg: number): string {
   const totalSeconds = Math.round((raDeg / 15) * 3600)
@@ -156,10 +179,6 @@ export function formatDegrees(deg: number, digits = 1): string {
   return `${formatDecimal(deg, digits)}°`
 }
 
-/** The last segment of a path: "/Volumes/T7/NGC7000/Light_0001.fit" reads "Light_0001.fit". */
-export function fileName(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1)
-}
 
 /** A duration as hours and minutes: "2h", "1h05", "45m". */
 export function formatHours(seconds: number): string {
