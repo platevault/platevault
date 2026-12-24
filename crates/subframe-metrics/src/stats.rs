@@ -110,7 +110,7 @@ enum Spread {
 /// The median of the absolute pair differences `diffs` (reordered). On
 /// integer data the differences lie on a lattice of step `h` and the median
 /// is interpolated inside its bin, so it does not step at low noise.
-fn pair_median(diffs: &mut [f64]) -> Spread {
+fn pair_median(diffs: &mut [f64], mad_to_sigma: f64) -> Spread {
     let count = diffs.len();
     if count == 0 {
         return Spread::Empty;
@@ -132,7 +132,8 @@ fn pair_median(diffs: &mut [f64]) -> Spread {
         let (below, equal) = (below as f64, equal as f64);
         let low = (middle - step / 2.0).max(0.0);
         let high = middle + step / 2.0;
-        low + (high - low) * (half - below) / equal
+        let median = low + (high - low) * (half - below) / equal;
+        deconvolve_rounding(median / step, mad_to_sigma).map_or(median, |m| m * step)
     } else {
         // No lattice (float data): the plain median.
         median_in_place(diffs).unwrap_or(0.0)
@@ -142,6 +143,85 @@ fn pair_median(diffs: &mut [f64]) -> Spread {
     } else {
         Spread::Noiseless
     }
+}
+
+/// Below this interpolated median (in lattice steps) the rounding hides the
+/// noise: the median depends on where the background sits between two lattice
+/// values, so no single correction holds and the raw median stays.
+const DECONVOLVE_FROM: f64 = 0.75;
+/// Above this the rounding bias is under 0.5% and the model is not worth its cost.
+const DECONVOLVE_TO: f64 = 6.0;
+/// Phases of the background inside one lattice step that the model averages.
+const MODEL_PHASES: usize = 16;
+
+/// The standard normal CDF, Abramowitz and Stegun 7.1.26 (error under 1.5e-7).
+fn normal_cdf(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs() / std::f64::consts::SQRT_2);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    let tail = 0.5 * poly * (-x * x / 2.0).exp();
+    if x >= 0.0 {
+        1.0 - tail
+    } else {
+        tail
+    }
+}
+
+/// The interpolated median (PIX-FR-19) of `|a - b|` for two samples of
+/// Gaussian noise `sigma`, each rounded to a lattice of step 1, averaged over
+/// where the background sits inside a step.
+fn rounded_pair_median(sigma: f64) -> f64 {
+    let reach = (6.0 * sigma).ceil() as i64 + 2;
+    let mut mass = vec![0.0; 2 * reach as usize + 2];
+    for phase in 0..MODEL_PHASES {
+        let offset = (phase as f64 + 0.5) / MODEL_PHASES as f64 - 0.5;
+        let cell: Vec<f64> = (-reach..=reach)
+            .map(|j| {
+                let j = j as f64;
+                normal_cdf((j + 0.5 - offset) / sigma) - normal_cdf((j - 0.5 - offset) / sigma)
+            })
+            .collect();
+        for (a, pa) in cell.iter().enumerate() {
+            for (b, pb) in cell.iter().enumerate() {
+                if let Some(slot) = mass.get_mut(a.abs_diff(b)) {
+                    *slot += pa * pb / MODEL_PHASES as f64;
+                }
+            }
+        }
+    }
+    let mut below = 0.0;
+    for (level, p) in mass.iter().enumerate() {
+        if below + p >= 0.5 {
+            let low = (level as f64 - 0.5).max(0.0);
+            return low + (level as f64 + 0.5 - low) * (0.5 - below) / p;
+        }
+        below += p;
+    }
+    f64::INFINITY
+}
+
+/// Rounding to a lattice adds variance and bends the bin density, so the
+/// interpolated median of integer data reads high (+8% at sigma 1 on a step
+/// of 1). This returns the median of the continuous differences that gives
+/// the observed one, found by inverting `rounded_pair_median`, in lattice
+/// steps. `None` outside the range where that inversion is well posed.
+fn deconvolve_rounding(median: f64, mad_to_sigma: f64) -> Option<f64> {
+    if !(DECONVOLVE_FROM..=DECONVOLVE_TO).contains(&median) {
+        return None;
+    }
+    let (mut low, mut high) = (0.3, DECONVOLVE_TO + 1.0);
+    for _ in 0..30 {
+        let middle = f64::midpoint(low, high);
+        if rounded_pair_median(middle) < median {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    // The median of |difference| of two samples of noise sigma.
+    Some(f64::midpoint(low, high) * std::f64::consts::SQRT_2 / mad_to_sigma)
 }
 
 /// Background noise: one value for the frame and, for a 2x2 mosaic, one per
@@ -186,7 +266,8 @@ pub fn pair_noise<S: Samples>(samples: &S, params: &Params) -> Option<Noise> {
         }
         for (group, spread) in groups.iter_mut().zip(&mut spreads) {
             let [by_row, by_column] = spread;
-            *(if vertical == 1 { by_column } else { by_row }) = pair_median(group);
+            *(if vertical == 1 { by_column } else { by_row }) =
+                pair_median(group, params.mad_to_sigma);
         }
     }
     let mut sigmas = [0.0; 4];
