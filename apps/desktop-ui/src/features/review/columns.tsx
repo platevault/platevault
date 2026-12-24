@@ -160,7 +160,7 @@ function ValueNote({ frame, value, label }: { frame: Frame; value: MetricValue; 
 }
 
 /** The frame's built-in measurement state in words (PIX-FR-01). */
-export function measurementWord(m: Messages, frame: Frame): string {
+function measurementWord(m: Messages, frame: Frame): string {
   switch (frame.state.state) {
     case "cached":
       return frame.state.verification === "last_observed" ? m.status_verifying() : m.status_measured()

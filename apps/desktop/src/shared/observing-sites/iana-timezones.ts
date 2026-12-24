@@ -23,7 +23,7 @@
  * representative zone per major UTC offset the typical astrophotographer sits in
  * — so the picker is usable even on the fallback path.
  */
-export const FALLBACK_IANA_TIMEZONES: readonly string[] = [
+const FALLBACK_IANA_TIMEZONES: readonly string[] = [
   'UTC',
   'Pacific/Honolulu',
   'America/Anchorage',
@@ -82,11 +82,6 @@ export function ianaTimezones(): readonly string[] {
   return cached;
 }
 
-/** Whether a string is a selectable IANA timezone id in the offline list. */
-export function isKnownTimezone(id: string): boolean {
-  return ianaTimezones().includes(id);
-}
-
 /**
  * The machine's own IANA timezone id (best-effort), used to preselect a sensible
  * default when adding a site. Falls back to `'UTC'`.
@@ -100,6 +95,6 @@ export function localTimezone(): string {
 }
 
 /** Test-only: clear the memoized list. */
-export function __resetTimezoneCacheForTest(): void {
+function __resetTimezoneCacheForTest(): void {
   cached = null;
 }

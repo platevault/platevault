@@ -121,17 +121,13 @@ dependencies = [
  "fs_pathsafe",
  "hex",
  "patterns",
- "percent-encoding",
  "persistence_calibration",
  "persistence_core",
  "persistence_inbox",
  "persistence_lifecycle",
  "persistence_plans",
- "persistence_sessions",
  "persistence_targets",
  "project_structure",
- "proptest",
- "rstest",
  "serde_json",
  "sessions",
  "sha2 0.10.9",
@@ -188,7 +184,6 @@ dependencies = [
  "fs_pathsafe",
  "persistence_core",
  "serde_json",
- "sqlx",
 ]
 
 [[package]]
@@ -223,7 +218,7 @@ dependencies = [
  "sessions",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "sqlx",
  "target-match",
  "targeting",
@@ -899,7 +894,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "time",
 ]
 
@@ -1741,7 +1736,7 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "specta",
  "specta-typescript",
  "sqlx",
@@ -2333,7 +2328,6 @@ dependencies = [
  "fs4",
  "fs_pathsafe",
  "hex",
- "path-clean",
  "project_structure",
  "serde",
  "sha2 0.10.9",
@@ -4044,7 +4038,7 @@ name = "metadata_core"
 version = "0.1.0"
 dependencies = [
  "serde",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "thiserror 2.0.19",
  "toml 0.9.12+spec-1.1.0",
 ]
@@ -5060,13 +5054,9 @@ version = "0.1.0"
 dependencies = [
  "domain_core",
  "persistence_core",
- "serde",
  "serde_json",
  "sessions",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
- "time",
  "tokio",
  "uuid",
 ]
@@ -5120,7 +5110,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "specta",
  "sqlx",
  "sqlx-core",
@@ -5176,14 +5166,8 @@ version = "0.1.0"
 dependencies = [
  "persistence_core",
  "persistence_sessions",
- "serde",
- "serde_json",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
- "time",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -5205,12 +5189,7 @@ version = "0.1.0"
 dependencies = [
  "persistence_core",
  "persistence_topology",
- "serde",
- "serde_json",
  "sqlx",
- "tempfile",
- "thiserror 2.0.19",
- "time",
  "tokio",
  "uuid",
 ]
@@ -5300,6 +5279,7 @@ dependencies = [
  "camino",
  "codspeed-divan-compat",
  "csv",
+ "dunce",
  "fs4",
  "fs_dir_handle_windows",
  "fs_file_handle_linux",
@@ -5329,7 +5309,7 @@ dependencies = [
  "sessions",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "specta",
  "sqlx",
  "target-match",
@@ -5365,6 +5345,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "skymath 0.8.0",
  "specta",
  "specta-typescript",
  "sqlx",
@@ -6743,7 +6724,7 @@ version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
  "domain_core",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "thiserror 2.0.19",
  "time",
  "uuid",
@@ -6914,10 +6895,11 @@ dependencies = [
 
 [[package]]
 name = "skymath"
-version = "0.7.2"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8778103b2c0df97997a13aaf7ca04ba98e406cdd1bbab48bbe364a0afeedd78"
+checksum = "d670c40ea019ac240c2511a253ecb83d716a378c2ca16b7cbae7bc6007499483"
 dependencies = [
+ "jiff",
  "thiserror 2.0.19",
  "time",
 ]
@@ -7572,7 +7554,7 @@ name = "targeting"
 version = "0.1.0"
 dependencies = [
  "simbad-resolver",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "target-match",
  "uuid",
 ]
@@ -7589,7 +7571,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.7.2",
+ "skymath 0.8.0",
  "sqlx",
  "targeting",
  "tempfile",

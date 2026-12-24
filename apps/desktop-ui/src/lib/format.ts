@@ -179,10 +179,6 @@ export function formatDegrees(deg: number, digits = 1): string {
   return `${formatDecimal(deg, digits)}°`
 }
 
-/** The last segment of a path: "/Volumes/T7/NGC7000/Light_0001.fit" reads "Light_0001.fit". */
-export function fileName(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1)
-}
 
 /** A duration as hours and minutes: "2h", "1h05", "45m". */
 export function formatHours(seconds: number): string {

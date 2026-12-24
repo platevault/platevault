@@ -40,7 +40,7 @@ function goalLabels(m: Messages, project: HomeProject, groups: Map<string, { nam
   )
 }
 
-export function stageName(m: Messages, stage: Stage): string {
+function stageName(m: Messages, stage: Stage): string {
   const names: Record<Stage, () => string> = { goals: m.home_stage_goals, review: m.home_stage_review, calibrate: m.home_stage_calibrate, apply: m.home_stage_apply, process: m.home_stage_process }
   return names[stage]()
 }

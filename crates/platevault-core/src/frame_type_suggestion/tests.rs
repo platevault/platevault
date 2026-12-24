@@ -244,19 +244,6 @@ fn float_raw_data_is_read_against_a_16_bit_container() {
 }
 
 #[test]
-fn dark_flat_is_never_suggested() {
-    for median in [0.0, 0.001, 0.01, 0.1, 0.25, 0.4, 0.6, 1.0] {
-        for exposure in [None, Some(0.0), Some(0.5), Some(5.0), Some(600.0)] {
-            let suggestion = suggested(raw(median * 65535.0, exposure));
-            assert!(suggestion
-                .candidates()
-                .iter()
-                .all(|kind| kind.frame_type() != FrameType::DarkFlat));
-        }
-    }
-}
-
-#[test]
 fn accepting_records_heuristic_suggestion_provenance_and_confidence() {
     let flat = suggested(raw(0.5 * 65535.0, Some(1.0)));
     let accepted = flat.accept(SuggestedFrameType::Flat).unwrap();

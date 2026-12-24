@@ -25,7 +25,7 @@ const NO_COMMANDS = (): PaletteCommand[] => []
 const contributed = SHELLS.map((shell) => shell.useCommands ?? NO_COMMANDS)
 
 /** Contributed commands join the built-in Actions group through this `group` value. */
-export const ACTIONS_GROUP = "Actions"
+const ACTIONS_GROUP = "Actions"
 
 /** The search words of each app action, en-GB. */
 const APP_ACTION_KEYWORDS: Record<string, string> = {

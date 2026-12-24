@@ -105,6 +105,8 @@ function frame(a: Asset_Serialize, fwhm: number | null): ReviewFrame_Serialize {
     label: LABEL[a.quality],
     quality: a.quality,
     otherCopies: [],
+    // 3.76 um pixels at 530 mm.
+    pixelScaleArcsec: 1.4633125877152495,
     state: {
       assetId: a.id,
       state: fwhm === null ? "not_measured" : "cached",
@@ -151,7 +153,7 @@ export function refusalOf(code: LibraryErrorCode, retry: ErrorResponse["retry"] 
 const wirePath = (display: string): NativePathWire => ({ encoding: "unix-bytes", payload: [...new TextEncoder().encode(display)], display })
 
 /** The SubframeSelector CSV the picker answers. */
-export const IMPORT_CSV = "/Volumes/Captures/2026-10-12/M42_Ha_SubframeSelector.csv"
+const IMPORT_CSV = "/Volumes/Captures/2026-10-12/M42_Ha_SubframeSelector.csv"
 
 const cells = (fwhm: string, ecc: string) => [
   { position: 3, raw: fwhm, value: Number(fwhm), reason: null },

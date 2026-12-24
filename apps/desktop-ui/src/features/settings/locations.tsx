@@ -113,7 +113,7 @@ export function hasIssue(row: LocationRow): boolean {
  * listed until a finished scan reads it or a folder above it, or a finished whole-location scan replaces the list.
  * Read from the library (`library_unread_scopes`), so it holds after reopening.
  */
-export function unreadScopes(row: LocationRow): NativePathWire[] {
+function unreadScopes(row: LocationRow): NativePathWire[] {
   if (!row.scan || isScanning(row)) return []
   return row.history?.unread ?? []
 }
@@ -289,7 +289,7 @@ function volumeText(m: Messages, kind: VolumeKind): string {
   return words[kind]
 }
 
-export function AvailabilityBadge({ availability }: { availability: Availability }) {
+function AvailabilityBadge({ availability }: { availability: Availability }) {
   const value =
     availability === "available"
       ? "online"
@@ -348,7 +348,7 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
 const folderName = nameText
 
 /** Run the native folder picker; Cancel resolves `null` and nothing else happens. */
-export async function pickFolder(onPicked: (path: NativePathWire) => void) {
+async function pickFolder(onPicked: (path: NativePathWire) => void) {
   const picked = await library.libraryPickFolder()
   if (picked.ok && picked.data) onPicked(picked.data)
   return picked

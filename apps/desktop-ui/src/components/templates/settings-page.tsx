@@ -36,7 +36,7 @@ export function SettingsPage({ title, actions, notice, children }: SettingsPageP
 }
 
 /** The section table: grows with its rows; filters and batch bars belong on a ListPage. */
-export type ListSectionTable<T> = DataTableProps<T> & { className?: never; scroll?: never; toolbar?: never; batchActions?: never }
+type ListSectionTable<T> = DataTableProps<T> & { className?: never; scroll?: never; toolbar?: never; batchActions?: never }
 
 export interface ListSectionProps<T> {
   title: string

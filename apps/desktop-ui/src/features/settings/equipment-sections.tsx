@@ -28,7 +28,7 @@ import { settingsWrite } from "./queries"
 import { formatValues, parseValues } from "./rig-filter-text"
 import { rigLink } from "./rig-history"
 
-export const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
+const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
 

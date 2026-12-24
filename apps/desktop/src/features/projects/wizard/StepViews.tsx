@@ -19,7 +19,7 @@ import { unwrap } from '@/api/ipc';
 import { formatBytes } from '@/lib/format';
 
 export type SourceViewStrategy = 'symlink' | 'hardlink' | 'copy' | 'junction';
-export type ConflictPolicy = 'fail' | 'rename' | 'skip' | 'manual';
+type ConflictPolicy = 'fail' | 'rename' | 'skip' | 'manual';
 
 export interface StepViewsData {
   strategy: SourceViewStrategy;

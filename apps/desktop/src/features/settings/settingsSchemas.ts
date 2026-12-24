@@ -27,8 +27,6 @@ export const AdvancedSettingsSchema = z
   })
   .partial();
 
-export type AdvancedSettings = z.infer<typeof AdvancedSettingsSchema>;
-
 // ── 'cleanup' scope ───────────────────────────────────────────────────────────
 
 /**
@@ -37,7 +35,7 @@ export type AdvancedSettings = z.infer<typeof AdvancedSettingsSchema>;
  * `DefaultProtection` — a persisted third-level value is stale and must be
  * dropped rather than applied.
  */
-export const DEFAULT_PROTECTION_LEVELS = ['protected', 'unprotected'] as const;
+const DEFAULT_PROTECTION_LEVELS = ['protected', 'unprotected'] as const;
 
 export type DefaultProtectionLevel = (typeof DEFAULT_PROTECTION_LEVELS)[number];
 
@@ -95,7 +93,7 @@ export type SourceViewsSettings = z.infer<typeof SourceViewsSettingsSchema>;
  * the backend types it as `String`, and rejecting an unknown kind here would
  * discard a user's saved pattern on any backend token addition.
  */
-export const PatternPartSchema = z.object({
+const PatternPartSchema = z.object({
   id: z.string(),
   kind: z.string(),
   value: z.string(),

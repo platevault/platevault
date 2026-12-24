@@ -14,7 +14,7 @@
  */
 
 /** Resolves entity types without a dedicated detail page. */
-export type EntityPathFallback = (
+type EntityPathFallback = (
   entityType: string,
   entityId: string,
 ) => string | null;

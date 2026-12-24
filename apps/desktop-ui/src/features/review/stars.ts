@@ -20,7 +20,7 @@ export function starRadius(star: StarRecord, scale: number): number {
 }
 
 /** Where a star draws on the canvas; null for a star with no recorded position. */
-export function starPoint(star: StarRecord, window: ViewWindow): { x: number; y: number } | null {
+function starPoint(star: StarRecord, window: ViewWindow): { x: number; y: number } | null {
   if (star.x === null || star.y === null) return null
   return { x: (star.x - window.x0) / window.scale, y: (star.y - window.y0) / window.scale }
 }

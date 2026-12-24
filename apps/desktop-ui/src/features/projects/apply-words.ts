@@ -332,7 +332,7 @@ function blockerFacts(m: Messages, blocker: ApplyBlocker, sessionDate: (id: stri
  * among them (`facts[i][level]`), then split by that fact and go on until each reads alone or the facts run out. A label only
  * gains a fact some other label it matched lacks or has otherwise, so it stays as short as telling them apart allows.
  */
-export function distinctLabels(labels: readonly string[], facts: readonly (readonly (string | null)[])[], join: (label: string, fact: string) => string): string[] {
+function distinctLabels(labels: readonly string[], facts: readonly (readonly (string | null)[])[], join: (label: string, fact: string) => string): string[] {
   const out = [...labels]
   const split = (members: number[], level: number): void => {
     if (members.length < 2) return
@@ -355,10 +355,10 @@ export function distinctLabels(labels: readonly string[], facts: readonly (reado
 }
 
 /** The parts of a plan a stale notice compares, in the order its lines list them. */
-export type StalePart = "entries" | "blockers" | "previous" | "unplaced" | "changed_copies" | "kept_missing"
+type StalePart = "entries" | "blockers" | "previous" | "unplaced" | "changed_copies" | "kept_missing"
 
 /** One member of a compared part: a path, or a blocker by its whole value (session, kind, health, path). */
-export type StaleItem = { item: "path"; path: NativePathWire } | { item: "blocker"; blocker: ApplyBlocker }
+type StaleItem = { item: "path"; path: NativePathWire } | { item: "blocker"; blocker: ApplyBlocker }
 
 /**
  * One reason a sheet's reviewed plan is stale (VSEL-FR-21). A part whose members differ carries both counts and the members

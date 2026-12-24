@@ -1,0 +1,5 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // astro.config.mjs loads these as CSS paths (customCss strings), not imports.
+  "ignoreDependencies": ["@fontsource-variable/inter", "@fontsource-variable/space-grotesk"]
+}

@@ -17,7 +17,7 @@ import { captureInstant } from "@/lib/capture-time"
 import type { LiveQuality } from "./sessions-tab-count"
 
 /** A rectangle on the sky: centre, field and the angle its long side makes with north. */
-export interface Footprint {
+interface Footprint {
   ra: number
   dec: number
   widthDeg: number
@@ -26,14 +26,14 @@ export interface Footprint {
 }
 
 /** A row's field of view and where it comes from. */
-export interface FieldSource {
+interface FieldSource {
   kind: FovProvenance
   widthDeg: number
   heightDeg: number
 }
 
 /** One logical capture of a picker row: its Library quality, and whether a copy is live now. */
-export interface PickerCapture {
+interface PickerCapture {
   /** Every copy's asset id: one logical capture is counted once across sessions. */
   copies: string[]
   quality: LiveQuality
@@ -175,7 +175,7 @@ export function integrationS(row: Pick<PickerRow, "exposureS">, frames: number):
 export const MISSING_OBJECT = "missing"
 
 /** The range facets: a picked bound keeps the rows at or past it; a row without the value is left out. */
-export const RANGES: Record<string, { of: (r: PickerRow) => string | number | null; side: "from" | "to" }> = {
+const RANGES: Record<string, { of: (r: PickerRow) => string | number | null; side: "from" | "to" }> = {
   startFrom: { of: (r) => r.startAt, side: "from" },
   startTo: { of: (r) => r.startAt, side: "to" },
   exposureFrom: { of: (r) => r.exposureS, side: "from" },
@@ -197,7 +197,7 @@ function inRange(id: string, r: PickerRow, bound: string): boolean {
 export type PickerFilters = Record<string, string | string[]>
 
 /** Each facet's value of a row, as the facet compares it. */
-export const FACETS: Record<string, (r: PickerRow) => string | readonly string[] | null> = {
+const FACETS: Record<string, (r: PickerRow) => string | readonly string[] | null> = {
   night: (r) => r.night,
   channel: (r) => r.channel,
   quality: (r) => [...(r.usable > 0 ? ["usable"] : []), ...(r.unusable > 0 ? ["unusable"] : []), ...(r.unreviewed > 0 ? ["unreviewed"] : [])],
@@ -255,7 +255,7 @@ export interface ReadSnapshot<T> {
 }
 
 /** Where a read stands: settled with data, in flight (a first read, a refetch or a retry), or failed. */
-export type ReadStatus = "ready" | "pending" | "error"
+type ReadStatus = "ready" | "pending" | "error"
 
 function readStatus(read: ReadSnapshot<unknown>): ReadStatus {
   if (read.fetchStatus !== "idle") return "pending"
@@ -287,7 +287,7 @@ export function pickerReads<D>(list: ReadSnapshot<{ rows: readonly ReadRow[] }>,
 }
 
 /** Why a picker action cannot run: a read failed, a read is in flight, nothing is selected, or a selected session is not among the settled addable rows. */
-export type PickerHold = "failed" | "loading" | "none" | "superseded"
+type PickerHold = "failed" | "loading" | "none" | "superseded"
 
 export interface PickerActions {
   /** The settled rows the filters keep: the chips' match count. */
