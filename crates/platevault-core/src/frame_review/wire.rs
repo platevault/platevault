@@ -186,6 +186,12 @@ pub(super) fn metrics(frame: &FrameMeasurement, method: &MeasurementMethod) -> V
             .map(|(id, units)| MetricValue::unavailable(*id, *units, reason, method))
             .collect(),
     };
+    // The detector keeps its brightest candidates only, so a capped count is a floor, not a count.
+    if frame.truncated {
+        for value in values.iter_mut().filter(|value| value.metric == MetricId::StarCount) {
+            value.reason = Some(reasons::STARS_CAPPED.to_owned());
+        }
+    }
     let units = plane_units(frame.units);
     let reason = frame.background_reason().unwrap_or(measure::REASON_NO_VALID_SAMPLES);
     values.push(metric(MetricId::BackgroundMedian, units, frame.background_median, reason));

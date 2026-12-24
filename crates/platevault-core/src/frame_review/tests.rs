@@ -231,3 +231,35 @@ async fn cancel_with_work_remaining_stops_after_the_committed_frame() {
         assert_eq!(state.state, FrameStateKind::NotMeasured);
     }
 }
+
+/// The detector keeps at most 2,000 candidates, so a capped frame's star
+/// count is a floor; the wire says so on that metric only.
+#[test]
+fn a_capped_star_count_is_marked_and_a_complete_one_is_not() {
+    let frame = |truncated| FrameMeasurement {
+        plane: 0,
+        units: measure::PlaneUnits::DataUnit,
+        background_median: Some(100.0),
+        background_noise: Some(2.0),
+        masks: px::MaskCounts::default(),
+        star_metrics: StarMetrics::Measured {
+            star_count: 2000,
+            fitted_star_count: 1900,
+            fwhm_median: Some(3.0),
+            eccentricity_median: Some(0.2),
+            hfr_median: Some(1.5),
+        },
+        stars: Vec::new(),
+        truncated,
+    };
+    let method = MeasurementMethod::new(METHOD.name, METHOD.version);
+    let reason = |truncated, metric| {
+        wire::metrics(&frame(truncated), &method)
+            .into_iter()
+            .find(|value| value.metric == metric)
+            .and_then(|value| value.reason)
+    };
+    assert_eq!(reason(true, MetricId::StarCount).as_deref(), Some(reasons::STARS_CAPPED));
+    assert_eq!(reason(true, MetricId::FittedStarCount), None);
+    assert_eq!(reason(false, MetricId::StarCount), None);
+}

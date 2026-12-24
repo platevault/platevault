@@ -65,6 +65,12 @@ export function formatMetric(m: Messages, value: number, units: MetricValue["uni
   }
 }
 
+/** A measured value as the table reads it: a star count capped by the detector reads "2,000+", a floor and not a count. */
+export function metricText(m: Messages, value: MetricValue): string {
+  const text = formatMetric(m, value.value!, value.units)
+  return value.metric === "star_count" && value.reason === "stars_capped" ? m.review_value_at_least({ value: text }) : text
+}
+
 /** The frame's label in words; `short` drops the reason after Unreviewed. */
 export function qualityWord(m: Messages, frame: Frame, short = false): string {
   if (frame.label === "picked") return m.review_picked()
@@ -129,7 +135,7 @@ function metricColumn(m: Messages, metric: MetricId): Column<Frame> {
       if (!value) return f.state.state === "cached" ? "–" : measurementWord(m, f)
       return (
         <>
-          {formatMetric(m, value.value!, value.units)}
+          {metricText(m, value)}
           <ValueNote frame={f} value={value} label={metricLabel(m, metric)} />
         </>
       )
