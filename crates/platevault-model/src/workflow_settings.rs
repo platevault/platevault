@@ -54,9 +54,17 @@ pub struct SplitLimits {
     pub max_rotation_deg: f64,
 }
 
+/// The Settings default for [`SplitLimits::max_centre_offset_arcmin`].
+pub const DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN: f64 = 5.0;
+/// The Settings default for [`SplitLimits::max_rotation_deg`].
+pub const DEFAULT_SPLIT_ROTATION_DEG: f64 = 5.0;
+
 impl Default for SplitLimits {
     fn default() -> Self {
-        Self { max_centre_offset_arcmin: 5.0, max_rotation_deg: 5.0 }
+        Self {
+            max_centre_offset_arcmin: DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN,
+            max_rotation_deg: DEFAULT_SPLIT_ROTATION_DEG,
+        }
     }
 }
 

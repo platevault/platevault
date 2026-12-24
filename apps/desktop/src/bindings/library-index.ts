@@ -2994,11 +2994,25 @@ export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
 
+export const DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN = 5.0 as const;
+
+export const DEFAULT_SPLIT_ROTATION_DEG = 5.0 as const;
+
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
+export const MAX_LEAD_MINUTES = 10080 as const;
+
+export const MAX_SAMPLE_SIDE = 64 as const;
+
+export const MAX_TILE_LEVEL = 8 as const;
+
+export const MAX_TILE_SIDE = 1024 as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
+
+export const MIN_LEAD_MINUTES = 31 as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 
