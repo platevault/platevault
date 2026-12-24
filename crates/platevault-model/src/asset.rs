@@ -7,7 +7,6 @@ use super::*;
 pub enum LocationRole {
     Captures,
     Calibration,
-    Results,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,7 +109,7 @@ pub struct Location {
 
 impl Location {
     /// Whether an archive may write here (STO-FR-06): an Active Captures
-    /// location. A Calibration or Results location is another library's
+    /// location. A Calibration location is another library's
     /// folder. The one rule the picker, both archive reviews, the Default
     /// setter and the settings save share.
     #[must_use]

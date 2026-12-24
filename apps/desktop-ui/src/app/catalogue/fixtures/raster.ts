@@ -34,13 +34,13 @@ function stableHash(input: string): string {
   return (hash >>> 0).toString(36)
 }
 
-export const ADU_MAX = 65_535
+const ADU_MAX = 65_535
 const BETA = 4
 /** α of a Moffat profile with unit FWHM: 1 / (2·√(2^(1/β) − 1)). */
 const ALPHA_PER_FWHM = 1 / (2 * Math.sqrt(2 ** (1 / BETA) - 1))
 const CELL = 32
 
-export interface FieldStar {
+interface FieldStar {
   x: number
   y: number
   peak: number
@@ -154,7 +154,7 @@ const CFA_GAIN: Record<string, [number, number, number, number]> = {
 }
 
 /** Linear ADU at one source pixel; NaN inside the invalid block. */
-export function sampleAt(field: StarField, x: number, y: number, only?: FieldStar): number {
+function sampleAt(field: StarField, x: number, y: number, only?: FieldStar): number {
   const inv = field.invalid
   if (inv && x >= inv.x && x < inv.x + inv.w && y >= inv.y && y < inv.y + inv.h) return Number.NaN
   let value = field.background + noiseAt(field, x, y)
@@ -178,7 +178,7 @@ export function sampleAt(field: StarField, x: number, y: number, only?: FieldSta
 export type Stretch = "linear" | "auto" | "strong"
 
 /** Display transfer: linear, or a midtones transfer that puts the background at a target level. */
-export function stretchLut(field: StarField, stretch: Stretch): Uint8ClampedArray {
+function stretchLut(field: StarField, stretch: Stretch): Uint8ClampedArray {
   const lut = new Uint8ClampedArray(4097)
   const shadows = stretch === "linear" ? 0 : Math.max(0, field.background - (stretch === "auto" ? 2.8 : 1.5) * field.noise)
   const target = stretch === "auto" ? 0.25 : 0.5
@@ -271,7 +271,7 @@ export function renderWindow(field: StarField, window: ViewWindow, stretch: Stre
 }
 
 /** A saturated core fails the PSF fit; a star near the edge may have its profile cut off. */
-export type StarWarning = "saturated" | "near-edge"
+type StarWarning = "saturated" | "near-edge"
 
 export interface StarRecord {
   id: number

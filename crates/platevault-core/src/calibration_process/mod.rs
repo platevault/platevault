@@ -469,6 +469,8 @@ pub mod pacing {
     }
 
     static COPY_STOPS: Mutex<Vec<(std::path::PathBuf, &'static str)>> = Mutex::new(Vec::new());
+    // The copy install (Linux and macOS) reads the stops and the chmod hook.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     static STOPPED: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
     /// Stop the next copy install below `root` at `point`, once, as a crash
@@ -481,6 +483,7 @@ pub mod pacing {
     }
 
     /// Whether the copy installing `target` stops at `point` now.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn copy_stop(target: &Path, point: &str) -> bool {
         let mut held = COPY_STOPS.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(at) = held.iter().position(|(root, at)| target.starts_with(root) && *at == point)
@@ -492,11 +495,13 @@ pub mod pacing {
     }
 
     /// Record that a stop fired inside a worker, for its caller to see.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn record_stop(target: &Path) {
         STOPPED.lock().unwrap_or_else(PoisonError::into_inner).push(target.to_path_buf());
     }
 
     /// Whether a stop fired for `target` since the last call.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn take_stopped(target: &Path) -> bool {
         let mut held = STOPPED.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(at) = held.iter().position(|stopped| stopped == target) else {
@@ -517,6 +522,7 @@ pub mod pacing {
         *BEFORE_COPY_CHMOD.lock().unwrap_or_else(PoisonError::into_inner) = hook;
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn before_copy_chmod(target: &Path) {
         let hook = BEFORE_COPY_CHMOD.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(hook) = hook {

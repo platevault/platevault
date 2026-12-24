@@ -703,10 +703,9 @@ const FILTERS: [&str; 4] = ["Ha", "OIII", "SII", "Hb"];
 
 /// The assets a drawn pin names: raw set `s` holds `s0`..`s2`.
 fn pin_files(pin: Option<(u128, u8)>) -> Vec<u128> {
-    pin.map(|(set, mask)| {
+    pin.map_or_default(|(set, mask)| {
         (0..3).filter(|bit| mask & (1 << bit) != 0).map(|bit| set * 10 + bit).collect()
     })
-    .unwrap_or_default()
 }
 
 /// One group and night, a filter per reader, each pinning its `before`

@@ -2,10 +2,13 @@ import { useSyncExternalStore } from "react"
 
 /**
  * The notification history behind the status bar's bell (063 FR-038): every
- * `toast()` of this window, newest first, with the count not yet seen. It
- * lives for the window's lifetime; Activity keeps the durable history.
+ * `toast()`, newest first, with the count not yet seen. The list is kept in
+ * this webview's local storage, so it survives a restart; Activity keeps the
+ * durable history. Each message is stored as the words shown when it was
+ * raised, so it keeps that language after a language change.
+ * shortcut: a backend log with message keys would lift that limit.
  */
-export interface HistoryEntry {
+interface HistoryEntry {
   id: number
   message: string
   /** ISO time the notification arrived. */
@@ -22,12 +25,34 @@ interface HistoryState {
   unread: number
 }
 
-let state: HistoryState = { entries: [], unread: 0 }
-let nextId = 1
+const KEY = "platevault.notifications"
+
+function load(): HistoryState {
+  try {
+    const raw = localStorage.getItem(KEY)
+    const stored = raw ? (JSON.parse(raw) as { entries?: unknown; unread?: unknown }) : null
+    if (!stored || !Array.isArray(stored.entries)) return { entries: [], unread: 0 }
+    const entries = stored.entries
+      .filter((e): e is HistoryEntry => !!e && typeof e.id === "number" && typeof e.message === "string" && typeof e.at === "string" && (e.href === undefined || typeof e.href === "string"))
+      .slice(0, LIMIT)
+    const unread = typeof stored.unread === "number" && stored.unread > 0 ? Math.min(Math.floor(stored.unread), entries.length) : 0
+    return { entries, unread }
+  } catch {
+    return { entries: [], unread: 0 }
+  }
+}
+
+let state: HistoryState = load()
+let nextId = state.entries.reduce((max, e) => Math.max(max, e.id), 0) + 1
 const listeners = new Set<() => void>()
 
 function set(next: HistoryState) {
   state = next
+  try {
+    localStorage.setItem(KEY, JSON.stringify(next))
+  } catch {
+    // Storage full or blocked: the history still works for this window.
+  }
   for (const listener of listeners) listener()
 }
 

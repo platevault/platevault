@@ -107,10 +107,7 @@ export function fovSummary(fovDiagonalDeg: number | null | undefined): string {
 /** The OSC passband presets exposed in the form; stored as a band array. */
 export type PassbandChoice = 'rgb' | 'ha_oiii' | 'ha_sii_oiii';
 
-export const PASSBAND_BANDS: Record<
-  Exclude<PassbandChoice, 'rgb'>,
-  string[]
-> = {
+const PASSBAND_BANDS: Record<Exclude<PassbandChoice, 'rgb'>, string[]> = {
   ha_oiii: ['Ha', 'OIII'],
   ha_sii_oiii: ['Ha', 'SII', 'OIII'],
 };

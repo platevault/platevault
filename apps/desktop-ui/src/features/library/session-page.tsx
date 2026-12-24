@@ -67,14 +67,16 @@ export function SessionPage({ review, unknownFilters }: SessionIntakeProps) {
   }
   const error = session.error ?? admission.error
   const refreshError = error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null
-  const step = stepOf(search.step)
+  // A replaced session takes no write and its review reads fail as invalid input, so it stays on the detail, whose notice links the successors.
+  const replaced = admission.data.intake.superseded || session.data.detail.summary.successors.length > 0
+  const step = replaced ? null : stepOf(search.step)
   // Keyed by session, so the pickers start from this session's own values.
   if (step) return <SessionIntake key={sessionId} session={session.data} admission={admission.data} viewing={step} review={review} refreshError={refreshError} />
   return <SessionDetail session={session.data} admission={admission.data} refreshError={refreshError} unknownFilters={unknownFilters} />
 }
 
 /** The successors of a session a regroup replaced: it reads as history, and each write names a current one. */
-export function supersededNotice(m: Messages, session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, follow: (link: { to: string; params?: Record<string, string> }) => void): PageNotice | null {
+function supersededNotice(m: Messages, session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, follow: (link: { to: string; params?: Record<string, string> }) => void): PageNotice | null {
   const successors = session.detail.summary.successors
   if (!admission.intake.superseded && successors.length === 0) return null
   return {

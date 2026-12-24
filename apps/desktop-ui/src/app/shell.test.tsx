@@ -615,6 +615,34 @@ describe("navigation", () => {
     expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
   })
 
+  it("keeps shortcuts working with focus on an aria-disabled button, which cancels its own keydowns", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    const { history } = renderShell(["/", "/projects"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    const button = document.createElement("button")
+    button.setAttribute("aria-disabled", "true")
+    button.addEventListener("keydown", (e) => e.preventDefault())
+    document.body.append(button)
+    try {
+      button.focus()
+      await user.keyboard("?")
+      expect(await screen.findByRole("dialog", { name: m.shortcuts_title() })).toBeInTheDocument()
+    } finally {
+      button.remove()
+    }
+    expect(history.location.pathname).toBe("/")
+  })
+
+  it("still lets a handled key stop the shortcuts", async () => {
+    libraryHost()
+    renderShell(["/", "/sessions"], "/")
+    const heading = await screen.findByRole("heading", { level: 1, name: "page /" })
+    heading.addEventListener("keydown", (e) => e.preventDefault())
+    fireEvent.keyDown(heading, { key: "?" })
+    expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
+  })
+
   it("opens a page by its G key with single-key shortcuts on, never while typing in a field", async () => {
     const user = userEvent.setup()
     libraryHost()
@@ -777,6 +805,31 @@ describe("navigation", () => {
     expect(screen.getByRole("textbox", { name: "Filter" })).not.toHaveFocus()
     // ⌘K / Ctrl+K stays on.
     expect(await openPalette(user)).toBeInTheDocument()
+  })
+
+  it("keeps single-key shortcuts working with focus on an aria-disabled button such as Forward at the end of history", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    const { history } = renderShell(["/", "/projects"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    // A fresh push puts the window at the end of its history: Forward is disabled but stays focusable, and Base UI
+    // calls preventDefault on every key it gets.
+    act(() => history.push("/projects"))
+    await screen.findByRole("heading", { level: 1, name: "page /projects" })
+    const forward = screen.getByRole("button", { name: m.history_forward() })
+    await waitFor(() => expect(forward).toHaveAttribute("aria-disabled", "true"))
+    const rail = () => document.querySelector("aside")?.getAttribute("data-sidebar")
+    act(() => forward.focus())
+    // "[[" is how user-event types one "[".
+    await user.keyboard("[[")
+    expect(rail()).not.toBe("full")
+    await user.keyboard("[[")
+    expect(rail()).toBe("full")
+    act(() => forward.focus())
+    await user.keyboard("?")
+    const help = await screen.findByRole("dialog", { name: m.shortcuts_title() })
+    // The dialog's switch carries its visible label as its name (F-49).
+    expect(within(help).getByRole("switch", { name: m.shortcuts_single_key() })).toBeInTheDocument()
   })
 
   it("fires no single-key shortcut while a dialog is open", async () => {

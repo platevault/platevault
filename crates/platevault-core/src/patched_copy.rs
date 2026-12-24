@@ -239,12 +239,10 @@ pub fn corrections(observed: &CaptureMetadata, effective: &CaptureMetadata) -> V
         })
         .map(|(field, value)| CorrectedField {
             field: field.clone(),
-            keywords: mapping(field)
-                .map(|mapping| {
-                    let names = mapping.writes.iter().map(|(name, _)| *name);
-                    names.chain(mapping.hierarch.iter().copied()).map(str::to_owned).collect()
-                })
-                .unwrap_or_default(),
+            keywords: mapping(field).map_or_default(|mapping| {
+                let names = mapping.writes.iter().map(|(name, _)| *name);
+                names.chain(mapping.hierarch.iter().copied()).map(str::to_owned).collect()
+            }),
             header: observed.get(field).and_then(shown),
             catalog: shown(value),
         })

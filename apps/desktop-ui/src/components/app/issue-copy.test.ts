@@ -4,10 +4,21 @@
  * keeps drift in a session's frames apart from drift on an adopted master.
  * Expectations are catalogue copy (`m.*`), so they hold in any locale.
  */
+import { Info, OctagonX, TriangleAlert } from "lucide-react"
 import { describe, expect, it } from "vitest"
 import { formatBytes } from "@/lib/format"
 import { m, verbatim } from "@/lib/i18n"
-import { type Issue, type IssueKind, issueCopy } from "./issue-copy"
+import { ISSUE_SEVERITIES, type Issue, type IssueKind, issueCopy, SEVERITY } from "./issue-copy"
+
+describe("SEVERITY", () => {
+  it("lists severities most severe first and gives each its own glyph and colour", () => {
+    expect(ISSUE_SEVERITIES).toEqual(["danger", "warning", "info"])
+    expect(Object.keys(SEVERITY)).toEqual([...ISSUE_SEVERITIES])
+    expect(SEVERITY.danger).toEqual({ icon: OctagonX, text: "text-destructive" })
+    expect(SEVERITY.warning).toEqual({ icon: TriangleAlert, text: "text-warning" })
+    expect(SEVERITY.info).toEqual({ icon: Info, text: "text-info" })
+  })
+})
 
 function issue(kind: IssueKind, fields: Partial<Issue> = {}): Issue {
   return { id: `${kind}-1`, kind, severity: "warning", count: 2, name: "M31", owner: { kind: "library" }, to: "/sessions", dismissable: true, ...fields }

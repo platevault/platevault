@@ -798,6 +798,7 @@ fn lacking<T>(level: u8, run: impl FnOnce() -> T) -> T {
 
 /// [`place`] as [`Library::place_guarded`] runs it: once, and again
 /// over the saved link mark when the first call only set it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn publish(
     root: &CalibrationRoot,
     staging: &Path,
@@ -1078,6 +1079,7 @@ fn a_stop_between_create_and_journal_needs_attention() {
 
 /// Point 3: while a copy's fence is held, no operation can claim the
 /// process, so a recovery never runs beside a thread still writing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_held_copy_fence_blocks_a_new_claim() {
     let id = Uuid::new_v4();
@@ -1161,7 +1163,7 @@ fn a_linked_install_missing_a_name_needs_review() {
             let journal = journaled(&target, &staging, &staged);
             let placed =
                 lacking(1, || publish(&root, &staging, &target, &staged, &journal)).unwrap();
-            let installed = placed.import_installed.clone();
+            let installed = placed.import_installed;
             match lost {
                 Lost::StageMissing => fs::remove_file(&staging).unwrap(),
                 Lost::StageReplaced => {
@@ -1358,7 +1360,7 @@ fn a_stage_changed_during_linked_verification_needs_review() {
             let journal = journaled(&target, &staging, &staged);
             let placed =
                 lacking(1, || publish(&root, &staging, &target, &staged, &journal)).unwrap();
-            let installed = placed.import_installed.clone();
+            let installed = placed.import_installed;
             LATE_CHANGE.set(Some((staging.clone(), lost)));
             let resumed = resume_install(
                 &root,

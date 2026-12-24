@@ -43,8 +43,7 @@ const PROBE_PREFIX: &str = ".platevault-link-probe-";
 #[must_use]
 pub fn probe(destination_dir: &Utf8Path) -> FilesystemCapability {
     nearest_existing_dir(destination_dir.as_std_path())
-        .map(|dir| probe_in(dir, &fresh_probe_name()))
-        .unwrap_or_default()
+        .map_or_default(|dir| probe_in(dir, &fresh_probe_name()))
 }
 
 /// The nearest existing ancestor of `path`, itself included, when that entry

@@ -81,8 +81,7 @@ pub fn capture_fields() -> Result<BTreeSet<String>> {
     let value = serde_json::to_value(CaptureMetadata::default())?;
     Ok(value
         .as_object()
-        .map(|object| object.keys().filter(|key| *key != "raw").cloned().collect())
-        .unwrap_or_default())
+        .map_or_default(|object| object.keys().filter(|key| *key != "raw").cloned().collect()))
 }
 
 pub fn validate_correction_request(

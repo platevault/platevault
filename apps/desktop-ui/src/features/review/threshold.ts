@@ -28,26 +28,10 @@ export interface ThresholdResult {
   noScale: string[]
 }
 
-const ARCSEC_PER_RADIAN = 206264.80624709636
-
-const positive = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
-
-/**
- * Arcseconds per pixel from the frame's focal length and pixel size, as the
- * Project quality bar reads it (`pixel_scale_arcsec`,
- * crates/persistence/library/src/projects.rs): it also needs the frame size,
- * and the pixel size already includes binning.
- */
-export function pixelScaleArcsec(frame: ReviewFrame_Serialize): number | null {
-  const { focalLengthMm, pixelSizeUm, width, height } = frame.asset.effective ?? {}
-  if (!positive(focalLengthMm) || !positive(pixelSizeUm) || !positive(width) || !positive(height)) return null
-  return (pixelSizeUm / 1000 / focalLengthMm) * ARCSEC_PER_RADIAN
-}
-
 /** The value in `unit`, or null when it cannot be converted. */
 function inUnit(value: number, from: Units, unit: Units, frame: ReviewFrame_Serialize): number | null {
   if (from === unit) return value
-  const scale = pixelScaleArcsec(frame)
+  const scale = frame.pixelScaleArcsec ?? null
   if (scale === null) return null
   if (from === "px" && unit === "arcsec") return value * scale
   if (from === "arcsec" && unit === "px") return value / scale

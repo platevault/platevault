@@ -119,7 +119,7 @@ fn specta_union_values(source: &str, type_name: &str) -> BTreeSet<String> {
         panic!("specta bindings do not define a union `export type {type_name} = ...`")
     });
 
-    let rhs = line.split_once('=').map(|(_, r)| r).unwrap_or_default().trim().trim_end_matches(';');
+    let rhs = line.split_once('=').map_or_default(|(_, r)| r).trim().trim_end_matches(';');
 
     let values: BTreeSet<String> = rhs
         .split('|')

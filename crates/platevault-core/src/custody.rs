@@ -508,7 +508,8 @@ fn file_holds(source: &EntryEvidence, path: &Path) -> Result<(), Check> {
 }
 
 /// [`check_staged`], answering only whether the entry is the reviewed one.
-#[cfg(test)]
+// Its callers are Linux-only tests.
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn reviewed_at(source: &EntryEvidence, staged: &Path) -> bool {
     matches!(check_staged(source, staged), StagedCheck::Reviewed)
 }

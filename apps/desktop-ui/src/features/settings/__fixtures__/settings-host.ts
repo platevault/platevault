@@ -202,7 +202,7 @@ export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry
 }
 
 /** An Undo token as the library answers an undoable write with one. */
-export function undoToken(entity: string, afterVersion: number): UndoToken {
+function undoToken(entity: string, afterVersion: number): UndoToken {
   return { id: `00000000-0000-4000-8000-${String(afterVersion).padStart(12, "0")}`, store: "library", entity, afterVersion }
 }
 

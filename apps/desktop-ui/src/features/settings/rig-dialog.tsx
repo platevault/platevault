@@ -147,6 +147,7 @@ export function RigDialog({
   onOpenChange,
   components,
   versions: versionsRead,
+  onSaved,
 }: {
   rig: Rig | null
   gone: boolean
@@ -155,6 +156,8 @@ export function RigDialog({
   components: Components
   /** The rig's versions as read, oldest first; undefined while unread. */
   versions: readonly RigVersion_Serialize[] | undefined
+  /** Called with a new rig's id once Save has written it, for a caller that opened this on top of its own form and selects the rig on return. */
+  onSaved?: (id: string) => void
 }) {
   const m = useMessages()
   const client = useQueryClient()
@@ -404,7 +407,15 @@ export function RigDialog({
       open={open}
       onOpenChange={changeOpen}
       title={rig ? m.settings_edit_title({ name: rig.equipment.name }) : m.settings_add_rig()}
-      confirm={{ id: "save-rig", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(saveRig(), RIG_PATHS) }}
+      confirm={{ id: "save-rig", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () =>
+          refusing(
+            saveRig().then((result) => {
+              if (result.ok && rig === null && values.createId) onSaved?.(values.createId)
+              return result
+            }),
+            RIG_PATHS,
+          ),
+      }}
     >
       {gone && rig ? <DeletedElsewhere name={rig.equipment.name} /> : null}
       {rigAhead ? <Notice tone="warning" title={m.equipment_rig_saved_without_version()} /> : null}

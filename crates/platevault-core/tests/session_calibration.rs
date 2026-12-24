@@ -110,7 +110,7 @@ fn group_by_night(assets: &[Asset]) -> GroupingResult {
             m.image_type.as_deref().unwrap_or("?").to_lowercase(),
             night.unwrap_or_default(),
             m.filter.as_deref().unwrap_or("?"),
-            m.exposure_seconds.map(|v| v.to_string()).unwrap_or_default(),
+            m.exposure_seconds.map_or_default(|v| v.to_string()),
             m.camera.as_deref().unwrap_or("?"),
         );
         if let Some(set) = split {
@@ -327,6 +327,7 @@ impl World {
     }
 
     /// The flat pin state of `session`.
+    #[cfg(unix)]
     async fn flat_of(&self, session: Uuid) -> PinState {
         let status = self.catalog().session_calibration(session, InventoryProbe::default());
         status.await.unwrap().calibration.flat
@@ -426,7 +427,9 @@ async fn actors(world: &World, session: Uuid, kind: InputKind) -> Vec<String> {
     .unwrap()
 }
 
+#[cfg(unix)]
 const MASTER_SOURCE: &str = "stacks/master_flat_Ha.fits";
+#[cfg(unix)]
 const MASTER_DESTINATION: &str = "masters/MasterFlat_Ha.fits";
 
 // Master adoption is refused off unix (`persistence_library` `require_supported`), so the
@@ -453,7 +456,7 @@ async fn adopt_masters(world: &World, masters: &[(&str, &str, CaptureMetadata)])
     let stacks = std::fs::canonicalize(stacks).unwrap();
     let results = world
         .library
-        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Results)
+        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Captures)
         .await
         .unwrap();
     let mut source_frames = Vec::new();
@@ -509,6 +512,7 @@ async fn adopt_masters(world: &World, masters: &[(&str, &str, CaptureMetadata)])
 }
 
 /// Every library-owned issue as its kind and count, in the order listed.
+#[cfg(unix)]
 fn library_counts(view: &IssueView) -> Vec<(IssueKind, u64)> {
     view.issues
         .iter()

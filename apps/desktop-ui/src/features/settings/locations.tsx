@@ -63,7 +63,7 @@ import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, t
 import { nameText, pathText } from "@/lib/path-text"
 import { pathKey } from "@/lib/native-path"
 
-export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
+export const ROLES: readonly LocationRole[] = ["captures", "calibration"]
 
 /** One registered location and its newest scan, if it was ever scanned. */
 export interface LocationRow {
@@ -81,9 +81,13 @@ export function isScanning(row: LocationRow): boolean {
   return row.scan?.state === "running"
 }
 
+/** How often the location list is read again (as Activity's running-jobs read does), since no library event reports a registration. */
+const LOCATIONS_REFRESH_MS = 3000
+
 /** The registered locations with their newest scans; `null` until every read answered. */
 export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void; footprintError: unknown; retryFootprints: () => void } {
-  const locations = useQuery(locationsQuery())
+  // A location can be registered or re-selected outside this page, and the library emits no event for it: read the list again on a short interval.
+  const locations = useQuery({ ...locationsQuery(), refetchInterval: LOCATIONS_REFRESH_MS })
   const footprints = useQuery(footprintsQuery())
   const states = locations.data ?? []
   const scans = useQueries({ queries: states.map((state) => scanHistoryQuery(state.location.id)) })
@@ -113,7 +117,7 @@ export function hasIssue(row: LocationRow): boolean {
  * listed until a finished scan reads it or a folder above it, or a finished whole-location scan replaces the list.
  * Read from the library (`library_unread_scopes`), so it holds after reopening.
  */
-export function unreadScopes(row: LocationRow): NativePathWire[] {
+function unreadScopes(row: LocationRow): NativePathWire[] {
   if (!row.scan || isScanning(row)) return []
   return row.history?.unread ?? []
 }
@@ -265,7 +269,7 @@ function FailureDetail({ row }: { row: LocationRow }) {
 /** A running scan's progress, from the status read `ScanWatch` polls, else from the row. */
 function ScanProgress({ name, scan }: { name: string; scan: ScanOperation }) {
   const m = useMessages()
-  const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: false })
+  const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: LOCATIONS_REFRESH_MS })
   const shown = status.data ?? scan
   return (
     <p>
@@ -281,8 +285,6 @@ export function roleTitle(m: Messages, role: LocationRole): { title: string; add
       return { title: m.status_role_captures(), add: m.location_role_captures_add(), list: m.location_role_captures_list() }
     case "calibration":
       return { title: m.status_role_calibration(), add: m.location_role_calibration_add(), list: m.location_role_calibration_list() }
-    case "results":
-      return { title: m.status_role_results(), add: m.location_role_results_add(), list: m.location_role_results_list() }
   }
 }
 
@@ -291,7 +293,7 @@ function volumeText(m: Messages, kind: VolumeKind): string {
   return words[kind]
 }
 
-export function AvailabilityBadge({ availability }: { availability: Availability }) {
+function AvailabilityBadge({ availability }: { availability: Availability }) {
   const value =
     availability === "available"
       ? "online"
@@ -350,7 +352,7 @@ export function locationColumns(m: Messages, { role, space = false, frames = fal
 const folderName = nameText
 
 /** Run the native folder picker; Cancel resolves `null` and nothing else happens. */
-export async function pickFolder(onPicked: (path: NativePathWire) => void) {
+async function pickFolder(onPicked: (path: NativePathWire) => void) {
   const picked = await library.libraryPickFolder()
   if (picked.ok && picked.data) onPicked(picked.data)
   return picked

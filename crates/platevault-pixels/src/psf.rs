@@ -7,10 +7,7 @@
 //! and `dy = y - y0`. The quadratic form avoids the angle degeneracy of round
 //! stars; widths and the major-axis angle come from its eigen-decomposition.
 
-use crate::measure::{
-    CONVERGED_RELATIVE_CHANGE, DAMPING_STEP, INITIAL_DAMPING, MAX_DAMPING, MAX_FIT_ITERATIONS,
-    MIN_CURVATURE, MIN_DAMPING, MIN_PIVOT,
-};
+use crate::Params;
 
 const PARAMETERS: usize = 7;
 
@@ -154,11 +151,12 @@ fn chi_square(model: &Gaussian, samples: &[FitSample]) -> f64 {
 fn solve(
     mut matrix: [[f64; PARAMETERS]; PARAMETERS],
     mut rhs: [f64; PARAMETERS],
+    min_pivot: f64,
 ) -> Option<[f64; PARAMETERS]> {
     for column in 0..PARAMETERS {
         let pivot = (column..PARAMETERS)
             .max_by(|a, b| matrix[*a][column].abs().total_cmp(&matrix[*b][column].abs()))?;
-        if matrix[pivot][column].abs() < MIN_PIVOT || !matrix[pivot][column].is_finite() {
+        if matrix[pivot][column].abs() < min_pivot || !matrix[pivot][column].is_finite() {
             return None;
         }
         matrix.swap(column, pivot);
@@ -180,17 +178,21 @@ fn solve(
 }
 
 /// Fits the model to `samples` from `initial`. Converges when an accepted
-/// step changes chi-square by less than `CONVERGED_RELATIVE_CHANGE`
+/// step changes chi-square by less than `converged_relative_change`
 /// relative, or when no step can reduce it further.
 #[allow(clippy::needless_range_loop)]
-pub fn fit(samples: &[FitSample], initial: Gaussian) -> Result<Gaussian, FitError> {
+pub fn fit(
+    samples: &[FitSample],
+    initial: Gaussian,
+    params: &Params,
+) -> Result<Gaussian, FitError> {
     if samples.len() <= PARAMETERS {
         return Err(FitError::Degenerate);
     }
     let mut model = initial;
     let mut chi2 = chi_square(&model, samples);
-    let mut damping = INITIAL_DAMPING;
-    for _ in 0..MAX_FIT_ITERATIONS {
+    let mut damping = params.initial_damping;
+    for _ in 0..params.max_fit_iterations {
         let mut normal = [[0.0; PARAMETERS]; PARAMETERS];
         let mut gradient = [0.0; PARAMETERS];
         for sample in samples {
@@ -211,9 +213,9 @@ pub fn fit(samples: &[FitSample], initial: Gaussian) -> Result<Gaussian, FitErro
         loop {
             let mut damped = normal;
             for (index, row) in damped.iter_mut().enumerate() {
-                row[index] += damping * normal[index][index].max(MIN_CURVATURE);
+                row[index] += damping * normal[index][index].max(params.min_curvature);
             }
-            let step = solve(damped, gradient);
+            let step = solve(damped, gradient, params.min_pivot);
             let candidate = step.map(|step| {
                 let mut values = model.vector();
                 for (value, delta) in values.iter_mut().zip(step) {
@@ -227,14 +229,14 @@ pub fn fit(samples: &[FitSample], initial: Gaussian) -> Result<Gaussian, FitErro
                 let change = (chi2 - candidate_chi2) / chi2.max(f64::MIN_POSITIVE);
                 model = candidate.unwrap_or(model);
                 chi2 = candidate_chi2;
-                damping = (damping / DAMPING_STEP).max(MIN_DAMPING);
-                if change < CONVERGED_RELATIVE_CHANGE {
+                damping = (damping / params.damping_step).max(params.min_damping);
+                if change < params.converged_relative_change {
                     return validated(model);
                 }
                 break;
             }
-            damping *= DAMPING_STEP;
-            if damping > MAX_DAMPING {
+            damping *= params.damping_step;
+            if damping > params.max_damping {
                 return validated(model);
             }
         }

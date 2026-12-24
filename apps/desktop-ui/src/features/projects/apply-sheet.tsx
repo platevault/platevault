@@ -309,7 +309,7 @@ function DeveloperModeNotice({ projectId, check: Check, onChecked }: { projectId
   }, [checkedAt, readFor, onChecked])
   // Open Windows settings has one owner: the check row when it is mounted, else the notice.
   const openSettings: Action | null = Check ? null : { id: "open-windows-settings", label: m.settings_open_windows_settings(), run: () => library.libraryOpenDeveloperSettings() }
-  const rows = parent === null ? [] : [{ state: { location: { role: "results", path: parent, name: pathText(parent) } } as LocationState }]
+  const rows = parent === null ? [] : [{ state: { location: { role: "captures", path: parent, name: pathText(parent) } } as LocationState }]
   return (
     <Notice
       tone="warning"
@@ -442,7 +442,7 @@ function SheetBody({
         items={[
           { label: m.project_view_mode(), value: modeText(m, preview.mode) },
           ...((preview.corrected ?? []).length > 0 ? [{ label: m.apply_sheet_delivery(), value: m.apply_sheet_delivery_patched() }] : []),
-          { label: m.view_project_folder(), value: preview.projectFolder ? pathText(preview.projectFolder) : m.apply_refused_no_folder(), mono: preview.projectFolder !== null },
+          { label: m.view_project_folder(), value: preview.projectFolder ? pathText(preview.projectFolder) : m.apply_blocker_no_view_folder(), mono: preview.projectFolder !== null },
           { label: m.dialog_changes(), value: changeCount },
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
           { label: m.apply_sheet_mode_details(), value: preview.mode === "symlinks" ? m.apply_mode_details_symlinks() : m.apply_mode_details_copies() },

@@ -279,6 +279,7 @@ async fn closed_after_a_kept_move(world: &mut World) {
 
 /// The user saves `relative` in `View/` holding `bytes` and leaves it
 /// unticked at the next Apply: a leftover of `View (previous)/` to review.
+#[cfg(unix)]
 async fn left_over(world: &World, relative: &str, bytes: &[u8]) -> NativePath {
     fs::write(world.view().join(relative), bytes).unwrap();
     world.bump().await;
@@ -527,7 +528,7 @@ async fn adopted_siril_master_flat(world: &World) -> AdoptedMaster {
         .register_location(
             NativePath::from_path(&source_root),
             "Siril".into(),
-            LocationRole::Results,
+            LocationRole::Captures,
         )
         .await
         .unwrap();

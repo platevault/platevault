@@ -225,7 +225,7 @@ pub(super) struct ResolvedRow {
     pub(super) to_root_id: String,
     /// Frozen inferred context at approval time (`freeze_confirm_provenance`).
     pub(super) provenance: Option<String>,
-    /// Frame-type class string (e.g. `"light"`, `"dark_flat"`) stored in the
+    /// Frame-type class string (e.g. `"light"`, `"dark"`) stored in the
     /// `category` column so `InboxPlanAction::frame_type` can be populated
     /// without a new column.
     pub(super) frame_type: Option<String>,

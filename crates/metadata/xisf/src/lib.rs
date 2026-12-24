@@ -42,11 +42,7 @@ pub struct XisfExtractor;
 
 impl MetadataExtractor for XisfExtractor {
     fn extract(&self, path: &Path) -> Result<Option<RawFileMetadata>, MetadataExtractError> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
+        let ext = path.extension().and_then(|e| e.to_str()).map_or_default(str::to_ascii_lowercase);
 
         if !self.supports_extension(&ext) {
             return Ok(None);
@@ -234,8 +230,10 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     meta.telescop = non_empty(get_str(header, "TELESCOP"));
     meta.date_obs = non_empty(get_str(header, "DATE-OBS"));
 
-    // Stack/integration count: STACKCNT (preferred) or NCOMBINE fallback.
-    meta.stack_count = get::<u32>(header, "STACKCNT").or_else(|| get::<u32>(header, "NCOMBINE"));
+    // Stack/integration count: STACKCNT (preferred), then NCOMBINE, then NIMAGES.
+    meta.stack_count = get::<u32>(header, "STACKCNT")
+        .or_else(|| get::<u32>(header, "NCOMBINE"))
+        .or_else(|| get::<u32>(header, "NIMAGES"));
 
     // ── Extended extracted metadata (spec 041 T062, R-9/R-18) ───────────────
     // Offset / pedestal: OFFSET preferred, BLKLEVEL fallback.

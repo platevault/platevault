@@ -1,31 +1,11 @@
 import { expect, type Page, test } from "@playwright/test"
+import { installTauriStub, UPDATE_PREFERENCES } from "./support/tauri-stub"
 
 // jsdom has no hit testing. These click for real, so a layer that intercepts the pointer fails the test; nothing is forced.
 async function launch(page: Page, scheme: "light" | "dark") {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.emulateMedia({ colorScheme: scheme })
-  await page.addInitScript((theme) => {
-    const w = window as unknown as Record<string, unknown>
-    w.isTauri = true
-    w.__PLATEVAULT_PREFERENCES__ = {
-      preferences: { theme: { mode: "fixed", theme }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
-      fallbacks: [],
-    }
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
-    let callback = 1
-    w.__TAURI_INTERNALS__ = {
-      transformCallback: () => callback++,
-      unregisterCallback() {},
-      convertFileSrc: (x: string) => x,
-      invoke: async (command: string) => {
-        if (command === "plugin:event|listen") return 1
-        if (command === "library_list_locations") return []
-        if (command === "library_list_operations") return []
-        if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
-        return null
-      },
-    }
-  }, `platevault-${scheme}`)
+  await installTauriStub(page, { theme: `platevault-${scheme}`, preferences: UPDATE_PREFERENCES })
   await page.goto("/#/settings/help")
   await page.getByRole("button", { name: "Restart walk" }).click()
   await expect(page.locator("[data-coach-walk]")).toBeVisible()

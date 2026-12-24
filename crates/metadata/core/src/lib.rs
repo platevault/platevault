@@ -36,9 +36,8 @@ pub use profile::{CaptureProfileError, CaptureProfileRegistry, MAX_CAPTURE_PROFI
 
 /// Canonical astronomical frame types used throughout the app.
 ///
-/// `DarkFlat` is reserved in v1; the normalization table does NOT map any
-/// IMAGETYP value to it — files land as `unclassified` and can be manually
-/// promoted via `inbox.reclassify`. (Ref: R-DarkFlat-Reserved)
+/// A string naming both dark and flat maps to no type (CAL-FR-29): the file
+/// lands as `unclassified`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameType {
@@ -46,8 +45,6 @@ pub enum FrameType {
     Dark,
     Bias,
     Flat,
-    /// Reserved — not produced by the v1 normalization table.
-    DarkFlat,
 }
 
 impl FrameType {
@@ -59,7 +56,6 @@ impl FrameType {
             Self::Dark => "dark",
             Self::Bias => "bias",
             Self::Flat => "flat",
-            Self::DarkFlat => "dark_flat",
         }
     }
 
@@ -71,7 +67,6 @@ impl FrameType {
             "dark" => Some(Self::Dark),
             "bias" => Some(Self::Bias),
             "flat" => Some(Self::Flat),
-            "dark_flat" => Some(Self::DarkFlat),
             _ => None,
         }
     }
@@ -132,8 +127,6 @@ impl EvidenceSource {
 /// The canonical mapping is loaded from the embedded TOML data file
 /// `data/imagetyp_normalization.toml` (R-IMAGETYP-Norm). Unknown values
 /// return `None` (file is marked unclassified).
-///
-/// `DarkFlat` is intentionally absent from the v1 mapping (R-DarkFlat-Reserved).
 #[derive(Clone, Debug)]
 pub struct ImageTypNormalizationTable {
     /// Lowercase-normalised key → FrameType.
@@ -209,9 +202,6 @@ pub fn v1_normalization_table() -> ImageTypNormalizationTable {
         ("dawn flat", FrameType::Flat),
         ("dusk flat", FrameType::Flat),
         ("twilight flat", FrameType::Flat),
-        // NOTE: dark_flat is intentionally absent (R-DarkFlat-Reserved).
-        // Files with "darkflat", "dark flat", "flat dark" etc. are unclassified
-        // until manually reclassified via inbox.reclassify.
     ];
 
     ImageTypNormalizationTable::from_entries(entries.iter().map(|(k, v)| ((*k).to_owned(), *v)))
@@ -266,7 +256,7 @@ pub struct RawFileMetadata {
     pub telescop: Option<String>,
     /// `DATE-OBS` (ISO 8601 string or FITS-style `YYYY-MM-DDTHH:MM:SS`).
     pub date_obs: Option<String>,
-    /// Integration count from `STACKCNT` (preferred) or `NCOMBINE`.
+    /// Integration count from `STACKCNT` (preferred), then `NCOMBINE`, then `NIMAGES`.
     ///
     /// Present only in stacked/master files that carry this keyword.
     /// Used by the master-detect crate to identify stacked calibration frames.
@@ -716,13 +706,7 @@ mod tests {
 
     #[test]
     fn frame_type_round_trips() {
-        for ft in [
-            FrameType::Light,
-            FrameType::Dark,
-            FrameType::Bias,
-            FrameType::Flat,
-            FrameType::DarkFlat,
-        ] {
+        for ft in [FrameType::Light, FrameType::Dark, FrameType::Bias, FrameType::Flat] {
             assert_eq!(FrameType::from_str_ci(ft.as_str()), Some(ft));
         }
     }
@@ -777,8 +761,6 @@ mod tests {
         let table = v1_normalization_table();
         assert_eq!(table.normalize("UNKNOWN_TYPE"), None);
         assert_eq!(table.normalize(""), None);
-        assert_eq!(table.normalize("dark flat"), None);
-        assert_eq!(table.normalize("darkflat"), None);
     }
 
     #[test]

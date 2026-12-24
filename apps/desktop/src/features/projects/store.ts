@@ -9,7 +9,7 @@
  * eviction — replacing the old module-level singleton + unbounded Map.
  */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '@/data/queryKeys';
 import { queryClient as sharedQueryClient } from '@/data/queryClient';
 import { commands } from '@/bindings/index';
@@ -189,93 +189,6 @@ export function useSessionNames(): Map<string, string> {
 
 // Mutation hooks
 
-export function useCreateProject() {
-  const queryClient = useQueryClient();
-  return useMutation<ProjectCreateResult, Error, ProjectCreateRequest>({
-    mutationFn: createProject,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.all(),
-      });
-    },
-  });
-}
-
-export function useUpdateProject() {
-  const queryClient = useQueryClient();
-  return useMutation<ProjectUpdateResult, Error, ProjectUpdateRequest>({
-    mutationFn: updateProject,
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.all(),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.detail(variables.projectId),
-      });
-    },
-  });
-}
-
-export function useAddProjectSource() {
-  const queryClient = useQueryClient();
-  return useMutation<ProjectSourceAddResult, Error, ProjectSourceAddRequest>({
-    mutationFn: addProjectSource,
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.detail(variables.projectId),
-      });
-    },
-  });
-}
-
-export function useRemoveProjectSource() {
-  const queryClient = useQueryClient();
-  return useMutation<
-    ProjectSourceRemoveResult,
-    Error,
-    ProjectSourceRemoveRequest
-  >({
-    mutationFn: removeProjectSource,
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.detail(variables.projectId),
-      });
-    },
-  });
-}
-
-export function useReinferChannels() {
-  const queryClient = useQueryClient();
-  return useMutation<
-    ProjectChannelsReinferResult,
-    Error,
-    ProjectChannelsReinferRequest
-  >({
-    mutationFn: reinferProjectChannels,
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.detail(variables.projectId),
-      });
-    },
-  });
-}
-
-export function useDismissChannelDrift() {
-  const queryClient = useQueryClient();
-  return useMutation<
-    ProjectChannelsDismissDriftResult,
-    Error,
-    ProjectChannelsDismissDriftRequest
-  >({
-    mutationFn: dismissProjectChannelDrift,
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.detail(variables.projectId),
-      });
-    },
-  });
-}
-
 // Legacy async call helpers kept for existing event-handler callers.
 
 // Each helper invalidates the same query keys as its `use*Mutation` hook
@@ -373,33 +286,6 @@ export async function callTransitionLifecycle(
     queryKey: queryKeys.projects.detail(projectId),
   });
   return result;
-}
-
-export function useTransitionLifecycle() {
-  const queryClient = useQueryClient();
-  return useMutation<
-    LifecycleTransitionResponse,
-    Error,
-    {
-      projectId: string;
-      currentState: ProjectLifecycleState;
-      nextState: ProjectLifecycleState;
-      actionLabel?: string;
-    }
-  >({
-    mutationFn: ({ projectId, currentState, nextState, actionLabel }) =>
-      callTransitionLifecycle(projectId, currentState, nextState, actionLabel),
-    onSuccess: (result, variables) => {
-      if (result.status === 'success') {
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.projects.all(),
-        });
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.projects.detail(variables.projectId),
-        });
-      }
-    },
-  });
 }
 
 // Re-export types needed by consumers

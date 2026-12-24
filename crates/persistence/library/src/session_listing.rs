@@ -264,7 +264,7 @@ pub async fn session_quality_states(
         let key = key_of.get(&asset.id).map_or("", String::as_str);
         let quality = *quality_of.entry(key).or_insert_with(|| {
             capture_quality(
-                &copies.get(key).map(|found| found.iter().collect::<Vec<_>>()).unwrap_or_default(),
+                &copies.get(key).map_or_default(|found| found.iter().collect::<Vec<_>>()),
             )
         });
         let (Some(state), Some(session)) =

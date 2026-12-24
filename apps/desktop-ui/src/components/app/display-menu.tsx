@@ -26,7 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 
-export interface DisplayRadioOption<V extends string = string> {
+interface DisplayRadioOption<V extends string = string> {
   value: V
   label: string
   /** A second line: the template behind a frame-name preset. */
@@ -34,7 +34,7 @@ export interface DisplayRadioOption<V extends string = string> {
   disabled?: boolean
 }
 
-export interface DisplayCheckItem {
+interface DisplayCheckItem {
   id: string
   label: string
   checked: boolean
@@ -43,7 +43,7 @@ export interface DisplayCheckItem {
   disabled?: boolean
 }
 
-export interface DisplayColumn {
+interface DisplayColumn {
   id: string
   label: string
   checked: boolean

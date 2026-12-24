@@ -1,5 +1,24 @@
+/// The settled adoption a scan made of `asset_id` where it lies inside the
+/// Calibration location (CAL-FR-06, astro_plan-8zmy6), or `None` while it is
+/// still a candidate.
+#[cfg(unix)]
+async fn adopted_in_place(library: &Arc<Library>, asset_id: Uuid) -> Option<AdoptionOperation> {
+    let adoptions = library
+        .calibration_list_adoptions(Some(AdoptionState::Completed), 0, 0)
+        .await
+        .unwrap();
+    adoptions.into_iter().find(|operation| {
+        operation.master.as_ref().is_some_and(|master| {
+            master.provenance.source.asset_id == Some(asset_id)
+                && master.relative_path == master.provenance.source.relative_path
+                && master.location_id == master.provenance.source.location_id.unwrap_or_default()
+        })
+    })
+}
+
 /// Scan the Calibration location, then review and adopt the master imported
-/// as `master_dark_300s.fits` into `adopted/`.
+/// as `master_dark_300s.fits` into `adopted/` (or take the scan's in-place
+/// adoption of it, CAL-FR-06).
 #[cfg(unix)]
 async fn adopt_master_file(
     library: &Arc<Library>,
@@ -13,6 +32,9 @@ async fn adopt_master_file(
         .into_iter()
         .find(|asset| asset.relative_path.display().ends_with("master_dark_300s.fits"))
         .expect("the master is indexed");
+    if let Some(adopted) = adopted_in_place(library, asset.id).await {
+        return Ok(adopted);
+    }
     let review = library
         .calibration_review_adoption(
             &AdoptionSource::Asset {
@@ -44,6 +66,13 @@ async fn adopt_file_where(
     scan_support::scan_to_end(library, calibration).await;
     let assets = library.catalog().location_assets(calibration).await.unwrap();
     let asset = assets.into_iter().find(|asset| pick(&asset.relative_path.display()))?;
+    // A master inside the Calibration location is adopted where it lies by
+    // the scan (CAL-FR-06, astro_plan-8zmy6): its settled in-place adoption is
+    // the result. One the scan could not adopt is still a candidate, and its
+    // explicit review gives the refusal.
+    if let Some(adopted) = adopted_in_place(library, asset.id).await {
+        return Some(Ok(adopted));
+    }
     let review = library
         .calibration_review_adoption(
             &AdoptionSource::Asset {
@@ -185,6 +214,7 @@ async fn a_root_reselected_during_a_move_still_refuses(stop: ItemPhase) {
     assert_adopted_on(&library, &a, &b).await;
 }
 
+#[cfg(unix)]
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
@@ -516,12 +546,14 @@ fn steps_taken() -> Vec<String> {
 /// offers Retry), each item's phase, hold and indexing, and each session's
 /// dark, flat and bias decision, with F1 named.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(unix)]
 struct Seen {
     state: ImportState,
     items: Vec<(String, ImportItemPhase, Option<ImportBlock>, bool, bool)>,
     sessions: Vec<[String; 3]>,
 }
 
+#[cfg(unix)]
 async fn seen(library: &Library, import: Uuid, f1: Uuid) -> Seen {
     let shown = library.import_operation(import).await.unwrap();
     let items = shown

@@ -450,6 +450,39 @@ impl std::error::Error for PixelError {
     }
 }
 
+impl From<crate::Canceled> for PixelError {
+    fn from(_: crate::Canceled) -> Self {
+        Self::Canceled
+    }
+}
+
+impl crate::Samples for Plane {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// `Channel` maps to `Mono`: the measure wrapper refuses multi-plane
+    /// images before the call and clears star metrics of a lone channel.
+    fn layout(&self) -> crate::Layout {
+        match self.kind {
+            PlaneKind::CfaMosaic(_) => crate::Layout::Mosaic2x2,
+            PlaneKind::Mono | PlaneKind::Channel { .. } => crate::Layout::Mono,
+        }
+    }
+
+    fn saturation_known(&self) -> bool {
+        self.saturation.level.is_some()
+    }
+
+    fn value_at(&self, index: usize) -> (f64, Category) {
+        Self::value_at(self, index)
+    }
+}
+
 impl From<std::io::Error> for PixelError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)

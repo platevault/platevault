@@ -1,7 +1,9 @@
-# Plan criteria IPC contract: FROZEN v4
+# Plan criteria IPC contract: FROZEN v5
 
-Status: **FROZEN v4** (2026-12-10, D-W178), clarified as **v4.1** (D-W179). v4 makes a site
-save's obstruction floor optional. v4.1 fixes which catalogs the migration upgrades. The rest is
+Status: **FROZEN v5** (2026-12-23, D-W182). It follows **v4** (2026-12-10, D-W178), which was
+clarified as **v4.2** (D-W181). v5 adds site sky darkness ([Changes from v4](#changes-from-v4)). v4 makes a site
+save's obstruction floor optional. v4.1 (D-W179) fixes which catalogs the migration upgrades. v4.2
+seeds new Moon defaults. The rest is
 v3 as clarified by D-W177. w1 builds the UI against this file; w2 implements it.
 A wire change after freeze is the next version (v5) with a new decision entry, never an edit in place. A
 clarification that changes no wire shape is listed under the clarifications of its version
@@ -9,8 +11,24 @@ clarification that changes no wire shape is listed under the clarifications of i
 decision entry.
 Canonical copy: `specs/063-clean-rebuild-contract/contracts/plan-criteria-ipc.md` in the repo;
 the hand-off copy is `/local/home/sjors/fleet/shared/beads-run/platevault/w2r3-plan-criteria-ipc.md`.
-Decisions: D-W175 (the ruling), D-W176 (v3), D-W177 (v3 clarifications), D-W178 (v4) and D-W179
-(v4.1) in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+Decisions: D-W175 (the ruling), D-W176 (v3), D-W177 (v3 clarifications), D-W178 (v4), D-W179
+(v4.1), D-W181 (v4.2) and D-W182 (v5) in `specs/063-clean-rebuild-contract/workflow-decisions.md`.
+
+## Changes from v4
+
+Owner's ruling of 2026-12-23 (epic `astro_plan-x39a3`, D-W182). v5 is a new version, not a
+clarification: `SiteInput`, `ObservingSite` and `SiteBasis` gain fields, so the generated TS
+changes. No command, error code or key is added. Every v4 request stays valid: a client that
+sends neither new field keeps working.
+
+1. **Sites carry sky darkness.** `bortleClass` (1 to 9) and `sqmOverride` (mag per square
+   arcsecond), both optional, plus the read-only `effectiveSqm` and `sqmSource`
+   ([Site sky darkness](#site-sky-darkness)).
+2. **The Bortle table is a registry entry.** The nine classes, their SQM ranges and the
+   representative values are typed constants exported through the bindings; the default assumed
+   class is a library setting ([Site sky darkness](#site-sky-darkness)).
+3. **No migration step.** The columns go into `planning.sql` in place, as the pre-release rule
+   requires ([Migration](#migration), the sky darkness note).
 
 ## Clarifications of v4
 
@@ -23,6 +41,13 @@ field, key, command or error code changes: the generated TS is v4's.
    supported baseline of the v30 step. A v29 catalog upgrades and keeps its data; a v23 catalog
    is refused and left unchanged, as D-W115 rules for any catalog older than the baseline
    ([Migration](#migration)). The landing-order rule is unchanged.
+
+v4.2, owner's ruling of 2026-12-23, D-W181. No type, field, key, command or error code changes.
+
+2. **The seeded Moon defaults change.** The seed value of `moon` in `PlanCriteriaValues::SEED`
+   (the seed table under [Types](#types)) is the D-W181 set. The seed is data, so the wire shape is
+   v4's. Existing libraries keep their stored curves; a new library and an invalid-band
+   migration fallback take the new values ([Migration](#migration)).
 
 ## Changes from v3
 
@@ -173,7 +198,7 @@ The seed (`PlanCriteriaValues::SEED`, a `const`):
 | --- | --- |
 | `minAltitudeDeg` | `30` |
 | `darkness` | `"astronomical"` |
-| `moon` | `MoonAvoidance::default()`: L, R, G, B 120°/14 d; Ha, SII 60°/7 d; OIII 110°/10 d |
+| `moon` | `MoonAvoidance::default()`, amended by D-W181 (2026-12-23): R 60°/10 d; G, L 100°/14 d; B 160°/16 d; Ha 50°/4 d; SII 55°/4 d; OIII 80°/4 d. The code copy is the typed registry entry (bead lliwo); the spec copy is spec 047 `data-model.md` "Default table"; the golden test (bead cxfqb) pins them together. This row repeats the numbers as a pointer |
 | `minDurationMinutes` | `60` |
 
 ### `PlanCriteriaOverride`: a project's overrides
@@ -431,8 +456,8 @@ location for them, and no reply folds a limit into `criteria`:
 | `CalendarSnapshot` (both exports) | `CalendarSnapshot.moonLimits` (kept) | as `WindowSet`, per snapshot |
 | `ReminderReview` | `ReminderReview.moonLimits` (new) | as `WindowSet`, for the nights `upcoming` covers |
 
-Acceptance case (w2 tests it): the library holds Ha `{distanceDeg: 60, widthDays: 7}` and OIII
-`{distanceDeg: 110, widthDays: 10}` (the seed), and a night has a 10-day-old Moon. With no rig,
+Acceptance case (w2 tests it): the library holds Ha `{distanceDeg: 50, widthDays: 4}` and OIII
+`{distanceDeg: 80, widthDays: 4}` (the seed), and a night has a 10-day-old Moon. With no rig,
 `planning_target_rows` for that night answers two different entries for Ha and OIII in
 `moonLimits`, each with its own band and the page's night. `targets_get` for a row of that page
 answers the same two entries. `planning_tonight` and the calendar's night for the same date
@@ -538,7 +563,7 @@ under and each field's source.
 | `planning_compute_windows` (`observing_plans.rs:155`) | `WindowQuery.criteria: PlanCriteriaValues \| null` (was required `PlanCriteria`); new `WindowQuery.projectId: Uuid \| null`, serde default null; absent criteria = the effective criteria of `projectId` when set, else the library's | `WindowSet.basis.criteria: EffectivePlanCriteria` (was `PlanCriteria`); `WindowSet` gains `moonLimits: NightMoonLimit[]`, one per planned night; `NightPlan` gains `visible` |
 | `planning_review_calendar_export`, `planning_export_calendar`, `planning_review_plan_calendar_export`, `planning_export_plan_calendar` | see [Calendar export](#calendar-export) | see there |
 | reminder commands | see [Reminders](#reminders) | see there |
-| `planning_save_site`, `planning_list_sites` | `SiteInput.obstructionFloorDeg?: number \| null` (left out keeps the stored floor on an edit) | `ObservingSite` and `SiteBasis` gain `obstructionFloorDeg`; see [Site obstruction floor](#site-obstruction-floor) |
+| `planning_save_site`, `planning_list_sites` | `SiteInput.obstructionFloorDeg?: number \| null` (left out keeps the stored floor on an edit) | `ObservingSite` and `SiteBasis` gain `obstructionFloorDeg`; see [Site obstruction floor](#site-obstruction-floor). v5: `SiteInput` also takes `bortleClass?` and `sqmOverride?`, and both outputs gain `bortleClass`, `sqmOverride`, `effectiveSqm` and `sqmSource`; see [Site sky darkness](#site-sky-darkness) |
 
 The legacy `projects_get` (`commands/projects.rs:75`) is **out of scope**: it reads the spec-013
 project store through `AppState` and returns `ProjectDetailDto` (`crates/contracts/core/src/projects_v2.rs:172`)
@@ -693,6 +718,91 @@ Acceptance cases (w2 tests them on both paths):
 - In each refused export above, the save dialog is not opened and no file is written: the test
   uses a dialog stub that records calls and checks the target path does not exist.
 
+### Site sky darkness
+
+A site's sky darkness feeds the Moon exposure penalty (spec 047 FR-021). The user sets a Bortle
+class (a dropdown) and may enter a measured SQM that overrides it. Both are optional. The Rust
+type is `Option<Option<T>>` on `SiteInput` (a missing key, `null` and a value are three
+different requests; shortcut: a serde double-option helper, specta must still render
+`T | null | undefined`, and if it cannot, `bortleClass` and `sqmOverride` become a tagged patch
+type in v6).
+
+| Item | Change |
+| --- | --- |
+| `SiteInput` | `bortleClass?: number \| null` (integer 1 to 9) and `sqmOverride?: number \| null` (finite, in the registry's override range) |
+| `ObservingSite` | `bortleClass: number \| null`, `sqmOverride: number \| null`, as stored; `effectiveSqm: number` and `sqmSource: "override" \| "bortle" \| "assumed"`, derived on read |
+| `SiteBasis` | the same four fields, so a basis names the darkness it was computed under and a changed assumed class changes the basis |
+| `observing_sites` | `bortle_class INTEGER NULL CHECK (bortle_class BETWEEN 1 AND 9)`, `sqm_override REAL NULL` (no range CHECK: the range is a registry constant) |
+
+- **Effective SQM:** one Rust function, `ObservingSite::effective_sqm(assumed_class)`:
+  1. `sqmOverride` set: its value, source `override`.
+  2. else `bortleClass` set: that class's representative SQM from the registry, source `bortle`.
+  3. else the representative SQM of the library's assumed class, source `assumed`.
+
+  The UI never recomputes it. An override outside the chosen class's range is allowed (the class
+  is a label, the number is a measurement); the editor shows no note about it.
+- **Registry:** `platevault_model::registry::sky_darkness`, listed in `registry::exports()` and
+  emitted by `Builder::constant` as `BORTLE_CLASSES`, `ASSUMED_BORTLE_CLASS` and
+  `SQM_OVERRIDE_RANGE` (ADR 0012, section 3; the UI reads them through `api/ipc.ts`). The class
+  list has a private exhaustive `match` so a tenth class cannot compile unhandled. It holds
+  `BORTLE_CLASSES: [BortleClass; 9]`, each `{ class, labelKey, hintKey, sqmMin, sqmMax,
+  representativeSqm }` (values in [Bortle classes](#bortle-classes); `sqmMin` is null for
+  classes 8 and 9, which read "below 18.0"), `ASSUMED_BORTLE_CLASS = 5` (the default of the setting below)
+  and `SQM_OVERRIDE_RANGE = { min: 16.0, max: 22.5 }`. The UI holds no copy of any of them. The
+  keys are i18n keys in every catalogue (`apps/desktop-ui/messages/*.json`); the text is one line
+  each.
+- **Assumed class:** a library setting `assumedBortleClass` (integer 1 to 9, default
+  `ASSUMED_BORTLE_CLASS`), stored and edited with the other Moon penalty settings (bead
+  `astro_plan-rvv59`). A site with neither field reads `sqmSource: "assumed"` and shows
+  "assumed". Changing the setting does not touch a site's stored row or revision.
+- **Save:** both fields follow the obstruction floor's rules ([Site obstruction
+  floor](#site-obstruction-floor), D-W176, D-W178), with one difference: `null` clears, because
+  the stored value is nullable.
+
+  | Request (each field alone) | Create (no site id) | Edit (existing site) |
+  | --- | --- | --- |
+  | field left out | saves NULL | keeps the stored value |
+  | `null` | saves NULL | clears it to NULL |
+  | a valid value | saves it | saves it |
+  | invalid | `InvalidInput` naming `bortleClass` or `sqmOverride`; nothing is written | the same; the stored site and its revision stay |
+
+  Invalid (a non-integer such as 5.5 is `InvalidInput`, not a transport error): `bortleClass`
+  not an integer in 1 to 9; `sqmOverride` not finite, below
+  `SQM_OVERRIDE_RANGE.min` or above `.max` (both bounds are valid). When both fields are invalid,
+  the error names `bortleClass`.
+- **Revision:** a successful save rises the site revision by one, whatever it changes, as the
+  floor does. A save that changes only the darkness is a site change like any other: it moves
+  the site's reminder subscriptions to `needs_reconfirmation` (`SiteSaved.needsReconfirmation`)
+  and a cached grade keyed by the old `SiteBasis` is not reused.
+- **Old sites:** both columns read NULL, so every site that has not set darkness reads
+  `assumed`. Nothing is guessed from coordinates.
+- **Read:** `planning_list_sites` and every `SiteBasis` return the stored fields and the derived
+  pair. The first run asks for none of it ([FR-044-AC-04](../spec.md)).
+
+#### Bortle classes
+
+The registry values, with their sources in
+`docs/research/bortle-sqm-sources.md`. Names are Bortle's
+(Sky & Telescope, February 2001). Bortle published no SQM values; the ranges are the widely used
+third-party table that Wikipedia and go-astronomy.com reproduce and Unihedron points to. The
+representative is the range midpoint to within 0.05; class 5 is the owner's 20.0, and classes 8
+and 9, which the table gives one range, are PlateVault's choice.
+
+| Class | Name | SQM range (mag per square arcsecond) | Representative |
+| --- | --- | --- | --- |
+| 1 | Excellent dark-sky site | 21.75 to 22.0 | 21.9 |
+| 2 | Typical truly dark site | 21.6 to 21.75 | 21.7 |
+| 3 | Rural sky | 21.3 to 21.6 | 21.45 |
+| 4 | Rural/suburban transition | 20.3 to 21.3 | 20.8 |
+| 5 | Suburban sky | 19.25 to 20.3 | 20.0 |
+| 6 | Bright suburban sky | 18.5 to 19.25 | 18.9 |
+| 7 | Suburban/urban transition | 18.0 to 18.5 | 18.25 |
+| 8 | City sky | below 18.0 | 17.5 |
+| 9 | Inner-city sky | below 18.0 | 16.5 |
+
+The dropdown shows `Bortle <n> · <name> · SQM <range>` on one line and the class's `hintKey`
+text as a second line. Classes 8 and 9 show the same range: the sources give no separate SQM.
+
 ## Storage (for w2; w1 sees none of it)
 
 ```sql
@@ -723,6 +833,13 @@ CREATE TABLE IF NOT EXISTS project_plan_criteria_override (
 -- The site obstruction floor (D-W176): existing sites read 0.
 ALTER TABLE observing_sites ADD COLUMN obstruction_floor_deg REAL NOT NULL DEFAULT 0
     CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90);
+
+-- Site sky darkness (D-W182, v5): NULL means unset. No range CHECK on sqm_override: the range is
+-- a registry constant (SQM_OVERRIDE_RANGE), validated in Rust. Written in planning.sql in
+-- place, last in the table (see the sky darkness note under Migration).
+ALTER TABLE observing_sites ADD COLUMN bortle_class INTEGER
+    CHECK (bortle_class IS NULL OR bortle_class BETWEEN 1 AND 9);
+ALTER TABLE observing_sites ADD COLUMN sqm_override REAL;
 ```
 
 ## Migration
@@ -786,7 +903,18 @@ Acceptance cases (w2 tests them):
 - The catalog's `moonAvoidance` has OIII 80°/5 d and the per-user `plannerMoonAvoidance` has OIII
   40°/2 d: the library row's OIII is 80°/5 d.
 - The catalog's `moonAvoidance` has Ha with `widthDays: 0` (invalid) and SII 70°/8 d: the row's Ha
-  is the default 60°/7 d and SII 70°/8 d.
+  is the default 50°/4 d (D-W181) and SII 70°/8 d.
+- Existing libraries keep their stored curves: a catalog's valid `moonAvoidance` curve, such as an
+  old 120°/14 d, is carried over unchanged. Only a new library and the fallback for an invalid
+  band take the D-W181 defaults.
+
+**Sky darkness columns (v5, D-W182).** The catalog is pre-release: `SCHEMA_VERSION` is 1, a schema
+change edits `planning.sql` in place, and there are no upgrade steps
+(`docs/development/database-baseline-and-migrations.md`). `bortle_class` and `sqm_override` go
+last in `observing_sites`; a fresh catalog has them, and existing development databases need the
+documented reset. The v29 to v30 steps above are the history of the floor, not a template. A
+catalog after the first release gets a real step that adds both columns NULL, so every existing
+site reads `assumed`.
 
 ## Change log
 
@@ -804,3 +932,8 @@ Acceptance cases (w2 tests them):
 - v4.1 (2026-12-10, D-W179): clarified, no wire shape changes. The criteria migration upgrades
   from the v29 baseline only; a catalog from the last release (v23) is refused unchanged. See
   [Clarifications of v4](#clarifications-of-v4).
+- v4.2 (2026-12-23, D-W181): clarified, no wire shape change; seeded Moon defaults. See
+  [Clarifications of v4](#clarifications-of-v4).
+- v5 (2026-12-23, D-W182): frozen, replacing v4. Sites carry `bortleClass` and `sqmOverride`, and
+  `ObservingSite` and `SiteBasis` report `effectiveSqm` and `sqmSource`. See [Changes from
+  v4](#changes-from-v4).
