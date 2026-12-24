@@ -31,8 +31,10 @@ describe("FormDialog blockers", () => {
     render(<Dialog blockers={[SUBJECT, NAME]} run={run} />)
     const create = await screen.findByRole("button", { name: "Create" })
     expect(create).toBeEnabled()
-    expect(screen.getByRole("textbox", { name: "Subject" })).toHaveAccessibleDescription("Pick a subject")
+    // A fresh form opens without red fields; they show once the action is chosen.
+    expect(screen.getByRole("textbox", { name: "Subject" })).not.toHaveAttribute("aria-invalid")
     await userEvent.setup().click(create)
+    expect(screen.getByRole("textbox", { name: "Subject" })).toHaveAccessibleDescription("Pick a subject")
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus()
     expect(screen.getByRole("textbox", { name: "Subject" })).toHaveAttribute("aria-invalid", "true")
     expect(run).not.toHaveBeenCalled()

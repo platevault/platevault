@@ -21,6 +21,7 @@
  *   the action into Retry; a promise shows the action busy and keeps the
  *   dialog open until it settles.
  */
+import { flushSync } from "react-dom"
 import { type ReactElement, type ReactNode, type SubmitEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
@@ -344,6 +345,7 @@ function DialogFrame({ trigger, title, size = "md", confirm: declared, blockers,
   const form = useRef<HTMLFormElement>(null)
   const { isOpen, setOpen, commit: startCommit, busy, error, finalFocus } = useDialogCommit(options)
   const [reviewing, setReviewing] = useState(false)
+  const [attempted, setAttempted] = useState(false)
   const m = useMessages()
   const { focusFirstInvalid } = useFieldBlockers(blockers ?? [])
   const { byField, standing } = splitBlockers(blockers ?? [])
@@ -354,7 +356,11 @@ function DialogFrame({ trigger, title, size = "md", confirm: declared, blockers,
       : declared
   /** Runs the action, or opens its ConfirmDialog first when it has one. While a field is invalid it focuses that field and runs nothing (FR-046). */
   const act = (action: Action) => {
-    if (byField.size > 0 && focusFirstInvalid(form.current)) return
+    if (byField.size > 0) {
+      // A fresh form opens without red fields: they show from the first choice of the action (a field shows its message once the user has tried).
+      flushSync(() => setAttempted(true))
+      if (focusFirstInvalid(form.current)) return
+    }
     if (action.confirm) setReviewing(true)
     else commit(action.run, closeOnConfirm)
   }
@@ -408,7 +414,7 @@ function DialogFrame({ trigger, title, size = "md", confirm: declared, blockers,
         <form ref={form} id={formId} noValidate onSubmit={submit} className="flex min-w-0 flex-col gap-3">
           {/* Only there to disable every field while a commit runs; it is no named group. */}
           <fieldset role="none" disabled={busy} className="flex min-w-0 flex-col gap-3">
-            <FieldBlockersProvider blockers={blockers}>{children}</FieldBlockersProvider>
+            <FieldBlockersProvider blockers={attempted ? blockers : undefined}>{children}</FieldBlockersProvider>
           </fieldset>
           {error ? <ActionError message={error} /> : null}
         </form>
