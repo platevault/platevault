@@ -151,7 +151,7 @@ H.remdel = (a) => { const [id, i] = a.split(':'); S.rem[id].splice(+i, 1); };
 H.remok = () => { const d = S.dlg; (S.rem[d.id] ||= []).push({ alt: d.alt, moon: d.moon }); S.dlg = null; toast('Reminder added'); };
 HC.remalt = (v) => { S.dlg.alt = Math.max(0, +v || 0); return 'quiet'; };
 HC.remmoon = (v) => { S.dlg.moon = Math.max(0, +v || 0); return 'quiet'; };
-DLG.rem = (d) => `<div class="scrim"><div class="dialog dialog-s" role="dialog" aria-label="New reminder"><div class="dialog-head"><div class="titles"><h2>New reminder</h2><p class="t-meta">${K.TBY[d.id].n}</p></div><button class="btn btn-quiet btn-icon btn-sm" data-x="dlgx" aria-label="Close">${sm('x')}</button></div>
+DLG.rem = (d) => `<div class="scrim"><div class="dialog dialog-s" role="dialog" aria-modal="true" aria-label="New reminder"><div class="dialog-head"><div class="titles"><h2>New reminder</h2><p class="t-meta">${K.TBY[d.id].n}</p></div><button class="btn btn-quiet btn-icon btn-sm" data-x="dlgx" aria-label="Close">${sm('x')}</button></div>
 <div class="dialog-body" style="display:flex;flex-direction:column;gap:12px"><div class="field"><span class="field-label">Above</span><label class="input input-num"><input type="number" data-xc="remalt" value="${d.alt}"><span class="suffix">°</span></label></div><div class="field"><span class="field-label">Moon at least</span><label class="input input-num"><input type="number" data-xc="remmoon" value="${d.moon}"><span class="suffix">° away</span></label></div></div>
 <div class="dialog-foot"><button class="btn" data-x="dlgx">Cancel</button><button class="btn btn-primary" data-x="remok">Create</button></div></div></div>`;
 VIEW.targets = (P, v) => (v === 'simulator' ? simulator(P) : v === 'page' ? tpage(P) : catalogue(P, v));

@@ -46,7 +46,15 @@ for (const theme of ['light', 'dark']) {
   const npCells = await p.$$eval('.mp-card[data-card=F] .mp-c.np', (a) => a.length); ok(npCells > 10, `${theme} limit 6x makes more cells not possible: ${npCells}`);
   await go('settings/moonerr'); ok(await p.$('.set-row .field.is-invalid') !== null, `${theme} moonerr shows an invalid field`);
   await go('settings/sitedd'); ok((await p.$$('.mp-ddl [role=option]')).length === 10, `${theme} dropdown has 9 classes plus Not set`);
-  await p.click('.mp-ddl [data-arg="4"]'); const lab = await p.textContent('.mp-ddb'); ok(/Bortle 4 · Rural\/suburban transition · SQM 20.49 to 21.69/.test(lab), `${theme} label ${lab}`);
+  await p.click('.mp-ddl [data-arg="4"]'); const lab = await p.textContent('.mp-ddb'); ok(/Bortle 4 · Rural\/suburban transition · SQM 20.3 to 21.3/.test(lab), `${theme} label ${lab}`);
+  await go('settings/sitedd'); await p.focus('.mp-ddl [data-arg="6"]'); await p.keyboard.press('Enter'); await p.waitForTimeout(100);
+  const lab6 = await p.textContent('.mp-ddb'); ok(/Bortle 6 · Bright suburban sky · SQM 18.5 to 19.25/.test(lab6), `${theme} Enter selects the option: ${lab6}`);
+  ok(await p.$('.mp-ddl') === null, `${theme} list closes after Enter`);
+  ok(await p.getAttribute('.dialog', 'aria-modal') === 'true', `${theme} dialog aria-modal`);
+  await go('settings/sitenew'); await p.fill('[data-arg=sqm]', '15.5'); await p.press('[data-arg=sqm]', 'Tab'); await p.waitForTimeout(100);
+  ok(/Enter 16.0 to 22.5/.test(await p.textContent('.dialog')), `${theme} 15.5 refused, range 16.0 to 22.5`);
+  await p.fill('[data-arg=sqm]', '16.0'); await p.press('[data-arg=sqm]', 'Tab'); await p.waitForTimeout(100);
+  ok(!/Enter 16.0 to 22.5/.test(await p.textContent('.dialog')), `${theme} 16.0 accepted`);
   await go('settings/siteerr'); ok(await p.$('.dialog .field.is-invalid input[data-arg=sqm]') !== null, `${theme} siteerr outline`);
   await go('settings/sitefilled'); ok(/SQM 20.7 is in the Bortle 4 range/.test(await p.textContent('.dialog')), `${theme} sitefilled note`);
   await go('settings/foverlap'); ok(/Passbands overlap/.test(await p.textContent('.dialog')), `${theme} overlap warning`);

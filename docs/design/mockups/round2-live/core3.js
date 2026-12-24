@@ -132,7 +132,7 @@ export function newProject(id) {
 }
 DLG.np = (d) => {
   const t = K.TBY[d.t], nm = d.name || `${t.n} ${K.captured(t.id).total ? 'follow-up' : 'LRGB'}`;
-  return `<div class="scrim"><div class="dialog dialog-s" role="dialog" aria-label="New project"><div class="dialog-head"><div class="titles"><h2>New project</h2></div><button class="btn btn-quiet btn-icon btn-sm" data-x="dlgx" aria-label="Close">${sm('x')}</button></div>
+  return `<div class="scrim"><div class="dialog dialog-s" role="dialog" aria-modal="true" aria-label="New project"><div class="dialog-head"><div class="titles"><h2>New project</h2></div><button class="btn btn-quiet btn-icon btn-sm" data-x="dlgx" aria-label="Close">${sm('x')}</button></div>
   <div class="dialog-body" style="display:flex;flex-direction:column;gap:12px"><div class="field"><span class="field-label">Target</span><span class="pill">${sm('targets')}${t.n} <span class="t-3">${t.long}</span></span></div>
   <div class="field"><span class="field-label">Name</span><label class="input"><input data-xc="npname" value="${esc(nm)}"></label></div>
   <div class="field"><span class="field-label">Rig</span><select class="input" data-xc="nprig">${['C925 + ASI2600MM', 'C925 HS + Poseidon-C PRO', 'Dwarf 3'].map((r) => `<option ${r === d.rig ? 'selected' : ''}>${r}</option>`).join('')}</select></div></div>

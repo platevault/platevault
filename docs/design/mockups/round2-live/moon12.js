@@ -16,14 +16,15 @@ const ST = { lim: { ...LIM0 }, over: JSON.parse(JSON.stringify(OV0)), exp: '', s
 
 /* ---------------- Bortle table (design C2; ranges from memory in the design, to be confirmed against the spec's cited table) ---------------- */
 const BORTLE = [
-  [1, 'Excellent dark-sky site', '21.99 to 22.00', 22.0], [2, 'Typical truly dark site', '21.89 to 21.99', 21.94], [3, 'Rural sky', '21.69 to 21.89', 21.79],
-  [4, 'Rural/suburban transition', '20.49 to 21.69', 21.09], [5, 'Suburban sky', '19.50 to 20.49', 20.0], [6, 'Bright suburban sky', '18.94 to 19.50', 19.22],
-  [7, 'Suburban/urban transition', '18.38 to 18.94', 18.66], [8, 'City sky', '17.80 to 18.38', 18.09], [9, 'Inner-city sky', 'below 17.80', 17.5],
+  /* class, name, SQM range, representative: spec 063 FR-044a and docs/research/bortle-sqm-sources.md ("Choice"); ranges meet at their edges, 8 and 9 share "below 18.0" */
+  [1, 'Excellent dark-sky site', '21.75 to 22.0', 21.9], [2, 'Typical truly dark site', '21.6 to 21.75', 21.7], [3, 'Rural sky', '21.3 to 21.6', 21.45],
+  [4, 'Rural/suburban transition', '20.3 to 21.3', 20.8], [5, 'Suburban sky', '19.25 to 20.3', 20.0], [6, 'Bright suburban sky', '18.5 to 19.25', 18.9],
+  [7, 'Suburban/urban transition', '18.0 to 18.5', 18.25], [8, 'City sky', 'below 18.0', 17.5], [9, 'Inner-city sky', 'below 18.0', 16.5],
 ];
 const bLabel = (n) => { const b = BORTLE[n - 1]; return `Bortle ${b[0]} · ${b[1]} · SQM ${b[2]}`; };
-const bRange = (n) => { const r = BORTLE[n - 1][2]; if (r.startsWith('below')) return [0, 17.8]; const [a, b] = r.split(' to ').map(Number); return [a, b]; };
+const bRange = (n) => { const r = BORTLE[n - 1][2]; if (r.startsWith('below')) return [16, 18.0]; const [a, b] = r.split(' to ').map(Number); return [a, b]; };
 const num = (s) => (String(s).trim() === '' ? NaN : Number(s));
-const sqmErr = (s) => { if (String(s).trim() === '') return ''; const v = num(s); return Number.isFinite(v) && v >= 15 && v <= 22.5 ? '' : 'Enter 15.0 to 22.5'; };
+const sqmErr = (s) => { if (String(s).trim() === '') return ''; const v = num(s); return Number.isFinite(v) && v >= 16 && v <= 22.5 ? '' : 'Enter 16.0 to 22.5'; };
 function eff(site) {
   const o = num(site.sqm);
   if (!sqmErr(site.sqm) && Number.isFinite(o)) return { v: o, src: 'override', txt: `from the SQM override` };
@@ -41,7 +42,7 @@ const NIGHTS = {
   A: { title: 'California Nebula · Ha 7 nm', sub: 'Night 1 · Moon 3.7 days from full, rises 22:00', site: 'Mount Hopper', sqm: 21.0, src: 'override', h: [1, 2.2, 2.1, 2.1, 2.1, 2.2, 2.4, 2.6, 2.8], rise: 6, sep: [40, 62], pk: 25, pa: 75 },
   B: { title: 'California Nebula · Ha 7 nm', sub: 'Night 2 · same Moon, darker limit lower', site: 'Backyard', sqm: 19.9, src: 'override', h: [1, 1.47, 1.44, 1.44, 1.44, 1.46, 1.49, 1.58, 1.72], rise: 6, sep: [40, 62], pk: 25, pa: 75 },
   C: { title: 'California Nebula · Ha 7 nm', sub: 'Night 1 · Moon 3.7 days from full', site: 'Backyard', sqm: 20.0, src: 'assumed', h: [1, 1.9, 1.8, 1.8, 1.8, 1.9, 2.0, 2.2, 2.4], rise: 6, sep: [40, 62], pk: 25, pa: 75 },
-  D: { title: 'California Nebula · Ha 7 nm', sub: 'Night 1 · Moon 3.7 days from full', site: 'Mount Hopper', sqm: 21.1, src: 'bortle', bort: 4, h: [1, 2.2, 2.1, 2.1, 2.1, 2.2, 2.4, 2.6, 2.8], rise: 6, sep: [40, 62], pk: 25, pa: 75 },
+  D: { title: 'California Nebula · Ha 7 nm', sub: 'Night 1 · Moon 3.7 days from full', site: 'Mount Hopper', sqm: 20.8, src: 'bortle', bort: 4, h: [1, 2.2, 2.1, 2.1, 2.1, 2.2, 2.4, 2.6, 2.8], rise: 6, sep: [40, 62], pk: 25, pa: 75 },
   E: { title: 'Crab Nebula · Ha 7 nm', sub: 'Full Moon, 12° away all night', site: 'Mount Hopper', sqm: 21.0, src: 'override', h: [24, 19.5, 16.4, 15, 14.8, 15.5, 17.9, 22.6, 27.9], rise: 0, sep: [12, 12], pk: 24, pa: 78, full: true },
   F: { title: 'Crab Nebula · Ha 7 nm', sub: 'Full Moon, 12° away all night', site: 'Backyard', sqm: 19.9, src: 'override', h: [10.4, 8.9, 8.0, 7.8, 7.6, 7.9, 8.8, 10.9, 12.5], rise: 0, sep: [12, 12], pk: 24, pa: 78, full: true },
 };
@@ -229,7 +230,7 @@ regAct('m12sitesave', ({ el, P, toast }) => {
 });
 function siteDlg(P) {
   const s = st(P), x = s.site, e = eff(x), se = sqmErr(x.sqm), ne = s.touched && !x.name.trim() ? 'Name is required' : '', cls = x.bortle, lab = cls ? bLabel(cls) : 'Not set · assume Bortle 5';
-  const [lo, hi] = cls ? bRange(cls) : [0, 99], sv = num(x.sqm), mism = cls && !se && Number.isFinite(sv) && (sv < lo || sv > hi) ? (() => { const m = BORTLE.find((b) => { const [a, c] = bRange(b[0]); return sv >= a && sv <= c; }); return m ? `SQM ${sv} is in the Bortle ${m[0]} range` : ''; })() : '';
+  const [lo, hi] = cls ? bRange(cls) : [0, 99], sv = num(x.sqm), mism = cls && !se && Number.isFinite(sv) && (sv < lo || sv > hi) ? (() => { const m = BORTLE.find((b) => { const [a, c] = bRange(b[0]); return sv >= a && sv <= c; }); return m ? `SQM ${sv} is in the Bortle ${m[0]}${m[0] === 8 ? ' or 9' : ''} range` : ''; })() : '';
   const list = `<ul class="mp-ddl" role="listbox" aria-label="Bortle class">${[['', 'Not set · assume Bortle 5']].concat(BORTLE.map((b) => [String(b[0]), bLabel(b[0])])).map(([v, t]) => `<li role="option" tabindex="0" data-a="m12bort" data-arg="${v}" aria-selected="${String(cls ?? '') === v}">${String(cls ?? '') === v ? sm('check') : '<span></span>'}<span>${esc(t)}</span></li>`).join('')}</ul>`;
   const fl = (k, label, sfx, type = 'number') => `<div class="field"><span class="field-label">${label}</span><label class="input"><input type="${type}" step="any" data-chg="m12sf" data-arg="${k}" value="${esc(x[k])}" aria-label="${label}">${sfx ? `<span class="suffix">${sfx}</span>` : ''}</label></div>`;
   const body = `<div class="mp-dl" style="display:flex;flex-direction:column;gap:12px"><div class="field${ne ? ' is-invalid' : ''}"><span class="field-label">Name</span><label class="input"><input data-chg="m12sf" data-arg="name" value="${esc(x.name)}" aria-label="Name" placeholder="Site name"></label><span class="field-msg">${ne ? sm('alert') + ne : ''}</span></div>
@@ -244,7 +245,7 @@ function siteDlg(P) {
   return dlg({ title: ST.sites.some((q) => q.id === x.id) ? `Edit site · ${esc(x.name)}` : 'New site', size: 'm', body, foot: `<span class="summary">Effective SQM ${e.v.toFixed(1)} · ${e.src === 'assumed' ? 'assumed' : e.src}</span><button class="btn" data-a="m12close">Cancel</button><button class="btn btn-primary" data-a="m12sitesave">Save site</button>` });
 }
 function dlg(o) {
-  return `<div class="dialog dialog-${o.size}" role="dialog" aria-label="${esc(o.title)}"><div class="dialog-head"><div class="titles"><h2>${o.title}</h2></div><button class="btn btn-quiet btn-icon btn-sm" data-a="m12close" aria-label="Close">${sm('x')}</button></div><div class="dialog-body" style="padding-bottom:12px">${o.body}</div><div class="dialog-foot">${o.foot}</div></div>`;
+  return `<div class="dialog dialog-${o.size}" role="dialog" aria-modal="true" aria-label="${esc(o.title)}"><div class="dialog-head"><div class="titles"><h2>${o.title}</h2></div><button class="btn btn-quiet btn-icon btn-sm" data-a="m12close" aria-label="Close">${sm('x')}</button></div><div class="dialog-body" style="padding-bottom:12px">${o.body}</div><div class="dialog-foot">${o.foot}</div></div>`;
 }
 
 /* ---------------- Filter editor ---------------- */
@@ -365,6 +366,13 @@ document.addEventListener('keydown', (e) => {
   if (c && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && !e.ctrlKey && !e.metaKey) {
     const cells = [...c.parentNode.children], i = cells.indexOf(c), n = e.key === 'Home' ? 0 : e.key === 'End' ? cells.length - 1 : Math.max(0, Math.min(cells.length - 1, i + (e.key === 'ArrowRight' ? 1 : -1)));
     e.preventDefault(); e.stopImmediatePropagation(); cells[n].click(); return;
+  }
+  const op = e.target.closest && e.target.closest('.mp-ddl [role=option]');
+  if (op && ['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.key === 'Enter' || e.key === ' ') { op.click(); setTimeout(() => { const b = document.querySelector('.mp-ddb'); if (b) b.focus(); }, 0); }
+    else { const o2 = [...op.parentNode.children], n = o2.indexOf(op) + (e.key === 'ArrowDown' ? 1 : -1); if (o2[n]) o2[n].focus(); }
+    return;
   }
   if (e.key === 'Escape') { const el = document.querySelector('.pane'); if (el && el._p && el._p.m12 && el._p.m12.dlg) { if (el._p.m12.dd) el._p.m12.dd = false; else el._p.m12.dlg = null; e.stopImmediatePropagation(); paint(el); } }
 }, true);
