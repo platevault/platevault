@@ -15,10 +15,21 @@
 //!     let _ = platevault_pixels::measure::measure(tile, &AtomicBool::new(false));
 //! }
 //! ```
+//!
+//! A [`ColourTile`] (the display-only debayer of a CFA mosaic) has none either:
+//!
+//! ```compile_fail
+//! use std::sync::atomic::AtomicBool;
+//! use platevault_pixels::display::ColourTile;
+//!
+//! fn measure_a_colour_tile(tile: &ColourTile) {
+//!     let _ = platevault_pixels::measure::measure(tile, &AtomicBool::new(false));
+//! }
+//! ```
 
 use crate::measure::MAD_TO_SIGMA;
 use crate::stats::{mad_in_place, median_in_place, valid_values};
-use crate::{Category, PixelError, Plane, Sample};
+use crate::{Category, CfaPhase, PixelError, Plane, PlaneKind, Sample};
 
 /// Largest tile side.
 pub const MAX_TILE_SIDE: u32 = 1024;
@@ -94,6 +105,22 @@ pub struct DisplayTile {
     pub applied: AppliedStretch,
     pub gray: Vec<u8>,
     pub mask: Option<Vec<u8>>,
+}
+
+/// A rendered colour tile (PIX-FR-30): interleaved RGB bytes and one mask code
+/// per output pixel, absent when every code is 0. Display-only like
+/// [`DisplayTile`]: it has no conversion to a [`Plane`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColourTile {
+    pub level: u8,
+    /// The rendered region in level coordinates, clamped to the level grid.
+    pub region: Region,
+    pub applied: AppliedStretch,
+    /// Always 3.
+    pub channels: u8,
+    /// `region.width * region.height * 3` bytes, R, G, B per pixel.
+    pub data: Vec<u8>,
+    pub masks: Option<Vec<u8>>,
 }
 
 /// Statistics of the plane's valid samples.
@@ -311,6 +338,143 @@ pub fn render_tile(
         applied,
         gray: gray_values,
         mask: mask.iter().any(|code| *code != 0).then_some(mask),
+    })
+}
+
+/// Worst invalid category first, as PIX-FR-25 orders them: NaN, +inf, -inf,
+/// saturated, blank.
+const fn invalid_rank(category: Category) -> u8 {
+    match category {
+        Category::Nan => 0,
+        Category::PosInf => 1,
+        Category::NegInf => 2,
+        Category::Saturated => 3,
+        Category::Blank => 4,
+        Category::Valid => 5,
+    }
+}
+
+/// The recorded phase of a CFA mosaic and the number of whole 2x2 cells per
+/// axis, or `None` for any other plane (it stays gray as stored).
+fn cell_grid(plane: &Plane) -> Option<(CfaPhase, u32, u32)> {
+    let PlaneKind::CfaMosaic(evidence) = &plane.kind else {
+        return None;
+    };
+    let phase = evidence.phase()?;
+    Some((
+        phase,
+        plane.width.saturating_sub(phase.origin_x) / 2,
+        plane.height.saturating_sub(phase.origin_y) / 2,
+    ))
+}
+
+/// The grid of a colour tile at `level`, in output pixels: the whole 2x2
+/// cells of the mosaic, binned by 2^level cells per axis. `None` for a plane
+/// that is not a CFA mosaic with a recorded pattern, or a level above 8.
+#[must_use]
+pub fn colour_grid(plane: &Plane, level: u8) -> Option<(u32, u32)> {
+    if level > MAX_LEVEL {
+        return None;
+    }
+    let (_, cells_x, cells_y) = cell_grid(plane)?;
+    let block = 1_u32 << level;
+    Some((cells_x.div_ceil(block), cells_y.div_ceil(block)))
+}
+
+/// Renders `region` of the colour view of a CFA mosaic: a 2x2 super-pixel
+/// debayer (R and B from their sites, G the mean of its two sites), then a
+/// per-channel mean of the valid samples over 2^level cells per axis. The
+/// three channels share one stretch (`stats` pooled by the caller). An output
+/// pixel with an invalid member averages its valid members and carries the
+/// worst category (PIX-FR-25); a channel with no valid member renders 0.
+///
+/// # Errors
+///
+/// `Unsupported` for a plane without one of the four recorded patterns,
+/// `Malformed` when the sample count does not match the dimensions,
+/// `InvalidRegion` for a level above 8, a side above 1024 or a region outside
+/// the level grid.
+pub fn render_colour_tile(
+    plane: &Plane,
+    stats: &PlaneStatistics,
+    region: Region,
+    level: u8,
+    stretch: &Stretch,
+) -> Result<ColourTile, PixelError> {
+    let Some((phase, cells_x, cells_y)) = cell_grid(plane) else {
+        return Err(PixelError::Unsupported("colour tile without a recorded CFA pattern".into()));
+    };
+    if plane.len() as u64 != u64::from(plane.width) * u64::from(plane.height) {
+        return Err(PixelError::Malformed("sample count does not match the plane size".into()));
+    }
+    if level > MAX_LEVEL
+        || region.width == 0
+        || region.height == 0
+        || region.width > MAX_TILE_SIDE
+        || region.height > MAX_TILE_SIDE
+    {
+        return Err(PixelError::InvalidRegion(format!("tile {region:?} at level {level}")));
+    }
+    let block = 1_u32 << level;
+    let grid_width = cells_x.div_ceil(block);
+    let grid_height = cells_y.div_ceil(block);
+    if region.x >= grid_width || region.y >= grid_height {
+        return Err(PixelError::InvalidRegion(format!(
+            "tile {region:?} outside the {grid_width}x{grid_height} colour grid of level {level}"
+        )));
+    }
+    let region = Region {
+        width: region.width.min(grid_width - region.x),
+        height: region.height.min(grid_height - region.y),
+        ..region
+    };
+    let applied = apply(stretch, stats);
+    let pixels = region.width as usize * region.height as usize;
+    let mut data = Vec::with_capacity(pixels * 3);
+    let mut masks = Vec::with_capacity(pixels);
+    let stride = plane.width as usize;
+    for ty in region.y..region.y + region.height {
+        for tx in region.x..region.x + region.width {
+            let mut sums = [0.0_f64; 3];
+            let mut counts = [0_u64; 3];
+            let mut worst: Option<Category> = None;
+            for cy in ty * block..((ty + 1) * block).min(cells_y) {
+                for cx in tx * block..((tx + 1) * block).min(cells_x) {
+                    for (site, channel) in phase.sites.iter().enumerate() {
+                        let x = (phase.origin_x + cx * 2) as usize + site % 2;
+                        let y = (phase.origin_y + cy * 2) as usize + site / 2;
+                        let slot = *channel as usize;
+                        match plane.value_at(y * stride + x) {
+                            (value, Category::Valid) => {
+                                sums[slot] += value;
+                                counts[slot] += 1;
+                            }
+                            (_, category) => {
+                                if worst.is_none_or(|w| invalid_rank(category) < invalid_rank(w)) {
+                                    worst = Some(category);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for slot in 0..3 {
+                data.push(if counts[slot] > 0 {
+                    gray(sums[slot] / counts[slot] as f64, &applied)
+                } else {
+                    0
+                });
+            }
+            masks.push(worst.map_or(0, Category::code));
+        }
+    }
+    Ok(ColourTile {
+        level,
+        region,
+        applied,
+        channels: 3,
+        data,
+        masks: masks.iter().any(|code| *code != 0).then_some(masks),
     })
 }
 
