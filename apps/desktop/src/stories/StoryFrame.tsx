@@ -11,10 +11,6 @@
 import { Fragment, type ReactNode } from 'react';
 import * as f from './frame.css';
 
-export function Stage({ children }: { children: ReactNode }) {
-  return <div className={f.stage}>{children}</div>;
-}
-
 export function Frame({
   children,
   note,
@@ -38,10 +34,6 @@ export function Row({ children }: { children: ReactNode }) {
 
 export function Stack({ children }: { children: ReactNode }) {
   return <div className={f.stack}>{children}</div>;
-}
-
-export function Panel({ children }: { children: ReactNode }) {
-  return <div className={f.panel}>{children}</div>;
 }
 
 /** A labelled state-by-state comparison of one component. */

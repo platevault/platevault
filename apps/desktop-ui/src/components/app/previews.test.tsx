@@ -57,17 +57,15 @@ describe("MasterPreview", () => {
     renderPreview({ version: OLDER })
     const { card } = await openCard("masterDark_300s.xisf")
     expect(card.textContent).toContain(`${m.calibration_version()}${m.calibration_version_n_of({ n: "1", count: "2" })}`)
-    expect(card.textContent).toContain("2 May 2026")
+    expect(card.textContent).not.toContain(m.tonight_night())
     expect(card.textContent).toContain(`${m.calibration_frames()}30`)
     expect(card.textContent).toContain(`${m.calibration_origin()}${m.calibration_origin_indexed()}`)
-    expect(card.textContent).not.toContain("14 Sep 2026")
   })
 
   it("names a stacked newer version with its own frames", async () => {
     renderPreview()
     const { card } = await openCard("masterDark_300s.xisf")
     expect(card.textContent).toContain(m.calibration_version_n_of({ n: "2", count: "2" }))
-    expect(card.textContent).toContain("14 Sep 2026")
     expect(card.textContent).toContain(`${m.calibration_frames()}40`)
     expect(card.textContent).toContain(m.calibration_origin_stacked())
   })

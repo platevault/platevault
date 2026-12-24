@@ -68,10 +68,8 @@ mod master_age_tests {
 }
 // ── Kinds and forms ──────────────────────────────────────────────────────────
 
-/// The calibration kinds CAL matches (R2). Dark flats stay outside matching:
-/// the shared v1 IMAGETYP table reserves them and D13 names no criterion that
-/// pairs a dark flat with a flat set. 065's `missing_calibration` item keeps its
-/// own kind set and reads unknown for dark flats.
+/// The calibration kinds CAL matches (R2): dark, flat and bias
+/// only (CAL-FR-29). A flat is calibrated with a master bias only.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
@@ -91,14 +89,14 @@ impl InputKind {
         }
     }
 
-    /// The calibration kind of a canonical frame type; lights and dark flats have none.
+    /// The calibration kind of a canonical frame type; lights have none.
     #[must_use]
     pub const fn from_frame_type(frame: metadata_core::FrameType) -> Option<Self> {
         match frame {
             metadata_core::FrameType::Bias => Some(Self::Bias),
             metadata_core::FrameType::Dark => Some(Self::Dark),
             metadata_core::FrameType::Flat => Some(Self::Flat),
-            metadata_core::FrameType::Light | metadata_core::FrameType::DarkFlat => None,
+            metadata_core::FrameType::Light => None,
         }
     }
 }
@@ -1076,7 +1074,7 @@ pub struct CustodyFact {
 /// storage, the clock or settings.
 pub trait CalibrationRules: Send + Sync {
     /// Classify a file by its effective IMAGETYP, stack count and path; `None`
-    /// for lights, dark flats, light masters and unclassified frames.
+    /// for lights, light masters and unclassified frames.
     fn classify(
         &self,
         effective: &CaptureMetadata,

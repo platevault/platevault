@@ -71,7 +71,7 @@ export function confirmedTarget(session: LibrarySession_Serialize): { id: string
 }
 
 /** The step the library's readiness says the session still needs (C10); null once it is Ready. The rule stays the library's. */
-export function currentStep(admission: SessionAdmission_Serialize): IntakeStep | null {
+function currentStep(admission: SessionAdmission_Serialize): IntakeStep | null {
   const readiness = admissionReadiness(admission)
   return readiness === "needs_target" ? "target" : readiness === "needs_rig" ? "rig" : readiness === "needs_review" ? "review" : null
 }

@@ -13,10 +13,11 @@
  */
 import type { Asset_Serialize, Availability, FovProvenance, PickerGroup, PickerRow as ReadRow, SessionDetail_Serialize } from "@/api/ipc"
 import { keyParts } from "@/components/domain/session-label"
+import { captureInstant } from "@/lib/capture-time"
 import type { LiveQuality } from "./sessions-tab-count"
 
 /** A rectangle on the sky: centre, field and the angle its long side makes with north. */
-export interface Footprint {
+interface Footprint {
   ra: number
   dec: number
   widthDeg: number
@@ -25,14 +26,14 @@ export interface Footprint {
 }
 
 /** A row's field of view and where it comes from. */
-export interface FieldSource {
+interface FieldSource {
   kind: FovProvenance
   widthDeg: number
   heightDeg: number
 }
 
 /** One logical capture of a picker row: its Library quality, and whether a copy is live now. */
-export interface PickerCapture {
+interface PickerCapture {
   /** Every copy's asset id: one logical capture is counted once across sessions. */
   copies: string[]
   quality: LiveQuality
@@ -91,28 +92,6 @@ function first<T>(assets: readonly Asset_Serialize[], pick: (a: Asset_Serialize)
     if (v !== null && v !== undefined) return v
   }
   return null
-}
-
-/** The core's DATE-OBS grammar: date, `T` or space, hh:mm[:ss[.fraction]], then nothing, Z, or ±hh[:]mm. */
-const HEADER_TIME = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:([Zz])|([+-])(\d\d):?(\d\d))?$/
-
-/**
- * A capture instant as the core reads DATE-OBS: an offsetless time is UTC, and a
- * date with no time is no instant. NaN when it doesn't parse, or a field is out
- * of range (hour 24, second 60, 30 Feb, a zone past 23 h).
- */
-export function captureInstant(raw: string | null | undefined): number {
-  const v = raw?.trim().replace(/^'+|'+$/g, "").trim() ?? ""
-  const p = HEADER_TIME.exec(v)
-  if (!p) return Number.NaN
-  const [y, mo, d, h, mi, s] = [p[1], p[2], p[3], p[4], p[5], p[6] ?? "0"].map(Number) as [number, number, number, number, number, number]
-  const ms = p[7] ? Number(p[7].slice(0, 3).padEnd(3, "0")) : 0
-  const zone = p[9] ? (p[9] === "-" ? -1 : 1) * (Number(p[10]) * 60 + Number(p[11])) : 0
-  const clock = new Date(0)
-  clock.setUTCFullYear(y, mo - 1, d)
-  clock.setUTCHours(h, mi, s, ms)
-  const valid = mo >= 1 && mo <= 12 && h <= 23 && mi <= 59 && s <= 59 && Math.abs(zone) < 24 * 60 && Number(p[11] ?? 0) <= 59 && clock.getUTCDate() === d
-  return valid ? clock.getTime() - zone * 60_000 : Number.NaN
 }
 
 /** The earliest capture instant that parses, as an ISO string; null when none does. */
@@ -196,7 +175,7 @@ export function integrationS(row: Pick<PickerRow, "exposureS">, frames: number):
 export const MISSING_OBJECT = "missing"
 
 /** The range facets: a picked bound keeps the rows at or past it; a row without the value is left out. */
-export const RANGES: Record<string, { of: (r: PickerRow) => string | number | null; side: "from" | "to" }> = {
+const RANGES: Record<string, { of: (r: PickerRow) => string | number | null; side: "from" | "to" }> = {
   startFrom: { of: (r) => r.startAt, side: "from" },
   startTo: { of: (r) => r.startAt, side: "to" },
   exposureFrom: { of: (r) => r.exposureS, side: "from" },
@@ -218,7 +197,7 @@ function inRange(id: string, r: PickerRow, bound: string): boolean {
 export type PickerFilters = Record<string, string | string[]>
 
 /** Each facet's value of a row, as the facet compares it. */
-export const FACETS: Record<string, (r: PickerRow) => string | readonly string[] | null> = {
+const FACETS: Record<string, (r: PickerRow) => string | readonly string[] | null> = {
   night: (r) => r.night,
   channel: (r) => r.channel,
   quality: (r) => [...(r.usable > 0 ? ["usable"] : []), ...(r.unusable > 0 ? ["unusable"] : []), ...(r.unreviewed > 0 ? ["unreviewed"] : [])],
@@ -276,7 +255,7 @@ export interface ReadSnapshot<T> {
 }
 
 /** Where a read stands: settled with data, in flight (a first read, a refetch or a retry), or failed. */
-export type ReadStatus = "ready" | "pending" | "error"
+type ReadStatus = "ready" | "pending" | "error"
 
 function readStatus(read: ReadSnapshot<unknown>): ReadStatus {
   if (read.fetchStatus !== "idle") return "pending"
@@ -308,7 +287,7 @@ export function pickerReads<D>(list: ReadSnapshot<{ rows: readonly ReadRow[] }>,
 }
 
 /** Why a picker action cannot run: a read failed, a read is in flight, nothing is selected, or a selected session is not among the settled addable rows. */
-export type PickerHold = "failed" | "loading" | "none" | "superseded"
+type PickerHold = "failed" | "loading" | "none" | "superseded"
 
 export interface PickerActions {
   /** The settled rows the filters keep: the chips' match count. */

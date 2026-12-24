@@ -15,10 +15,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use platevault_core::custody::trash::SystemTrash;
 use platevault_core::custody::trash::{MoveRefused, OsTrash};
 use platevault_core::library::Library;
+#[cfg(unix)]
+use platevault_core::EntryKind;
 use platevault_core::{
-    ActivityKind, EntryKind, ItemChange, ItemOutcome, ItemPhase, NativePath, OperationStatus,
-    ReasonCode, StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind,
-    StorageOperationState, TransferDestination, TrashSupport, TrashUnsupported,
+    ActivityKind, ItemChange, ItemOutcome, ItemPhase, NativePath, OperationStatus, ReasonCode,
+    StorageItem, StorageItemDraft, StorageOperation, StorageOperationKind, StorageOperationState,
+    TransferDestination, TrashSupport, TrashUnsupported,
 };
 use support::digest;
 use uuid::Uuid;

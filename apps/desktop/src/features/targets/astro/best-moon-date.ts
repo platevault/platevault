@@ -88,7 +88,7 @@ export function __resetBestMoonDateCacheForTest(): void {
 // ── Result shape ─────────────────────────────────────────────────────────────
 
 /** Moon facts for one scored night, UI-ready. */
-export interface MoonNightFacts {
+interface MoonNightFacts {
   /** Illuminated fraction of the lunar disk, whole percent (0…100). */
   illumPct: number;
   /** Target↔Moon separation in degrees (0…180, unrounded). */
@@ -102,7 +102,7 @@ export interface MoonNightFacts {
  * - `'none-viable'`: no night in the ±15 window qualifies — `dateMs` falls
  *   back to the opposition date, disclosed distinctly (never silently).
  */
-export type BestMoonDateState = 'coincides' | 'diverged' | 'none-viable';
+type BestMoonDateState = 'coincides' | 'diverged' | 'none-viable';
 
 /** Moon-aware best imaging date (spec 044 FR-009 amendment). */
 export interface BestMoonDate {

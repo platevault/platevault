@@ -14,7 +14,7 @@ Enum.
 | `dark`     | Long-exposure thermal-pattern calibration                                                |
 | `flat`     | Flat-field illumination calibration                                                      |
 | `bias`     | Read-noise calibration (gain/offset only)                                                |
-| `dark_flat`| Reserved for forward-compat; NOT matched, suggested, or assigned in v1 (R-DarkFlat-Reserved). Files with dark_flat IMAGETYP values land as `unclassified` at inbox level (spec 005 ripple). Not exposed in any v1 UI. |
+| (no `dark_flat`) | Removed (owner, 2026-12-23; spec 068 CAL-FR-29). Dark-flat IMAGETYP values read Unknown, the state called `unclassified` here and in spec 005. The original R-DarkFlat-Reserved decision is superseded. |
 
 ### CalibrationMaster
 
@@ -124,8 +124,8 @@ Note: Flat soft cap sum = 0.5 + 0.4 = 0.9 (gain moved to Hard). The confidence f
 4. `(session_id, calibration_type)` is unique in `CalibrationAssignment`.
 5. `dimensions_matched ∪ dimensions_mismatched` covers every dimension declared
    active for the calibration type.
-6. `calibration_types` enum in all contracts MUST NOT include `dark_flat` in v1.
-   The `CalibrationType` Rust enum reserves the slot; contracts do not expose it.
+6. `calibration_types` enum in all contracts MUST NOT include `dark_flat`, and
+   neither does the `CalibrationType` Rust enum (spec 068 CAL-FR-29).
 7. **Mixed-session guard** (E5): If the input `AcquisitionSession.type == "mixed"`,
    `calibration.match.suggest` and `calibration.match.assign` MUST reject with
    error code `session.mixed_state`. The user must split the session first (spec

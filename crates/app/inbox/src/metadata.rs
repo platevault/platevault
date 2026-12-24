@@ -303,13 +303,7 @@ mod tests {
     fn r14_mandatory_gate_agrees_between_classify_and_metadata() {
         use metadata_core::FrameType;
 
-        for ft in [
-            FrameType::Light,
-            FrameType::Dark,
-            FrameType::Bias,
-            FrameType::Flat,
-            FrameType::DarkFlat,
-        ] {
+        for ft in [FrameType::Light, FrameType::Dark, FrameType::Bias, FrameType::Flat] {
             let expected: Vec<String> = crate::classify::mandatory_set_for(ft)
                 .into_iter()
                 .filter(|k| *k != "frameType")

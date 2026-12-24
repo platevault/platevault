@@ -188,8 +188,7 @@ impl ContractDigests {
     fn from_sources(ts: Option<&str>, rust: Option<&str>) -> Self {
         let names: Vec<String> =
             app_core::dev_contracts::list_contracts(true, DevContractsListRequest::default())
-                .map(|r| r.contracts.into_iter().map(|c| c.name).collect())
-                .unwrap_or_default();
+                .map_or_default(|r| r.contracts.into_iter().map(|c| c.name).collect());
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let digests = |src: Option<&str>| -> Vec<Option<String>> {
             match src {

@@ -12,7 +12,8 @@ import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { NoteMarker } from "@/components/app/tips"
 import { useMessages } from "@/app/preferences"
-import { formatCount, formatDateTime, formatDecimal, formatExposure, formatTime } from "@/lib/format"
+import { formatCount, formatDateTime, formatDecimal, formatExposure } from "@/lib/format"
+import { localCaptureTime } from "@/lib/capture-time"
 import type { Messages } from "@/lib/i18n"
 import { pathText } from "@/lib/path-text"
 
@@ -159,7 +160,7 @@ function ValueNote({ frame, value, label }: { frame: Frame; value: MetricValue; 
 }
 
 /** The frame's built-in measurement state in words (PIX-FR-01). */
-export function measurementWord(m: Messages, frame: Frame): string {
+function measurementWord(m: Messages, frame: Frame): string {
   switch (frame.state.state) {
     case "cached":
       return frame.state.verification === "last_observed" ? m.status_verifying() : m.status_measured()
@@ -221,7 +222,7 @@ export function frameColumns(m: Messages, saving: ReadonlySet<string> = NONE_SAV
         </span>
       ),
     },
-    { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => (f.asset.effective.dateObs ? formatTime(f.asset.effective.dateObs) : "–") },
+    { id: "time", header: m.review_col_time(), sortValue: (f) => f.asset.effective.dateObs, cell: (f) => localCaptureTime(f.asset.effective.dateObs) },
     { id: "filter", header: m.session_filter(), sortValue: (f) => f.asset.effective.filter, cell: (f) => f.asset.effective.filter ?? "–", hideable: true },
     {
       id: "exposure",

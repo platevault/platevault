@@ -42,7 +42,7 @@ pub fn mandatory_set_for(ft: FrameType) -> Vec<&'static str> {
     // Hard mandatory keys per R-14 table.
     let hard: &[&str] = match ft {
         FrameType::Light => &["frameType", "target", "filter", "exposureS"],
-        FrameType::Dark | FrameType::DarkFlat => &["frameType", "exposureS", "gain"],
+        FrameType::Dark => &["frameType", "exposureS", "gain"],
         FrameType::Bias => &["frameType", "gain"],
         FrameType::Flat => &["frameType", "filter"],
     };

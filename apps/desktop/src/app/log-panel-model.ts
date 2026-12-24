@@ -25,7 +25,7 @@ export const LEVEL_CHIPS: { value: LevelFilter; label: () => string }[] = [
 // Severity order (ascending). A level-chip selection is a floor: choosing
 // e.g. "warn" shows warn AND error, matching conventional log-viewer
 // semantics rather than an exact-level match (#582).
-export const LEVEL_SEVERITY: Record<LogLevel, number> = {
+const LEVEL_SEVERITY: Record<LogLevel, number> = {
   debug: 0,
   info: 1,
   warn: 2,

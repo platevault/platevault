@@ -5,7 +5,7 @@ import { forwardRef } from 'react';
 import type { ReactNode, HTMLAttributes } from 'react';
 import { variantStyles } from './Banner.css';
 
-export type BannerVariant = 'warn' | 'danger' | 'info';
+type BannerVariant = 'warn' | 'danger' | 'info';
 export interface BannerProps extends HTMLAttributes<HTMLDivElement> {
   variant?: BannerVariant;
   children: ReactNode;

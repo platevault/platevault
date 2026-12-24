@@ -97,23 +97,22 @@ const fn diagnostic(code: ReasonCode) -> &'static str {
 
 // ── Symlink and clone capability ─────────────────────────────────────────────
 
-/// Whether `folder` can hold a symlink (PREP-FR-15): create a probe file and
-/// a symlink to it under fresh hidden names, then remove exactly those.
+/// Whether `folder` can hold a symlink (PREP-FR-15, PREP-FR-23 c): in a
+/// temporary probe folder inside it, create a file and a symlink to it, read
+/// the symlink back, then remove the probe folder with everything in it. No
+/// other file of `folder` is touched.
 ///
 /// # Errors
 /// The OS error when `folder` can't hold even a plain file.
 pub fn probe_symlinks(folder: &Path) -> io::Result<SymlinkCapability> {
-    let name = format!(".platevault-symlink-probe-{}", Uuid::new_v4().simple());
-    let target = folder.join(format!("{name}.file"));
-    fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
-    let link = folder.join(format!("{name}.link"));
-    let made = fs_pathsafe::create_symlink(&target, &link);
-    if made.is_ok() {
-        let _ = fs::remove_file(&link);
-    }
-    let _ = fs::remove_file(&target);
-    Ok(match made {
-        Ok(()) => SymlinkCapability::Available,
+    const CONTENT: &[u8] = b"platevault";
+    let probe = tempfile::Builder::new().prefix(crate::LINK_PROBE_PREFIX).tempdir_in(folder)?;
+    let target = probe.path().join("target");
+    fs::write(&target, CONTENT)?;
+    let link = probe.path().join("link");
+    Ok(match fs_pathsafe::create_symlink(&target, &link) {
+        Ok(()) if fs::read(&link).is_ok_and(|read| read == CONTENT) => SymlinkCapability::Available,
+        Ok(()) => SymlinkCapability::Unsupported,
         Err(error) => {
             tracing::info!(folder = %folder.display(), %error, "symlinks can't be made here");
             link_refusal(&error, cfg!(windows))

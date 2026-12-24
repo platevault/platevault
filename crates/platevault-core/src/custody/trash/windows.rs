@@ -36,7 +36,7 @@ pub(super) fn support(trash: &SystemTrash, entry: &Path, size_bytes: u64) -> Tra
                 "the Recycle Bin is not qualified yet: PlateVault cannot prove an item \
                  was recycled rather than deleted",
             ),
-            refusal => refusal,
+            refusal @ TrashSupport::Unsupported { .. } => refusal,
         },
         Err(why) => unsupported(TrashUnsupported::Unqualified, why),
     }
@@ -121,9 +121,8 @@ pub(super) fn unc_root(path: &Path) -> Option<PathBuf> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;
     };
-    let (server, share) = match prefix.kind() {
-        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => (server, share),
-        _ => return None,
+    let (Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share)) = prefix.kind() else {
+        return None;
     };
     let mut root = std::ffi::OsString::from(r"\\");
     root.push(server);

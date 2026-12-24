@@ -195,6 +195,7 @@ impl platevault_core::custody::trash::OsTrash for StrandingTrash {
     }
 }
 
+#[cfg(unix)]
 async fn world_links() -> World {
     let world = world(ViewMode::Symlinks).await;
     world.apply().await;
@@ -517,8 +518,10 @@ fn retry_of(progress: &ArchiveProgress, step: &ArchiveMove) -> ArchiveRetryReque
 
 /// An OS Trash that dies as the first original is about to move: the
 /// journal holds that file in `Retiring`, its source still in place.
+#[cfg(unix)]
 struct DiesAtRetire;
 
+#[cfg(unix)]
 impl platevault_core::custody::trash::OsTrash for DiesAtRetire {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
@@ -559,8 +562,10 @@ impl ArchiveControl for BlockFirstThenStop {
 /// Records each launch; a kept View opens only through links that read
 /// where the archive moved the originals.
 #[derive(Default)]
+#[cfg(unix)]
 struct Launches(Mutex<usize>);
 
+#[cfg(unix)]
 impl platevault_core::handoff::ViewLauncher for Launches {
     fn launch(&self, _: &platevault_core::handoff::ViewLaunch) -> Result<(), String> {
         *self.0.lock().unwrap() += 1;
@@ -610,6 +615,7 @@ async fn refused_at_retiring_then_repaired() -> RefusedAtRetiring {
 
 /// A recovery whose journal settlement fails once, after the link check
 /// refused: the refusal row is the only trace and the item stays `Retiring`.
+#[cfg(unix)]
 async fn journal_stops_after_the_refusal(
     world: &mut World,
     trash: &Arc<ScopedTrash>,

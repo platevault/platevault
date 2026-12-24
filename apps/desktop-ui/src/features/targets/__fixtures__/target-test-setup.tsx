@@ -91,7 +91,7 @@ export async function openExport(user: ReturnType<typeof userEvent.setup>) {
   await user.click(item)
 }
 
-export const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
+const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 beforeAll(() => {
   globalThis.ResizeObserver = class {
     observe() {}
@@ -112,7 +112,7 @@ afterEach(() => {
 // These cases spell clock times, and the UI shows them in the user's zone, so
 // they run in Asia/Dubai (UTC+4, no DST) and expect the UTC instants shifted by
 // four hours. A zone other than UTC makes a caller that hard-codes UTC fail.
-export const runnerZone = process.env.TZ
+const runnerZone = process.env.TZ
 beforeAll(() => {
   process.env.TZ = "Asia/Dubai"
 })

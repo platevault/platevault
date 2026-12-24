@@ -118,4 +118,9 @@ describe("planning words", () => {
     expect(unknownReasonText(m, "no_site")).toBe(m.targets_reason_no_site())
     expect(presetName(m, "best_tonight_broadband")).toBe(m.targets_preset_best())
   })
+
+  it("names the built-in presets as spec 072 does (PLAN-TGT-AC-09, AC-11)", () => {
+    expect(presetName(m, "best_tonight_broadband")).toBe("Best tonight (broadband)")
+    expect(presetName(m, "fits_nicely")).toBe("Fits nicely")
+  })
 })

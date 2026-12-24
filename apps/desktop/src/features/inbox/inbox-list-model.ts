@@ -17,7 +17,7 @@ import { masterLabel } from '@/lib/master-label';
 // ── Sort model ────────────────────────────────────────────────────────────────
 
 export type InboxSortCol = 'detection' | 'type' | 'count' | 'format';
-export type SortDir = 'asc' | 'desc';
+type SortDir = 'asc' | 'desc';
 
 export interface InboxSort {
   col: InboxSortCol;
@@ -37,7 +37,7 @@ export const DEFAULT_INBOX_SORT: InboxSort = { col: 'detection', dir: 'asc' };
  * (`inbox_items.needs_review`), not a guess derived from `groupKey`.
  * `groupKey` now carries classification identity only.
  */
-export function isNeedsReview(item: InboxListItem): boolean {
+function isNeedsReview(item: InboxListItem): boolean {
   return item.needsReview;
 }
 
@@ -58,7 +58,7 @@ export function isNeedsReview(item: InboxListItem): boolean {
  * Scoped to pre-confirm states only — a `plan_open`/`resolved` item is never
  * relabeled by this.
  */
-export function isUnresolvedClassification(item: InboxListItem): boolean {
+function isUnresolvedClassification(item: InboxListItem): boolean {
   return (
     item.classificationResult === 'unclassified' &&
     (item.state === 'pending_classification' || item.state === 'classified')
@@ -121,7 +121,7 @@ export function classificationMod(item: InboxListItem): string {
 }
 
 /** Short, uppercase format tag shown in the Format column. */
-export function formatTag(item: InboxListItem): string {
+function formatTag(item: InboxListItem): string {
   if (item.lane === 'video') return 'VIDEO';
   if (item.format === 'xisf') return 'XISF';
   if (item.format === 'mixed') return 'MIXED';
@@ -145,7 +145,7 @@ export function formatDisplayLabel(item: InboxListItem): string {
  * (Windows roots) separators. Falls back to the whole string when there is
  * no separator (e.g. a bare drive letter).
  */
-export function pathBasename(absolutePath: string): string {
+function pathBasename(absolutePath: string): string {
   const trimmed = absolutePath.replace(/[/\\]+$/, '');
   const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   return idx === -1 ? trimmed : trimmed.slice(idx + 1);
@@ -269,7 +269,7 @@ export function compareItems(
 // ── Flattened visual-row model (drives grouping + windowing) ─────────────────
 
 /** A collapsible group header row. */
-export interface HeaderVisualRow {
+interface HeaderVisualRow {
   kind: 'header';
   path: string;
   node: GroupNode<InboxListItem>;
@@ -292,7 +292,7 @@ export interface ItemVisualRow {
  * carries no `originalIdx` and no item — there is no item identity to select
  * or confirm.
  */
-export interface SourceGroupVisualRow {
+interface SourceGroupVisualRow {
   kind: 'sourceGroup';
   group: InboxSourceGroupListItem;
 }

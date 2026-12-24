@@ -37,8 +37,10 @@ pub enum ApplyBlocker {
     OperationRunning { operation_id: Uuid, kind: ProjectOperationKind },
     /// No processing location chosen yet; there is no assumed root.
     NoProcessingLocation,
-    /// The chosen processing location is missing, not a real folder or not
-    /// writable; another must be chosen, never substituted (PREP-AC-09).
+    /// The chosen processing location is missing, not a real folder, not
+    /// writable, or refused by the Project folder guard (it overlaps a
+    /// registered location or is a system folder, PREP-FR-22); another must be
+    /// chosen, never substituted (PREP-AC-09).
     ProcessingLocationUnavailable { path: NativePath, detail: String },
     /// Before the first Apply the Project folder already holds something
     /// `PlateVault` didn't make (PREP-AC-02).

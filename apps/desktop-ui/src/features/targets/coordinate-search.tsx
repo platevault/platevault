@@ -36,7 +36,7 @@ function parse(text: string): number | null {
 }
 
 /** The cone the fields name, or the first field that does not hold one. */
-export function readCone(m: Messages, input: Record<ConeField, string>): { cone: Cone } | { errors: Partial<Record<ConeField, string>> } {
+function readCone(m: Messages, input: Record<ConeField, string>): { cone: Cone } | { errors: Partial<Record<ConeField, string>> } {
   const ra = parseRa(input.ra)
   const dec = parseDec(input.dec)
   const radius = parse(input.radius)

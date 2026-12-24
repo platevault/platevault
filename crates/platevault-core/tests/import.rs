@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -293,7 +295,7 @@ fn item<'a>(operation: &'a ImportOperation, relative: &str) -> &'a ImportItem {
 }
 
 fn destination_text(item: &ImportItem) -> String {
-    item.destination_path.as_ref().map(NativePath::display).unwrap_or_default()
+    item.destination_path.as_ref().map_or_default(NativePath::display)
 }
 
 fn reason_code(item: &ImportItem) -> Option<ReasonCode> {
@@ -985,6 +987,7 @@ async fn scan_unlinked_dark(fixture: &Fixture) {
 }
 
 /// The error inside any path or identity scope.
+#[cfg(unix)]
 fn unscoped(error: &LibraryError) -> &LibraryError {
     match error {
         LibraryError::Context { error, .. } => unscoped(error),

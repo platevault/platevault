@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef } from "react"
 import { useMessages } from "@/app/preferences"
+import { Placeholder } from "@/components/app/feedback"
 import type { Messages } from "@/lib/i18n"
 /** The data around the star, the fitted model, or their difference. */
 export type CutoutKind = "observed" | "fitted" | "residual"
@@ -37,7 +38,7 @@ function Cutout({ star, kind, render }: { star: CutoutStar; kind: CutoutKind; re
   return (
     <figure className="space-y-1">
       {unavailable ? (
-        <span className="flex size-20 items-center justify-center rounded-sm border border-dashed p-1 text-center text-xs text-muted-foreground">{m.frame_no_fit()}</span>
+        <Placeholder className="size-20 p-1">{m.frame_no_fit()}</Placeholder>
       ) : (
         <canvas ref={canvas} width={CUTOUT_SIZE} height={CUTOUT_SIZE} className="size-20 rounded-sm border [image-rendering:pixelated]" role="img" aria-label={m.frame_cutout_label({ kind: name, id: star.id })} />
       )}

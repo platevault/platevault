@@ -38,6 +38,7 @@ pub use adoption_io::*;
 mod attempt;
 #[allow(clippy::wildcard_imports)]
 use attempt::*;
+mod in_place;
 mod own_copy;
 pub use own_copy::*;
 mod reviews;

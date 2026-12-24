@@ -38,7 +38,7 @@ The rebuild journeys follow the **harness v5** design, the clickable prototype t
 
 Both desktop MCP profiles apply to development rebuild validation. A functional Tauri MCP bridge is mandatory, binds only to loopback, and drives the actual Tauri backend and webview. Mock IPC is never validation evidence. Production MCP shipping is optional future work.
 
-New rebuild surfaces are `locations`, `indexing`, `home`, `import`, `view-review`, `frame-review`, `preparation`, `results` and `planning`. `view-review` is the Project page with its Sessions, Calibrate, View and Output steps and its Wrap up… dialog (PRJ-FR-07); it first hosted a processing run's steps, which the F4 model removes. Harness v5 adds `issues` (issues on their rows and the severity counters; there is no Issues hub, D-W92), `status-bar` (locations online, selection count, running work, notification history), `wrap-up` (the Project's Wrap up ▾ menu; no stage since D-W174), `project-trash` and `mosaic-editor` (both gone with runs under F4), `calibration-process` (stacking raw calibration frames into masters), `duplicates` (automatic duplicate scan and the Duplicates review), `appearance`, `i18n`, `naming`, `goal-templates`, `applications` and `keyboard`. `wrap-up` replaces `done-archive-sheet`, and the Storage page is gone in v5 (P-STO2), so `storage` and `filing` belong only to the retired J30. Their implementation paths are assigned by each active feature plan before changed-path validation; until then the "Harness v5 design map" below routes prototype changes. Existing surface keys retain their legacy mappings until a new path is implemented; validators explicitly choose rebuild journey IDs rather than treating old runs as current proof.
+New rebuild surfaces are `locations`, `indexing`, `home`, `import`, `view-review`, `frame-review`, `preparation`, `results` and `planning`. `view-review` is the Project page with its Sessions, Calibrate, View and Output steps and its Wrap up… dialog (PRJ-FR-07); it first hosted a processing run's steps, which the F4 model removes. Harness v5 adds `issues` (issues on their rows and the severity counters; there is no Issues hub, D-W92), `status-bar` (locations online, selection count, running work, notification history), `wrap-up` (the Project's Wrap up ▾ menu; no stage since D-W174), `project-trash` and `mosaic-editor` (both gone with runs under F4), `calibration-process` (stacking raw calibration frames into masters), `duplicates` (automatic duplicate scan and the Duplicates review), `appearance`, `i18n`, `naming`, `goal-templates`, `applications` and `keyboard`. `wrap-up` replaces `done-archive-sheet`, and the Storage page is gone in v5 (P-STO2), so `storage` and `filing` belong only to the retired J30. The "Surface map" below maps the `apps/desktop-ui` paths to them. Existing surface keys retain their legacy mappings; validators explicitly choose rebuild journey IDs rather than treating old runs as current proof.
 
 Fixture permissions, disconnects, Trash, archive and header-patch checks operate only on generated or public sample files. The user authorized resetting existing application databases for this run; originals, credentials and unrelated work remain protected. Each authored journey's unqualified fixture or capability prerequisite remains an implementation acceptance obligation, not a waived verification gap.
 
@@ -233,12 +233,38 @@ validation. Agent judgment bridges anything unmapped.
 
 | path glob | surfaces |
 |---|---|
+| `apps/desktop-ui/src/features/library/home-*` | home, planning |
+| `apps/desktop-ui/src/features/library/import-*`, `apps/desktop-ui/src/features/library/ingestions.tsx` | import |
+| `apps/desktop-ui/src/features/library/duplicates-review.tsx` | duplicates |
+| `apps/desktop-ui/src/features/library/library-cleanup.tsx` | cleanup |
+| `apps/desktop-ui/src/features/library/calibration-*`, `apps/desktop-ui/src/features/library/master-versions.tsx` | calibration |
+| `apps/desktop-ui/src/features/library/calibration-process.tsx` | calibration-process |
+| `apps/desktop-ui/src/features/library/session*`, `apps/desktop-ui/src/features/library/edit-session.tsx`, `apps/desktop-ui/src/features/library/correct-metadata.tsx` | sessions |
+| `apps/desktop-ui/src/features/library/add-to-project.tsx`, `apps/desktop-ui/src/features/library/create-project.ts` | sessions, projects |
+| `apps/desktop-ui/src/features/projects/**` | projects |
+| `apps/desktop-ui/src/features/projects/wrap-up*`, `apps/desktop-ui/src/features/projects/close-run.ts`, `apps/desktop-ui/src/features/projects/clean-up-session.ts` | wrap-up |
+| `apps/desktop-ui/src/features/projects/planning*`, `apps/desktop-ui/src/features/projects/plan-criteria-override.tsx` | planning |
+| `apps/desktop-ui/src/features/review/**` | frame-review |
+| `apps/desktop-ui/src/features/targets/**` | targets, planning |
+| `apps/desktop-ui/src/features/settings/**` | settings |
+| `apps/desktop-ui/src/features/settings/setup-pages.tsx`, `apps/desktop-ui/src/features/settings/locations*` | onboarding, locations |
+| `apps/desktop-ui/src/features/settings/appearance-page.tsx` | appearance |
+| `apps/desktop-ui/src/features/settings/applications-page.tsx` | applications |
+| `apps/desktop-ui/src/features/settings/naming-page.tsx` | naming |
+| `apps/desktop-ui/src/features/settings/goal-templates-page.tsx` | goal-templates |
+| `apps/desktop-ui/src/features/settings/equipment*`, `apps/desktop-ui/src/features/settings/rig-*` | equipment |
+| `apps/desktop-ui/src/features/settings/sites-page.tsx` | observing-sites |
+| `apps/desktop-ui/src/features/settings/activity-page.tsx` | activity |
+| `apps/desktop-ui/src/app/status-bar.tsx` | status-bar |
+| `apps/desktop-ui/src/app/row-issues.ts` | issues |
+| `apps/desktop-ui/src/app/shortcuts.tsx`, `apps/desktop-ui/src/app/command-palette.tsx` | keyboard, shell |
+| `apps/desktop-ui/src/app/**` | shell |
+| `apps/desktop-ui/messages/**` | i18n |
 | `apps/desktop/src/features/setup/**` | setup, data-sources |
 | `apps/desktop/src/features/inventory/**` | data-sources |
 | `apps/desktop/src/features/inbox/**` | inbox-confirm |
 | `apps/desktop/src/features/sessions/**` | sessions |
 | `apps/desktop/src/features/projects/**` | projects |
-| `apps/desktop/src/features/guided/**` | onboarding |
 | `apps/desktop/src/features/onboarding/**` | onboarding |
 | `apps/desktop/src/features/targets/**` | targets |
 | `apps/desktop/src/shared/observing-sites/**` | observing-sites |
@@ -266,66 +292,12 @@ validation. Agent judgment bridges anything unmapped.
 | `apps/desktop/src-tauri/src/library_shell.rs` | locations, indexing, sessions, targets, equipment, activity |
 | `apps/desktop/src-tauri/src/commands/library.rs` | locations, indexing, sessions, targets, equipment, activity |
 
-(Globs verified against the tree 2026-07-15; the Cleanup/AuditLog/Equipment
+(The `apps/desktop-ui` rows were checked against the tree at `origin/main` d978a6bc8: every glob matches at least one file. The other globs were verified against the tree 2026-07-15; the Cleanup/AuditLog/Equipment
 pages live as files inside `features/settings/`, so those rows are
 file-prefix globs that refine the broader `settings` row. The library rows
 follow `specs/064-library-inventory/plan.md` and the paths on the
 `064-library-backend` branch at 0462f5b0. Validators should
 still trust the repo over this table and propose corrections.)
-
-### Harness v5 design map
-
-The rebuild journeys follow the harness v5 design (see "Clean rebuild
-validation"). Until the production frontend exists, a change to the v5
-prototype or its design docs is the signal that a journey may need a behavior
-delta. These globs live on the `ui-harness-v5` branch, under
-`apps/prototype/`; prefix each with that directory. A change to
-`design/HARNESS-V5-IA.md` or `design/HARNESS-V5-FEEDBACK-R1.md` touches every
-journey whose surfaces its changed section names.
-
-| path glob (under `apps/prototype/`) | surfaces |
-|---|---|
-| `src/features/t1/setup/**` | onboarding, locations, indexing |
-| `src/features/t1/settings/locations-page.tsx` | locations, settings |
-| `src/features/t1/settings/sites-page.tsx`, `src/domain/sites.ts` | observing-sites, planning, settings |
-| `src/features/t1/settings/appearance-page.tsx`, `src/app/appearance.tsx`, `src/app/themes.ts`, `src/themes.css` | appearance, settings |
-| `src/features/t1/settings/target-lookup-page.tsx` | targets, settings |
-| `src/features/t4/applications.tsx`, `src/features/t4/profile-parts.tsx` | applications, preparation, settings |
-| `src/lib/i18n.ts`, `messages/**` | i18n, appearance |
-| `src/app/shell.tsx`, `src/app/navigation.ts`, `src/app/history.tsx` | shell, keyboard |
-| `src/app/command-palette.tsx`, `src/app/shortcuts.tsx`, `src/components/app/row-menu.tsx`, `src/components/app/data-table.tsx` | keyboard, shell |
-| `src/app/issues-hub.tsx`, `src/store/issues.ts`, `src/domain/issues.ts` | issues, status-bar |
-| `src/app/status-bar.tsx`, `src/app/status-selection.ts`, `src/store/notifications.ts`, `src/store/operations.ts` | status-bar, activity |
-| `src/components/app/refusal.tsx` | shell, issues |
-| `src/features/v5/a-home/home.tsx` | home |
-| `src/features/v5/a-home/import*`, `src/domain/devices.ts` | import, locations |
-| `src/features/v5/a-home/session*`, `src/features/v5/a-home/sessions.tsx`, `src/domain/corrections.ts` | sessions |
-| `src/domain/indexing.ts` | indexing, sessions, locations |
-| `src/features/v5/b-projects/**` | projects |
-| `src/features/v5/b-projects/goals.tsx`, `src/features/v5/b-projects/new-project.tsx` | projects, goal-templates |
-| `src/features/v5/b-projects/mosaic-editor.tsx` | mosaic-editor, projects |
-| `src/features/v5/b-projects/wrap-up.tsx` | wrap-up, projects |
-| `src/features/v5/b-projects/trash.tsx` | project-trash, projects |
-| `src/features/v5/c-runs/**`, `src/domain/membership.ts` | view-review |
-| `src/features/v5/c-runs/calibrate-step.tsx`, `src/domain/calibration.ts` | calibration, view-review |
-| `src/features/v5/c-runs/prepare-step.tsx`, `src/domain/verification.ts` | preparation, view-review |
-| `src/features/v5/c-runs/results-step.tsx` | results, view-review |
-| `src/features/v5/c-runs/done-step.tsx` | cleanup, view-review |
-| `src/features/v5/d-review/**`, `src/domain/measurement.ts` | frame-review |
-| `src/features/v5/e-targets-plan-settings/target*`, `src/domain/sky.ts` | targets, planning |
-| `src/features/v5/e-targets-plan-settings/good-tonight.ts`, `src/features/v5/e-targets-plan-settings/moon-limits.tsx`, `src/features/v5/e-targets-plan-settings/sky-tonight.ts`, `src/domain/planning.ts`, `src/store/actions/planning.ts` | planning, targets |
-| `src/features/v5/e-targets-plan-settings/calibration*`, `src/domain/calibration-library.ts`, `src/domain/calibration-process.ts`, `src/store/actions/calibration.ts` | calibration, calibration-process |
-| `src/features/v5/e-targets-plan-settings/settings-calibration.tsx` | calibration-process, settings |
-| `src/features/v5/e-targets-plan-settings/settings-equipment.tsx` | equipment, settings |
-| `src/features/v5/e-targets-plan-settings/settings-goal-templates.tsx` | goal-templates, settings |
-| `src/features/v5/e-targets-plan-settings/settings-naming.tsx`, `src/domain/templates.ts` | naming, settings |
-| `src/features/t1/components/duplicates-review.tsx`, `src/domain/storage.ts`, `src/store/actions/storage.ts` | duplicates, locations |
-| `src/store/actions/trash.ts` | project-trash, wrap-up, cleanup, duplicates |
-| `src/features/v5/e-targets-plan-settings/activity.tsx` | activity |
-
-(Globs verified against `ui-harness-v5` at 4f470775, after Round 5 merged Plan
-into the Targets page and removed the Storage page. Round 6 is not yet built;
-correct the globs when its files land.)
 
 ## Intent-evidence sources
 

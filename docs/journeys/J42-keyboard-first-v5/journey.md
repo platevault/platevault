@@ -73,9 +73,9 @@ Done means:
 
 ### S3a — Move through a table with the keyboard {#S3a}
 
-- **Do:** On Sessions, with the search field empty, press Tab until a session row has focus. Press ↓ twice, then **End**, **Home**, **Page Down** and **Page Up**. Press Space, read the batch bar, and press Space again. Press **⇧F10**, read the menu, then press **Esc**; on the `desktop-ui-macos` lane, press **fn** with it where the keyboard's top row is set to media keys. On the `desktop-ui` (Windows) lane only, press the Menu key, then **Esc**. Press Tab until focus leaves the table, then press Shift+Tab once.
+- **Do:** On Sessions, with the search field empty, press Tab until a session row has focus. Press ↑ from the first row, ← and → along the header, then ↓ to come back. Press ↓ twice, then **End**, **Home**, **Page Down** and **Page Up**. Press Space, read the batch bar, and press Space again. Press **⇧F10**, read the menu, then press **Esc**; on the `desktop-ui-macos` lane, press **fn** with it where the keyboard's top row is set to media keys. On the `desktop-ui` (Windows) lane only, press the Menu key, then **Esc**. Press Tab until focus leaves the table, then press Shift+Tab once.
 - **Expect:**
-  - Tab lands on the table's current row, its first row on this first visit. The table header's select-all and sort controls each keep their own Tab stops.
+  - Tab lands on the table's current row, its first row on this first visit; the header's select-all and sort buttons take no Tab stop. ↑ on the first row moves to the header, ←, →, Home and End move along its controls, Space or Enter acts on the focused one (a sort button sorts, select-all selects every shown row) and ↓ returns to the current row.
   - ↓ moves one row each time, **End** to the last row and **Home** to the first, and **Page Down** and **Page Up** move by one screen of rows. Focus and the current row move together.
   - The first Space selects the focused row, and the batch bar replaces the toolbar with `1 selected`; the second Space clears it, and the toolbar returns.
   - **⇧F10** opens the row's menu, named after the row, on both lanes, and on the `desktop-ui` lane the Menu key opens the same menu. **Esc** closes it, and focus is back on the row. On the `desktop-ui-macos` lane, **⇧F10** is the only key that opens the row's context menu; the row's `⋯`, reached with Tab, opens the same items with Enter or Space.
@@ -189,7 +189,7 @@ Done means:
 - SC3: Typing in a field (S3, S9) triggers 0 shortcuts. With single-key shortcuts off (S8), 0 single-key shortcuts fire, and ⌘K still opens the palette.
 - SC4: Focus returns to the opener after each of these 4 closes: the shortcuts dialog (S1), the row menu (S4), the sheet (S6) and the palette (S8). After Cancel it lands on the bell (S7).
 - SC5: No Project is duplicated or closed (S5, S14), no import starts (S6), no Apply starts (S12), and no registered source file changes (S15).
-- SC6: In each table the user tabs into, 0 rows other than the current one take a Tab stop, and Space selects 1 row with single-key shortcuts on (S3a) and 0 with them off (S8).
+- SC6: In each table the user tabs into, 0 rows other than the current one and 0 header controls take a Tab stop, and Space selects 1 row with single-key shortcuts on (S3a) and 0 with them off (S8).
 
 ## Known gaps
 
@@ -199,7 +199,7 @@ Done means:
 - G4: Out of scope for this journey: frame review's keyboard. There Review's own handler keeps ↑/↓ and Space, and a frame row that takes focus through Home, End, Page Up or Page Down becomes the current frame. The filmstrip view, Compare (C), the review filters (⌥1 to ⌥4), Unreviewed (U), Pick (P, Shift+P), the review shortcuts sheet and palette actions such as theme and language are out of scope too. J22/S11a covers P, Shift+P and the filters with a pointer.
 - G5: Out of scope for this journey: the order in which Tab reaches each region (toolbar, source list, page, status bar), which the v5 design doesn't state, and the focus target after a row is removed. FR-037 sets that target after a confirmed action removes a row: the next row, or the previous one when the last row goes (the owner's P-KBD1). No step here removes a row, because no keystroke in this journey trashes, moves or deletes anything.
 - G6: Unresolved implementation qualification: no screen-reader check (VoiceOver on macOS, NVDA on Windows) has confirmed how a table's current row, its selection and its row menu are announced. Blocks readiness.
-- G7: (dissolved 2026-10-17): HARNESS-V5-FEEDBACK-R1.md "Tables and the keyboard" records both rules as the owner's (P-KBD1, OWNER, 2026-10-16): the header row keeps its stops (S3a), and after an action removes the last row focus moves to the previous one (G5, FR-037). The record does not say where the header stops fall in the Tab order, so S3a asserts only that they exist.
+- G7: (reopened 2026-12-23, astro_plan-dviwq): P-KBD1 (OWNER, 2026-10-16) kept the header's stops. The rc.4 walk (F-48) found 9 of them on Sessions (select-all and 8 sort buttons) before the first row, against SC6's "one stop per table". The header is now reached by arrow keys (S3a). This reverses that part of the owner's 2026-10-16 ruling, so the owner confirms it.
 
 ## Delta log
 - **Δ2** 2026-10-15 · S1, S5, S9, S10, S11, S12, S13, S14 · behavior-change
@@ -220,3 +220,6 @@ Done means:
 - **Δ7** 2026-12-10 · S9, S14 · behavior-change
   The Wrap up ▾ dropdown is gone. S14 opens **Wrap up…** from the Project menu with the keyboard: one dialog on Clean up with the steps Clean up, Move to Trash and Finish, where Escape closes it and focus returns to the Project menu button.
   Evidence: D-W180 (owner's ruling of 2026-12-10, astro_plan-96voe), 063 FR-024, PRJ-FR-14 · by: w1-ui (intent-gated)
+- **Δ8** 2026-12-23 · S3a, SC6, G7 · behavior-change
+  A table's header controls (select-all, sort buttons) take no Tab stop: ↑ on the first row reaches them and ←, →, Home and End move along them. G7 reopens, because this reverses the header-stops part of P-KBD1 and the owner confirms it.
+  Evidence: rc.4 walk F-48 (astro_plan-dviwq) · SC6 · by: w1-ui

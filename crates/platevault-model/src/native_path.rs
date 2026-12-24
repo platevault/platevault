@@ -124,6 +124,15 @@ pub enum PathSensitivity {
 }
 
 impl VolumeIdentity {
+    /// Whether both name one volume: the same filesystem and a recorded,
+    /// equal stable id. An unrecorded id proves nothing.
+    #[must_use]
+    pub fn same_volume(&self, other: &Self) -> bool {
+        self.filesystem == other.filesystem
+            && self.stable_id.is_some()
+            && self.stable_id == other.stable_id
+    }
+
     /// Validate remount-stable identity before making absence claims.
     ///
     /// # Errors

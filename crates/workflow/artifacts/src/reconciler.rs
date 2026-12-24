@@ -113,8 +113,7 @@ where
             // `rel` is a project-relative path; take the file name component.
             let file_name = Path::new(rel)
                 .file_name()
-                .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().to_ascii_lowercase());
             let outcome = if on_disk_lower.contains(&file_name) {
                 ReconcileOutcome::Seen
             } else if under_unreadable(output_dir, rel, &unreadable) {

@@ -64,10 +64,10 @@ function writeOrder(library: string, order: readonly HomeSectionId[]) {
   }
 }
 
-export const isDefaultOrder = (order: readonly HomeSectionId[]) => order.every((id, i) => id === DEFAULT_ORDER[i])
+const isDefaultOrder = (order: readonly HomeSectionId[]) => order.every((id, i) => id === DEFAULT_ORDER[i])
 
 /** `order` with `id` moved `by` places. */
-export function movedOrder(order: readonly HomeSectionId[], id: HomeSectionId, by: -1 | 1): readonly HomeSectionId[] {
+function movedOrder(order: readonly HomeSectionId[], id: HomeSectionId, by: -1 | 1): readonly HomeSectionId[] {
   const from = order.indexOf(id)
   const to = from + by
   if (from < 0 || to < 0 || to >= order.length) return order
