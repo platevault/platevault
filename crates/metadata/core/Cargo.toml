@@ -7,8 +7,14 @@ license.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+# specta and JSON-Schema derives for the types the wire contracts share.
+wire = ["dep:specta", "dep:schemars"]
+
 [dependencies]
+schemars = { workspace = true, optional = true }
 serde = { workspace = true }
+specta = { workspace = true, optional = true }
 skymath = "0.8.0"
 thiserror = { workspace = true }
 toml = "0.9.5"

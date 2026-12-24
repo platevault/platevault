@@ -45,6 +45,21 @@ pub enum FrameType {
     Flat,
 }
 
+/// Kind of calibration frame: dark, flat or bias. The one definition the
+/// session and handoff contracts share.
+///
+/// `calibration_core` (a standalone published crate) and the legacy
+/// `contracts_core::calibration::CalibrationKind` (it adds `BadPixelMap`, which
+/// the legacy bindings still name) keep their own until the legacy drop.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CalibrationKind {
+    Dark,
+    Flat,
+    Bias,
+}
+
 impl FrameType {
     /// Return the canonical lowercase string used in contracts.
     #[must_use]

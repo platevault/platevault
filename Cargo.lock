@@ -1252,6 +1252,7 @@ version = "0.1.0"
 dependencies = [
  "calibration-match",
  "domain_core",
+ "metadata_core",
  "platevault_model",
  "schemars 1.2.1",
  "serde",
@@ -1894,6 +1895,7 @@ dependencies = [
 name = "domain_core"
 version = "0.1.0"
 dependencies = [
+ "metadata_core",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -4037,8 +4039,10 @@ dependencies = [
 name = "metadata_core"
 version = "0.1.0"
 dependencies = [
+ "schemars 1.2.1",
  "serde",
  "skymath 0.8.0",
+ "specta",
  "thiserror 2.0.19",
  "toml 0.9.12+spec-1.1.0",
 ]
