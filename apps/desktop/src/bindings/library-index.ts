@@ -2864,7 +2864,8 @@ export const commands = {
 	 */
 	libraryBrowseFolder: (path: NativePathWire) => typedError<FolderListing, ErrorResponse>(__TAURI_INVOKE("library_browse_folder", { path })),
 	/**
-	 *  Pick a folder.
+	 *  Pick a folder. A request made while another picker is open returns
+	 *  `Ok(None)`, as a cancelled picker does: the first one is already visible.
 	 * 
 	 *  # Errors
 	 *  `SourceUnavailable` when the picker could not run; `InvalidInput` when it
