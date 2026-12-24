@@ -94,3 +94,8 @@ fn degenerate_grids_do_not_panic_and_cancel_returns_canceled() {
     let g = grid(8, 8, Layout::Mono, ramp);
     assert_eq!(measure_samples(&g, &p, &canceled).unwrap_err(), Canceled);
 }
+
+#[test]
+fn default_params_equal_the_published_parameter_list() {
+    assert_eq!(Params::default().entries().as_slice(), platevault_pixels::measure::PARAMETERS);
+}

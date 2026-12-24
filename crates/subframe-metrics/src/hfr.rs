@@ -1,5 +1,5 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Half-flux radius (R7): measured from samples, never derived from FWHM.
 
@@ -10,6 +10,7 @@ use crate::psf::FitSample;
 /// sample-center distances. A sample covers distances on both sides of its
 /// center, so the enclosed flux at a sample's distance counts half of that
 /// sample. `None` when the enclosed flux is not positive.
+#[must_use]
 pub fn half_flux_radius(
     samples: &[FitSample],
     cx: f64,
