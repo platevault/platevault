@@ -35,8 +35,9 @@ Repository evidence at HEAD establishes these constraints:
   `crates/persistence/core/src/repositories/equipment.rs:245`).
 - Calibration fingerprints store nullable scalar metadata and support dark,
   flat, and bias (`crates/persistence/core/migrations/0001_initial_schema.sql:198`).
-- Dark-flat is reserved in domain and contract enums, but it remains reachable
-  in Inbox classification, grouping, override, and display helpers
+- At the time of writing, dark-flat was reserved in domain and contract enums
+  and remained reachable (removed since: spec 068 CAL-FR-29; D5 below is
+  amended) in Inbox classification, grouping, override, and display helpers
   (`crates/metadata/core/src/lib.rs:24`,
   `crates/app/inbox/src/grouping/config.rs:66`,
   `apps/desktop/src/features/inbox/planPanelHelpers.ts:47`).
@@ -239,16 +240,19 @@ this feature; selection hands exact source sessions to the external processor.
   cooling mode, distributions, and policy provenance
   (`crates/persistence/core/migrations/0001_initial_schema.sql:198`).
 
-## D5 — Dark-flat detection terminates before Inbox materialization
+## D5 — Dark flats are dropped (amended 2026-12-23, spec 068 CAL-FR-29)
 
-**Decision**: Keep `DarkFlat` in internal parsers and reserved domain enums.
-When scan classification detects it, record a diagnostic counter or log entry
-and return no Inbox candidate. Do not create source sub-items, breakdown rows,
-plan items, sessions, match candidates, or user controls.
+**Decision**: There is no `DarkFlat` kind in parsers, domain enums or
+contracts. A value that spec 068 CAL-FR-29 names (for example "Dark Flat")
+reads Unknown, as any unparsed IMAGETYP does, and enters Inbox as Unknown. It
+is never read as dark, flat or bias. Do not create dark-flat source
+sub-items, breakdown rows, plan items, sessions, match candidates, or user
+controls. The error code `calibration.dark_flat_unsupported` is removed.
 
-Every defensive downstream conversion from `DarkFlat` returns `None` or a typed
-unsupported error. No wildcard arm may map it to dark, flat, or bias. Manual
-reclassification excludes it from both source and destination choices.
+Manual reclassification offers no dark-flat choice as source or destination.
+
+The original decision (keep `DarkFlat` in internal parsers and reserved enums,
+return no Inbox candidate) is superseded.
 
 **Rationale**:
 
@@ -631,7 +635,7 @@ The stress fixture includes:
 | Infer missing identity metadata from adjacent frames | Converts absence into fabricated identity and can irreversibly misgroup sessions. |
 | Treat capture-software profiles as equipment identities | One software profile can drive many cameras and image trains. |
 | Use one global filter table for flat identity | Captured labels are meaningful only within an optical profile and may collide across equipment. |
-| Let dark-flat reach Inbox and hide it in the UI | Leaves plans, sessions, and fallback conversions reachable. |
+| Keep a dark-flat kind and hide it in the UI | Leaves plans, sessions, and fallback conversions reachable. |
 | Mutate framing membership and retain audit text only | Audit text cannot reconstruct exact accepted membership or adjacency. |
 | Store a precomputed transitive closure first | Adds write amplification before recursive CTEs have failed the measured fixture. |
 | Add a graph database | Duplicates transaction and deployment concerns for a topology SQLite can query locally. |

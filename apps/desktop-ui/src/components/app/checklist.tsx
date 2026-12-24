@@ -29,9 +29,9 @@ import { Progress } from "@/components/ui/progress"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
-export type ChecklistAction = Pick<Action, "id" | "label" | "run" | "unavailable" | "opensDialog">
+type ChecklistAction = Pick<Action, "id" | "label" | "run" | "unavailable" | "opensDialog">
 
-export interface ChecklistItem {
+interface ChecklistItem {
   id: string
   label: string
   done: boolean

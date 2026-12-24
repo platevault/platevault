@@ -1,0 +1,63 @@
+name: "Bug report"
+description: "Report a crash, wrong result or broken behavior."
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not post private data such as user names or host names. For security vulnerabilities, use the private vulnerability report on the Security tab."
+  - type: input
+    id: version
+    attributes:
+      label: "App version"
+      description: "Settings, About."
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: "Operating system"
+      description: "For example Windows 11, macOS 15, Ubuntu 24.04."
+    validations:
+      required: true
+  - type: input
+    id: library-size
+    attributes:
+      label: "Library size"
+      description: "Approximate sessions and files, for example 200 sessions, 40k files."
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to reproduce"
+      placeholder: "1. \n2. \n3. "
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: "What happened"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Expected behavior"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Logs"
+      description: "Relevant log lines or an error message. Redact paths and names you do not want public."
+      render: "text"
+    validations:
+      required: false
+  - type: checkboxes
+    id: duplicates
+    attributes:
+      label: "Duplicate search"
+      options:
+        - label: "I searched existing issues for duplicates"
+          required: true

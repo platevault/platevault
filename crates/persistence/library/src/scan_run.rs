@@ -121,7 +121,7 @@ impl Catalog {
     /// mid-scan revokes no keep and may count a return twice (never another
     /// frame's keep); persist it if a scan ever outlives its catalog.
     fn run_counts(&self, operation_id: Uuid) -> RunCounts {
-        self.marks().get(&operation_id).map(|marks| marks.counts.clone()).unwrap_or_default()
+        self.marks().get(&operation_id).map_or_default(|marks| marks.counts.clone())
     }
 
     /// The operation reached a terminal state: its marks end.

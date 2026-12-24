@@ -165,20 +165,6 @@ globalStyle(`${detailBody} .pv-detail__header`, { flexShrink: 0 });
 
 // ── Resize handle ─────────────────────────────────────────────────────────────
 
-export const resizeHandle = style({
-  position: 'absolute',
-  top: 0,
-  left: '-3px',
-  width: '6px',
-  height: '100%',
-  cursor: 'col-resize',
-  zIndex: 1,
-  touchAction: 'none',
-  selectors: {
-    '&:hover, &:active': { background: vars.accent, opacity: 0.4 },
-  },
-});
-
 // ── Dock placement control ────────────────────────────────────────────────────
 // Icon-only 28px buttons for the Auto/Bottom/Right placement SegControl.
 
@@ -197,7 +183,7 @@ globalStyle(`${dockPlacementControl}.pv-seg`, { height: '28px' });
 
 // ── Dense sortable table (sessions + generic densetable) ─────────────────────
 
-export const denseTable = style({ tableLayout: 'auto' });
+const denseTable = style({ tableLayout: 'auto' });
 
 globalStyle(`${denseTable} th`, { userSelect: 'none' });
 
@@ -205,13 +191,13 @@ globalStyle(`${denseTable} td, ${denseTable} th`, {
   padding: `${uvars.sp1} ${uvars.sp3}`,
 });
 
-export const denseTableRowBase = style({ cursor: 'pointer' });
+const denseTableRowBase = style({ cursor: 'pointer' });
 
 globalStyle(`${denseTable} ${denseTableRowBase}:hover td`, {
   background: vars.surface,
 });
 
-export const denseTableRowSelected = style({});
+const denseTableRowSelected = style({});
 
 globalStyle(`${denseTable} ${denseTableRowSelected} td`, {
   background: vars.accentBg,
@@ -219,58 +205,4 @@ globalStyle(`${denseTable} ${denseTableRowSelected} td`, {
 
 // ── Shared table-cell helpers ─────────────────────────────────────────────────
 
-export const cellNum = style({
-  fontVariantNumeric: 'tabular-nums',
-  textAlign: 'right',
-});
-
-export const cellMono = style({
-  fontFamily: vars.fontMono,
-  fontSize: uvars.textXs,
-  color: vars.textSecondary,
-});
-
-export const cellMuted = style({ color: vars.textMuted });
-
-export const sessionsTargetCell = style({
-  fontWeight: uvars.weightMedium,
-  color: vars.text,
-});
-
-export const sessionsProjectsCell = style({
-  display: 'flex',
-  flexWrap: 'wrap',
-  gap: uvars.sp1,
-});
-
-export const sessionsWarnIcon = style({
-  color: vars.textMuted,
-  marginRight: uvars.sp1,
-  verticalAlign: 'middle',
-});
-
 // ── Shared list-table viewport ────────────────────────────────────────────────
-
-export const listTable = style({
-  display: 'flex',
-  flexDirection: 'column',
-  flex: 1,
-  minHeight: 0,
-  height: '100%',
-});
-
-export const listTableScroll = style({ flex: 1 });
-
-export const listTableFoot = style({
-  flexShrink: 0,
-  padding: `${uvars.sp1} ${uvars.sp3}`,
-  borderTop: `1px solid ${vars.border}`,
-  fontSize: uvars.textXs,
-  color: vars.textMuted,
-});
-
-export const listTableEmpty = style({
-  padding: uvars.sp4,
-  color: vars.textMuted,
-  fontSize: uvars.textSm,
-});

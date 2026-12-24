@@ -224,7 +224,7 @@ export function filterEntries(rows: Entry[], query: string, from: string, to: st
 const csvCell = (text: string) => `"${text.replaceAll('"', '""')}"`
 
 /** The rows as CSV, one line per entry, headers first. */
-export function entriesCsv(m: Messages, rows: Entry[]): string {
+function entriesCsv(m: Messages, rows: Entry[]): string {
   const lines = [[m.activity_what(), m.activity_outcome(), m.activity_detail(), m.activity_entity(), m.activity_actor(), m.activity_when()], ...rows.map((e) => [e.what, outcomeLabel(e), e.detail ?? "", e.entity ?? "", e.actor ?? "", e.startedAt ?? ""])]
   return `${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`
 }

@@ -199,7 +199,7 @@
       "spec": "068-calibration-inputs CAL-FR-01, CAL-FR-03, CAL-FR-09, CAL-FR-19, CAL-FR-20, CAL-FR-21, CAL-FR-22; 064-library-inventory LIB-FR-23, LIB-FR-24; D-W101, D-W102, D-W103, D-W104, D-W105",
       "action": "Import light sessions with compatible flats, darks and bias, read each import-review match state, then open the session's calibration details.",
       "expect": "A fully compatible match is pinned automatically on the session. Review shows each kind as pinned automatically, suggested for confirmation, or not found; a settled session has a pin or explicit No choice for every kind.",
-      "negative": "Unknown or incompatible evidence and matches outside their windows are never pinned automatically. Dark flats are never matched or assigned, and calibration does not wait for a Project step."
+      "negative": "Unknown or incompatible evidence and matches outside their windows are never pinned automatically. Calibration does not wait for a Project step."
     },
     {
       "flowStep": "E2",
@@ -649,7 +649,7 @@
       "spec": "068-calibration-inputs CAL-FR-19, CAL-FR-20, CAL-FR-21, CAL-FR-22, CAL-FR-23; 064-library-inventory LIB-FR-23, LIB-FR-26; 072-observing-plans PLAN-EQ-FR-07, PLAN-EQ-FR-08; D-W101, D-W102, D-W103, D-W104, D-W105, D-W106, D-W107, D-W114",
       "action": "Inspect the flat, dark and bias assignments made at ingestion, including rig versions, camera aliases, camera defaults and matches outside their windows.",
       "expect": "Flats match the same rig version and geometry rules; flats are matched per session, which has one rotation. Darks and bias match the session camera and capture time within a 365-day window, with separate dark and bias checks, pinned to the closest eligible version, and masters are preferred over raw sets. Unknown, incompatible or out-of-window matches require confirmation. Don't use darks and Don't use bias settle the matching session as No choices.",
-      "negative": "Dark flats are never matched, suggested or assigned. Rig edits do not change a session's recorded version or pinned calibration."
+      "negative": "Rig edits do not change a session's recorded version or pinned calibration."
     },
     {
       "flowStep": "Settings > Matching: the framing and calibration thresholds as one table (D-W148)",

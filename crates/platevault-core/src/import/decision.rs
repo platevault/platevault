@@ -230,14 +230,13 @@ fn file_subject(record: &ImportItemRecord) -> String {
         .as_ref()
         .map(|evidence| &evidence.fingerprint.identity)
         .filter(|identity| identity.volume.file_ids_stable)
-        .map(|identity| {
+        .map_or_default(|identity| {
             format!(
                 "{}:{}",
                 identity.volume.stable_id.as_deref().unwrap_or(""),
                 identity.file_id.as_deref().unwrap_or("")
             )
-        })
-        .unwrap_or_default();
+        });
     format!("{}:{}:{identity}", record.item.seq, record.item.sha256.as_deref().unwrap_or(""))
 }
 
@@ -247,8 +246,8 @@ pub(super) fn light_subject(record: &ImportItemRecord) -> String {
     format!(
         "{}:{}:{}",
         file_subject(record),
-        rig.map(|rig| rig.equipment_id.to_string()).unwrap_or_default(),
-        rig.and_then(|rig| rig.version_id).map(|id| id.to_string()).unwrap_or_default(),
+        rig.map_or_default(|rig| rig.equipment_id.to_string()),
+        rig.and_then(|rig| rig.version_id).map_or_default(|id| id.to_string()),
     )
 }
 

@@ -22,12 +22,7 @@ import {
   wireBasename,
 } from '@/lib/path';
 import { formatExposureSeconds } from '@/lib/format';
-export {
-  resolveRevealPath as resolveInboxRevealPath,
-  basename,
-  parentSegment,
-  wireBasename,
-};
+export { resolveRevealPath as resolveInboxRevealPath, basename, wireBasename };
 export { formatExposureSeconds };
 
 /** "exposureS" → "exposure S" (best-effort label for a registry key with no i18n entry). */

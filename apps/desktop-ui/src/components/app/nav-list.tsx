@@ -26,7 +26,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils"
 
 /** A route of the router, as the host would pass it to `<Link>`. */
-export interface NavTarget {
+interface NavTarget {
   to: string
   params?: Record<string, string>
   search?: Record<string, unknown>
@@ -47,7 +47,7 @@ interface NavRowBase {
 }
 
 /** A row that navigates. */
-export interface NavLinkItem extends NavRowBase {
+interface NavLinkItem extends NavRowBase {
   link: NavTarget
   badge?: NavBadge
 }

@@ -17,13 +17,13 @@
 import { useSyncExternalStore } from "react"
 import { useMediaQuery } from "@/lib/use-media-query"
 
-export type DockPlacement = "side" | "bottom"
+type DockPlacement = "side" | "bottom"
 
 /** The user's choice: "auto" follows the window width. */
 export type DockPin = "auto" | DockPlacement
 
 /** The window width from which the panel docks to the side. */
-export const DOCK_SIDE_FROM_PX = 1400
+const DOCK_SIDE_FROM_PX = 1400
 export const DOCK_MIN_WIDTH_PX = 320
 const DOCK_DEFAULT_WIDTH_PX = 384
 const KEY_PREFIX = "platevault.dock."

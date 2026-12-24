@@ -114,7 +114,7 @@ function focusRow(row: HTMLElement | null | undefined): boolean {
   return target != null
 }
 
-export interface DetailPanelProps {
+interface DetailPanelProps {
   detail: PageDetail
   dock: AdaptiveDock
   /** The widest the side panel may be: half the room beside it. */

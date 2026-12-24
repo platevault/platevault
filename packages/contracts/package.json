@@ -17,8 +17,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "ajv": "^8.17.1",
-    "zod": "^4.4.3"
+    "ajv": "^8.17.1"
   },
   "devDependencies": {
     "json-schema-to-typescript": "^15.0.4",

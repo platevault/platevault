@@ -29,7 +29,7 @@ import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { lookupQuery, settingsWrite } from "./queries"
 
-export function providerText(m: Messages, provider: LookupProvider): string {
+function providerText(m: Messages, provider: LookupProvider): string {
   return provider === "simbad" ? m.targets_source_simbad() : m.targets_source_sesame()
 }
 

@@ -35,7 +35,7 @@ import { useMediaQuery } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
 
 /** Below this width the sidebar is a drawer (1280 px at 200 % zoom stays usable). */
-export const NARROW_QUERY = "(max-width: 767.98px)"
+const NARROW_QUERY = "(max-width: 767.98px)"
 
 export interface AppBrand {
   name: string
@@ -43,7 +43,7 @@ export interface AppBrand {
 }
 
 /** What a sidebar slot knows about where it renders. */
-export interface SidebarContext {
+interface SidebarContext {
   /** The icon rail: rows keep their names as tooltips. */
   collapsed: boolean
   /** In the drawer: call after a row navigates, so the drawer closes. */
@@ -59,7 +59,7 @@ export interface AppFrameSidebar {
   utilities: (context: SidebarContext) => ReactNode
 }
 
-export interface AppFrameToolbar {
+interface AppFrameToolbar {
   /** After the sidebar button: Back and Forward. */
   leading?: ReactNode
   /** The free width between leading and trailing. */

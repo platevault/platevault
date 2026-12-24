@@ -12,7 +12,7 @@
  * refusal does not change by asking again and the user sees it at once.
  */
 import { QueryClient, queryOptions } from "@tanstack/react-query"
-import { data, library, type LibraryArgs, type LibraryCommand } from "./ipc"
+import { data, libraryReads, type LibraryArgs, type LibraryCommand } from "./ipc"
 
 /** The query client of the library frontend, with its local-IPC defaults. */
 export function createQueryClient(): QueryClient {
@@ -40,6 +40,6 @@ export function libraryKey<C extends LibraryCommand>(command: C, ...args: Partia
 export function libraryQuery<C extends LibraryCommand>(command: C, ...args: LibraryArgs<C>) {
   return queryOptions({
     queryKey: libraryKey(command, ...args),
-    queryFn: () => data(library[command](...args)),
+    queryFn: () => data(libraryReads[command](...args)),
   })
 }

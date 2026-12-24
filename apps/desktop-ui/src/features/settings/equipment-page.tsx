@@ -48,7 +48,7 @@ function colorText(m: Messages, kind: ColorKind | null): string {
 
 
 /** The field of view the library returns for the rig; Unknown while any value it needs is unknown. */
-export function fovText(m: Messages, rig: Rig): string {
+function fovText(m: Messages, rig: Rig): string {
   const fov = rig.fieldOfView
   if (!fov || fov.widthDeg === null || fov.heightDeg === null) return m.status_unknown()
   return m.equipment_fov_value({ width: formatDegrees(fov.widthDeg), height: formatDegrees(fov.heightDeg) })

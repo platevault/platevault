@@ -166,6 +166,7 @@ export function Sidebar() {
       <Link
         key={item.id}
         to={item.path}
+        data-guide-anchor={`nav.${item.id}`}
         className={clsx(sidebarItem, active && sidebarItemActive)}
         aria-label={item.label()}
         aria-current={active ? 'page' : undefined}

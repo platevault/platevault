@@ -12,7 +12,6 @@
 //! samples come from [`planning::target_night`]; each Filters band is graded
 //! by [`band_grade`], the rule Home's Tonight grades goals with.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
@@ -26,15 +25,22 @@ use crate::planning::{self, NightContext, TargetNight};
 use crate::rig::rig_in;
 use crate::targets::TargetQuery;
 use crate::{
-    AngularSize, Band, BandSeparation, BandState, BestWindow, BuiltinPreset, BuiltinPresetInfo,
-    Catalogue, DarknessWindow, FieldOfView, Fit, FitUnknownReason, ImgTimeZeroReason, LibraryError,
-    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, ObservingSite,
-    ObservingWindow, PlanCriteria, PlanningUnknownReason, PresetFilters, PresetRef, Recommendation,
-    Revision, RigFit, RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail,
-    TargetRecord, TargetRow, TargetsBasis, TargetsColumn, TargetsPage, TargetsPresets,
-    TargetsQuery, TargetsRig, TargetsSearchAction, TargetsSearchResult, TargetsSearchResults,
-    TargetsSearchSource, TargetsShow, TargetsSort, WindowUnavailableReason, FIT_MIN_COVERAGE,
+    Band, BandSeparation, BandState, BestWindow, BuiltinPreset, BuiltinPresetInfo, Catalogue,
+    DarknessWindow, ImgTimeZeroReason, LibraryError, MoonAvoidance, MoonAvoidanceCurve,
+    MoonCriterion, MyTargetMarks, NightMoon, ObservingSite, ObservingWindow, PlanCriteria,
+    PlanningUnknownReason, PresetFilters, PresetRef, Recommendation, Revision, RigFit,
+    RigSelection, SavedPreset, SimbadSearch, TargetActivity, TargetDetail, TargetRecord, TargetRow,
+    TargetsBasis, TargetsPage, TargetsPresets, TargetsQuery, TargetsRig, TargetsSearchAction,
+    TargetsSearchResult, TargetsSearchResults, TargetsSearchSource, TargetsShow,
+    WindowUnavailableReason,
 };
+
+mod field_fit;
+pub use field_fit::fit;
+mod sort;
+use sort::sort_rows;
+#[cfg(test)]
+use sort::{best_coverage, natural};
 
 /// The search source naming the provider that answered an online lookup.
 fn online_source(candidate: &crate::TargetCandidate) -> TargetsSearchSource {
@@ -506,7 +512,7 @@ impl Library {
 /// Whether the filter bar's search and, in My targets, its catalogues keep a
 /// record.
 fn bar_keeps(query: &TargetsQuery, candidate: &crate::TargetCandidate) -> bool {
-    let needle = query.text.as_deref().map(fold).unwrap_or_default();
+    let needle = query.text.as_deref().map_or_default(fold);
     let named = needle.is_empty() || names_match(candidate, &needle);
     let catalogued = query.show != TargetsShow::MyTargets
         || query.catalogues.is_empty()
@@ -775,43 +781,6 @@ fn listed(
 /// Every band of the Filters strip in display order.
 const BANDS: [Band; 7] = [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Sii, Band::Oiii];
 
-/// A Target's Fit in a rig's field (PLAN-TGT-FR-11). Coverage is the major
-/// axis as a share of the field's shorter side: at most 1 the Target fits one
-/// field and reads "fits" from 25% coverage, "tiny" below it. Larger, it
-/// needs a grid of fields covering its major axis along both sides of the
-/// field, since nothing fixes its orientation in the frame. A rig without a
-/// field of view, then a Target without a catalogued size, reads "-" with
-/// the reason.
-#[must_use]
-pub fn fit(size: Option<AngularSize>, field: Option<FieldOfView>) -> Fit {
-    let positive = |value: f64| value.is_finite() && value > 0.0;
-    let Some(field) = field.filter(|field| positive(field.width_deg) && positive(field.height_deg))
-    else {
-        return Fit::Unknown { reason: FitUnknownReason::FieldOfViewUnknown };
-    };
-    let Some(major) = size.map(|size| size.major_arcmin).filter(|major| positive(*major)) else {
-        return Fit::Unknown { reason: FitUnknownReason::SizeUnknown };
-    };
-    let (width, height) = (field.width_deg * 60.0, field.height_deg * 60.0);
-    let coverage = major / width.min(height);
-    if coverage > 1.0 {
-        let panels = fields_across(major, width).saturating_mul(fields_across(major, height));
-        Fit::Panels { coverage, panels }
-    } else if coverage >= FIT_MIN_COVERAGE {
-        Fit::Fits { coverage }
-    } else {
-        Fit::Tiny { coverage }
-    }
-}
-
-/// Fields side by side, without overlap, that span `extent` (both positive
-/// and finite, in the same unit).
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn fields_across(extent: f64, side: f64) -> u32 {
-    // A positive finite ratio rounded up; `as` saturates beyond `u32::MAX`.
-    (extent / side).ceil() as u32
-}
-
 /// Refuse a preset the selected rigs do not offer (PLAN-TGT-FR-12/13).
 fn offer(preset: BuiltinPreset, rigs: &[TargetsRig], strip: &[Band]) -> Result<(), LibraryError> {
     if preset.offered(!rigs.is_empty(), strip) {
@@ -966,130 +935,6 @@ fn moon_suits(listed: &Listed, admit: impl Fn(Band) -> bool, moon_up: bool) -> b
     })
 }
 
-/// One column's value; `None` is unknown and sorts last either way.
-enum Key<'a> {
-    Text(&'a str),
-    Number(f64),
-    Day(Date),
-}
-
-fn key(row: &TargetRow, column: TargetsColumn) -> Option<Key<'_>> {
-    match column {
-        TargetsColumn::Designation => Some(Key::Text(&row.target.designation)),
-        TargetsColumn::Favourite => Some(Key::Number(f64::from(u8::from(row.favourite)))),
-        TargetsColumn::Type => Some(Key::Text(&row.target.object_type)),
-        TargetsColumn::Altitude | TargetsColumn::MaxAlt => row.max_altitude_deg.map(Key::Number),
-        TargetsColumn::Lunar => row.lunar_separation_deg.map(Key::Number),
-        TargetsColumn::ImgTime => {
-            row.img_time_minutes.map(|minutes| Key::Number(f64::from(minutes)))
-        }
-        TargetsColumn::Filters => (!row.bands.is_empty()).then(|| {
-            Key::Number(f64::from(
-                u8::try_from(row.bands.iter().filter(|state| state.suits()).count())
-                    .unwrap_or(u8::MAX),
-            ))
-        }),
-        TargetsColumn::Fit => best_coverage(&row.fit).map(Key::Number),
-        TargetsColumn::Projects => row
-            .projects
-            .iter()
-            .map(|badge| badge.name.as_str())
-            .min_by(|a, b| natural(a, b))
-            .map(Key::Text),
-        TargetsColumn::Opposition => row.next_opposition.map(Key::Day),
-        TargetsColumn::Sessions => Some(Key::Number(f64::from(row.sessions))),
-        TargetsColumn::Captured => {
-            Some(Key::Number(row.captured.iter().map(|channel| channel.seconds).sum()))
-        }
-    }
-}
-
-/// The best coverage of any rig whose fit is known: Fit sorts by it.
-fn best_coverage(fits: &[RigFit]) -> Option<f64> {
-    fits.iter()
-        .filter_map(|rig| match rig.fit {
-            Fit::Fits { coverage } | Fit::Panels { coverage, .. } | Fit::Tiny { coverage } => {
-                Some(coverage)
-            }
-            Fit::Unknown { .. } => None,
-        })
-        .max_by(f64::total_cmp)
-}
-
-fn compare_keys(first: &Key<'_>, second: &Key<'_>) -> Ordering {
-    match (first, second) {
-        (Key::Text(a), Key::Text(b)) => natural(a, b),
-        (Key::Number(a), Key::Number(b)) => a.total_cmp(b),
-        (Key::Day(a), Key::Day(b)) => a.cmp(b),
-        _ => Ordering::Equal,
-    }
-}
-
-/// Sort by the column, unknown values last in either direction, then by
-/// Designation ascending and id.
-fn sort_rows(rows: &mut [Listed], sort: TargetsSort) {
-    rows.sort_by(|a, b| {
-        let (a, b) = (&a.row, &b.row);
-        let primary = match (key(a, sort.column), key(b, sort.column)) {
-            (Some(x), Some(y)) => {
-                let order = compare_keys(&x, &y);
-                if sort.descending {
-                    order.reverse()
-                } else {
-                    order
-                }
-            }
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        };
-        primary
-            .then_with(|| natural(&a.target.designation, &b.target.designation))
-            .then_with(|| a.target.id.cmp(&b.target.id))
-    });
-}
-
-/// Case-insensitive natural order: digit runs compare by value, so M 2 sorts
-/// before M 10.
-fn natural(first: &str, second: &str) -> Ordering {
-    let (mut a, mut b) = (first.chars().peekable(), second.chars().peekable());
-    loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let left = digits(&mut a);
-                let right = digits(&mut b);
-                let order = left
-                    .trim_start_matches('0')
-                    .len()
-                    .cmp(&right.trim_start_matches('0').len())
-                    .then_with(|| left.trim_start_matches('0').cmp(right.trim_start_matches('0')));
-                if order != Ordering::Equal {
-                    return order;
-                }
-            }
-            (Some(x), Some(y)) => {
-                let order = x.to_lowercase().cmp(y.to_lowercase());
-                if order != Ordering::Equal {
-                    return order;
-                }
-                a.next();
-                b.next();
-            }
-        }
-    }
-}
-
-fn digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
-    let mut run = String::new();
-    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
-        run.push(digit);
-    }
-    run
-}
-
 /// The library's Moon curves for all seven bands, the strip with no rig:
 /// what Tonight's windows are computed under.
 pub(crate) fn library_band_curves(avoidance: &MoonAvoidance) -> Vec<(Band, MoonAvoidanceCurve)> {
@@ -1141,114 +986,4 @@ async fn targets_rigs_in(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::BandGrade;
-
-    #[test]
-    fn best_window_is_the_clear_span_of_the_band_with_most_clear_minutes() {
-        use time::macros::datetime;
-        let at = |h: u8| datetime!(2026-10-10 18:00 UTC) + time::Duration::hours(i64::from(h));
-        // Two windows, 1 h at 20:00 and 3 h at 23:00: the span covers both and the gap.
-        let spans = [(at(2), at(3)), (at(5), at(8))];
-        let span = BestWindow { start_utc: at(2), end_utc: at(8) };
-        assert_eq!(span_of(&spans), Some(span.clone()));
-        assert_eq!(span_of(&[]), None);
-
-        let state = |band, clear_minutes| BandState { band, grade: BandGrade::Good, clear_minutes };
-        let window = |from: u8, to: u8| Some(BestWindow { start_utc: at(from), end_utc: at(to) });
-        let bands = [
-            (state(Band::L, 60), (0, 0), window(0, 1)),
-            (state(Band::Ha, 240), (0, 0), Some(span.clone())),
-            (state(Band::Oiii, 240), (0, 0), window(9, 10)),
-            (state(Band::R, 0), (0, 0), window(11, 12)),
-        ];
-        // Ha has the most clear minutes and wins the tie with OIII; R has none.
-        assert_eq!(best_window_of(&bands), Some(span));
-        assert_eq!(best_window_of(&[(state(Band::L, 0), (0, 0), window(0, 1))]), None);
-    }
-
-    /// `clear_span` over real windows: several in one band, gaps between them,
-    /// listed out of order, so neither the shortest nor the longest single window
-    /// nor a min/max swap gives the span from the first start to the last end.
-    #[test]
-    fn clear_span_covers_every_window_of_the_band_with_gaps() {
-        use crate::WindowKey;
-        use time::macros::{date, datetime};
-        use uuid::Uuid;
-        let base = datetime!(2026-10-10 18:00 UTC);
-        let at = |minutes: i64| base + time::Duration::minutes(minutes);
-        let window = |from: i64, to: i64| ObservingWindow {
-            key: WindowKey::new(Uuid::nil(), Uuid::nil(), at(from)).unwrap(),
-            start_utc: at(from),
-            end_utc: at(to),
-            start_local: at(from),
-            end_local: at(to),
-            time_zone: "UTC".into(),
-            duration_minutes: u32::try_from(to - from).unwrap(),
-            night: date!(2026 - 10 - 10),
-            site_name: "Backyard".into(),
-            peak_altitude_deg: 60.0,
-        };
-        // 60 min at 120..180, 180 min at 300..480 (longest), 30 min at 540..570 (shortest),
-        // 45 min at 600..645 (latest end), with a gap before each later window.
-        let windows = [window(300, 480), window(120, 180), window(600, 645), window(540, 570)];
-        let span = BestWindow { start_utc: at(120), end_utc: at(645) };
-        assert_eq!(clear_span(&windows), Some(span.clone()));
-        // A single window is its own span; no windows give none.
-        assert_eq!(
-            clear_span(&windows[..1]),
-            Some(BestWindow { start_utc: at(300), end_utc: at(480) })
-        );
-        assert_eq!(clear_span(&[]), None);
-
-        // Through the band choice: the band with the most clear minutes wins
-        // with its whole span, and the earlier band wins an equal tie.
-        let clear: u32 = windows.iter().map(|w| w.duration_minutes).sum();
-        let state = |band, clear_minutes| BandState { band, grade: BandGrade::Good, clear_minutes };
-        let bands = [
-            (state(Band::L, 100), (0, 0), clear_span(&windows[..1])),
-            (state(Band::Ha, clear), (0, 0), clear_span(&windows)),
-            (state(Band::Oiii, clear), (0, 0), clear_span(&windows[..2])),
-        ];
-        assert_eq!(best_window_of(&bands), Some(span));
-    }
-
-    #[test]
-    fn fit_sorts_by_the_best_known_coverage() {
-        let rig = |fit| RigFit { equipment_id: Uuid::nil(), rig_name: String::new(), fit };
-        let unknown = Fit::Unknown { reason: FitUnknownReason::SizeUnknown };
-        assert_eq!(best_coverage(&[rig(unknown), rig(Fit::Tiny { coverage: 0.1 })]), Some(0.1));
-        assert_eq!(
-            best_coverage(&[
-                rig(Fit::Fits { coverage: 0.5 }),
-                rig(Fit::Panels { coverage: 2.0, panels: 4 })
-            ]),
-            Some(2.0)
-        );
-        assert_eq!(best_coverage(&[rig(unknown)]), None);
-        assert_eq!(best_coverage(&[]), None);
-    }
-
-    #[test]
-    fn natural_order_compares_digit_runs_by_value() {
-        let mut names = vec!["M 10", "m 2", "M 1", "NGC 224", "IC 1396", "M 02x"];
-        names.sort_by(|a, b| natural(a, b));
-        assert_eq!(names, ["IC 1396", "M 1", "m 2", "M 02x", "M 10", "NGC 224"]);
-    }
-
-    /// A suited broadband band recommends broadband; otherwise a suited
-    /// narrowband band, even a marginal one, recommends narrowband only.
-    #[test]
-    fn recommendation_follows_the_suited_bands() {
-        let state = |band, grade| BandState { band, grade, clear_minutes: 0 };
-        let mut bands = vec![state(Band::L, BandGrade::Poor), state(Band::Ha, BandGrade::Marginal)];
-        assert_eq!(recommendation(&bands), Recommendation::NarrowbandOnly);
-        bands[0].grade = BandGrade::Marginal;
-        assert_eq!(recommendation(&bands), Recommendation::BroadbandOk);
-        for band in &mut bands {
-            band.grade = BandGrade::Poor;
-        }
-        assert_eq!(recommendation(&bands), Recommendation::AvoidTonight);
-    }
-}
+mod tests;

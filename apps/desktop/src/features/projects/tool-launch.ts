@@ -161,7 +161,7 @@ export function useToolProfiles() {
 
 // ── useToolLaunch ─────────────────────────────────────────────────────────────
 
-export interface LaunchState {
+interface LaunchState {
   working: boolean;
   priorInstanceAlive: boolean;
 }

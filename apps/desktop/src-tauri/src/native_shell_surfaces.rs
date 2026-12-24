@@ -419,7 +419,7 @@ fn request_quit(app: &AppHandle<Wry>) {
 }
 
 /// [`request_quit`] for a Quit of the given origin. A `Terminate` Quit that
-/// exits, or is cancelled, answers AppKit through [`finish_terminate`].
+/// exits, or is cancelled, answers `AppKit` through [`finish_terminate`].
 #[cfg(target_os = "macos")]
 pub(crate) fn request_terminate(app: &AppHandle<Wry>) {
     request_quit_from(app, QuitOrigin::Terminate);

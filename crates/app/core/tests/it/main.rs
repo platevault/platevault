@@ -14,6 +14,8 @@ mod confirm_master_integration;
 mod first_run_integration;
 mod inbox_lifecycle_integration;
 mod ingest_sessions_integration;
+// Every test in it is Unix-only.
+#[cfg(unix)]
 mod ingestion_scan_settings_integration;
 mod inventory_camera_integration;
 mod lifecycle_canonical;

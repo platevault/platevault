@@ -12,7 +12,7 @@ import { Pill, Section, Banner } from '@/ui';
 import { m } from '@/lib/i18n';
 import { kindLabel } from './target-detail-format';
 
-export interface AliasEntry {
+interface AliasEntry {
   id: string;
   alias: string;
   kind: string;

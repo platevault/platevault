@@ -19,7 +19,7 @@ export interface DeadlineDraft {
   to: string
 }
 
-export const NO_DEADLINE: DeadlineDraft = { mode: "none", night: "", from: "", to: "" }
+const NO_DEADLINE: DeadlineDraft = { mode: "none", night: "", from: "", to: "" }
 
 export function draftOfDeadline(deadline: SubjectDeadline | DeadlineRule | null): DeadlineDraft {
   if (!deadline) return NO_DEADLINE

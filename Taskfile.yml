@@ -1,4 +1,4 @@
-version: '3'
+version: '3.55'
 
 # Every recipe of the former justfile, under the same name: `just x` is `task x`.
 #
@@ -10,10 +10,28 @@ version: '3'
 #   - `deps` run in parallel in Task, so a recipe that ran several others in order
 #     (`check`, `hygiene`) calls them as sequential `task:` commands instead.
 #
-# The shared Taskfiles in sjors-agentic/ci-workflows taskfiles/ are not included:
-# their `lint`, `check` and `test` tasks would all be excluded for this repo's own
-# definitions, and their `ci` task would then run the tests twice (this repo's
-# `check` already includes `test`).
+# setup, lint-changed, check-rust, test-rust and ts-install come from sjors-agentic/ci-workflows
+# at an exact release tag, which Renovate bumps (ci-workflows docs/taskfiles.md). Excluded from
+# the shared files, and why:
+#   - lint, check, test: this repo defines its own below, and the shared `ci` would run the
+#     tests twice (this repo's `check` already includes `test`), so `ci` is excluded too;
+#   - check-ts, test-ts: the shared ones run `tsc` and `vitest` at the repository root, which has
+#     neither the JSX settings nor a Vitest dependency; the workspaces own them (see below);
+#   - test-heavy: the shared one is a placeholder that succeeds, while the heavy tier is
+#     .github/workflows/heavy.yml, which has no local equivalent.
+
+includes:
+  ci:
+    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/ci.yml?ref=v3.4.0
+    flatten: true
+    excludes: [lint, check, test, ci, test-heavy]
+  rust:
+    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/rust.yml?ref=v3.4.0
+    flatten: true
+  ts:
+    taskfile: https://github.com/sjors-agentic/ci-workflows.git//taskfiles/ts.yml?ref=v3.4.0
+    flatten: true
+    excludes: [check-ts, test-ts]
 
 tasks:
   default:
@@ -135,13 +153,14 @@ tasks:
   # Run them when you want a health read, not on every push.
   #
   # Tools install on demand:
-  #   cargo install cargo-machete cargo-public-api
+  #   cargo install cargo-public-api
+  # hygiene-deps runs cargo-shear 1.14.1 (the dependency gate) through mise, so
+  # nothing has to be on PATH.
   #
   # Deliberately NOT included, so nobody re-adds them:
-  #   cargo-udeps  - same job as machete, and needs a nightly toolchain
-  #   cargo-shear  - same job as machete; one dependency checker is enough,
-  #                  three reporting overlapping findings guarantees all three
-  #                  get ignored
+  #   cargo-machete, cargo-udeps
+  #                - same job as cargo-shear; one dependency checker is enough,
+  #                  and cargo-udeps needs a nightly toolchain
   #   warnalyzer   - NOT dead (an earlier note here said so, wrongly: crates.io
   #                  shows a 2021 release, but the repo was pushed 2024-09 and
   #                  has a SCIP backend that works on stable). Not wired up only
@@ -162,8 +181,7 @@ tasks:
   hygiene-deps:
     desc: Unused dependencies declared in Cargo.toml but never used.
     cmds:
-      - command -v cargo-machete >/dev/null 2>&1 || { echo "cargo-machete not installed - cargo install cargo-machete"; exit 1; }
-      - cargo machete
+      - mise x ubi:Boshen/cargo-shear@1.14.1 -- cargo-shear
 
   # `pub` items that are not actually reachable from outside their crate, i.e.
   # should be pub(crate). Narrowing them lets rustc's own dead_code lint fire on
@@ -210,6 +228,18 @@ tasks:
     cmds:
       - pnpm -r --if-present typecheck
 
+  check-ts:
+    desc: Install from the lockfile, then type-check every TypeScript workspace.
+    cmds:
+      - task: ts-install
+      - task: typecheck
+
+  test-ts:
+    desc: Install from the lockfile, then run every TypeScript workspace's tests.
+    cmds:
+      - task: ts-install
+      - pnpm -r --if-present test
+
   contracts-build:
     desc: Generate contract TypeScript declarations from JSON Schema.
     cmds:
@@ -237,9 +267,10 @@ tasks:
       - task: tokens-types
       - bash scripts/check-generated-drift.sh
 
-  # (`apps/desktop/src/styles/tokens.d.ts`) from `tokens.css`.
+  # (`apps/desktop/src/styles/tokens.d.ts`) and the runtime scale tables
+  # (`tokens.scale.ts`) from the token CSS; fails on a splash.html token no CSS defines.
   tokens-types:
-    desc: Regenerate the committed design-token type union.
+    desc: Regenerate the committed design-token type union and scale tables.
     cmds:
       - pnpm --filter @astro-plan/desktop tokens:types
 
@@ -257,7 +288,7 @@ tasks:
     cmds:
       - pnpm --filter @astro-plan/contracts build
       - task: tokens-types
-      - bash scripts/check-generated-drift.sh packages/contracts/src/generated/ apps/desktop/src/styles/tokens.d.ts
+      - bash scripts/check-generated-drift.sh packages/contracts/src/generated/ apps/desktop/src/styles/tokens.d.ts apps/desktop/src/styles/tokens.scale.ts
 
   # lint, tests, typecheck, generated-artifact drift and the DB / dead-caller /
   # hot-read / lifecycle-strings / test-targets boundary ratchets, in that order.

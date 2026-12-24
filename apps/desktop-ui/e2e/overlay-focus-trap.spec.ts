@@ -1,30 +1,10 @@
 import { expect, type Page, test } from "@playwright/test"
+import { installTauriStub } from "./support/tauri-stub"
 
 // astro_plan-kcukp (J16 S6, WCAG 2.4.3): Tab and Shift+Tab stay inside an open dialog or the command palette.
 
 async function launch(page: Page) {
-  await page.addInitScript(() => {
-    const w = window as unknown as Record<string, unknown>
-    w.isTauri = true
-    w.__PLATEVAULT_PREFERENCES__ = {
-      preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
-      fallbacks: [],
-    }
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
-    let callback = 1
-    w.__TAURI_INTERNALS__ = {
-      transformCallback: () => callback++,
-      unregisterCallback() {},
-      convertFileSrc: (x: string) => x,
-      invoke: async (command: string) => {
-        if (command === "plugin:event|listen") return 1
-        if (command === "library_list_locations") return []
-        if (command === "library_list_operations") return []
-        if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
-        return null
-      },
-    }
-  })
+  await installTauriStub(page)
   await page.goto("/")
   await expect(page.getByRole("navigation").first()).toBeVisible()
 }

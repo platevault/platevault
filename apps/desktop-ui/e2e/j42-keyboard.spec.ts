@@ -1,31 +1,29 @@
 import { expect, type Page, test } from "@playwright/test"
+import { installTauriStub, UPDATE_PREFERENCES } from "./support/tauri-stub"
 
 // J42 keyboard driver (docs/journeys/J42-keyboard-first-v5, G3): sends only key events after launch and records every pointer event, so SC1 ("0 pointer events") is asserted, not assumed.
 // Covers the steps the shipped app can run against a mocked host: S1, S2, S3, S6 and S8's switch. The Project and Locations steps (S4, S5, S7, S9-S14) need the P1/P6 fixtures and stay with the journey validator.
 
-async function launch(page: Page, singleKey = true) {
-  await page.addInitScript((single) => {
+async function launch(page: Page, singleKey = true, sessionRows = 0) {
+  await installTauriStub(page, {
+    preferences: { ...UPDATE_PREFERENCES, singleKeyShortcuts: singleKey },
+    data: { sessionRows },
+    handlers: (data) => (command) => {
+      const w = window as unknown as Record<string, unknown>
+      ;((w.__invoked ??= []) as string[]).push(command)
+      if (command === "library_sessions_browse") {
+        const rows = Array.from({ length: data.sessionRows }, (_, i) => ({
+          session: { id: `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`, key: `capture-v1|type=light|night=2026-09-${String((i % 28) + 1).padStart(2, "0")}@date-loc-noon|filter=Ha|exposure_s=300`, groupingRevision: 1, decisionRevision: 1, assetIds: [], provisional: [], dateBasis: "date-loc-noon", name: null, notes: null },
+          locationIds: [], assetCount: 1, captureCount: 1, availability: "available", lastObservedAt: null, provisional: false, successors: [], rig: null,
+        }))
+        const status = { all: rows.length, needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }
+        return { rows, total: rows.length, groups: [], facets: { status, rig: [], withIssues: 0, quality: { unreviewed: 0, usable: 0, unusable: 0 } }, next: null }
+      }
+      return undefined
+    },
+  })
+  await page.addInitScript(() => {
     const w = window as unknown as Record<string, unknown>
-    w.isTauri = true
-    w.__PLATEVAULT_PREFERENCES__ = {
-      preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: single, automaticUpdateChecks: true, releaseCandidates: false },
-      fallbacks: [],
-    }
-    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
-    let callback = 1
-    w.__TAURI_INTERNALS__ = {
-      transformCallback: () => callback++,
-      unregisterCallback() {},
-      convertFileSrc: (x: string) => x,
-      invoke: async (command: string) => {
-        ;((w.__invoked ??= []) as string[]).push(command)
-        if (command === "plugin:event|listen") return 1
-        if (command === "library_list_locations") return []
-        if (command === "library_list_operations") return []
-        if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
-        return null
-      },
-    }
     const pointer: string[] = []
     w.__pointerEvents = pointer
     // Derived from the page's own on<type> handlers, so no Pointer or Mouse event type is missed
@@ -38,9 +36,11 @@ async function launch(page: Page, singleKey = true) {
     for (const type of types) window.addEventListener(type, (e) => {
         // A keyboard activation (Enter or Space on a button) dispatches a click with detail 0; a pointer click has detail >= 1.
         if (type === "click" && (e as MouseEvent).detail === 0) return
+        // Shift+F10 and the Menu key dispatch a contextmenu with button 0; a pointer right-click has button 2.
+        if (type === "contextmenu" && (e as MouseEvent).button === 0) return
         pointer.push(type)
       }, true)
-  }, singleKey)
+  })
   await page.goto("/")
   await expect(page.getByRole("navigation").first()).toBeVisible()
 }
@@ -129,6 +129,45 @@ test.describe("J42 keyboard-first", () => {
     await page.keyboard.press("Enter")
     await expect(search).toHaveValue("")
     await expect(search).toBeFocused()
+    expect(await pointerEvents(page)).toEqual([])
+  })
+
+  test("S3a: Tab lands on the current row, arrows and Home/End move it, Space selects, Shift+F10 opens the row menu and Esc returns", async ({ page }) => {
+    await launch(page, true, 30)
+    await page.keyboard.press("g")
+    await page.keyboard.press("s")
+    await expect(page).toHaveURL(/\/sessions(\?|$)/)
+    const rows = page.getByRole("row")
+    await expect(rows.nth(2)).toBeVisible()
+    const dataRows = page.locator("tbody tr")
+    const current = () => page.evaluate(() => Array.from(document.querySelectorAll("tbody tr")).indexOf(document.activeElement as Element))
+    let reached = false
+    for (let i = 0; i < 40 && !reached; i++) {
+      await page.keyboard.press("Tab")
+      reached = (await current()) >= 0
+    }
+    expect(reached, "Tab reaches a row").toBe(true)
+    expect(await current()).toBe(0)
+    await page.keyboard.press("ArrowDown")
+    await page.keyboard.press("ArrowDown")
+    expect(await current()).toBe(2)
+    await page.keyboard.press("End")
+    expect(await current()).toBe((await dataRows.count()) - 1)
+    await page.keyboard.press("Home")
+    expect(await current()).toBe(0)
+    // Negative: movement selects nothing and the table keeps native semantics.
+    const batchBar = page.getByLabel("Selection")
+    await expect(batchBar).toHaveCount(0)
+    await expect(page.locator('[role="grid"]')).toHaveCount(0)
+    await page.keyboard.press("Space")
+    await expect(batchBar.getByText("1 selected")).toBeVisible()
+    await page.keyboard.press("Space")
+    await expect(batchBar).toHaveCount(0)
+    await page.keyboard.press("Shift+F10")
+    await expect(page.getByRole("menu")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("menu")).toBeHidden()
+    expect(await current()).toBe(0)
     expect(await pointerEvents(page)).toEqual([])
   })
 

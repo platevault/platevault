@@ -71,8 +71,8 @@ describe("Goal templates deadline and band", { timeout: 30_000 }, () => {
 
   it("saves a Finish-by night", async () => {
     const { host, user, dialog } = await openEditor(MINE)
-    expect(within(dialog).getByLabelText(m.deadline_night())).toHaveValue("2026-11-30")
-    fireEvent.change(within(dialog).getByLabelText(m.deadline_night()), { target: { value: "2026-12-24" } })
+    expect(within(dialog).getByLabelText(m.deadline_night())).toHaveValue("30/11/2026")
+    fireEvent.change(within(dialog).getByLabelText(m.deadline_night()), { target: { value: "24/12/2026" } })
     await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
     await waitFor(() => expect(host.sent("goal_template_save")).toHaveLength(1))
     expect(host.sent("goal_template_save")[0]!).toMatchObject({ deadline: { kind: "finish_by", night: "2026-12-24" }, balanceBandPercent: 15 })

@@ -19,9 +19,6 @@ tokio = { workspace = true }
 tracing.workspace = true
 time.workspace = true
 trash.workspace = true
-# spec 042 (T206): purely-lexical `.`/`..` collapse for the path-resolution
-# gate (replaces the hand-rolled component walk; symlink-safety is unchanged).
-path-clean.workspace = true
 fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
 # Preserve source mtime after cross-volume copy (constitution §II archival fidelity).
 filetime = "0.2"
