@@ -755,6 +755,17 @@ export const commands = {
 	 */
 	projectRenameGroup: (projectId: string, expectedRevision: number, groupId: string, name: string) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_rename_group", { projectId, expectedRevision, groupId, name })),
 	/**
+	 *  The keys each candidate group name is compared by (PRJ-FR-27), in the
+	 *  order given: `None` for a name the Library would refuse (blank, a control
+	 *  character, no folder name left, a Windows device name). A client that offers
+	 *  a default name skips the `None` ones and the ones whose keys a group already
+	 *  holds, so it never ports the normaliser.
+	 * 
+	 *  # Errors
+	 *  This read has no runtime failure; a refused name is `None`.
+	 */
+	projectGroupNameKeys: (names: string[]) => __TAURI_INVOKE<(GroupNameKeys | null)[]>("project_group_name_keys", { names }),
+	/**
 	 *  Mark a group a mosaic panel, or not. Marking names it `name`, or by
 	 *  default "Panel N" from its sessions' capture name; unmarking keeps the
 	 *  name unless one is given.
@@ -6964,6 +6975,20 @@ export type GroupKeywords_Serialize = {
  *  the layout's, and a rename changes the folder only on the next Apply.
  */
 export type GroupName = string;
+
+/**
+ *  What two group names of one Project are compared by: the name itself and
+ *  the folder it becomes.
+ */
+export type GroupNameKeys = {
+	/**  [`GroupName::key`], the key the Library refuses a duplicate name by. */
+	nameKey: string,
+	/**
+	 *  The lowercased [`folder_token`], the key two folders on a
+	 *  case-insensitive volume clash by.
+	 */
+	folderKey: string,
+};
 
 /**
  *  Whether framing made a group or the user did (create or split). Framing

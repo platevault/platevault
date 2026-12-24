@@ -112,7 +112,9 @@ pub fn folder_token(name: &GroupName) -> Result<String, LibraryError> {
 
 /// What two group names of one Project are compared by: the name itself and
 /// the folder it becomes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type))]
 pub struct GroupNameKeys {
     /// [`GroupName::key`], the key the Library refuses a duplicate name by.
     pub name_key: String,

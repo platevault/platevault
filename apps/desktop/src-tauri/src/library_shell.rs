@@ -221,6 +221,7 @@ macro_rules! library_commands {
             crate::commands::project_inputs::project_create_group,
             crate::commands::project_inputs::project_split_group,
             crate::commands::project_inputs::project_rename_group,
+            crate::commands::project_inputs::project_group_name_keys,
             crate::commands::project_inputs::project_set_group_panel,
             crate::commands::project_inputs::project_set_frames,
             crate::commands::project_inputs::project_remove_group,
