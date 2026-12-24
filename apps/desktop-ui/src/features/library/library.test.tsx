@@ -366,6 +366,25 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
     expect(calls.filter((c) => c === "library_register_location")).toHaveLength(1)
   })
 
+  it("explains an exFAT refusal of Add library folder and offers Import from that folder instead (astro_plan-lly9a)", async () => {
+    const NO_FOLDER_ID = { ...conflict, code: "identity_conflict", retry: "review", currentRevision: null, identityReason: "no_stable_folder_id" }
+    mockHost((command) => {
+      if (command === "import_devices_list") return []
+      if (command === "import_sources_list") return []
+      if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
+      if (command === "library_register_location") throw NO_FOLDER_ID
+      return null
+    })
+    const { user } = renderAt("/import")
+    const section = (await screen.findByRole("heading", { name: "Add existing library folder" })).closest("section")!
+    await user.click(within(section).getByRole("button", { name: "Choose library folder…" }))
+    await user.click(await within(section).findByRole("button", { name: "Add and index" }))
+    expect(await screen.findByText(m.action_failure_no_stable_folder_id())).toBeInTheDocument()
+    await user.click(await within(section).findByRole("button", { name: m.import_instead_of_library_folder() }))
+    const chooseFolder = screen.getByRole("heading", { name: m.import_choose_folder_title() }).closest("section")!
+    expect(await within(chooseFolder).findByText(m.import_chosen_folder())).toBeInTheDocument()
+  })
+
   it("reads a saved source on a pulled card as Offline and blocks Preview, then Online again once it is back (STO-IMP-AC-15)", async () => {
     let mounted = true
     const saved = () => [{ id: "src-1", name: "Card-1 source", path: encode("/Volumes/Card-1"), lastImportedAt: null, createdAt: "2026-10-01T00:00:00Z", availability: mounted ? "available" : "offline" }]

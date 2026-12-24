@@ -123,7 +123,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
       </Section>
       {editable ? (
         <Section title={m.import_add_existing_library_folder()}>
-          <LibraryFolder />
+          <LibraryFolder onChoose={onChoose} />
         </Section>
       ) : null}
     </>
@@ -184,13 +184,15 @@ function ChooseFolder({ chosen, onChoose, editable }: { chosen: ChosenSource | n
   )
 }
 
-function LibraryFolder() {
+function LibraryFolder({ onChoose }: { onChoose: (source: ChosenSource) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const [folder, setFolder] = useState<NativePathWire | null>(null)
   const [name, setName] = useState("")
   const [added, setAdded] = useState<string | null>(null)
   const [scanFailure, setScanFailure] = useState<string | null>(null)
+  // The folder's file system gives folders no stable ID: it can't be a library folder, but Import can still read its files.
+  const [noFolderId, setNoFolderId] = useState(false)
   return (
     <>
       <ActionBar
@@ -207,6 +209,7 @@ function LibraryFolder() {
                 setName(folderName(result.data))
                 setAdded(null)
                 setScanFailure(null)
+                setNoFolderId(false)
               }
               return result
             },
@@ -228,6 +231,7 @@ function LibraryFolder() {
                   unavailable: name.trim() === "" ? { action: m.actions_blocked({ action: m.import_add_and_index() }), reason: m.import_name_needed(), blockers: [] } : undefined,
                   run: async () => {
                     const result = await library.libraryRegisterLocation(folder, name.trim(), "captures")
+                    setNoFolderId(!result.ok && result.failure.source === "library" && result.failure.error.identityReason === "no_stable_folder_id")
                     if (result.ok) {
                       // Registration does not index: start the scan on the new location, as Locations' Rescan does.
                       const scan = await library.libraryStartScan(result.data.id)
@@ -244,6 +248,9 @@ function LibraryFolder() {
             }
           />
         </>
+      ) : null}
+      {noFolderId && folder ? (
+        <ActionBar actions={[{ id: "import-instead", label: m.import_instead_of_library_folder(), run: () => onChoose(folderSource(folder)) }]} />
       ) : null}
       {added ? <p role="status">{m.store_saved_added({ name: added })}</p> : null}
       {scanFailure ? <p role="alert">{scanFailure}</p> : null}

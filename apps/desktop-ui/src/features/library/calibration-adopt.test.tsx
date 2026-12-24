@@ -27,7 +27,7 @@ const candidate = {
 }
 const detail = { ...candidate, members: [{ memberKey: "k1", quality: "usable", copies: [{ assetId: "a1", locationId: "loc-cap", relativePath: path("masters/dark.fits"), availability: "available", fingerprint, decisionRevision: 7 }] }], excluded: [] }
 const review = (id: string) => ({ id, revision: 3, state: "open", source: { relativePath: path("masters/dark.fits"), fingerprint, sha256: "ab12" }, destination: { locationId: "loc-cal", relativePath: path("dark.fits") } })
-const ownCopyRefusal = { code: "own_copy", identity: "op1", scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+const ownCopyRefusal = { code: "own_copy", identity: "op1", scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 const completed = { id: "op2", reviewId: "r2", state: "completed", phase: "registered", error: null, masterId: "m1" }
 
 const original = globalThis.ResizeObserver

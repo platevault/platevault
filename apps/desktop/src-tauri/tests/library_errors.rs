@@ -83,6 +83,7 @@ fn every_variant() -> Vec<LibraryError> {
             refusal: MasterRefusal::new(MasterRefusalReason::Hidden, id),
             message: text(),
         },
+        LibraryError::NoStableFolderId { detail: text() },
     ];
     let variant = |error: &LibraryError| match error {
         LibraryError::InvalidInput(_) => 0,
@@ -109,9 +110,10 @@ fn every_variant() -> Vec<LibraryError> {
         LibraryError::StalePrefill { .. } => 21,
         LibraryError::OwnCopy { .. } => 22,
         LibraryError::MasterRefused { .. } => 23,
+        LibraryError::NoStableFolderId { .. } => 24,
     };
     let seen: BTreeSet<usize> = errors.iter().map(variant).collect();
-    assert_eq!(seen, (0..=23).collect(), "one error per variant");
+    assert_eq!(seen, (0..=24).collect(), "one error per variant");
     errors
 }
 
