@@ -208,3 +208,11 @@ CREATE TRIGGER IF NOT EXISTS project_groups_panel_goals
 BEFORE UPDATE OF panel ON project_groups
 WHEN NEW.panel = 0 AND EXISTS (SELECT 1 FROM project_goals WHERE group_id = OLD.id)
 BEGIN SELECT RAISE(ABORT, 'a panel group with goals stays a panel'); END;
+
+-- The Project folder default (PREP-FR-22): the parent last saved for any
+-- Project, as `NativePath` JSON. One row at most; without it no folder is
+-- pre-filled and there is no assumed root.
+CREATE TABLE IF NOT EXISTS project_folder_default (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    parent TEXT NOT NULL
+) STRICT;
