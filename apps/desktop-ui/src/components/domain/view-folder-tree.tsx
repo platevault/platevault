@@ -37,7 +37,7 @@ export interface ViewFolderNode {
 }
 
 /** How Apply places the inputs: symlinks to the library's files, or copies. */
-export type InputMode = "symlink" | "copy"
+type InputMode = "symlink" | "copy"
 
 /** Indent per depth, on the spacing scale; deeper folders keep the last step. */
 const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16", "pl-20", "pl-24"] as const

@@ -224,7 +224,7 @@ async fn correct(catalog: &Catalog, fields: &[(Uuid, &str, serde_json::Value)]) 
     let preview = catalog.preview_correction(&expected, &correction, Timed).await.unwrap();
     let outcome = catalog.confirm_correction(preview.id, &expected, Timed).await.unwrap();
     let mut successors = Vec::new();
-    for id in outcome.lineage.map(|lineage| lineage.successors).unwrap_or_default() {
+    for id in outcome.lineage.map_or_default(|lineage| lineage.successors) {
         successors.push(catalog.session(id).await.unwrap().summary.session);
     }
     successors

@@ -144,6 +144,3 @@ export function DetailPanel({
     </DetailPane>
   );
 }
-
-// Re-export the variant type so feature files can type-check their usage.
-export type DetailPanelVariant = NonNullable<DetailPanelProps['variant']>;

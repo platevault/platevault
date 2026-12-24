@@ -27,6 +27,7 @@ import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { getLocale } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import type { Column } from "./contracts"
 import { KeyValueList, PathText } from "./data"
@@ -238,9 +239,57 @@ export interface DateFieldProps extends FieldChrome {
   disabled?: boolean
 }
 
-/** One calendar date (Activity's date range): the TextField chrome around the platform date input. */
+const DATE_PARTS: Intl.DateTimeFormatOptions = { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" }
+
+/** `YYYY-MM-DD` as the app language writes it (22/12/2026 for English (UK)); the platform date input follows the OS locale instead. */
+export function formatDateInput(iso: string, locale: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Intl.DateTimeFormat(locale, DATE_PARTS).format(new Date(`${iso}T12:00:00Z`)) : ""
+}
+
+/** The reverse of `formatDateInput`: digits in the locale's day/month/year order to `YYYY-MM-DD`, or null when they are not a real date. */
+export function parseDateInput(text: string, locale: string): string | null {
+  const order = new Intl.DateTimeFormat(locale, DATE_PARTS)
+    .formatToParts(0)
+    .map((part) => part.type)
+    .filter((type) => type === "day" || type === "month" || type === "year")
+  const numbers = text.match(/\d+/g)
+  if (!numbers || numbers.length !== 3) return null
+  const at = (type: "day" | "month" | "year") => Number(numbers[order.indexOf(type)])
+  const [year, month, day] = [at("year"), at("month"), at("day")]
+  const iso = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+  const date = new Date(`${iso}T12:00:00Z`)
+  return year >= 1000 && !Number.isNaN(date.getTime()) && date.toISOString().startsWith(iso) ? iso : null
+}
+
+/** One calendar date (Activity's date range): the TextField chrome around a text input written in the app language's date order. */
 export function DateField({ value, onChange, disabled, ...chrome }: DateFieldProps) {
-  return <Field {...chrome}>{(control) => <Input {...control} type="date" value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled} className="tabular-nums" />}</Field>
+  const locale = getLocale()
+  // Text typed but not yet committed; null shows the committed value.
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <Field {...chrome}>
+      {(control) => (
+        <Input
+          {...control}
+          type="text"
+          inputMode="numeric"
+          value={draft ?? formatDateInput(value, locale)}
+          onChange={(event) => {
+            const text = event.target.value
+            setDraft(text)
+            if (text.trim() === "") onChange("")
+            else {
+              const parsed = parseDateInput(text, locale)
+              if (parsed !== null) onChange(parsed)
+            }
+          }}
+          onBlur={() => setDraft(null)}
+          disabled={disabled}
+          className="tabular-nums"
+        />
+      )}
+    </Field>
+  )
 }
 
 export interface TextAreaFieldProps extends FieldChrome {
@@ -405,7 +454,7 @@ export function SelectField<V extends string>({ value, options, onChange, disabl
   )
 }
 
-export interface ComboboxGroupOptions<V extends string> {
+interface ComboboxGroupOptions<V extends string> {
   /** Group heading in the list, e.g. "Recommended". */
   label: string
   items: readonly FieldOption<V>[]
@@ -717,7 +766,7 @@ export function FilesField({ value, onChange, source, filters, pickerTitle, choo
 const TOKEN = /\{([^{}]*)\}/g
 
 /** Problems with the `{token}`s in a template: names outside `allowed` (with braces, in order) and an unmatched brace. */
-export function templateTokenProblems(template: string, allowed: readonly string[]): { unknown: string[]; unmatched: boolean } {
+function templateTokenProblems(template: string, allowed: readonly string[]): { unknown: string[]; unmatched: boolean } {
   const known = new Set(allowed)
   const unknown = new Set<string>()
   for (const match of template.matchAll(TOKEN)) if (!known.has(match[1]!)) unknown.add(match[0])
@@ -748,7 +797,7 @@ export type TemplateValues = Readonly<Record<string, string | null | undefined>>
  * nothing for a token in `omit`. Folders a removed token leaves empty
  * collapse. Unknown tokens stay as typed, so the preview shows them.
  */
-export function resolveTokenTemplate(template: string, tokens: readonly TemplateToken[], values: TemplateValues, omit: readonly string[] = []): string {
+function resolveTokenTemplate(template: string, tokens: readonly TemplateToken[], values: TemplateValues, omit: readonly string[] = []): string {
   const resolved = template.replace(TOKEN, (whole, name: string) => {
     const token = tokens.find((t) => t.token === name)
     if (!token) return whole
@@ -759,7 +808,7 @@ export function resolveTokenTemplate(template: string, tokens: readonly Template
   return resolved.replace(/\/{2,}/g, "/").replace(/^\//, "")
 }
 
-export interface TokenTableOptions {
+interface TokenTableOptions {
   /** Tokens left out when their value is missing, instead of writing the fallback. */
   omitWhenMissing?: readonly string[]
   /** Adds an Omit checkbox per token to the table. */
@@ -777,7 +826,7 @@ export interface TokenTableProps extends TokenTableOptions {
  * once omitted). A page with several templates over one token set shows the
  * table once, as a ListSection, beside fields that pass `showTokens={false}`.
  */
-export function useTokenColumns({ omitWhenMissing = [], onOmitWhenMissingChange }: TokenTableOptions): Column<TemplateToken>[] {
+function useTokenColumns({ omitWhenMissing = [], onOmitWhenMissingChange }: TokenTableOptions): Column<TemplateToken>[] {
   const m = useMessages()
   return [
     { id: "token", header: m.fields_token_col_token(), rowHeader: true, cell: (t) => <span className="font-mono text-xs">{`{${t.token}}`}</span>, sortValue: (t) => t.token },

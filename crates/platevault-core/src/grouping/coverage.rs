@@ -196,6 +196,36 @@ pub(super) fn certain_separation(field: FieldOfView, threshold_percent: f64) -> 
     Some(low * (1.0 - 1e-6) - 1e-9).filter(|s| *s > 0.0)
 }
 
+/// The least coverage, in percent, two framings on `field` reach when their
+/// centres lie `separation` radians apart and their sky angles differ by at
+/// most `rotation_deg`, at any absolute angle and in any direction of the
+/// offset: what two unsolved lights that both record ROTATANG are known to
+/// cover (a rotator turns the field by the angle it reads). `None` for a
+/// field with no measurement.
+///
+/// shortcut: the least is taken over a grid (6° of offset direction, 5
+/// rotations), less 1 percentage point for what lies between the grid
+/// points, so it is a sampled bound, not a proof; refine the grid when a
+/// pair this close to the threshold matters.
+pub(super) fn rotator_percent(
+    field: FieldOfView,
+    separation: f64,
+    rotation_deg: f64,
+) -> Option<f64> {
+    let half = half_sides(field)?;
+    let centre = unit_at(0.0, 0.0);
+    let mut least = f64::INFINITY;
+    for step in 0..60 {
+        let bearing = f64::from(step) * 6.0_f64.to_radians();
+        let other = unit_at(separation * bearing.cos(), separation * bearing.sin());
+        for turn in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+            let angle = (rotation_deg * turn).to_radians();
+            least = least.min(measured_percent((centre, half, 0.0), (other, half, angle))?);
+        }
+    }
+    Some(least - 1.0)
+}
+
 /// The share of `field` that two framings on it whose centres lie
 /// `separation` radians apart are proven to cover at any sky angle (the
 /// bound of [`certain_separation`]), shortened past rounding; `None` for a

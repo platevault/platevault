@@ -633,7 +633,7 @@ describe("DataTable", () => {
     it("1. is one Tab stop: the current row, its checkbox and ⋯, then out; Shift+Tab walks it back", async () => {
       const user = userEvent.setup()
       render(<Selectable />)
-      const order = [before(), screen.getByRole("checkbox", { name: m.table_select_all({ count: 3 }) }), rowOf("Vega"), checkboxOf("Vega"), moreOf("Vega"), after()]
+      const order = [before(), rowOf("Vega"), checkboxOf("Vega"), moreOf("Vega"), after()]
       for (const element of order) {
         await user.tab()
         expect(element).toHaveFocus()
@@ -646,6 +646,102 @@ describe("DataTable", () => {
       for (const name of ["Altair", "Deneb"]) {
         for (const element of [rowOf(name), checkboxOf(name), moreOf(name)]) expect(element).toHaveAttribute("tabindex", "-1")
       }
+    })
+
+    // F-48 (astro_plan-dviwq): the header's select-all and sort buttons were 9 Tab stops before the first row.
+    describe("header controls (F-48)", () => {
+      const selectAll = () => screen.getByRole("checkbox", { name: m.table_select_all({ count: 3 }) })
+      const sortButton = (name: string) => within(header(name)).getByRole("button")
+
+      function SortableSelectable({ onSelect = vi.fn() }: { onSelect?: (ids: string[]) => void }) {
+        const [selected, setSelected] = useState<string[]>([])
+        return (
+          <Around>
+            <DataTable
+              label="Frames"
+              rows={ROWS}
+              columns={COLUMNS}
+              getRowId={(row) => row.id}
+              rowLabel={(row) => row.name}
+              rowActions={() => menuItems()}
+              selection={{
+                selected,
+                onChange: (ids) => {
+                  setSelected(ids)
+                  onSelect(ids)
+                },
+                rowLabel: (row) => row.name,
+              }}
+            />
+          </Around>
+        )
+      }
+
+      it("takes one Tab stop from the page to the first row, however many sort buttons the header has", async () => {
+        const user = userEvent.setup()
+        render(<SortableSelectable />)
+        await user.tab()
+        expect(before()).toHaveFocus()
+        await user.tab()
+        expect(rowOf("Vega")).toHaveFocus()
+        for (const control of [selectAll(), sortButton("Name"), sortButton("Size")]) expect(control).toHaveAttribute("tabindex", "-1")
+      })
+
+      it("reaches the header from the first row with ↑, walks it with ←, → Home and End, and returns with ↓", async () => {
+        const user = userEvent.setup()
+        render(<SortableSelectable />)
+        await tabTo(user, rowOf("Vega"))
+        await user.keyboard("{ArrowDown}")
+        expect(rowOf("Altair")).toHaveFocus()
+        await user.keyboard("{ArrowUp}{ArrowUp}")
+        expect(selectAll()).toHaveFocus()
+        await user.keyboard("{ArrowRight}")
+        expect(sortButton("Name")).toHaveFocus()
+        await user.keyboard("{ArrowRight}{ArrowRight}")
+        expect(sortButton("Size")).toHaveFocus()
+        await user.keyboard("{Home}")
+        expect(selectAll()).toHaveFocus()
+        await user.keyboard("{End}")
+        expect(sortButton("Size")).toHaveFocus()
+        await user.keyboard("{ArrowLeft}")
+        expect(sortButton("Name")).toHaveFocus()
+        // ↓ goes back to the current row: the one ↑ left, Vega.
+        await user.keyboard("{ArrowDown}")
+        expect(rowOf("Vega")).toHaveFocus()
+      })
+
+      it("acts on the header control it is on: Space sorts on a sort button and never selects a row", async () => {
+        const user = userEvent.setup()
+        const onSelect = vi.fn()
+        render(<SortableSelectable onSelect={onSelect} />)
+        await tabTo(user, rowOf("Vega"))
+        await user.keyboard("{ArrowUp}{ArrowRight}")
+        expect(sortButton("Name")).toHaveFocus()
+        await user.keyboard(" ")
+        expect(header("Name")).toHaveAttribute("aria-sort", "ascending")
+        expect(onSelect).not.toHaveBeenCalled()
+      })
+
+      it("keeps one Tab stop in the header of a table whose rows take none", async () => {
+        const user = userEvent.setup()
+        render(
+          <Around>
+            <DataTable label="Frames" rows={ROWS} columns={COLUMNS} getRowId={(row) => row.id} />
+          </Around>,
+        )
+        await user.tab()
+        await user.tab()
+        expect(sortButton("Name")).toHaveFocus()
+        await user.tab()
+        expect(after()).toHaveFocus()
+        await user.tab({ shift: true })
+        await user.keyboard("{ArrowRight}")
+        expect(sortButton("Size")).toHaveFocus()
+        // The arrow moved the stop with it: Shift+Tab and Tab come back to the same button.
+        await user.tab()
+        await user.tab({ shift: true })
+        expect(sortButton("Size")).toHaveFocus()
+      })
     })
 
     it("2. Tab comes back to the row focused last; a first Tab lands on the open row", async () => {

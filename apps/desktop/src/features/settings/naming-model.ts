@@ -41,7 +41,7 @@ export const SEPARATORS = ['/', '-', '_', ' '] as const;
 // separators include `-`, `_`, ` ` in addition to `/`). Per-type patterns are
 // always path strings, so the only meaningful separator is `/`.
 
-export type PathChipKind = 'token' | 'literal' | 'sep';
+type PathChipKind = 'token' | 'literal' | 'sep';
 
 export interface PathChip {
   id: string;

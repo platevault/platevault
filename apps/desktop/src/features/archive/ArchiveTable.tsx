@@ -26,7 +26,7 @@ import { m } from '@/lib/i18n';
 // ── Sort model ────────────────────────────────────────────────────────────────
 
 export type ArchiveSortCol = 'name' | 'type' | 'reason' | 'size' | 'archived';
-export type SortDir = 'asc' | 'desc';
+type SortDir = 'asc' | 'desc';
 
 export interface ArchiveSort {
   col: ArchiveSortCol;

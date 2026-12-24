@@ -33,7 +33,7 @@ import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
 /** The labels of every native menu-bar and tray item, from `m`'s catalogue. */
-export function nativeMenuLabels(m: Messages): NativeMenuLabels {
+function nativeMenuLabels(m: Messages): NativeMenuLabels {
   return {
     about: m.menu_about(),
     quit: m.shell_quit_app(),
@@ -97,7 +97,7 @@ export function useNativeQuitRequest(): {
 }
 
 /** Open `open`'s page: tonight's Targets, or the Target at its site. */
-export function reminderRoute(open: ReminderOpen): { to: "/targets" } | { to: "/targets/$targetId"; params: { targetId: string }; search: { site: string } } {
+function reminderRoute(open: ReminderOpen): { to: "/targets" } | { to: "/targets/$targetId"; params: { targetId: string }; search: { site: string } } {
   return open.page === "targetsTonight"
     ? { to: "/targets" }
     : { to: "/targets/$targetId", params: { targetId: open.targetId }, search: { site: open.siteId } }

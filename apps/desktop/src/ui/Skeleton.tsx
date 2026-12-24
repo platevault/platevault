@@ -6,7 +6,7 @@ import type { CSSProperties, HTMLAttributes } from 'react';
 import { m } from '@/lib/i18n';
 import { group, skeletonVariants } from './skeleton.css';
 
-export type SkeletonVariant = 'line' | 'block' | 'circle';
+type SkeletonVariant = 'line' | 'block' | 'circle';
 
 export interface SkeletonProps
   extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {

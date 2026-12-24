@@ -1,0 +1,7 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Type-only compile check picked up by `tsc --noEmit` (tsconfig include), never imported.
+  "ignore": ["src/native.file.pick.typed-caller.check.ts"],
+  // scripts/build-schemas.mjs runs its `json2ts` binary; no source imports it.
+  "ignoreDependencies": ["json-schema-to-typescript"]
+}

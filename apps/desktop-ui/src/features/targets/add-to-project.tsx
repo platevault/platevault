@@ -29,20 +29,15 @@ import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
-import { ChoiceListField, SelectField } from "@/components/app/fields"
-import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { ChoiceListField } from "@/components/app/fields"
+import { useDialogForm } from "@/components/app/form-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { type SelectionRead, useAddModel, useAddState } from "@/components/domain/add-selection"
+import { AddToProjectShell, additionItems, previewRead, projectOptions } from "@/components/domain/add-to-project-dialog"
 import { sessionLabel } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 import { coverageSessions } from "./coverage"
 import { readFailure } from "./parts"
-
-/** Every Project by name, Closed ones left out by the library: what Add to Project offers once Open. */
-export const openProjectsQuery = () => libraryQuery("projectList", null, false, 0, 1000)
-
-/** The Projects Add to Project can add to. */
-export const openProjects = (projects: readonly ProjectSummary[] | null | undefined) => (projects ?? []).filter((p) => p.lifecycle === "open")
 
 /**
  * Commit the previewed additions in one call, each session on this page's
@@ -102,12 +97,7 @@ export function AddToProjectDialog({
     if (choices.state === "failed") return "failed"
     if (choices.state !== "ready" || targetId === undefined) return "reading"
     const preview = previewOf.get(id)
-    if (!preview) return { available: false, revision: 0 }
-    // A failed re-read keeps its old data: never count it as read.
-    if (preview.isFetching) return "reading"
-    if (preview.error) return "failed"
-    if (!preview.data) return "reading"
-    return { available: preview.data.targetId === targetId, revision: preview.data.projectRevision }
+    return preview ? previewRead(preview, targetId) : { available: false, revision: 0 }
   }
   const rereadAll = () => previewed.forEach((id) => void client.refetchQueries({ queryKey: previewQuery(id, projectId).queryKey }))
   const { state, latest } = useAddState(model, dispatch, { destination: project !== undefined && targetId !== undefined, readOf }, rereadAll)
@@ -162,10 +152,11 @@ export function AddToProjectDialog({
     ...model.chosen.filter((c) => !listed.has(c.id)).map((c) => ({ value: c.id, label: marked(c.id, c.label), disabled: false })),
   ]
   return (
-    <FormDialog
+    <AddToProjectShell
       open={open}
       onOpenChange={onOpenChange}
-      title={m.session_add_to_project()}
+      // Another Project keeps the chosen sessions: their previews read again for it.
+      project={{ value: projectId, options: projectOptions(projects), onChange: (next) => set({ projectId: next }) }}
       confirm={{
         id: "add-session",
         label,
@@ -198,15 +189,6 @@ export function AddToProjectDialog({
         },
       }}
     >
-      <SelectField
-        label={m.nav_projects()}
-        value={projectId}
-        options={projects.map((p) => ({ value: p.id, label: p.name }))}
-        onChange={(next) => {
-          // Another Project keeps the chosen sessions: their previews read again for it.
-          set({ projectId: next })
-        }}
-      />
       <ChoiceListField
         label={m.nav_sessions()}
         value={chosenIds}
@@ -217,17 +199,8 @@ export function AddToProjectDialog({
       {choices.state === "failed" ? <ActionError message={readFailure(m, choices.error)} onRetry={choices.retry} /> : null}
       {state.state === "blocked" && (state.reason === "mixed" || state.reason === "failed") ? <ActionButton action={{ id: "refresh-previews", label: m.target_refresh_previews(), run: rereadAll }} /> : null}
       {ready ? <KeyValueList items={subjectOnly ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : additionItems(m, chosenIds.map((id) => previewOf.get(id)!.data!))} /> : null}
-    </FormDialog>
+    </AddToProjectShell>
   )
-}
-
-/** What the additions add, each once: the Target as a subject, and each rig the Project lacks. */
-function additionItems(m: Messages, additions: readonly ProjectAddition[]) {
-  const rigs = [...new Map(additions.flatMap((a) => (a.addedRig ? [[a.addedRig.id, a.addedRig.name] as const] : []))).values()]
-  return [
-    ...(additions.some((a) => a.addsSubject) ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : []),
-    ...rigs.map((name) => ({ label: m.home_adds(), value: m.session_adds_rig({ name }) })),
-  ]
 }
 
 /** The coverage read the dialog takes its sessions from. */

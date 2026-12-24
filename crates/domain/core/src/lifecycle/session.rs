@@ -38,7 +38,6 @@ pub enum CalibrationKind {
     Dark,
     Flat,
     Bias,
-    FlatDark,
 }
 
 /// Geographic observer location at acquisition time. Carried as

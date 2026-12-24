@@ -43,7 +43,7 @@ pub struct PatternPartDto {
 ///
 /// All fields are optional; absent keys cause fallback substitution. The
 /// `frame_type` field accepts the closed enum
-/// `["light","dark","flat","bias","dark_flat"]`.
+/// `["light","dark","flat","bias"]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataBundleDto {

@@ -11,6 +11,7 @@
  */
 import { useLayoutEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
+import { Placeholder } from "@/components/app/feedback"
 import { formatCount } from "@/lib/format"
 import { useSize } from "@/lib/use-size"
 import { cn } from "@/lib/utils"
@@ -114,7 +115,7 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect, on
       </figcaption>
       <div ref={ref} className="relative min-h-0">
         {points.length === 0 ? (
-          <span className="absolute inset-0 flex items-center justify-center rounded-sm border border-dashed px-1 text-center text-xs text-muted-foreground">{m.status_not_measured()}</span>
+          <Placeholder className="absolute inset-0">{m.status_not_measured()}</Placeholder>
         ) : W > 0 && H > 0 ? (
           <svg ref={svgRef} width={W} height={H} className="absolute inset-0 rounded-sm bg-card" aria-hidden="true" onPointerLeave={() => setHover(null)}>
             {[hi, lo].map((tick) => (

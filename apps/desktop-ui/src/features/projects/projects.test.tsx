@@ -142,7 +142,7 @@ describe("Apply sheet", () => {
         <ApplySheet header={HEADER} onClose={() => undefined} />
       </QueryClientProvider>,
     )
-    expect(await screen.findByText(m.apply_refused_no_folder(), { selector: "th, td, th *, td *" })).toBeInTheDocument()
+    expect(await screen.findByText(m.apply_blocker_no_view_folder(), { selector: "th, td, th *, td *" })).toBeInTheDocument()
     expect(screen.getByText(m.apply_blocker_original_offline({ path: "/Volumes/T7/a.fits" }))).toBeInTheDocument()
     expect(screen.getByText(m.view_review_previous_first())).toBeInTheDocument()
   })

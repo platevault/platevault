@@ -41,7 +41,7 @@ const PREFERENCES_KEY = libraryKey("libraryPreferences")
 const INSTALLABLE: ReadonlySet<UpdatePhase> = new Set(["available", "download-failed", "install-failed", "install-on-quit"])
 
 /** Why a step failed, in the reader's language; the host's English detail stays in its log. */
-export function updateFailureText(m: Messages, failure: UpdateFailure | null): string {
+function updateFailureText(m: Messages, failure: UpdateFailure | null): string {
   switch (failure?.code) {
     case undefined:
       return m.update_error_unknown()
@@ -69,7 +69,7 @@ export function updateFailureText(m: Messages, failure: UpdateFailure | null): s
 }
 
 /** The status line for `status`. */
-export function updateStatusText(m: Messages, status: UpdateStatus): string {
+function updateStatusText(m: Messages, status: UpdateStatus): string {
   const version = status.version ?? ""
   switch (status.phase) {
     case "idle":

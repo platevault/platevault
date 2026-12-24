@@ -565,6 +565,8 @@ export interface TargetOption {
   detail?: string
   /** Already chosen: shown as "Added" and not pickable. */
   added?: boolean
+  /** The object class this result lists under ("Galaxies"); results of one source split into one labelled group per class, in order of first appearance. */
+  group?: string
 }
 
 export interface TargetResultGroup {
@@ -604,7 +606,16 @@ function lookupLine(m: ReturnType<typeof useMessages>, status: NonNullable<Targe
 export function TargetPicker({ query, onQueryChange, groups, onPick, searchFailed = false, onRetry, placeholder, disabled = false, label, description, ...chrome }: TargetPickerProps) {
   const m = useMessages()
   const ordered = SOURCE_ORDER.flatMap((source) => groups.filter((g) => g.source === source))
-  const items = ordered.filter((g) => g.items.length > 0).map((g) => ({ value: g.source, items: g.items.map((item): PickerItem => ({ ...item, source: g.source })) }))
+  const items = ordered
+    .filter((g) => g.items.length > 0)
+    .flatMap((g) => {
+      const classes = [...new Set(g.items.map((item) => item.group))]
+      return classes.map((group) => ({
+        value: group === undefined ? g.source : `${g.source}:${group}`,
+        label: group === undefined ? sourceLabel(m, g.source) : `${sourceLabel(m, g.source)} · ${group}`,
+        items: g.items.filter((item) => item.group === group).map((item): PickerItem => ({ ...item, source: g.source })),
+      }))
+    })
   const lookups = ordered.filter((g): g is TargetResultGroup & { status: NonNullable<TargetResultGroup["status"]> } => g.status !== undefined)
   const searching = lookups.some((g) => g.status === "loading")
   // A pending retry shows loading, not the previous failure.
@@ -661,7 +672,7 @@ export function TargetPicker({ query, onQueryChange, groups, onPick, searchFaile
             <ComboboxList>
               {(group: (typeof items)[number]) => (
                 <ComboboxGroup key={group.value} items={group.items}>
-                  <ComboboxLabel>{sourceLabel(m, group.value)}</ComboboxLabel>
+                  <ComboboxLabel>{group.label}</ComboboxLabel>
                   <ComboboxCollection>
                     {(item: PickerItem) => (
                       <ComboboxItem key={`${item.source}:${item.id}`} value={item} disabled={item.added}>

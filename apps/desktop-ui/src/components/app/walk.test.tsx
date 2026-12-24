@@ -140,4 +140,14 @@ describe("CoachWalk", () => {
     expect(onEnd).toHaveBeenCalledWith("skipped")
     await waitFor(() => expect(start).toHaveFocus())
   })
+
+  it("puts the card beside the anchor with an arrow, never over it", async () => {
+    anchor("one")
+    render(<CoachWalk steps={steps} onEnd={vi.fn()} waitFrames={2} />)
+    const card = await screen.findByRole("dialog", { name: "One" })
+    expect(card).toHaveAttribute("data-coach-side", "right")
+    expect(card.querySelector("[data-coach-arrow]")).not.toBeNull()
+    // The anchor spans x 6..94 once padded; the card starts to its right.
+    expect(Number.parseFloat(card.style.left)).toBeGreaterThan(94)
+  })
 })
