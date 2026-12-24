@@ -2998,8 +2998,6 @@ export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
-export const LOW_SPACE_PERCENT = {"end":50,"start":1} as const;
-
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
