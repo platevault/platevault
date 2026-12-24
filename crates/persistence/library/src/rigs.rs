@@ -11,7 +11,7 @@
 //! unused rig, camera or record in `inventory`. Their connection-level
 //! functions run inside other units' transactions.
 
-pub(crate) mod aliases;
+pub mod aliases;
 pub mod cameras;
 mod hidden;
 mod inventory;
