@@ -6713,6 +6713,8 @@
     }
   ],
   "project_add_none": "No Ready sessions to add",
+  "project_add_none_hint": "A session is Ready once its Target and rig are confirmed.",
+  "project_add_none_link": "Confirm them on the Sessions page",
   "project_add_pending": "Adding sessions",
   "project_add_no_match": "No sessions match the filters",
   "project_duplicate_part_count": "{part} ({count})",

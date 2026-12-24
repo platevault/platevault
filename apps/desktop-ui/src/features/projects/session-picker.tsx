@@ -27,7 +27,7 @@ import { DataTable } from "@/components/app/data-table"
 import { SwitchField } from "@/components/app/fields"
 import { FilterControls, useFacetChips } from "@/components/app/filter-bar"
 import { FormDialog } from "@/components/app/form-dialog"
-import { useFollowLink } from "@/components/app/links"
+import { CurrentLink, useFollowLink } from "@/components/app/links"
 import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { sessionLabel } from "@/components/domain/session-label"
@@ -154,8 +154,10 @@ export function SessionPicker(props: SessionPickerProps) {
     temperature: facet("temperature", m.domain_criterion_temperature(), values((r) => (r.temperatureC === null ? null : String(r.temperatureC)))),
     rig: facet("rig", m.project_col_rig(), values((r) => r.rigId, rigName)),
   }
-  // The dialog is narrower than one toolbar row of every facet, so the facets take rows of their own.
-  const rowsOfFacets = [main.slice(0, 3), main.slice(3, 7), main.slice(7), ...(more ? [EXPANDED_FACETS.map((id) => expanded[id])] : [])]
+  // A compact bar: search and the three key facets; "More filters" reveals the rest (ranges, calibration, location, availability, OBJECT, the expanded set).
+  const keyFacets = main.filter((f) => ["night", "channel", "quality"].includes(f.id))
+  const moreFacets = [...main.filter((f) => !["night", "channel", "quality"].includes(f.id)), ...EXPANDED_FACETS.map((id) => expanded[id])]
+  const rowsOfFacets = [keyFacets, ...(more ? [moreFacets.slice(0, 7), moreFacets.slice(7)] : [])]
   const onFacets = (patch: PickerFilters) => setFilters((f) => ({ ...f, ...patch }))
   const searchControl = { label: m.project_col_session(), value: search, onChange: setSearch }
   const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: matching.length })
@@ -263,7 +265,7 @@ export function SessionPicker(props: SessionPickerProps) {
   const centre = at && at.raDeg !== null && at.decDeg !== null ? { ra: at.raDeg, dec: at.decDeg } : null
 
   return (
-    <FormDialog open onOpenChange={(next) => !next && props.onClose()} title={m.project_add_sessions_title({ name: props.projectName })} size="lg" confirm={confirm}>
+    <FormDialog open onOpenChange={(next) => !next && props.onClose()} title={m.project_add_sessions_title({ name: props.projectName })} size="xl" confirm={confirm}>
       <SwitchField label={m.project_add_sky()} checked={sky} onChange={setSky} />
       <SwitchField label={m.project_add_more_filters()} checked={more} onChange={setMore} />
       {rowsOfFacets.map((items, i) => (
@@ -299,10 +301,22 @@ export function SessionPicker(props: SessionPickerProps) {
         toolbar={{
           actions: [selectMatchingAction, ...(selected.length > 0 ? [{ id: "clear-selection", label: m.selection_clear(), run: () => setSelected([]) }] : [])],
         }}
-        empty={ordered.length === 0 ? m.project_add_none() : m.project_add_no_match()}
+        empty={ordered.length === 0 ? <NoneReady /> : m.project_add_no_match()}
       />
       <PickerSummaryList summary={summary} outside={outside} rigName={rigName} />
     </FormDialog>
+  )
+}
+
+/** F-26: say what Ready means and where to get a session there, instead of a bare "none". */
+function NoneReady() {
+  const m = useMessages()
+  return (
+    <>
+      <p>{m.project_add_none()}</p>
+      <p>{m.project_add_none_hint()}</p>
+      <CurrentLink to="/sessions">{m.project_add_none_link()}</CurrentLink>
+    </>
   )
 }
 
@@ -314,7 +328,6 @@ function joinsText(m: Messages, r: PickerRow): string {
 function PickerSummaryList({ summary, outside, rigName }: { summary: ReturnType<typeof pickerSummary>; outside: number; rigName: (rigId: string) => string }) {
   const m = useMessages()
   const items = [
-    { label: m.project_add_selection(), value: m.project_sessions_selected({ count: summary.sessions }) },
     ...summary.byChannel.map((c) => ({ label: c.channel ?? "–", value: totalsText(c.totals) })),
     ...summary.byRig.map((g) => ({ label: rigName(g.rigId), value: totalsText(g.totals) })),
     { label: m.project_add_total(), value: totalsText(summary.total) },
