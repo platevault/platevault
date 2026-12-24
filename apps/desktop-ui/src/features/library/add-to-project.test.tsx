@@ -108,12 +108,23 @@ async function openNewProject(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("Add selected Sessions to a Project", () => {
-  it("says in the dialog why Add is blocked when a selected session has no Target", async () => {
+  it("says in the dialog why Add is blocked when no selected session has a Target", async () => {
     host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
-    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: 5 }])
+    view(undefined, [{ sessionId: S2, targetId: null, decisionRevision: 5 }])
     const reason = await screen.findByTestId("add-blocked-reason")
     expect(reason).toHaveTextContent(m.sessions_add_needs_target({ count: 1 }))
     expect(reason).toHaveTextContent(m.actions_blocked({ action: m.newproject_title() }))
+  })
+
+  it("F-28: adds the sessions that have a Target, says how many were left out, and names them in the result", async () => {
+    const calls = host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
+    const user = userEvent.setup()
+    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: 5 }])
+    await waitFor(() => expect(screen.getByTestId("add-blocked-reason")).toHaveTextContent(m.sessions_add_left_out({ count: 1 })))
+    await user.click(await screen.findByRole("button", { name: m.sessions_add_count({ count: 1 }) }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]![1]).toMatchObject({ projectId: "p-1", sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }] })
+    expect((calls[0]![1] as { sessions: unknown[] }).sessions).toHaveLength(1)
   })
 
   it("adds both sessions to an existing Project at its revision in one call", async () => {
@@ -126,11 +137,11 @@ describe("Add selected Sessions to a Project", () => {
     expect(calls[0]![1]).toMatchObject({ projectId: "p-1", expectedRevision: 3, sessions: [{ sessionId: S1, targetId: T1, decisionRevision: 3 }, { sessionId: S2, targetId: T2, decisionRevision: 5 }] })
   })
 
-  it("keeps Add unavailable while a selected session has no Target", async () => {
+  it("keeps Add unavailable while no selected session has a Target", async () => {
     const calls = host(() => [{ id: "p-1", name: "Cygnus HOO", lifecycle: "open", revision: 3, subjects: [], rigCount: 1, goalCount: 0 }])
     const user = userEvent.setup()
-    view(undefined, [BOTH[0]!, { sessionId: S2, targetId: null, decisionRevision: null }])
-    const add = await screen.findByRole("button", { name: m.sessions_add_count({ count: 2 }) })
+    view(undefined, [{ sessionId: S2, targetId: null, decisionRevision: null }])
+    const add = await screen.findByRole("button", { name: m.sessions_add_count({ count: 0 }) })
     await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
     await user.click(add)
     expect(calls).toHaveLength(0)
@@ -167,7 +178,8 @@ describe("Add selected Sessions to a Project", () => {
     await waitFor(() => expect(combobox).toHaveTextContent("Cygnus"))
     await new Promise((r) => setTimeout(r, 100))
     expect(calls.map(([c]) => c)).toEqual(["project_create"])
-    expect(screen.getByRole("button", { name: m.sessions_add_count({ count: 2 }) })).toHaveAttribute("aria-disabled", "true")
+    // The session that lost its Target is left out; the other one waits for a fresh Add.
+    expect(screen.getByRole("button", { name: m.sessions_add_count({ count: 1 }) })).not.toHaveAttribute("aria-disabled", "true")
   })
 
   it("break-it r5: New Project… sends no add when a selected session's read fails during the handoff", async () => {

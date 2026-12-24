@@ -130,6 +130,9 @@ const sessionRead = (s: SessionTarget | undefined): SelectionRead =>
       ? "reading"
       : { available: true, revision: 0 }
 
+/** A session read successfully that has no Target: it cannot be added until it has one. */
+const lacksTarget = (s: SessionTarget) => s.available !== false && s.available !== null && s.targetId === null
+
 /** The state of the chosen `ids` on `sessions`, the latest the Sessions page read, with `destination` present or not. */
 const selectionOf = (ids: readonly string[], sessions: readonly SessionTarget[], destination: boolean) =>
   addState({ chosen: ids.map((id) => ({ id, label: id })), phase: "selecting", armed: false, spent: null, rereads: 0 }, { destination, readOf: (id) => sessionRead(sessions.find((s) => s.sessionId === id)) })
@@ -152,8 +155,11 @@ const stillConfirmed = (committed: readonly AddedSession[], sessions: readonly S
  * confirmed on, nothing is sent: the choice returns with that Project
  * selected. Cancelling at either step adds nothing.
  */
-export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewProject, onClose }: { sessions: SessionTarget[]; unread?: string; newProject: NewProjectSheet; onClose: () => void }) {
+export function AddSessionsToProjectDialog({ sessions: selected, unread, newProject: NewProject, onClose }: { sessions: SessionTarget[]; unread?: string; newProject: NewProjectSheet; onClose: () => void }) {
   const m = useMessages()
+  // A session whose read succeeded with no Target is left out and named; the others are added (F-28).
+  const sessions = selected.filter((s) => !lacksTarget(s))
+  const leftOut = selected.length - sessions.length
   const client = useQueryClient()
   const projects = useQuery(openProjectsQuery())
   const openList = openProjects(projects.data)
@@ -168,6 +174,10 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
   // The latest reads the Sessions page passed: the handoff's Create returns after renders this closure never saw.
   const latest = useRef(sessions)
   latest.current = sessions
+  // How many selected sessions were left out when Add was confirmed, for the result toast.
+  const leftOutAt = useRef(0)
+  const leftOutNow = useRef(leftOut)
+  leftOutNow.current = leftOut
   const unreadNow = useRef(unread)
   unreadNow.current = unread
   // The destination is checked when Add runs: a Project that left the list is refused there, so the dialog stays open with the error.
@@ -180,12 +190,16 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
     // Checked again on the latest reads: submit starts only from Ready.
     const now = latest.current
     if (unreadNow.current !== undefined || selectionOf(now.map((s) => s.sessionId), now, true).state !== "ready") return false
+    leftOutAt.current = leftOutNow.current
     committed.current = now.map((s) => ({ sessionId: s.sessionId, expected: null, decisionRevision: s.decisionRevision!, targetId: s.targetId! }))
     return true
   }
   const addTo = async (id: string, revision: number, name: string, added: AddedSession[]) => {
     const result = await homeWrite(client, () => library.projectAddSessions(id, revision, added, null))
-    if (result.ok) toast({ message: m.sessions_added_to_project({ count: added.length, project: name }) })
+    if (result.ok) {
+      const skipped = leftOutAt.current
+      toast({ message: skipped > 0 ? m.sessions_added_some_to_project({ count: added.length, project: name, skipped }) : m.sessions_added_to_project({ count: added.length, project: name }) })
+    }
     return result
   }
   const label = isNew ? m.newproject_title() : m.sessions_add_count({ count: sessions.length })
@@ -218,11 +232,12 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
     })
   })
   // Why Add does nothing: shown in the dialog in words, not only in the blockers preview that needs a hover.
-  const withoutTarget = sessions.filter((s) => s.available !== false && s.targetId === null && s.available !== null).length
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
   const unavailable =
     unread !== undefined
       ? blocked(unread)
+      : sessions.length === 0
+        ? blocked(m.sessions_add_needs_target({ count: leftOut }))
       : selection.state === "blocked" && selection.reason === "unavailable"
         ? blocked(sessions.some((s) => s.available === false) ? m.target_no_available_session() : m.session_no_target())
         : selection.state !== "ready"
@@ -232,7 +247,8 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
             : projects.isPending
               ? blocked(m.home_reading())
               : undefined
-  const why = unavailable ? (withoutTarget > 0 && unread === undefined ? m.sessions_add_needs_target({ count: withoutTarget }) : unavailable.reason) : null
+  // Added sessions are named by the Add button; the ones left out are said in words beside it.
+  const why = unavailable ? unavailable.reason : leftOut > 0 ? m.sessions_add_left_out({ count: leftOut }) : null
   if (creating)
     return <NewProject open onOpenChange={(open) => !open && onClose()} onCreated={(id, revision, name) => setCreated({ id, revision, name })} />
   return (
@@ -264,7 +280,7 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
     >
       {/* Always mounted so a screen reader announces the reason when it appears. */}
       <p role="status" data-testid="add-blocked-reason">
-        {why ? `${m.actions_blocked({ action: label })} · ${why}` : null}
+        {why ? (unavailable ? `${m.actions_blocked({ action: label })} · ${why}` : why) : null}
       </p>
     </AddToProjectShell>
   )
