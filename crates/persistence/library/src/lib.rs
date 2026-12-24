@@ -24,15 +24,15 @@ use platevault_model::{
     AssociationKind, AssociationState, Availability, CaptureKey, CaptureMetadata, CorrectionInput,
     CoverageContribution, DigestEvidence, Equipment, EvidenceItem, ExpectedAsset, ExpectedSession,
     FileIdentity, GroupingResult, LibraryError, LibraryErrorCode, Location, LocationLifecycle,
-    LocationRole, NativePath, ObservationFingerprint, PathSensitivity, Provenance, Quality,
-    RecordedAssociation, ReferenceKind, RemapBlock, RemapBlockReason, RemapItem, RemapReview,
-    RetireAsset, RetireBlock, RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch,
-    ScanFile, ScanIssue, ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState,
-    Session, SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate,
-    TargetCone, TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
+    NativePath, ObservationFingerprint, PathSensitivity, Provenance, Quality, RecordedAssociation,
+    RemapBlock, RemapBlockReason, RemapItem, RemapReview, RetireAsset, RetireBlock,
+    RetirePinProject, RetireReview, RetireSession, Revision, ScanBatch, ScanFile, ScanIssue,
+    ScanIssueKind, ScanObservation, ScanOperation, ScanProgress, ScanState, Session,
+    SessionCandidate, SessionFraming, SessionLineage, StandingSession, TargetCandidate, TargetCone,
+    TargetRecord, VolumeIdentity, VolumeKind, NETWORK_ADDRESS_REFUSED,
 };
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqliteRow,
@@ -120,66 +120,6 @@ fn record_open_for_probe() {
     }
 }
 const MAX_PAGE: u32 = 1000;
-/// The most bytes one list reply carries as JSON, its `next` cursor included.
-/// Each row is counted with the cursor the reply would end on if it stopped
-/// there, so the reply never passes this. A page always holds one row, so a
-/// walk moves on: a row that alone is larger than the budget goes on a page of
-/// its own, and that reply is the one exception to the cap. The other is a
-/// reply whose envelope (group totals, facets) is itself over the cap: it is
-/// never cut, and the page holds its one row. shortcut: spec 073 and 064 name
-/// no reply size, so 512 KiB is the r6 review's figure; replace it when a spec
-/// sets one.
-const MAX_REPLY_BYTES: usize = 512 * 1024;
-
-/// What one reply has used of its [`MAX_REPLY_BYTES`].
-struct ReplyBudget {
-    used: usize,
-    rows: usize,
-}
-
-impl ReplyBudget {
-    /// The budget of a reply that is `envelope`, serialized with no rows and a
-    /// null `next`, plus its rows.
-    fn new(envelope: &impl Serialize) -> Result<Self> {
-        Ok(Self { used: json_len(envelope)?, rows: 0 })
-    }
-
-    /// Whether `row` fits, and takes it if so. `cursor` is the `next` the
-    /// reply would carry if it ended at `row`, `None` when `row` is the last
-    /// there is. The first row always fits.
-    fn take(&mut self, row: &impl Serialize, cursor: Option<&str>) -> Result<bool> {
-        let bytes = json_len(row)?.saturating_add(usize::from(self.rows > 0));
-        // A cursor takes the place of the 4 bytes of `null`.
-        let next = match cursor {
-            Some(cursor) => json_len(&cursor)?.saturating_sub(4),
-            None => 0,
-        };
-        let total = self.used.saturating_add(bytes).saturating_add(next);
-        if self.rows > 0 && total > MAX_REPLY_BYTES {
-            return Ok(false);
-        }
-        self.used = self.used.saturating_add(bytes);
-        self.rows += 1;
-        Ok(true)
-    }
-}
-
-/// `value`'s size as JSON, the form the shell replies in.
-fn json_len(value: &impl Serialize) -> Result<usize> {
-    struct Count(usize);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, value)?;
-    Ok(count.0)
-}
 const HASH_BUFFER: usize = 1 << 20;
 
 /// Run one writer transaction: `BEGIN IMMEDIATE`, body, `COMMIT`. An early `?`
@@ -365,6 +305,23 @@ macro_rules! asset_sql {
     };
 }
 
+mod catalog_types;
+mod reply_budget;
+mod row_types;
+use catalog_types::RECORDED_PATHS;
+pub use catalog_types::{
+    LocationFailure, LocationReferences, LocationRegistration, RecordedPath, SizeAndTime,
+    SourceProbe, WriterSettings,
+};
+#[cfg(test)]
+use platevault_model::LocationRole;
+use reply_budget::ReplyBudget;
+#[cfg(test)]
+use reply_budget::MAX_REPLY_BYTES;
+use row_types::{
+    AssociationIndex, Cause, DigestMap, GroupPlan, OperationRow, PriorSession, RunCounts,
+    ScanMarks, SessionRow,
+};
 mod codec;
 mod connection;
 mod guards;
@@ -645,145 +602,6 @@ pub use project_wrap_up::{
     WrapUpTrash, WrapUpTrashItem,
 };
 
-/// Actual writer-connection settings read back with `PRAGMA` after open.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WriterSettings {
-    pub journal_mode: String,
-    /// `SQLite` synchronous level; 2 is FULL.
-    pub synchronous: i64,
-    pub foreign_keys: bool,
-    pub fullfsync: bool,
-    pub checkpoint_fullfsync: bool,
-}
-
-impl WriterSettings {
-    fn require_durable(&self) -> Result<()> {
-        let platform = !cfg!(target_os = "macos") || (self.fullfsync && self.checkpoint_fullfsync);
-        if self.journal_mode == "wal" && self.synchronous == 2 && self.foreign_keys && platform {
-            Ok(())
-        } else {
-            Err(LibraryError::PersistenceFailure(format!(
-                "writer durability settings were not applied: {self:?}"
-            )))
-        }
-    }
-}
-
-/// Read-only access intent for a user-selected root; registration scans nothing.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocationRegistration {
-    pub name: String,
-    pub path: NativePath,
-    pub role: LocationRole,
-    /// Observed volume and root-folder identity of `path`.
-    pub identity: FileIdentity,
-    /// The kind of volume `path` is on, observed with its identity.
-    pub volume_kind: VolumeKind,
-}
-
-/// Last recorded access failure of a location, kept until access is restored.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
-pub struct LocationFailure {
-    pub availability: Availability,
-    pub reason: String,
-    pub recorded_at: String,
-}
-
-/// References to one location's copies, read outside the catalog from the
-/// features that hold asset ids (Projects, calibration records).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocationReferences {
-    /// The location's assets the references were read for.
-    pub assets: BTreeSet<Uuid>,
-    pub references: Vec<AssetReference>,
-    /// Reference kinds whose records were read.
-    pub consulted: Vec<ReferenceKind>,
-}
-
-/// A path the catalog records in a location, as new-capture discovery reads
-/// it ([`Catalog::location_recorded_paths`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordedPath {
-    pub path: NativePath,
-    /// For a Missing or Trashed record, whose file left the path, the size
-    /// and modification time that file had when last observed: a file at the
-    /// path is that file put back only while it still has them. Likewise for
-    /// the path an archive move's record left while its original waits there
-    /// to be retired. `None` for every other record, whose file the catalog
-    /// holds there.
-    pub vacated: Option<SizeAndTime>,
-}
-
-/// A file's size and modification time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SizeAndTime {
-    pub size_bytes: u64,
-    /// Signed nanoseconds since the Unix epoch.
-    pub modified_ns: i128,
-}
-
-/// [`Catalog::location_recorded_paths`]: a location's assets, then the paths
-/// the records of its unsettled archive moves left (`archive_moves_in_flight`).
-const RECORDED_PATHS: &str =
-    "SELECT path_key, availability IN ('missing', 'trashed') AS vacated, size_bytes, \
-     modified_ns FROM assets WHERE location_id = ?1 \
-     UNION ALL SELECT from_path, 1, json_extract(from_fingerprint, '$.sizeBytes'), \
-     json_extract(from_fingerprint, '$.modifiedNs') FROM archive_moves \
-     WHERE from_location_id = ?1 AND repointed_at IS NOT NULL AND outcome IS NULL";
-
-/// Read-only source probing supplied by the inventory owner.
-///
-/// The catalog adds its own no-follow ancestor and open-handle checks below the
-/// root and hashes the bytes itself; it never writes to sources.
-///
-/// A probe value may serve a whole run of reads, and every contained read
-/// calls it three times (root, file, root). An implementation may reuse a
-/// volume qualification across the run, but only while the entry it answers
-/// for still natively reports the qualified volume: a swapped, reformatted or
-/// remounted volume must be observed afresh, so the comparison with the
-/// registered identity refuses it before a read or write is trusted.
-pub trait SourceProbe: Send + Sync + 'static {
-    /// No-follow fingerprint of a regular file, without a content digest.
-    ///
-    /// # Errors
-    /// Source access errors; `InvalidInput` for directories, links and junctions.
-    fn fingerprint(&self, path: &Path) -> Result<ObservationFingerprint>;
-    /// No-follow revalidation of the location's registered volume and root folder.
-    ///
-    /// # Errors
-    /// Source access errors or `IdentityConflict` when the root cannot be qualified.
-    fn root_identity(&self, location: &Location) -> Result<FileIdentity>;
-}
-
-#[derive(Default)]
-struct ScanMarks {
-    /// The scan also verifies unreviewed frames holding a bound digest.
-    verify_content: bool,
-    /// Set by the scan's supervisor to stop content hashing between files.
-    canceled: Option<Arc<AtomicBool>>,
-    /// The frames the operation's rehash progress counts (`RunCounts`).
-    counts: RunCounts,
-}
-
-/// The frames one operation's rehash progress counts, by asset id. `kept` are
-/// the frames the arm counted kept that no read of this scan has revoked;
-/// `owed` every frame it counted owed, from the arm, a revoked keep or a read
-/// of a return the arm left out; `read` the frames of `owed` it read. Each frame
-/// counts once: `rehash_kept` is `kept`, `rehash_total` is `owed`, and
-/// `rehashed` is `read`. A frame the scan ends Trashed or Missing leaves all
-/// three (`uncount_departed`).
-#[derive(Clone, Default)]
-struct RunCounts {
-    kept: HashSet<Uuid>,
-    owed: HashSet<Uuid>,
-    read: HashSet<Uuid>,
-}
-
 pub struct Catalog {
     writer: Mutex<SqliteConnection>,
     /// Durable options the writer was opened with; a replacement writer reuses them.
@@ -813,70 +631,6 @@ pub struct Catalog {
     #[cfg(test)]
     stale_search_hook: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
 }
-
-#[derive(Clone, Copy)]
-enum Cause {
-    Correction(Uuid),
-    Scan(Uuid),
-}
-
-impl Cause {
-    const fn id(self) -> Uuid {
-        match self {
-            Self::Correction(id) | Self::Scan(id) => id,
-        }
-    }
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Correction(_) => "correction",
-            Self::Scan(_) => "scan",
-        }
-    }
-}
-
-struct OperationRow {
-    id: Uuid,
-    location_id: Uuid,
-    scope: NativePath,
-    state: ScanState,
-    root_identity: FileIdentity,
-    location_revision: Revision,
-    progress: ScanProgress,
-    complete: Vec<NativePath>,
-    incomplete: Vec<NativePath>,
-    identity_verified: bool,
-    /// The operation began or resumed its rehash run (see `arm_verification`).
-    verification_armed: bool,
-    revision: Revision,
-    started_at: String,
-    finished_at: Option<String>,
-}
-
-struct SessionRow {
-    session: Session,
-    superseded_by: Option<i64>,
-}
-
-struct PriorSession {
-    name: Option<String>,
-    notes: Option<String>,
-    key: CaptureKey,
-    members: BTreeSet<Uuid>,
-    framing: Option<SessionFraming>,
-    /// The session's first frame before this regroup's change, and its rank
-    /// in capture order among the other sessions' first frames.
-    first_frame: Option<(usize, Uuid)>,
-}
-
-#[derive(Default)]
-struct GroupPlan {
-    kept: Vec<(Uuid, SessionCandidate, BTreeSet<Uuid>)>,
-    created: Vec<SessionCandidate>,
-    superseded: BTreeSet<Uuid>,
-}
-
-type DigestMap = HashMap<Vec<u8>, Result<String>>;
-type AssociationIndex = HashMap<(Uuid, &'static str), Association>;
 
 impl Catalog {
     /// Open or create a clean catalog file with one durable writer and separate readers.
