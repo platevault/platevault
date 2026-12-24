@@ -56,7 +56,7 @@ import { REVIEW_KEYS, reviewKey } from "./keys"
 import { admitted, afterHeightKey, bucketOf, countOf, currentAfterMark, currentIn, FILTER_CHOICES, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
 import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
-import { grayBmpUrl, grayTile } from "./pixels"
+import { displayTile, tileBmpUrl } from "./pixels"
 import { type Restore, useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 import { ImportMeasurementsDialog } from "./import-measurements"
 import { StarDetails } from "./star-details"
@@ -178,7 +178,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     for (const entry of thumbnails.data ?? []) {
       const frame = byId.get(entry.assetId)
       if (!frame) continue
-      thumbs.set(entry.assetId, entry.state === "ready" ? { state: "ready", url: grayBmpUrl(grayTile(entry.thumbnail.image)) } : entry.state === "pending" ? { state: "pending" } : { state: "unreadable", reason: thumbnailReason(m, entry, frame) })
+      thumbs.set(entry.assetId, entry.state === "ready" ? { state: "ready", url: tileBmpUrl(displayTile(entry.thumbnail.image)) } : entry.state === "pending" ? { state: "pending" } : { state: "unreadable", reason: thumbnailReason(m, entry, frame) })
     }
     return thumbs
   }, [thumbnails.data, byId, m])

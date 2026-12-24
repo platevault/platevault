@@ -1,20 +1,57 @@
 import "@/test/jsdom-render"
 import { describe, expect, it } from "vitest"
 import type { PreviewTile, StarRecord } from "@/api/ipc"
-import { cornerRegions, decodeBase64, detailBlocks, type GrayTile, grayBmpUrl, grayTile, overviewLevel, tiledImage, wireStretch, zoneStats } from "./pixels"
+import { colourGrid, colourRect, cornerRegions, decodeBase64, detailBlocks, type DisplayTile, displayTile, overviewLevel, tileBmpUrl, tiledImage, wireStretch, zoneStats } from "./pixels"
 
 const APPLIED = { kind: "auto" as const, black: 0, white: 1, shadows: 0.02, midtones: 0.2, highlights: 1 }
-const gray = (level: number, x: number, y: number, width: number, height: number, value: number): GrayTile => ({ level, x, y, width, height, gray: new Uint8Array(width * height).fill(value), applied: APPLIED })
+const gray = (level: number, x: number, y: number, width: number, height: number, value: number): DisplayTile => ({ level, x, y, width, height, channels: 1, data: new Uint8Array(width * height).fill(value), masks: null, applied: APPLIED })
 
 describe("tiles", () => {
   it("decodes a library tile's base64 gray", () => {
     const tile: PreviewTile = { plane: 0, level: 2, x: 1, y: 0, width: 2, height: 1, appliedStretch: APPLIED, channels: 1, data: btoa("\u0001\u00ff"), masks: null }
-    expect(grayTile(tile)).toMatchObject({ level: 2, x: 1, width: 2, height: 1, gray: new Uint8Array([1, 255]) })
+    expect(displayTile(tile)).toMatchObject({ level: 2, x: 1, width: 2, height: 1, channels: 1, data: new Uint8Array([1, 255]) })
   })
 
-  it("draws a colour tile as its channel mean", () => {
-    const tile: PreviewTile = { plane: 0, level: 0, x: 0, y: 0, width: 2, height: 1, appliedStretch: APPLIED, channels: 3, data: btoa("\u0003\u0006\u0009\u0000\u0000\u00ff"), masks: null }
-    expect(grayTile(tile).gray).toEqual(new Uint8Array([6, 85]))
+  it("keeps a colour tile's three channels and its mask codes", () => {
+    const tile: PreviewTile = { plane: 0, level: 0, x: 0, y: 0, width: 2, height: 1, appliedStretch: APPLIED, channels: 3, data: btoa("\u0003\u0006\u0009\u0000\u0000\u00ff"), masks: btoa("\u0000\u0005") }
+    expect(displayTile(tile)).toMatchObject({ channels: 3, data: new Uint8Array([3, 6, 9, 0, 0, 255]), masks: new Uint8Array([0, 5]) })
+  })
+
+  it("draws a colour tile in colour, two source pixels per colour pixel, and marks masked pixels", () => {
+    const tile: DisplayTile = { level: 0, x: 0, y: 0, width: 3, height: 1, channels: 3, data: new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90]), masks: new Uint8Array([0, 5, 1]), applied: APPLIED }
+    const out = tiledImage(6, 2, [tile]).render({ x0: 0, y0: 0, scale: 1, width: 6, height: 2 }, "auto").data
+    const at = (x: number, y: number) => [...out.slice((y * 6 + x) * 4, (y * 6 + x) * 4 + 4)]
+    expect(at(1, 1)).toEqual([10, 20, 30, 255])
+    expect(at(2, 0)).toEqual([255, 64, 64, 255])
+    expect(at(5, 1)).toEqual([255, 0, 255, 255])
+  })
+
+  it("leaves a gray tile's masked samples as the library stretched them", () => {
+    const tile: DisplayTile = { ...gray(0, 0, 0, 1, 1, 7), masks: new Uint8Array([5]) }
+    expect([...tiledImage(1, 1, [tile]).render({ x0: 0, y0: 0, scale: 1, width: 1, height: 1 }, "auto").data]).toEqual([7, 7, 7, 255])
+  })
+
+  it("finds the colour grid of a recorded CFA pattern, in whole 2x2 cells after the offset", () => {
+    const frame = (basis: object) => ({ width: 101, height: 60, planes: [{ basis }] }) as never
+    expect(colourGrid(frame({ kind: "cfa_mosaic", pattern: " rggb ", xOffset: 1, yOffset: null, rowOrder: null }))).toEqual({ width: 50, height: 30 })
+    expect(colourGrid(frame({ kind: "cfa_mosaic", pattern: "RGGB", xOffset: null, yOffset: 0, rowOrder: "BOTTOM-UP" }))).toEqual({ width: 50, height: 29 })
+    expect(colourGrid(frame({ kind: "cfa_mosaic", pattern: null, xOffset: null, yOffset: null, rowOrder: null }))).toBeNull()
+    expect(colourGrid(frame({ kind: "mono" }))).toBeNull()
+  })
+
+  it("maps a source rectangle to the colour cells it touches, clipped to the grid", () => {
+    expect(colourRect({ x: 3, y: 0, width: 512, height: 9 }, { width: 100, height: 100 })).toEqual({ x: 1, y: 0, width: 99, height: 5 })
+    expect(colourRect({ x: 200, y: 0, width: 4, height: 4 }, { width: 100, height: 100 })).toBeNull()
+  })
+
+  it("encodes a colour thumbnail as a 24-bit BMP in B, G, R order with masked pixels marked", () => {
+    const tile: DisplayTile = { level: 0, x: 0, y: 0, width: 1, height: 1, channels: 3, data: new Uint8Array([1, 2, 3]), masks: null, applied: APPLIED }
+    const bmp = (t: DisplayTile) => {
+      const bytes = decodeBase64(tileBmpUrl(t).slice("data:image/bmp;base64,".length))
+      return { bits: new DataView(bytes.buffer).getUint16(28, true), pixel: [...bytes.slice(54, 57)] }
+    }
+    expect(bmp(tile)).toEqual({ bits: 24, pixel: [3, 2, 1] })
+    expect(bmp({ ...tile, masks: new Uint8Array([5]) }).pixel).toEqual([64, 64, 255])
   })
 
   it("picks the coarsest overview level that fits one 1024 px tile", () => {
@@ -51,8 +88,8 @@ describe("tiles", () => {
   })
 
   it("encodes a thumbnail as an 8-bit grayscale BMP, rows bottom-up and padded to four bytes", () => {
-    const tile: GrayTile = { level: 3, x: 0, y: 0, width: 3, height: 2, gray: new Uint8Array([1, 2, 3, 4, 5, 6]), applied: APPLIED }
-    const url = grayBmpUrl(tile)
+    const tile: DisplayTile = { level: 3, x: 0, y: 0, width: 3, height: 2, channels: 1, data: new Uint8Array([1, 2, 3, 4, 5, 6]), masks: null, applied: APPLIED }
+    const url = tileBmpUrl(tile)
     expect(url.startsWith("data:image/bmp;base64,")).toBe(true)
     const bytes = decodeBase64(url.slice("data:image/bmp;base64,".length))
     const view = new DataView(bytes.buffer)
