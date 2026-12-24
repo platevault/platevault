@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test"
+import { installTauriStub, UPDATE_PREFERENCES } from "./support/tauri-stub"
 import { candidate, row, targetsPage } from "../src/features/targets/__fixtures__/targets-host"
 
 // A row graded in all seven bands: the Filters strip is wider than its column, so it clips at the end.
@@ -18,36 +19,23 @@ const LOCALES = [
 /** The Targets list on the production route with mocked IPC, at the given window width and language. */
 async function openTargets(page: Page, width: number, language: string) {
   await page.setViewportSize({ width, height: 800 })
-  await page.addInitScript(
-    ({ targets, moon, lang }) => {
-      const w = window as unknown as Record<string, unknown>
-      w.isTauri = true
-      w.__PLATEVAULT_PREFERENCES__ = {
-        preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: lang, singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
-        fallbacks: [],
-      }
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
-      let callback = 1
+  await installTauriStub(page, {
+    language,
+    preferences: UPDATE_PREFERENCES,
+    data: { targets: PAGE, moon: MOON },
+    handlers: (data) => {
       const site = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
-      w.__TAURI_INTERNALS__ = {
-        transformCallback: () => callback++,
-        unregisterCallback() {},
-        convertFileSrc: (x: string) => x,
-        invoke: async (command: string) => {
-          if (command === "plugin:event|listen") return 1
-          if (command === "planning_target_rows") return targets
-          if (command === "planning_library_criteria") return { revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon } }
-          if (command === "planning_home_criteria") return { criteria: targets.storedCriteria, revision: 3 }
-          if (command === "planning_list_sites") return { sites: [site], defaultSiteId: site.id, settingsRevision: 5 }
-          if (command === "targets_presets_list") return { builtin: [{ preset: "best_tonight_broadband" }], saved: [] }
-          if (command === "library_list_equipment" || command === "library_list_locations" || command === "planning_target_gaps") return []
-          if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
-          return null
-        },
+      return (command) => {
+        if (command === "planning_target_rows") return data.targets
+        if (command === "planning_library_criteria") return { revision: 1, criteria: { minAltitudeDeg: 30, darkness: "astronomical", minDurationMinutes: 60, moon: data.moon } }
+        if (command === "planning_home_criteria") return { criteria: (data.targets as unknown as { storedCriteria: unknown }).storedCriteria, revision: 3 }
+        if (command === "planning_list_sites") return { sites: [site], defaultSiteId: site.id, settingsRevision: 5 }
+        if (command === "targets_presets_list") return { builtin: [{ preset: "best_tonight_broadband" }], saved: [] }
+        if (command === "library_list_equipment" || command === "planning_target_gaps") return []
+        return undefined
       }
     },
-    { targets: PAGE, moon: MOON, lang: language },
-  )
+  })
   await page.goto("/#/targets")
   await expect(page.getByRole("table").locator("tbody td").first()).toBeVisible({ timeout: 20_000 })
 }

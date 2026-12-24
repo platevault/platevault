@@ -29,7 +29,7 @@ import { type DialogCommitOptions, FormDialog } from "@/components/app/form-dial
 import type { Messages } from "@/lib/i18n"
 import { type ProjectHeader, projectWrite } from "./queries"
 
-export const WRAP_UP_FLOW: readonly WrapUpStep[] = ["clean_up", "trash", "archive"]
+const WRAP_UP_FLOW: readonly WrapUpStep[] = ["clean_up", "trash", "archive"]
 
 /** One step's settings and the library action its Proceed runs. */
 export interface WrapUpFlowStep {
@@ -60,7 +60,7 @@ export function wrapUpFlowStep(status: WrapUpStatus): WrapUpStep {
   return status.current ?? WRAP_UP_FLOW.find((step) => !status.records.some((r) => r.step === step)) ?? "archive"
 }
 
-export function wrapUpFlowLabel(m: Messages, step: WrapUpStep): string {
+function wrapUpFlowLabel(m: Messages, step: WrapUpStep): string {
   return step === "clean_up" ? m.wrapup_clean_up() : step === "trash" ? m.common_move_to_trash() : m.projects_wrap_up_finish()
 }
 

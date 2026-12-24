@@ -324,7 +324,8 @@ pub(super) fn fwhm_in_arcsec(value: &MetricValue, frame: &CaptureMetadata) -> Op
 /// Header Definitions,
 /// <https://cdn.diffractionlimited.com/help/maximdl/FITS_File_Header_Definitions.htm>),
 /// as N.I.N.A. writes it too, so binning stays 1×1 here.
-pub(super) fn pixel_scale_arcsec(frame: &CaptureMetadata) -> Option<f64> {
+#[must_use]
+pub fn pixel_scale_arcsec(frame: &CaptureMetadata) -> Option<f64> {
     let pixel = frame.pixel_size_um?;
     let field = Field::from_optics(Optics {
         focal_mm: frame.focal_length_mm?,

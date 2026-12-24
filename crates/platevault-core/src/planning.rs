@@ -3,7 +3,7 @@
 
 //! Observing windows and the night sky (spec 072): pure astronomical window
 //! computation for a saved Target from a saved site, and the Moon and darkness
-//! window of a night, composed from skymath 0.7.2 twilight, altitude-crossing,
+//! window of a night, composed from skymath 0.8.0 twilight, altitude-crossing,
 //! Moon-crossing, lunar-separation and Moon-phase primitives, with night
 //! boundaries and local times from the bundled IANA time-zone database.
 //! Suitability is astronomical only; nothing here performs I/O.
@@ -23,9 +23,10 @@ use std::sync::LazyLock;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use skymath::{
-    alt_az, altitude_crossings, circular_distance, lunar_separation, moon_crossings,
-    moon_illumination, moon_phase_angle, moon_position_topocentric, precess, sun_position, transit,
-    twilight, Angle, CrossingOutcome, Epoch, Equatorial, Location, Twilight, TwilightOutcome,
+    alt_az, altitude_crossings, circular_distance, lunar_separation, moon_age_from_full_days,
+    moon_crossings, moon_illumination, moon_phase_angle, moon_position_topocentric, precess,
+    sun_position, transit, twilight, Angle, CrossingOutcome, Epoch, Equatorial, Location, Twilight,
+    TwilightOutcome,
 };
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
@@ -41,10 +42,10 @@ use crate::{
 ///
 /// Window altitudes are geometric (no refraction). The Moon's displayed rise
 /// and set cross -0.8333 degrees. Time scales are not distinguished: UT1, TT
-/// and UTC are taken as equal. Moon age is the phase angle over 180 degrees
-/// times half a mean synodic month.
-pub const METHOD: &str = "skymath 0.7.2, geometric altitudes, no refraction; Moon rise and set at \
-     -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 180 x half a synodic month";
+/// and UTC are taken as equal. Moon age is the phase angle over 12.190749
+/// degrees per day.
+pub const METHOD: &str = "skymath 0.8.0, geometric altitudes, no refraction; Moon rise and set at \
+     -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 12.190749 deg per day";
 
 /// Altitude of the Moon's centre at displayed rise and set: 34' refraction
 /// plus about 15.5' semi-diameter (the topocentric position already holds
@@ -424,7 +425,7 @@ pub fn night_sky(
         moon: NightMoon {
             illumination: moon_illumination(middle),
             phase: moon_phase(middle),
-            age_days: moon_phase_angle(middle).degrees() / 180.0 * HALF_SYNODIC_DAYS,
+            age_days: moon_age_from_full_days(middle),
             rise_utc: rise.map(whole_second),
             set_utc: set.map(whole_second),
         },
@@ -529,15 +530,39 @@ pub fn moon_separation_deg(
     Ok(Some(lunar_separation(position, at, &location(site)?).degrees()))
 }
 
+/// The J2000 `position`'s separation from the Moon at `at` seen from the
+/// given observer, in degrees: the one definition behind
+/// [`moon_separation_deg`] and the `target.moon_opposition.batch` command.
+/// `None` for an invalid observer position.
+#[must_use]
+pub fn moon_separation_at(
+    position: Equatorial,
+    latitude_deg: f64,
+    longitude_deg: f64,
+    elevation_m: Option<f64>,
+    at: OffsetDateTime,
+) -> Option<f64> {
+    let location = location_at(latitude_deg, longitude_deg, elevation_m).ok()?;
+    Some(lunar_separation(position, at, &location).degrees())
+}
+
 fn location(site: &ObservingSite) -> Result<Location, LibraryError> {
+    location_at(site.latitude_deg, site.longitude_deg, site.elevation_m)
+        .map_err(|error| LibraryError::InvalidInput(format!("site {} position: {error}", site.id)))
+}
+
+fn location_at(
+    latitude_deg: f64,
+    longitude_deg: f64,
+    elevation_m: Option<f64>,
+) -> Result<Location, skymath::Error> {
     // Elevation only moves the topocentric Moon by meters of parallax; an
     // unknown elevation computes at sea level.
     Location::new(
-        Angle::from_degrees(site.latitude_deg),
-        Angle::from_degrees(site.longitude_deg),
-        site.elevation_m.unwrap_or(0.0),
+        Angle::from_degrees(latitude_deg),
+        Angle::from_degrees(longitude_deg),
+        elevation_m.unwrap_or(0.0),
     )
-    .map_err(|error| LibraryError::InvalidInput(format!("site {} position: {error}", site.id)))
 }
 
 fn out_of_range(near: impl std::fmt::Display) -> LibraryError {
@@ -659,7 +684,7 @@ impl NightContext {
     /// new, from the Moon's phase angle.
     #[must_use]
     pub fn moon_age_days(&self) -> f64 {
-        moon_phase_angle(self.middle()).degrees() / 180.0 * HALF_SYNODIC_DAYS
+        moon_age_from_full_days(self.middle())
     }
 
     /// Seconds of darkness at the criteria's level, each dark interval's
@@ -699,9 +724,6 @@ impl NightContext {
         Self { criteria: PlanCriteria { moon, ..self.criteria }, ..self.clone() }
     }
 }
-
-/// Half a mean synodic month, in days.
-const HALF_SYNODIC_DAYS: f64 = 29.530_589 / 2.0;
 
 /// Days ahead [`target_night`] searches for the next opposition.
 const OPPOSITION_SCAN_DAYS: u16 = 366;

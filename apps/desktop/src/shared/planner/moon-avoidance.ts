@@ -37,7 +37,7 @@ export const BANDS: readonly Band[] = ['L', 'R', 'G', 'B', 'Ha', 'SII', 'OIII'];
 export const BROADBAND_BANDS: readonly Band[] = ['L', 'R', 'G', 'B'];
 
 /** Narrowband bands. */
-export const NARROWBAND_BANDS: readonly Band[] = ['Ha', 'SII', 'OIII'];
+const NARROWBAND_BANDS: readonly Band[] = ['Ha', 'SII', 'OIII'];
 
 /** Per-band Lorentzian parameters. */
 export interface BandParams {

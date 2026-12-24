@@ -289,7 +289,7 @@ fn issue_id(kind: IssueKind, about: Option<Uuid>) -> String {
 }
 
 fn bytes_text(bytes: Option<u64>) -> String {
-    bytes.map(|bytes| bytes.to_string()).unwrap_or_default()
+    bytes.map_or_default(|bytes| bytes.to_string())
 }
 
 /// The issues of one severity whose action opens one page.

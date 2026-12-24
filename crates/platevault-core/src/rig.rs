@@ -67,8 +67,7 @@ pub fn rig_field_of_view(
 
 fn sensor_field(focal_mm: f64, pixel_um: f64, sensor_px: (u32, u32)) -> FieldOfView {
     let pitch_mm = pixel_um / 1000.0;
-    let angle =
-        |pixels: u32| (f64::from(pixels) * pitch_mm / (2.0 * focal_mm)).atan().to_degrees() * 2.0;
+    let angle = |pixels: u32| sessions::fov_angle_deg(f64::from(pixels) * pitch_mm, focal_mm);
     FieldOfView { width_deg: angle(sensor_px.0), height_deg: angle(sensor_px.1) }
 }
 

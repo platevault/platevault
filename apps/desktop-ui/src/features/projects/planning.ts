@@ -9,11 +9,11 @@
  * nothing itself.
  */
 import { skipToken, useQuery } from "@tanstack/react-query"
-import { data, library, type DarknessWindow_Serialize, type NightMoon_Serialize, type PlanningUnknownReason, type ProjectPlanningQuery_Deserialize, type ProjectPlanning_Serialize, type TargetsBasis_Serialize } from "@/api/ipc"
+import { data, libraryReads, type DarknessWindow_Serialize, type NightMoon_Serialize, type PlanningUnknownReason, type ProjectPlanningQuery_Deserialize, type ProjectPlanning_Serialize, type TargetsBasis_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 
 /** How many nights the box reads: tonight and the week after, as a Target's Plan area does. */
-export const PROJECT_PLAN_NIGHTS = 7
+const PROJECT_PLAN_NIGHTS = 7
 
 export type ProjectPlanningState =
   | { state: "loading" }
@@ -30,7 +30,7 @@ export function useProjectPlanning(projectId: string, siteId: string | null): Pr
   // Keyed like a libraryQuery, so a write that invalidates `planningProjectWindows` reaches it; nothing is read before the basis.
   const planning = useQuery({
     queryKey: query ? libraryKey("planningProjectWindows", query) : libraryKey("planningProjectWindows"),
-    queryFn: query ? () => data(library.planningProjectWindows(query)) : skipToken,
+    queryFn: query ? () => data(libraryReads.planningProjectWindows(query)) : skipToken,
   })
   if (night.error) return { state: "failed", error: night.error, retry: () => void night.refetch() }
   if (!night.data) return { state: "loading" }

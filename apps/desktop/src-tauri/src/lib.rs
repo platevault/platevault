@@ -26,6 +26,7 @@ pub mod updater;
 pub mod watcher;
 
 mod bootstrap;
+mod startup_failure;
 // Windows eject support for the library shell's capture watch. Tests build it
 // on every platform for its root selection.
 #[cfg(any(windows, test))]
@@ -586,9 +587,27 @@ pub fn run_app(
 /// These were `.expect()` calls on the main thread while startup ran before
 /// `app.run()`. From a spawned task a panic would only kill the task, leaving
 /// the user in front of a splash that never resolves.
+///
+/// The reason goes to the log and to a message box; the process exits when the
+/// box is dismissed (astro_plan-dcj97). The box is non-blocking, so this is
+/// safe on the main thread too.
 fn fatal(handle: &tauri::AppHandle, message: &str) {
-    tracing::error!("{message}");
-    handle.exit(1);
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let dialogs = handle.clone();
+    let exiting = handle.clone();
+    startup_failure::report(
+        message,
+        move |text, exit| {
+            dialogs
+                .dialog()
+                .message(text)
+                .title(startup_failure::TITLE)
+                .kind(MessageDialogKind::Error)
+                .buttons(MessageDialogButtons::Ok)
+                .show(move |_| exit());
+        },
+        move || exiting.exit(1),
+    );
 }
 
 /// Build the main window from its (retained, `create: false`) config entry.

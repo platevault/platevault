@@ -9,7 +9,7 @@
 //! normalization, stable target identities and text-rank buckets come from
 //! `simbad-resolver`; cone membership and in-frame tests come from
 //! `target-match`, which is built on skymath 0.6, while coordinate validation
-//! and averaging use this crate's skymath 0.7.2. The two skymath versions never
+//! and averaging use this crate's skymath 0.8.0. The two skymath versions never
 //! share types: every crossing goes through `f64` degrees.
 //!
 //! Nothing here persists state. The catalog owns saved targets; callers pass
@@ -208,7 +208,7 @@ impl SkyObject for Positioned {
     }
 }
 
-/// Validate ICRS degrees with skymath 0.7.2.
+/// Validate ICRS degrees with skymath 0.8.0.
 fn validated_coordinates(ra_deg: f64, dec_deg: f64) -> Option<SkyCoordinates> {
     skymath::Equatorial::j2000(
         skymath::Angle::from_degrees(ra_deg),
@@ -394,14 +394,71 @@ struct RankedHit<'a> {
     id: Uuid,
     designation: &'a str,
     text: Option<TextMatch<'a>>,
+    /// Set for text queries only; a cone-only search orders by separation.
+    prominence: Option<Prominence>,
     separation_deg: Option<f64>,
+}
+
+/// How much an amateur imager expects to see an object near the top of a
+/// text search: the Messier list, Caldwell list and named objects first, then
+/// NGC, IC and the nebula catalogues, then larger objects before smaller.
+#[derive(Clone, Copy)]
+struct Prominence {
+    tier: u8,
+    major_arcmin: Option<f64>,
+}
+
+impl Prominence {
+    fn of(
+        common_name: Option<&str>,
+        catalogues: &[CatalogueMembership],
+        angular_size: Option<AngularSize>,
+    ) -> Self {
+        let has = |wanted: Catalogue| catalogues.iter().any(|m| m.catalogue == wanted);
+        let tier = if common_name.is_some() || has(Catalogue::Messier) {
+            0
+        } else if has(Catalogue::Caldwell) {
+            1
+        } else if has(Catalogue::Ngc) {
+            2
+        } else if has(Catalogue::Ic) {
+            3
+        } else if catalogues.is_empty() {
+            5
+        } else {
+            4
+        };
+        Self { tier, major_arcmin: angular_size.map(|size| size.major_arcmin) }
+    }
+
+    /// Lower tier first, then the larger major axis; unsized objects last.
+    fn order(self, other: Self) -> Ordering {
+        let size = |p: Self| -p.major_arcmin.filter(|m| m.is_finite()).unwrap_or(f64::NEG_INFINITY);
+        self.tier.cmp(&other.tier).then_with(|| size(self).total_cmp(&size(other)))
+    }
+}
+
+/// Seed object types that are not imaging targets (double stars; `other` holds
+/// real targets such as IC 405 and Cen A): they only appear for an
+/// exact name or designation (F-22).
+const fn hidden_by_default(record: &SeedRecord) -> bool {
+    matches!(record.object_type, ObjectType::DoubleStar)
 }
 
 impl RankedHit<'_> {
     fn order(&self, other: &Self) -> Ordering {
         let text = |hit: &Self| hit.text.map(|t| (t.rank, t.normalized_len, t.alias));
-        text(self)
-            .cmp(&text(other))
+        let match_rank = |hit: &Self| hit.text.map(|t| t.rank);
+        match_rank(self)
+            .cmp(&match_rank(other))
+            .then_with(|| match (self.prominence, other.prominence) {
+                (Some(a), Some(b)) => a.order(b),
+                (None, None) => Ordering::Equal,
+                // Saved targets, which carry no seed facts, sort first.
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+            })
+            .then_with(|| text(self).cmp(&text(other)))
             .then_with(|| {
                 self.separation_deg.unwrap_or(0.0).total_cmp(&other.separation_deg.unwrap_or(0.0))
             })
@@ -621,7 +678,8 @@ impl TargetIndex {
     ///
     /// `saved` are durable catalog records (for example from
     /// `Catalog::find_targets`); a saved record shadows the seed record with
-    /// the same id. Results rank by text match, then cone separation, and keep
+    /// the same id. Results rank by text match, then prominence and size, then cone
+    /// separation. Non-exact text matches hide double stars. Results keep
     /// each record's own provenance.
     ///
     /// # Errors
@@ -671,11 +729,22 @@ impl TargetIndex {
                 return;
             }
             if let Some(filter) = prepared.text_filter(record_aliases(record)) {
+                let text = filter.matched();
+                if text.is_some_and(|t| t.rank != RANK_EXACT) && hidden_by_default(record) {
+                    return;
+                }
                 hits.push(RankedHit {
                     source: HitSource::Seed(index),
                     id: record.id,
                     designation: &record.designation,
-                    text: filter.matched(),
+                    text,
+                    prominence: text.map(|_| {
+                        Prominence::of(
+                            record.common_name.as_deref(),
+                            &record.catalogues,
+                            record.angular_size,
+                        )
+                    }),
                     separation_deg,
                 });
             }
@@ -884,6 +953,7 @@ fn saved_hit<'a>(
         id: candidate.id,
         designation: &candidate.designation,
         text: prepared.text_filter(candidate_aliases(candidate))?.matched(),
+        prominence: None,
         separation_deg,
     })
 }

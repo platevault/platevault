@@ -80,7 +80,7 @@ export type ZeroImagingReason = 'darkness' | 'altitude' | 'moon';
  * OSC passband (iteration 2026-07-15, FR-035): `'rgb'` = plain color camera;
  * a band subset (e.g. `['Ha','OIII']`) = dual/tri-band narrowband filter.
  */
-export type OscPassband = 'rgb' | Band[];
+type OscPassband = 'rgb' | Band[];
 
 /** Camera sensor configuration driving FR-036/FR-038; `null`/absent = unknown → mono behavior. */
 export interface SensorConfig {
@@ -355,7 +355,7 @@ interface AltitudeStats {
  * rises. Imaging time stays dark-gated (FR-017); only the visibility flag falls
  * back. Uptime (FR-005/D1) counts the whole night's above-threshold samples.
  */
-export function sampleAltitudeStats(
+function sampleAltitudeStats(
   night: NightObservability,
   usableAltitudeDeg: number,
 ): AltitudeStats {
@@ -391,7 +391,7 @@ export function sampleAltitudeStats(
  * FR-020) from already-computed `NightObservability` moon samples — no fresh
  * astronomy-engine calls.
  */
-export function separationScalarsFor(
+function separationScalarsFor(
   night: NightObservability,
   minHorizonAltDeg: number,
 ): SeparationScalars {
@@ -422,7 +422,7 @@ export function separationScalarsFor(
  * `moonComputed` must be `night.moonSamples.length > 0` — "not computed"
  * never reads as "moon-limited" (fabrication guard).
  */
-export function zeroImagingReasonFor(
+function zeroImagingReasonFor(
   dark: TimeWindow | null,
   totalImagingMinutes: number,
   moonComputed: boolean,

@@ -33,7 +33,7 @@ export type ViewState =
   | 'kind_diverged';
 
 /** View strategy (v1: symlink | junction | copy; hardlink reserved). */
-export type ViewKind = 'symlink' | 'junction' | 'copy' | 'hardlink';
+type ViewKind = 'symlink' | 'junction' | 'copy' | 'hardlink';
 
 /** Per-item detail within a prepared source view (FR-033 / T078). */
 export interface PreparedViewItemDetail {
@@ -81,14 +81,14 @@ export interface PreparedViewRegenerateResponse {
 // ── Spec 049: source view generation ───────────────────────────────────────────
 
 /** Warning codes for `sourceview.generate` (spec 049). */
-export type GenerationWarningCode =
+type GenerationWarningCode =
   | 'no_calibration_applied'
   | 'unresolved_source'
   | 'capability_drift'
   | 'long_path';
 
 /** A non-blocking review warning surfaced with a generation plan. */
-export interface GenerationWarning {
+interface GenerationWarning {
   code: GenerationWarningCode;
   message: string;
   items?: string[];
@@ -127,7 +127,7 @@ export type BrokenItemState =
   | 'hash_diverged';
 
 /** One broken/missing/stale item reported by `sourceview.verify`. */
-export interface BrokenItem {
+interface BrokenItem {
   inventoryItemId: string;
   viewRelativePath: string;
   state: BrokenItemState;
@@ -215,36 +215,6 @@ export async function verifySourceView(
 }
 
 // ── Spec 049 T041: per-project destination override ────────────────────────────
-
-/** Response from `sourceview.destination.get`. `undefined`/`null` = no override persisted. */
-export interface SourceViewDestinationGetResponse {
-  destination?: string;
-}
-
-/**
- * `sourceview.destination.get` (spec 049 T041) — read the persisted
- * per-project destination override, if any (FR-021b).
- */
-export async function getSourceViewDestinationOverride(
-  projectId: string,
-): Promise<SourceViewDestinationGetResponse> {
-  return unwrap(
-    await commands.sourceviewDestinationGet(projectId),
-  ) as SourceViewDestinationGetResponse;
-}
-
-/**
- * `sourceview.destination.set` (spec 049 T041) — persist (or clear, passing
- * `undefined`) the per-project destination override (FR-021b). Applies at
- * the next generation unless a per-generation `destinationOverride` is also
- * given (per-generation wins).
- */
-export async function setSourceViewDestinationOverride(
-  projectId: string,
-  destination: string | undefined,
-): Promise<void> {
-  unwrap(await commands.sourceviewDestinationSet({ projectId, destination }));
-}
 
 // ── Display helpers ───────────────────────────────────────────────────────────
 

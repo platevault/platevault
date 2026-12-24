@@ -53,7 +53,7 @@ export type SessionSortCol =
   | 'exposure'
   | 'night'
   | 'camera';
-export type SortDir = 'asc' | 'desc';
+type SortDir = 'asc' | 'desc';
 
 export interface SessionSort {
   col: SessionSortCol;
@@ -64,7 +64,7 @@ export const DEFAULT_SESSION_SORT: SessionSort = { col: 'night', dir: 'desc' };
 
 // ── Grouping dimensions ────────────────────────────────────────────────────────
 
-export const SESSION_ACCESSORS: Readonly<
+const SESSION_ACCESSORS: Readonly<
   Record<string, DimensionAccessor<InventorySession>>
 > = {
   target: (s) => s.target ?? s.name,

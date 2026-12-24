@@ -23,11 +23,3 @@ export function logError(message: string): void {
     .then(({ error }) => error(message))
     .catch(() => {});
 }
-
-/** Forward a warn-level message to the rotating diagnostics log. */
-export function logWarn(message: string): void {
-  if (!IN_TAURI) return;
-  void import('@tauri-apps/plugin-log')
-    .then(({ warn }) => warn(message))
-    .catch(() => {});
-}

@@ -36,9 +36,9 @@ import { useEffect, useReducer, useRef } from "react"
 /** A chosen session's latest read: `reading` while there is none or it is being read again. */
 export type SelectionRead = { available: boolean; revision: number } | "reading" | "failed"
 
-export type Chosen = { id: string; label: string }
+type Chosen = { id: string; label: string }
 
-export type Phase = "selecting" | "submitting" | "done"
+type Phase = "selecting" | "submitting" | "done"
 
 export interface AddModel {
   /** The chosen sessions in the order the user chose them, one per id. */
@@ -92,7 +92,7 @@ export function addReducer(model: AddModel, event: AddEvent): AddModel {
   }
 }
 
-export type BlockedReason = "destination" | "unavailable" | "failed" | "mixed"
+type BlockedReason = "destination" | "unavailable" | "failed" | "mixed"
 
 export type AddState =
   | { state: "selecting" }

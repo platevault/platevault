@@ -13,18 +13,18 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
-import { type ActionResult, type CalibrationProcess, type ErrorResponse, type InputKind, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type CalibrationProcess, type ErrorResponse, type InputKind, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column } from "@/components/app/contracts"
 import { EmptyState, type PageNotice } from "@/components/app/feedback"
 import { ListPage } from "@/components/templates/list-page"
 import type { PageViews } from "@/components/templates/parts"
-import { formatCount } from "@/lib/format"
+import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { processActions, processState, processStatusText, processStepsText, StackDialog } from "./calibration-process"
 import { readError } from "./parts"
-import { homeWrite, invalidateLibraryReads } from "./queries"
+import { allRawSetInputsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 
 /** What the confirmation's fresh read found that it had not shown: reviewed in the dialog, then confirmed again. */
 const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
@@ -65,6 +65,9 @@ function blockerText(m: Messages, blocker: RetirementBlocker): string {
   }
 }
 
+const filterOf = (row?: CalibrationInputSummary_Serialize) => row?.evidence.values.filter?.value ?? row?.group.channel ?? ""
+const nightOf = (row?: CalibrationInputSummary_Serialize) => row?.evidence.values.night?.value ?? ""
+
 /** The sets offering Trash raws: the raws wait for review, or an earlier Trash left some. */
 const offersTrash = (process: CalibrationProcess) => process.raws === "pending_review" || process.raws === "partial"
 
@@ -72,6 +75,9 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
   const m = useMessages()
   const client = useQueryClient()
   const processes = useQuery(libraryQuery("calibrationProcesses"))
+  // The raw set each process belongs to names its camera, filter and night; a failed read leaves those cells blank.
+  const rawSets = useQuery(allRawSetInputsQuery(client))
+  const setOf = new Map<string, CalibrationInputSummary_Serialize>((rawSets.data ?? []).flatMap((row) => (row.input.form === "raw_set" ? [[row.input.sessionId, row] as const] : [])))
   const rows = (processes.data ?? []).filter((p) => !toStackOnly || processState(p) === "to_stack")
   const eligible = rows.filter(offersTrash)
   const reads = useQueries({ queries: eligible.map((row) => libraryQuery("calibrationRawsRetirement", row.id)) })
@@ -118,6 +124,9 @@ export function RawSetsPage({ views, toStackOnly = false }: { views: PageViews; 
     { id: "kind", header: m.calibration_column_kind(), rowHeader: true, sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
     { id: "state", header: m.calibration_state(), sortValue: (r) => processStatusText(m, r), cell: (r) => processStatusText(m, r) },
     { id: "steps", header: m.calibration_steps(), sortValue: (r) => processStepsText(m, r), cell: (r) => processStepsText(m, r) },
+    { id: "camera", header: m.calibration_key_camera(), sortValue: (r) => setOf.get(r.sessionId)?.group.camera ?? "", cell: (r) => setOf.get(r.sessionId)?.group.camera ?? "–" },
+    { id: "filter", header: m.session_filter(), sortValue: (r) => filterOf(setOf.get(r.sessionId)), cell: (r) => filterOf(setOf.get(r.sessionId)) || "–" },
+    { id: "night", header: m.tonight_night(), sortValue: (r) => nightOf(setOf.get(r.sessionId)), cell: (r) => { const night = nightOf(setOf.get(r.sessionId)); return night ? formatNight(night) : "–" } },
     { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => retirementOf.get(r.id)?.read?.handed ?? 0, cell: (r) => { const handed = retirementOf.get(r.id)?.read?.handed; return handed === undefined ? "–" : formatCount(handed) } },
     { id: "raws", header: m.settings_raw_frames(), sortValue: (r) => rawsLabel(m, r.raws), cell: (r) => rawsLabel(m, r.raws) },
   ]

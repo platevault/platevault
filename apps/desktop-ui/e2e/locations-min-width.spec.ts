@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { installTauriStub, UPDATE_PREFERENCES } from "./support/tauri-stub"
 
 const place = (id: string, name: string, role: string, path: string) => ({
   location: {
@@ -46,32 +47,17 @@ for (const { language, settings, locations, table } of LOCALES) {
   for (const { width, travels } of WIDTHS) {
     test(`Settings > Locations, ${language} ${width > 0 ? `frame narrowed to ${width} px` : "at 1280 px"}: Name and Actions stay in view and no row text sits under Actions`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 })
-      await page.addInitScript(
-        ({ locations: places, scan, language: lang }) => {
-          const w = window as unknown as Record<string, unknown>
-          w.isTauri = true
-          w.__PLATEVAULT_PREFERENCES__ = {
-            preferences: { theme: { mode: "fixed", theme: "platevault-dark" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: lang, singleKeyShortcuts: true, automaticUpdateChecks: true, releaseCandidates: false },
-            fallbacks: [],
-          }
-          w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
-          let callback = 1
-          w.__TAURI_INTERNALS__ = {
-            transformCallback: () => callback++,
-            unregisterCallback() {},
-            convertFileSrc: (x: string) => x,
-            invoke: async (command: string, args?: { locationId?: string }) => {
-              if (command === "plugin:event|listen") return 1
-              if (command === "library_list_locations") return places
-              if (command === "library_list_operations") return args?.locationId === "l1" ? [scan] : []
-              if (command === "workflow_settings_get") return { revision: 5, settings: { storage: { lowSpacePercent: 10 } } }
-              if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
-              return null
-            },
-          }
+      await installTauriStub(page, {
+        language,
+        preferences: UPDATE_PREFERENCES,
+        data: { places: [place("l1", "Astro-T7 captures", "captures", "/Volumes/Astro/Captures/2026"), place("l2", "Calibration", "calibration", "/Astro/Calibration")], scan: SCAN },
+        handlers: (data) => (command, args) => {
+          if (command === "library_list_locations") return data.places
+          if (command === "library_list_operations") return args?.locationId === "l1" ? [data.scan] : []
+          if (command === "workflow_settings_get") return { revision: 5, settings: { storage: { lowSpacePercent: 10 } } }
+          return undefined
         },
-        { locations: [place("l1", "Astro-T7 captures", "captures", "/Volumes/Astro/Captures/2026"), place("l2", "Calibration", "calibration", "/Astro/Calibration")], scan: SCAN, language },
-      )
+      })
       await page.goto("/")
       await page.getByText(settings, { exact: true }).first().click()
       await page.getByRole("link", { name: locations }).first().click()

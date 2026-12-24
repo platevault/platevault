@@ -54,23 +54,12 @@ import {
 import type {
   InboxSort,
   InboxSortCol,
-  SortDir,
   VisualRow,
-  HeaderVisualRow,
   ItemVisualRow,
-  SourceGroupVisualRow,
 } from './inbox-list-model';
 
-export { DEFAULT_INBOX_SORT, flattenVisibleTree };
-export type {
-  InboxSortCol,
-  SortDir,
-  InboxSort,
-  HeaderVisualRow,
-  ItemVisualRow,
-  SourceGroupVisualRow,
-  VisualRow,
-};
+export { DEFAULT_INBOX_SORT };
+export type { InboxSortCol, InboxSort, ItemVisualRow, VisualRow };
 
 // ── Component types ─────────────────────────────────────────────────────────────
 

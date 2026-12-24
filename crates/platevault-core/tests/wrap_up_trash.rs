@@ -487,6 +487,7 @@ fn duplicate_of<'r>(offer: &'r TrashGroupOffer, path: &Path) -> Option<&'r Trash
 /// membership names its owner only: a Project holding the moved copy is
 /// repointed to the kept one.
 #[derive(Debug)]
+#[cfg(unix)]
 struct FrameRecord {
     quality: ApplicableQuality,
     memberships: Vec<Uuid>,
@@ -494,6 +495,7 @@ struct FrameRecord {
 }
 
 /// The record of the frame whose original is the Captures copy at `light`.
+#[cfg(unix)]
 async fn frame_record(world: &World, light: &str) -> FrameRecord {
     let original = world.asset_at(&world.captures, light).await.id;
     let basis = world.catalog().trash_basis(world.project).await.unwrap();

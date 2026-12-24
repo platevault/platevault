@@ -64,7 +64,7 @@ export function siteStepHasSite(state: SiteStepState): boolean {
 }
 
 /** Validate the optional site and return localized errors keyed by field. */
-export function siteStepErrors(state: SiteStepState): SiteStepErrors {
+function siteStepErrors(state: SiteStepState): SiteStepErrors {
   const nameFilled = state.name.trim() !== '';
   const coordsFilled =
     state.latitudeDegText.trim() !== '' && state.longitudeDegText.trim() !== '';

@@ -20,18 +20,15 @@ import { useMessages } from "@/app/preferences"
 import { KeyValueList } from "@/components/app/data"
 import { ActionButton } from "@/components/app/actions"
 import { useFollowLink } from "@/components/app/links"
-import { SelectField } from "@/components/app/fields"
-import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { useDialogForm } from "@/components/app/form-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { failureMessage } from "@/components/app/run-result"
 import { addState, type SelectionRead } from "@/components/domain/add-selection"
+import { AddToProjectShell, additionItems, openProjects, openProjectsQuery, projectOptions } from "@/components/domain/add-to-project-dialog"
 import { readError } from "./parts"
 import { createProjectLink } from "./create-project"
 import { admissionQuery, homeWrite, sessionQuery } from "./queries"
 import { confirmedTarget } from "./session-intake"
-
-/** Open Projects by name: what Add to Project offers. */
-export const openProjectsQuery = () => libraryQuery("projectList", null, false, 0, 1000)
 
 const sameSession = (a: ExpectedSession, b: ExpectedSession) =>
   a.sessionId === b.sessionId && a.groupingRevision === b.groupingRevision && a.decisionRevision === b.decisionRevision
@@ -55,9 +52,9 @@ export function AddToProjectDialog({
   const follow = useFollowLink()
   const client = useQueryClient()
   const projects = useQuery({ ...openProjectsQuery(), enabled: open })
-  const openProjects = (projects.data ?? []).filter((p) => p.lifecycle === "open")
+  const openList = openProjects(projects.data)
   const { values, set } = useDialogForm(open, () => ({ projectId: "" }))
-  const projectId = values.projectId || openProjects[0]?.id || ""
+  const projectId = values.projectId || openList[0]?.id || ""
   const preview = useQuery({ ...libraryQuery("projectPreviewSessionAddition", session.sessionId, projectId), enabled: open && projectId !== "" })
   // Without a shown Target, the session's own read names the one the preview resolved.
   const read = useQuery({ ...sessionQuery(session.sessionId), enabled: open && target === null })
@@ -68,10 +65,10 @@ export function AddToProjectDialog({
   useEffect(() => {
     if (changed) void client.invalidateQueries({ queryKey: ["library"] })
   }, [changed, client])
-  const project = openProjects.find((p) => p.id === projectId)
+  const project = openList.find((p) => p.id === projectId)
   const label = m.session_add_session()
   // No open Project to add to: say so and offer to create the first one.
-  const noOpenProject = projects.isSuccess && openProjects.length === 0
+  const noOpenProject = projects.isSuccess && openList.length === 0
   // Create Project there opens New Project with this session's Target and confirmed rig.
   const admission = useQuery({ ...admissionQuery(session.sessionId), enabled: open && noOpenProject })
   // Create Project needs both reads: the latest read failing, even over cached data, keeps it unavailable; a successful read without a Target or rig still opens the sheet.
@@ -81,10 +78,10 @@ export function AddToProjectDialog({
   const reason = noOpenProject ? m.target_no_open_project() : preview.error ? readError(m, preview.error) : read.error ? readError(m, read.error) : changed ? m.session_target_changed() : m.home_reading()
   const unavailable = !ready ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   return (
-    <FormDialog
+    <AddToProjectShell
       open={open}
       onOpenChange={onOpenChange}
-      title={m.session_add_to_project()}
+      project={noOpenProject ? undefined : { value: projectId, options: projectOptions(openList), onChange: (next) => set({ projectId: next }) }}
       confirm={{
         id: "add-session",
         label,
@@ -104,17 +101,9 @@ export function AddToProjectDialog({
           {createReadError ? <ActionError message={readError(m, createReadError)} onRetry={retryCreateReads} /> : null}
           <ActionButton action={{ id: "create-project", label: m.newproject_create(), opensDialog: true, unavailable: createReadError ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: readError(m, createReadError), blockers: [] } : admission.isPending || (read.isLoading && target === null) ? { action: m.actions_blocked({ action: m.newproject_create() }), reason: m.home_reading(), blockers: [] } : undefined, run: () => { onOpenChange(false); follow(createProjectLink(named, admission.data?.intake.rigId)) } }} />
         </>
-      ) : (
-        <SelectField label={m.nav_projects()} value={projectId} options={openProjects.map((p) => ({ value: p.id, label: p.name }))} onChange={(next) => set({ projectId: next })} />
-      )}
-      <KeyValueList
-        items={[
-          { label: m.sessions_column_target(), value: named ? named.designation : "–" },
-          ...(addition?.addsSubject ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : []),
-          ...(addition?.addedRig ? [{ label: m.home_adds(), value: m.session_adds_rig({ name: addition.addedRig.name }) }] : []),
-        ]}
-      />
-    </FormDialog>
+      ) : null}
+      <KeyValueList items={[{ label: m.sessions_column_target(), value: named ? named.designation : "–" }, ...additionItems(m, addition ? [addition] : [])]} />
+    </AddToProjectShell>
   )
 }
 
@@ -167,12 +156,12 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
   const m = useMessages()
   const client = useQueryClient()
   const projects = useQuery(openProjectsQuery())
-  const openProjects = (projects.data ?? []).filter((p) => p.lifecycle === "open")
+  const openList = openProjects(projects.data)
   const { values, set } = useDialogForm(true, () => ({ projectId: "", projectName: "" }))
   const [creating, setCreating] = useState(false)
   // Confirming New Project… closes this dialog as a step, not as a cancel: the sheet takes over.
   const handingOver = useRef(false)
-  const projectId = values.projectId || openProjects[0]?.id || NEW_PROJECT
+  const projectId = values.projectId || openList[0]?.id || NEW_PROJECT
   const isNew = projectId === NEW_PROJECT
   // The sessions and Targets Add was confirmed on: New Project… hands over to a sheet, and the write sends exactly these once the latest reads still stand on them.
   const committed = useRef<AddedSession[]>([])
@@ -200,7 +189,7 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
     return result
   }
   const label = isNew ? m.newproject_title() : m.sessions_add_count({ count: sessions.length })
-  const project = openProjects.find((p) => p.id === projectId)
+  const project = openList.find((p) => p.id === projectId)
   // The chosen Project left the list (it closed). It stays shown but cannot be added to, so the choice is made again.
   const gone = !isNew && !project && values.projectId !== "" ? [{ value: values.projectId, label: values.projectName, disabled: true }] : []
   // The Project New Project… created, until the latest reads settle: Create refreshes them, so the add waits for that refresh rather than judging a read in flight.
@@ -228,29 +217,39 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
       back()
     })
   })
+  // Why Add does nothing: shown in the dialog in words, not only in the blockers preview that needs a hover.
+  const withoutTarget = sessions.filter((s) => s.available !== false && s.targetId === null && s.available !== null).length
+  const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
+  const unavailable =
+    unread !== undefined
+      ? blocked(unread)
+      : selection.state === "blocked" && selection.reason === "unavailable"
+        ? blocked(sessions.some((s) => s.available === false) ? m.target_no_available_session() : m.session_no_target())
+        : selection.state !== "ready"
+          ? blocked(m.home_reading())
+          : projects.isError
+            ? blocked(m.projects_read_failed())
+            : projects.isPending
+              ? blocked(m.home_reading())
+              : undefined
+  const why = unavailable ? (withoutTarget > 0 && unread === undefined ? m.sessions_add_needs_target({ count: withoutTarget }) : unavailable.reason) : null
   if (creating)
     return <NewProject open onOpenChange={(open) => !open && onClose()} onCreated={(id, revision, name) => setCreated({ id, revision, name })} />
   return (
-    <FormDialog
+    <AddToProjectShell
       open
       onOpenChange={(open) => !open && !handingOver.current && onClose()}
-      title={m.session_add_to_project()}
+      project={{
+        value: projectId,
+        options: [...projectOptions(openList), ...gone, { value: NEW_PROJECT, label: m.newproject_title() }],
+        onChange: (next) => set({ projectId: next, projectName: openList.find((p) => p.id === next)?.name ?? "" }),
+      }}
       confirm={{
         id: "add-sessions",
         label,
         kind: "primary",
         opensDialog: isNew,
-        unavailable: unread !== undefined
-          ? { action: m.actions_blocked({ action: label }), reason: unread, blockers: [] }
-          : selection.state === "blocked" && selection.reason === "unavailable"
-            ? { action: m.actions_blocked({ action: label }), reason: sessions.some((s) => s.available === false) ? m.target_no_available_session() : m.session_no_target(), blockers: [] }
-            : selection.state !== "ready"
-              ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
-              : projects.isError
-                ? { action: m.actions_blocked({ action: label }), reason: m.projects_read_failed(), blockers: [] }
-                : projects.isPending
-                  ? { action: m.actions_blocked({ action: label }), reason: m.home_reading(), blockers: [] }
-                  : undefined,
+        unavailable,
         run: async () => {
           if (!commit()) return
           if (isNew) {
@@ -263,12 +262,10 @@ export function AddSessionsToProjectDialog({ sessions, unread, newProject: NewPr
         },
       }}
     >
-      <SelectField
-        label={m.nav_projects()}
-        value={projectId}
-        options={[...openProjects.map((p) => ({ value: p.id, label: p.name })), ...gone, { value: NEW_PROJECT, label: m.newproject_title() }]}
-        onChange={(next) => set({ projectId: next, projectName: openProjects.find((p) => p.id === next)?.name ?? "" })}
-      />
-    </FormDialog>
+      {/* Always mounted so a screen reader announces the reason when it appears. */}
+      <p role="status" data-testid="add-blocked-reason">
+        {why ? `${m.actions_blocked({ action: label })} · ${why}` : null}
+      </p>
+    </AddToProjectShell>
   )
 }

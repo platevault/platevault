@@ -262,11 +262,10 @@ applying scientific-quality filtering.
 
 ### Dark-flat exclusion
 
-Scan a detected dark-flat fixture through the production classifier.
-Assert zero Inbox candidates, sessions, matches, plans, audit actions, and
-supported-type reclassification choices.
-Also pass the internal dark-flat kind to any dormant plan entry point.
-Assert a rejection or no-op and zero dark or flat rows.
+Scan a "Dark Flat" fixture through the production classifier (cases in spec 068
+CAL-AC-34). Assert the frame reads Unknown and yields zero calibration
+sessions, matches, plans, audit actions, and dark-flat reclassification
+choices. There is no dark-flat kind to pass to a plan entry point.
 
 ### Concurrency and idempotency
 
@@ -400,9 +399,9 @@ Add these journeys:
 5. **Calibration evidence**: ingest multi-night dark, bias, and flat fixtures;
    verify camera or optical-profile grouping, recipe evidence, fresh/yellow/red
    states, flat orientation evidence, and blocked unknown-temperature darks.
-6. **Dark-flat absence**: scan a dark-flat fixture; verify that Inbox,
-   Sessions, Calibration, Plans, and reclassification controls expose no item
-   or dark-flat action.
+6. **Dark-flat absence**: scan a dark-flat fixture; verify that it reads Unknown and
+   that Sessions, Calibration, Plans, and reclassification controls expose no
+   calibration item or dark-flat action.
 7. **Concurrent acceptance**: leave one proposal open in the UI; accept the
    same base through a competing real-IPC request; submit the visible proposal;
    verify a stale-conflict surface and the single accepted revision after

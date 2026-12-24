@@ -16,7 +16,7 @@
 
 ## Background
 
-XISF/FITS files are already scanned and frame-typed (`IMAGETYP` → Light/Dark/Bias/Flat/DarkFlat). Gaps found in validation:
+XISF/FITS files are already scanned and frame-typed (`IMAGETYP` → Light/Dark/Bias/Flat; a value matching the dark/flat pair rule of spec 068 CAL-FR-29, such as "Dark Flat", is Unknown). Gaps found in validation:
 - **Masters aren't recognized**: tools mark masters differently (see research.md) — Siril keeps the base `IMAGETYP` and uses `STACKCNT`/`_stacked`; PixInsight/WBPP uses `IMAGETYP` containing "master" + a path fallback. The current normalization has no notion of a master, so masters are mis-/un-classified.
 - **No frame-vs-master distinction** in the model.
 - **Folder grouping** hides individual masters (each leaf folder is one inbox item).

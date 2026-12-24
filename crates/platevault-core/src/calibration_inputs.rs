@@ -248,6 +248,21 @@ impl Library {
         }
     }
 
+    /// Matching after a scan, and when the library opens: masters already
+    /// inside a Calibration location are registered where they lie first, so
+    /// the sessions match against them (CAL-FR-06). An import commit does not
+    /// adopt: shortcut: a master an import lands in Calibration is adopted at
+    /// the next scan or start; move it into `match_calibration_after_commit`
+    /// when the import tests no longer review those masters themselves.
+    pub(crate) async fn match_calibration_after_scan(&self) {
+        if let Err(error) =
+            self.catalog().adopt_masters_in_place(&Rules, InventoryProbe::default()).await
+        {
+            tracing::warn!(%error, "adopting masters in place failed; they stay candidates");
+        }
+        self.match_calibration_after_commit().await;
+    }
+
     /// Reassign a session's calibration kind to a raw set or master the
     /// user picked, checked against the session with the calibration rules;
     /// with `reviewed`, refused when the input's cautions are no longer those.

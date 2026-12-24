@@ -178,6 +178,20 @@ describe("Settings › Equipment sections", () => {
   )
 
   it(
+    "an empty section shows no stray Plus icon, only the Add button's own",
+    async () => {
+      serve()
+      renderAt("/settings/equipment")
+      const section = (await screen.findByText(m.equipment_no_reducers())).closest("section") as HTMLElement
+      const add = within(section).getByRole("button", { name: named(m.equipment_add_reducer()) })
+      const plusIcons = Array.from(section.querySelectorAll("svg.lucide-plus"))
+      expect(plusIcons.length).toBeGreaterThan(0)
+      expect(plusIcons.filter((icon) => !add.contains(icon))).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "a failed telescope read shows its own error with Retry, and the other sections still load",
     async () => {
       serve({ fail: "library_list_telescopes" })

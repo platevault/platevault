@@ -148,9 +148,9 @@ State/value pairs use these checks:
 - Physical rotation is `verified`, `absent`, `unverified`, `invalid`, or
   `contradictory`. Only `verified` can participate in flat matching.
 - Sky orientation and physical rotation are independent fields.
-- A dark-flat detector result is not an allowed `detected_kind`. Detection
-  returns before `frame_record`, Inbox candidate, operation, or session rows
-  are created.
+- There is no dark-flat detector result (spec 068 CAL-FR-29); such a value
+  reads Unknown and is not an allowed `detected_kind`. It is handled as any
+  Unknown frame and creates no calibration session, match or plan row.
 
 ### `acquisition_site`
 

@@ -29,7 +29,7 @@ import { homeWrite } from "./queries"
 import { readError } from "./parts"
 
 /** What matching offers each kind of this session, and the inputs ranked above its pins. */
-export interface SessionCalibrationOffers {
+interface SessionCalibrationOffers {
   candidates: Partial<Record<PinKind, MatchOffer_Serialize[]>>
   better: BetterMatch_Serialize[]
 }
@@ -76,7 +76,7 @@ function hasBetter(better: readonly BetterMatch_Serialize[], sessionId: string, 
 }
 
 /** The rows of one session's calibration, dark, flat then bias; `rawName` names a raw calibration session, `offers` what matching offers each kind. */
-export function sessionCalibrationRows(session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, label: string, rawName: (sessionId: string) => MessageRef, offers: SessionCalibrationOffers = NO_OFFERS): CalibrationChoiceRow[] {
+function sessionCalibrationRows(session: LibrarySession_Serialize, admission: SessionAdmission_Serialize, label: string, rawName: (sessionId: string) => MessageRef, offers: SessionCalibrationOffers = NO_OFFERS): CalibrationChoiceRow[] {
   const { calibration, health } = admission
   const sessionId = session.detail.summary.session.id
   const night = keyParts(session.detail.summary.session.key).night

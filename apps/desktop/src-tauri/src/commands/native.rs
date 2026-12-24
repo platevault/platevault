@@ -9,11 +9,11 @@
 
 use std::path::Path;
 
-use app_core::native;
 use contracts_core::native::{
     DirectoryPickRequest, DirectoryPickResponse, FilePickRequest, FilePickResponse, RevealRequest,
     RevealResponse, RevealSelection,
 };
+use desktop_services::native;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;

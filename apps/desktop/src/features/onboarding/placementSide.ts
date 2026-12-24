@@ -4,7 +4,7 @@
 export type VerticalSide = 'top' | 'bottom';
 
 /** Height the tooltip card needs, in CSS px, including the arrow gap. */
-export const TOOLTIP_NEED_PX = 280;
+const TOOLTIP_NEED_PX = 280;
 
 /**
  * Pick the tooltip side once from the anchor's rect. Below wins when it fits;

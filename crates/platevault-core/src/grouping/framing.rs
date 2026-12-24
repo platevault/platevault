@@ -181,11 +181,40 @@ fn verdict(
     let (Some(anchor), Some(frame)) = (anchor, frame) else {
         return Coverage::Unknown;
     };
-    coverage_certified(
+    let coverage = coverage_certified(
         CoverageSide { framing: anchor, rig_field: Some(field) },
         CoverageSide { framing: frame, rig_field: Some(field) },
         threshold_percent,
-    )
+    );
+    if coverage == Coverage::Unknown {
+        if let Some(percent) = rotator_proven(anchor, frame, field, threshold_percent) {
+            return Coverage::Certified { percent };
+        }
+    }
+    coverage
+}
+
+/// The coverage two lights without a full sky angle are proven to reach from
+/// their ROTATANG and centres alone, when it reaches `threshold_percent`
+/// (astro_plan-vn68z: the angle-free bound of [`coverage_certified`] never
+/// reaches the default 90 % on a real field, so unsolved lights a few
+/// arcseconds apart each became a session).
+fn rotator_proven(
+    anchor: &FramingEvidence,
+    frame: &FramingEvidence,
+    field: FieldOfView,
+    threshold_percent: f64,
+) -> Option<f64> {
+    if anchor.sky_angle_deg.is_some() && frame.sky_angle_deg.is_some() {
+        return None;
+    }
+    let (left, right) = (angle(anchor.rotator_deg)?, angle(frame.rotator_deg)?);
+    let a = centre(Some(anchor.ra_deg), Some(anchor.dec_deg))?;
+    let b = centre(Some(frame.ra_deg), Some(frame.dec_deg))?;
+    let separation = sky::separation(a, b).degrees().to_radians();
+    let rotation = circular_difference(left, right, 360.0);
+    super::coverage::rotator_percent(field, separation, rotation)
+        .filter(|percent| *percent >= threshold_percent)
 }
 
 /// The recorded framing of a frame's evidence, built once per frame.
@@ -379,10 +408,12 @@ fn stamp(framing: &FramingEvidence, field: FieldOfView, threshold_percent: f64) 
         field.width_deg,
         field.height_deg,
         threshold_percent,
+        framing.rotator_deg.unwrap_or(f64::NAN),
     ] {
         value.to_bits().hash(&mut hasher);
     }
     framing.sky_angle_deg.is_some().hash(&mut hasher);
+    framing.rotator_deg.is_some().hash(&mut hasher);
     hasher.finish()
 }
 

@@ -387,6 +387,7 @@ fn into_masters(location: &Location) -> AdoptionDestination {
 /// A probe that, once adoption installs its copy, rewrites the offered file:
 /// the source then differs from the review's digest, as a drift between the
 /// copy and registration does.
+#[cfg(unix)]
 struct DriftAfterInstall {
     inner: platevault_core::library::InventoryProbe,
     installed: PathBuf,
@@ -394,6 +395,7 @@ struct DriftAfterInstall {
     fired: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(unix)]
 impl persistence_library::SourceProbe for DriftAfterInstall {
     fn fingerprint(&self, path: &Path) -> Result<ObservationFingerprint, LibraryError> {
         let observed = self.inner.fingerprint(path);
@@ -409,10 +411,12 @@ impl persistence_library::SourceProbe for DriftAfterInstall {
 }
 
 /// An OS Trash stand-in: it moves the entry into its bin.
+#[cfg(unix)]
 struct Bin {
     dir: PathBuf,
 }
 
+#[cfg(unix)]
 impl platevault_core::custody::trash::OsTrash for Bin {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported

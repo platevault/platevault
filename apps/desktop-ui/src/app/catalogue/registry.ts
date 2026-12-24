@@ -48,7 +48,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "controls", components: ["Button", "Spinner", "ToggleGroup", "ToggleGroupItem", "Toggle"], Entry: ControlsCatalogue },
   {
     id: "feedback",
-    components: ["Refusal", "ActionError", "Notice", "NoticeSlot", "Toaster", "EmptyState", "SaveState", "UnknownValue", "TableSkeleton", "DetailSkeleton"],
+    components: ["Refusal", "ActionError", "Notice", "NoticeSlot", "Toaster", "EmptyState", "SaveState", "UnknownValue", "Placeholder", "TableSkeleton", "DetailSkeleton"],
     Entry: FeedbackCatalogue,
   },
   { id: "status", components: ["StatusBadge", "StatusBadges", "Pill", "CountBadge"], Entry: StatusCatalogue },
@@ -56,7 +56,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "operation", components: ["OperationPanel", "Label", "Select", "SelectContent", "SelectItem", "SelectTrigger", "SelectValue"], Entry: OperationCatalogue },
   { id: "page", components: ["PageBody", "Section", "ScrollRegion"], Entry: PageCatalogue },
   { id: "previews", components: ["HoverCard", "HoverCardTrigger", "HoverCardContent", "Preview", "BlockersPreview", "BlockersBody", "Blockable", "UsedByPreview", "MasterPreview"], Entry: PreviewsCatalogue },
-  { id: "dialogs", components: ["ConfirmDialog", "FileTable", "FileReview", "FormDialog", "DialogFooter"], Entry: DialogsCatalogue },
+  { id: "dialogs", components: ["ConfirmDialog", "FileTable", "FileReview", "FormDialog", "DialogFooter", "AddToProjectShell"], Entry: DialogsCatalogue },
   { id: "pickers", components: ["NightPicker", "SitePicker", "SiteLocationField", "TargetPicker", "DisplayMenu"], Entry: PickersCatalogue },
   {
     id: "domain",
@@ -111,7 +111,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     ],
     Entry: FieldsCatalogue,
   },
-  { id: "shell-parts", components: ["NavList", "ChecklistRing", "ThemePicker", "ThemeMenuItems", "ThemeSwatch"], Entry: ShellPartsCatalogue },
+  { id: "shell-parts", components: ["NavList", "ChecklistRing", "HelpMenu", "ThemePicker", "ThemeMenuItems", "ThemeSwatch"], Entry: ShellPartsCatalogue },
   {
     id: "templates",
     components: ["ListPage", "DetailPage", "StepPage", "SettingsPage", "ListSection", "DetailDock", "DetailPanel", "ViewTabs", "PageHeader", "Box", "BoxTable", "BoxEmpty"],
