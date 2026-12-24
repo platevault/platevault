@@ -1,0 +1,20 @@
+[package]
+name = "subframe-metrics"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.85"
+license = "MPL-2.0"
+description = "Background, noise, Gaussian PSF fit and half-flux radius over a caller-supplied grid of astronomical image samples."
+readme = "README.md"
+keywords = ["astronomy", "astrophotography", "image-quality", "psf", "photometry"]
+categories = ["science", "algorithms"]
+repository = "https://github.com/platevault/platevault"
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/LICENSE", "/Cargo.toml"]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

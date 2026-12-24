@@ -26,41 +26,15 @@ pub struct Method {
     pub version: u32,
 }
 
-pub const METHOD: Method = Method { name: "platevault.stars", version: 1 };
+pub use subframe_metrics::{
+    BOX_RADIUS_MAX_PX, BOX_RADIUS_MIN_PX, BOX_SIGMA_MULTIPLE, CLIP_MAX_PASSES, CLIP_SIGMA,
+    CONVERGED_RELATIVE_CHANGE, DAMPING_STEP, DETECT_CONNECTED_SIGMA, DETECT_MIN_CONNECTED,
+    DETECT_PEAK_SIGMA, FWHM_PER_SIGMA, INITIAL_DAMPING, MAD_TO_SIGMA, MAX_CANDIDATES,
+    MAX_CENTER_SHIFT_PX, MAX_DAMPING, MAX_FIT_ITERATIONS, MAX_HWHM_STEPS, MAX_MASKED_FRACTION,
+    MIN_CURVATURE, MIN_DAMPING, MIN_PIVOT, MIN_SIGMA_PX,
+};
 
-pub const CLIP_SIGMA: f64 = 3.0;
-pub const CLIP_MAX_PASSES: usize = 10;
-pub const MAD_TO_SIGMA: f64 = 1.4826;
-pub const DETECT_PEAK_SIGMA: f64 = 5.0;
-pub const DETECT_CONNECTED_SIGMA: f64 = 3.0;
-pub const DETECT_MIN_CONNECTED: usize = 5;
-pub const MAX_CANDIDATES: usize = 2000;
-pub const BOX_SIGMA_MULTIPLE: f64 = 3.0;
-pub const BOX_RADIUS_MIN_PX: u32 = 4;
-pub const BOX_RADIUS_MAX_PX: u32 = 15;
-/// Longest half-width walk from a peak, in steps.
-pub const MAX_HWHM_STEPS: u32 = 64;
-pub const MAX_MASKED_FRACTION: f64 = 0.10;
-pub const MAX_FIT_ITERATIONS: usize = 50;
-/// Levenberg-Marquardt damping at the start of a fit.
-pub const INITIAL_DAMPING: f64 = 1e-3;
-/// Damping divides by this after an accepted step and multiplies by it after
-/// a rejected one.
-pub const DAMPING_STEP: f64 = 10.0;
-pub const MIN_DAMPING: f64 = 1e-12;
-/// A fit whose damping passes this cannot reduce chi-square further.
-pub const MAX_DAMPING: f64 = 1e12;
-/// Floor of the normal-matrix diagonal the damping scales.
-pub const MIN_CURVATURE: f64 = 1e-12;
-/// Smallest pivot the step solver accepts.
-pub const MIN_PIVOT: f64 = 1e-300;
-/// A fit converges when an accepted step changes chi-square by less than
-/// this, relative.
-pub const CONVERGED_RELATIVE_CHANGE: f64 = 1e-10;
-pub const MIN_SIGMA_PX: f64 = 0.3;
-pub const MAX_CENTER_SHIFT_PX: f64 = 1.5;
-/// `2 sqrt(2 ln 2)`.
-pub const FWHM_PER_SIGMA: f64 = 2.354_820_045_030_949;
+pub const METHOD: Method = Method { name: "platevault.stars", version: 1 };
 
 /// Every constant of the method, by name.
 pub const PARAMETERS: &[(&str, f64)] = &[

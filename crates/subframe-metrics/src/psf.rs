@@ -1,5 +1,5 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Elliptical Gaussian PSF fitting by Levenberg-Marquardt (R7, R8).
 //!
@@ -14,20 +14,30 @@ const PARAMETERS: usize = 7;
 /// One valid sample at its pixel center.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitSample {
+    /// Horizontal coordinate, in pixels.
     pub x: f64,
+    /// Vertical coordinate, in pixels.
     pub y: f64,
+    /// Sample value.
     pub value: f64,
 }
 
 /// The fitted model parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gaussian {
+    /// Peak height above the background.
     pub amplitude: f64,
+    /// Horizontal coordinate, in pixels.
     pub x: f64,
+    /// Vertical coordinate, in pixels.
     pub y: f64,
+    /// Quadratic-form coefficient of `dx²`.
     pub a: f64,
+    /// Quadratic-form coefficient of `dx dy`.
     pub b: f64,
+    /// Quadratic-form coefficient of `dy²`.
     pub c: f64,
+    /// Constant background level.
     pub background: f64,
 }
 
@@ -35,27 +45,27 @@ pub struct Gaussian {
 /// major-axis angle from +x toward +y in `[0, 180)` degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
+    /// Sigma of the major axis, in pixels.
     pub sigma_major: f64,
+    /// Sigma of the minor axis, in pixels.
     pub sigma_minor: f64,
+    /// Major-axis angle from +x toward +y, in degrees.
     pub angle_deg: f64,
 }
 
 /// Why a fit has no result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FitError {
+    /// The iteration limit passed without convergence.
     NoConvergence,
+    /// Too few samples or a singular normal matrix.
     Degenerate,
 }
 
 impl Gaussian {
     /// A model from its shape, as cutouts rebuild it from a star record.
-    pub(crate) fn from_shape(
-        amplitude: f64,
-        x: f64,
-        y: f64,
-        shape: Shape,
-        background: f64,
-    ) -> Self {
+    #[must_use]
+    pub fn from_shape(amplitude: f64, x: f64, y: f64, shape: Shape, background: f64) -> Self {
         let (sin, cos) = shape.angle_deg.to_radians().sin_cos();
         let major = 1.0 / (2.0 * shape.sigma_major * shape.sigma_major);
         let minor = 1.0 / (2.0 * shape.sigma_minor * shape.sigma_minor);
@@ -106,7 +116,9 @@ impl Gaussian {
         (value, gradient)
     }
 
-    pub(crate) fn evaluate(&self, x: f64, y: f64) -> f64 {
+    /// The model value at (`x`, `y`).
+    #[must_use]
+    pub fn evaluate(&self, x: f64, y: f64) -> f64 {
         let dx = x - self.x;
         let dy = y - self.y;
         self.background
@@ -116,7 +128,8 @@ impl Gaussian {
 
     /// Widths and angle, or `None` when the quadratic form is not positive
     /// definite.
-    pub(crate) fn shape(&self) -> Option<Shape> {
+    #[must_use]
+    pub fn shape(&self) -> Option<Shape> {
         let mean = f64::midpoint(self.a, self.c);
         let spread = (((self.a - self.c) / 2.0).powi(2) + self.b * self.b).sqrt();
         let small = mean - spread;
@@ -147,7 +160,9 @@ fn chi_square(model: &Gaussian, samples: &[FitSample]) -> f64 {
 }
 
 /// Solves `matrix * x = rhs` by Gaussian elimination with partial pivoting.
-#[allow(clippy::needless_range_loop)]
+// Indexes fixed-size `[_; PARAMETERS]` arrays with loop variables below
+// `PARAMETERS`, so it cannot go out of bounds.
+#[allow(clippy::needless_range_loop, clippy::indexing_slicing)]
 fn solve(
     mut matrix: [[f64; PARAMETERS]; PARAMETERS],
     mut rhs: [f64; PARAMETERS],
@@ -180,7 +195,14 @@ fn solve(
 /// Fits the model to `samples` from `initial`. Converges when an accepted
 /// step changes chi-square by less than `converged_relative_change`
 /// relative, or when no step can reduce it further.
-#[allow(clippy::needless_range_loop)]
+///
+/// # Errors
+///
+/// [`FitError::Degenerate`] with too few samples or a singular system, and
+/// [`FitError::NoConvergence`] when the iteration limit passes.
+// Indexes fixed-size `[_; PARAMETERS]` arrays with loop variables below
+// `PARAMETERS`, so it cannot go out of bounds.
+#[allow(clippy::needless_range_loop, clippy::indexing_slicing)]
 pub fn fit(
     samples: &[FitSample],
     initial: Gaussian,

@@ -1,5 +1,5 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Order statistics and clipped background estimation (R7).
 
@@ -34,6 +34,7 @@ pub fn mad_in_place(values: &mut [f64], center: f64) -> Option<f64> {
 }
 
 /// The median of a copy of `values`.
+#[must_use]
 pub fn median(values: &[f64]) -> Option<f64> {
     median_in_place(&mut values.to_vec())
 }
@@ -41,7 +42,9 @@ pub fn median(values: &[f64]) -> Option<f64> {
 /// Clipped background of valid samples: `median` and `noise` (1.4826 MAD).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Background {
+    /// The median of the clipped set.
     pub median: f64,
+    /// The scaled median absolute deviation of the clipped set.
     pub noise: f64,
 }
 
@@ -73,6 +76,7 @@ pub fn mask_counts<S: Samples>(samples: &S) -> MaskCounts {
 
 /// Iterative sigma clipping until the set is stable or after
 /// `clip_max_passes`, then the median and scaled MAD of the clipped set.
+#[must_use]
 pub fn clipped_background(mut values: Vec<f64>, params: &Params) -> Option<Background> {
     for _ in 0..params.clip_max_passes {
         let center = median_in_place(&mut values)?;
