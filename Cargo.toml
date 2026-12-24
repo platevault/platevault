@@ -50,6 +50,7 @@ members = [
   "crates/persistence/topology",
   "crates/project/structure",
   "crates/safe-filename",
+  "crates/subframe-metrics",
   "crates/sessions",
   "crates/solver/seiza",
   "crates/targeting",

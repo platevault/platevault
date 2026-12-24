@@ -43,7 +43,7 @@ describe("undoable (063 FR-029)", () => {
   })
 
   it("a stale refusal is the Undo's answer, and re-reads", async () => {
-    mockIPC(() => Promise.reject({ code: "conflict", identity: null, scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }))
+    mockIPC(() => Promise.reject({ code: "conflict", identity: null, scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }))
     const reread = vi.fn(async () => {})
     const undo = await runOnce(undoable({ id: "x", label: "X" }, async () => ({ ok: true, data: TOKEN }), { message: "done", reread }))
     const result = await undo?.run()

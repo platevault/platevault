@@ -85,7 +85,10 @@ it("adds a rig in an overlay over New Project, keeps the draft, and ticks the ne
   await user.click(await screen.findByRole("option", { name: /NGC 7000/ }))
   expect(await screen.findByRole("rowheader", { name: "NGC 7000" })).toBeInTheDocument()
 
-  const add = await screen.findByRole("button", { name: new RegExp(`^${m.rigs_add_one()}`) })
+  // Two openers: the picker's own, and the one beside the "Pick a rig" reason (live region).
+  const reason = screen.getByRole("status")
+  expect(within(reason).getByRole("button", { name: new RegExp(`^${m.rigs_add_one()}`) })).toBeInTheDocument()
+  const add = within(reason).getByRole("button", { name: new RegExp(`^${m.rigs_add_one()}`) })
   await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
   await user.click(add)
   const overlay = (await screen.findAllByRole("dialog")).find((d) => within(d).queryByRole("textbox", { name: m.equipment_rig_name() })) as HTMLElement

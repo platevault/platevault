@@ -6138,6 +6138,11 @@ export type ErrorResponse = {
 	 */
 	drift: ViewDrift | null,
 	/**
+	 *  Why an `identity_conflict` refusal happened, when the client words it
+	 *  specially (the Add library folder dialog offers Import instead).
+	 */
+	identityReason: IdentityConflictReason | null,
+	/**
 	 *  Why an `invalid_input` refusal of a master version or Hide refused,
 	 *  and the master it names; boxed like `drift`.
 	 */
@@ -6160,7 +6165,13 @@ export type EvidenceField = "image_type" | "camera" | "camera_id" | "width" | "h
 
 export type EvidenceId = "measured_temperature" | "readout_mode" | "night_distance" | "availability" | "quality";
 
-export type EvidenceItem = { kind: "alias"; normalized: string; agrees: boolean } | { kind: "coordinates"; ra_deg: number | null; dec_deg: number | null; qualified: boolean } | { kind: "footprint"; overlap: number | null; qualified: boolean } | { kind: "header"; field: string; value: string } | { kind: "unknown"; field: string } | { kind: "conflict"; field: string; values: string[] };
+export type EvidenceItem = { kind: "alias"; normalized: string; agrees: boolean } | { kind: "coordinates"; ra_deg: number | null; dec_deg: number | null; qualified: boolean } | { kind: "footprint"; overlap: number | null; qualified: boolean } | 
+/**
+ *  The frames' field(s) against the object's extent: `cover` is the share of
+ *  the object inside the field(s), `fill` the share of the field(s) the object
+ *  occupies, `part` that the frames show only a part of the object.
+ */
+{ kind: "coverage"; cover: number | null; fill: number | null; part: boolean } | { kind: "header"; field: string; value: string } | { kind: "unknown"; field: string } | { kind: "conflict"; field: string; values: string[] };
 
 /**  Evidence shown beside the criteria without a verdict. */
 export type EvidenceRow = {
@@ -7127,6 +7138,11 @@ export type HomeSession = {
 	session: SessionSummary,
 	actions: SessionAction[],
 };
+
+/**  The typed reason of an `identity_conflict` the client words specially. */
+export type IdentityConflictReason = 
+/**  The volume's filesystem (exFAT, `ReFS`) gives folders no stable ID. */
+"no_stable_folder_id";
 
 export type ImageFormat = "fits" | "xisf" | "unsupported";
 
@@ -8669,7 +8685,7 @@ export type LocationFootprint = {
  */
 export type LocationLifecycle = "active" | "retired";
 
-export type LocationRole = "captures" | "calibration" | "results";
+export type LocationRole = "captures" | "calibration";
 
 /**  A registered location with its last recorded access failure, if any. */
 export type LocationState = {

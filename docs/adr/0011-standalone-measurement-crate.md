@@ -41,6 +41,7 @@ pub trait Samples {
     fn width(&self) -> u32;
     fn height(&self) -> u32;
     fn layout(&self) -> Layout;                  // Mono or Mosaic2x2
+    fn saturation_known(&self) -> bool;          // false: no sample is Saturated
     fn value_at(&self, i: usize) -> (f64, Category);
 }
 
@@ -59,12 +60,13 @@ pub fn cutouts<S: Samples>(s: &S, star: &Star) -> Cutouts;
 pub const fn scratch_bytes(width: u32, height: u32) -> u64;
 ```
 
-- `Category`, `MaskCounts`, `Params`, `METHOD`, `PARAMETERS`.
+- `Category`, `MaskCounts`, `Params` and the constants behind its `Default`, `METHOD`, `PARAMETERS`.
+- `saturation_known()` was added in PR 1. Without a known saturation level no sample is categorised `Saturated`, and the `SaturationUnknown` star warning needs that fact from the grid, which `value_at` alone cannot give.
 - Algorithms read `Params`, not the constants. The constants at `d7163ea18` (`measure.rs:28-60`, used by `stats.rs`, `stars.rs`, `psf.rs`) become the `Default` values of `Params`, so a default run is bit-identical.
 - Result types: `FrameMeasurement`, `Star`, `StarShape`, `StarMetrics`, `Cutouts`, and `PlaneUnits` (an enum with no dependencies, which `FrameMeasurement.units` needs). The wrapper's `units(image)` maps the decoded image to it and stays in pixels.
 - `Canceled` replaces `PixelError::Canceled` in the moved code. `platevault-pixels` implements `From<Canceled> for PixelError`, mapping it to `PixelError::Canceled`, which the decoders keep using, so core's call sites see no change.
 - `Layout` is the crate's descriptor, not `PlaneKind` or `CfaEvidence`, which are decoder types and stay in pixels. `impl Samples for Plane` maps `Mono` to `Mono` and `CfaMosaic(_)` to `Mosaic2x2`. `PlaneKind::Channel` (`plane.rs:211-215`) maps to `Mono`: the wrapper refuses multi-plane images before the crate call, and `Channel` planes arise only there (`decode/fits.rs:219`, `decode/xisf.rs:541`). A mosaic still gets no star metrics (`REASON_CFA_UNQUALIFIED`, `measure.rs:283-285`).
-- `FrameMeasurement.plane` and `.units` (`measure.rs:201-202`) come from the image, which the crate does not see. The crate fills them with `0` and a default `PlaneUnits`; the wrapper overwrites both after the call. `Category` and `MaskCounts` move out of `plane.rs` (`plane.rs:220,247`) in PR 3, and `Plane` then imports them from the crate.
+- `FrameMeasurement.plane` and `.units` (`measure.rs:201-202`) come from the image, which the crate does not see. The crate fills them with `0` and a default `PlaneUnits`; the wrapper overwrites both after the call. `Category` and `MaskCounts` move out of `plane.rs` (`plane.rs:220,247`) in PR 2, because `stats.rs` imports them, and `Plane` then imports them from the crate.
 - `cutouts` (`measure.rs:333-384`) and `scratch_bytes` (`measure.rs:106`) move with the algorithm in PR 3. `scratch_bytes` loses its `planes` argument: the wrapper returns 0 for several planes.
 - Stays in the pixels wrapper: the multi-channel refusal and `Measurement::Failed` with `REASON_MULTICHANNEL_UNQUALIFIED` (`measure.rs:260-270`), because the crate measures one plane.
 - Later additions, each in its own PR: `noise_diff`, `tile_summary(&FrameMeasurement, grid)`, and a whole-image SNR once its definition is settled (spec 067 PIX-FR-20).
@@ -99,8 +101,8 @@ Each PR is green alone. At most 3 unmerged PRs stack at a time (fleet-practices,
 | --- | --- | --- |
 | 0 | This ADR and the spec 067 amendment | S, about 150 lines |
 | 1 | In `platevault-pixels`: introduce `Samples`, `Layout`, `Canceled` and `Params`; make `stats`, `stars`, `psf`, `measure` generic over `Samples` and read `Params`; `impl Samples for Plane`; commit the golden record. No file moves. `tests/measure.rs` unchanged and green | M, about 300 lines changed |
-| 2 | Create `crates/subframe-metrics` (MPL-2.0 manifest, SPDX headers, README, `rust-version`, `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]` outside tests, hostile-plane tests); move `stats.rs`, `hfr.rs`, `psf.rs`; `platevault-pixels` depends on it | S, about 390 lines moved |
-| 3 | Move `stars.rs` and the algorithm and types of `measure.rs` (including `PlaneUnits`, `cutouts`, `scratch_bytes`), plus `Category` and `MaskCounts`; keep the `measure(&DecodedImage)` wrapper, the multi-channel refusal and `Measurement::Failed` in pixels; core imports from `subframe-metrics` | M, about 800 lines moved |
+| 2 | Create `crates/subframe-metrics` (MPL-2.0 manifest, SPDX headers, README, `rust-version`, `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]` outside tests, hostile-plane tests); move `stats.rs`, `hfr.rs`, `psf.rs` and `samples.rs`, with `Category`, `MaskCounts` and the `Params` constants they need; `platevault-pixels` depends on it and re-exports them | S, about 700 lines moved |
+| 3 | Move `stars.rs` and the algorithm and types of `measure.rs` (including `PlaneUnits`, `cutouts`, `scratch_bytes`), keep the `measure(&DecodedImage)` wrapper, the multi-channel refusal and `Measurement::Failed` in pixels; core imports from `subframe-metrics` | M, about 800 lines moved |
 | 4 | Move `tests/measure.rs` and the generator half of `fixtures.rs` (`SyntheticFrame`, `SyntheticStar`, `SeededRng`); pixels re-exports them under its `fixtures` feature | M, about 900 lines |
 | 5 | Per-tile summary in the crate (count, median FWHM, eccentricity, HFR, background, noise, angle); replaces the TypeScript `zoneStats` | M |
 | 6 | Publish: docs.rs metadata, `cargo deny`, `cargo semver-checks`, CLA workflow, name registered on crates.io, first release, decide whether the crate moves to its own repository | S |

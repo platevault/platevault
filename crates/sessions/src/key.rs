@@ -10,15 +10,16 @@
 //! the spec-018 settings field rather than guessing.
 
 use thiserror::Error;
-use time::{Date, OffsetDateTime, UtcOffset};
+use time::{Date, OffsetDateTime};
+
+use crate::observing_night::ObservingNightError;
 
 /// Observer location subset needed for the night calculation.
 #[derive(Clone, Debug)]
 pub struct ObserverContext {
-    /// Fixed UTC offset for the capture site. Computed from the IANA tz on
-    /// the calling side (timezone-database resolution lives in the metadata
-    /// extractor, not in this pure-domain crate).
-    pub utc_offset: UtcOffset,
+    /// IANA zone of the Site the session was imaged at; the offset, DST
+    /// included, is resolved per capture instant.
+    pub time_zone: String,
 }
 
 #[derive(Debug, Error)]
@@ -30,6 +31,10 @@ pub enum KeyError {
     ObserverLocationMissing,
     #[error("pre-noon observing-night derivation falls before the supported date range")]
     DateUnderflow,
+    #[error("the site time zone is not an IANA name in the bundled database")]
+    UnknownTimeZone,
+    #[error("the capture instant is outside the range the time-zone database supports")]
+    InstantOutOfRange,
 }
 
 /// Compute the local-solar-noon-bounded observing night for the given UTC
@@ -48,9 +53,12 @@ pub fn observing_night(
     observer: Option<&ObserverContext>,
 ) -> Result<String, KeyError> {
     let observer = observer.ok_or(KeyError::ObserverLocationMissing)?;
-    let local = utc_capture_at.to_offset(observer.utc_offset);
-    let date = crate::observing_night::noon_bounded_date(local.date(), local.hour())
-        .map_err(|_| KeyError::DateUnderflow)?;
+    let date = crate::observing_night::observing_night_in_zone(utc_capture_at, &observer.time_zone)
+        .map_err(|e| match e {
+            ObservingNightError::UnknownTimeZone => KeyError::UnknownTimeZone,
+            ObservingNightError::InstantOutOfRange => KeyError::InstantOutOfRange,
+            _ => KeyError::DateUnderflow,
+        })?;
     Ok(format_date_iso(date))
 }
 
@@ -149,10 +157,33 @@ fn format_date_iso(d: Date) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::{Date, Month, PrimitiveDateTime, Time};
+    use time::{Date, Month, PrimitiveDateTime, Time, UtcOffset};
 
     fn observer(hours: i8) -> ObserverContext {
-        ObserverContext { utc_offset: UtcOffset::from_hms(hours, 0, 0).unwrap() }
+        let time_zone = match hours {
+            1 => "Europe/Amsterdam",
+            -7 => "America/Los_Angeles",
+            _ => "UTC",
+        };
+        ObserverContext { time_zone: time_zone.to_owned() }
+    }
+
+    #[test]
+    fn dst_moves_the_noon_boundary_inside_one_zone() {
+        // 2026-03-29 10:30Z is 12:30 CEST (+2): past noon, night of the 29th.
+        // A fixed +1 offset reads 11:30 and would name the 28th.
+        let night =
+            observing_night(utc(2026, Month::March, 29, 10, 30), Some(&observer(1))).unwrap();
+        assert_eq!(night, "2026-03-29");
+    }
+
+    #[test]
+    fn unknown_zone_refuses() {
+        let bad = ObserverContext { time_zone: "Not/AZone".to_owned() };
+        assert!(matches!(
+            observing_night(utc(2026, Month::March, 15, 21, 0), Some(&bad)),
+            Err(KeyError::UnknownTimeZone)
+        ));
     }
 
     fn utc(y: i32, m: Month, d: u8, hour: u8, minute: u8) -> OffsetDateTime {
@@ -205,9 +236,15 @@ mod tests {
         let at_min = PrimitiveDateTime::new(Date::MIN, Time::from_hms(0, 0, 0).unwrap())
             .assume_offset(UtcOffset::UTC);
 
+        assert_eq!(
+            crate::observing_night_at_offset(at_min, UtcOffset::UTC),
+            Err(ObservingNightError::DateUnderflow)
+        );
+        // The zone database cannot place that instant at all, so the keyed
+        // form refuses too, with its own reason.
         assert!(matches!(
             observing_night(at_min, Some(&observer(0))),
-            Err(KeyError::DateUnderflow)
+            Err(KeyError::InstantOutOfRange)
         ));
     }
 
@@ -216,8 +253,8 @@ mod tests {
         let at_min_noon = PrimitiveDateTime::new(Date::MIN, Time::from_hms(12, 0, 0).unwrap())
             .assume_offset(UtcOffset::UTC);
 
-        let night = observing_night(at_min_noon, Some(&observer(0))).unwrap();
-        assert_eq!(night, format_date_iso(Date::MIN));
+        let night = crate::observing_night_at_offset(at_min_noon, UtcOffset::UTC).unwrap();
+        assert_eq!(night, Date::MIN);
     }
 
     #[test]

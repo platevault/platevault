@@ -252,7 +252,7 @@ async fn adopted_master() -> (World, std::path::PathBuf, ProcessingMasterOffer) 
         .register_location(
             NativePath::from_path(&processing_root),
             "NGC 7000 Processing".into(),
-            LocationRole::Results,
+            LocationRole::Captures,
         )
         .await
         .unwrap();

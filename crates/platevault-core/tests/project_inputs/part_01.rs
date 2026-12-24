@@ -901,16 +901,19 @@ async fn a_dot_dot_path_or_a_link_into_a_registered_location_is_refused() {
     let world = world().await;
     let before = desired(&world).await;
     let captures = world.captures.path.to_path_buf().unwrap();
-    let mut tries = vec![
+    let tries = vec![
         captures.join("Projects").join("..").join("Deeper"),
         captures.parent().unwrap().join("nowhere").join("..").join(captures.file_name().unwrap()),
     ];
+    // Only unix adds the link, so the vec is `mut` only there.
     #[cfg(unix)]
-    {
+    let tries = {
+        let mut tries = tries;
         let link = world.temp.path().join("link-to-captures");
         std::os::unix::fs::symlink(&captures, &link).unwrap();
         tries.push(link);
-    }
+        tries
+    };
     for parent in tries {
         let mut settings = before.settings.clone();
         settings.parent = Some(NativePath::from_path(&parent));
@@ -925,6 +928,63 @@ async fn a_dot_dot_path_or_a_link_into_a_registered_location_is_refused() {
         assert!(message.contains(world.captures.name.as_str()), "{}: {message}", parent.display());
     }
     assert_eq!(desired(&world).await.revision, before.revision, "nothing is stored");
+}
+
+/// PREP-FR-22, PREP-AC-41 (astro_plan-3ctla): the parent saved for a Project
+/// becomes the library's Project folder default; a refused save sets none; a
+/// default that is gone, or that a registered location now overlaps, reads
+/// unavailable and no other folder takes its place.
+#[tokio::test]
+async fn the_last_saved_parent_is_the_project_folder_default() {
+    use platevault_core::{DefaultUnavailable, LocationRole, ProjectFolderDefault};
+    let world = world().await;
+    let library = &world.library;
+    assert_eq!(library.project_folder_default().await.unwrap(), ProjectFolderDefault::NotSet);
+
+    let before = desired(&world).await;
+    let mut settings = before.settings.clone();
+    settings.parent = Some(NativePath::from_path(&world.captures.path.to_path_buf().unwrap()));
+    library.set_project_view_settings(world.project, before.revision, &settings).await.unwrap_err();
+    assert_eq!(library.project_folder_default().await.unwrap(), ProjectFolderDefault::NotSet);
+
+    let first = world.temp.path().join("First");
+    let second = world.temp.path().join("Second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let mut revision = before.revision;
+    for parent in [&first, &second] {
+        settings.parent = Some(NativePath::from_path(parent));
+        revision = library
+            .set_project_view_settings(world.project, revision, &settings)
+            .await
+            .unwrap()
+            .revision;
+        let expected = ProjectFolderDefault::Available { parent: NativePath::from_path(parent) };
+        assert_eq!(library.project_folder_default().await.unwrap(), expected, "the latest save");
+    }
+
+    let parent = NativePath::from_path(&second);
+    library
+        .register_location(parent.clone(), "Second".into(), LocationRole::Captures)
+        .await
+        .unwrap();
+    assert_eq!(
+        library.project_folder_default().await.unwrap(),
+        ProjectFolderDefault::Unavailable {
+            parent: parent.clone(),
+            cause: DefaultUnavailable::Refused {
+                refusal: platevault_core::ProjectFolderRefusal::OverlapsLocation {
+                    location: "Second".into()
+                }
+            }
+        }
+    );
+    std::fs::remove_dir(&second).unwrap();
+    assert_eq!(
+        library.project_folder_default().await.unwrap(),
+        ProjectFolderDefault::Unavailable { parent, cause: DefaultUnavailable::Missing },
+        "gone, and not replaced by the earlier folder"
+    );
 }
 
 /// STO-IMP-FR-09, STO-IMP-AC-12 (astro_plan-fwlbz): a Project's own keywords

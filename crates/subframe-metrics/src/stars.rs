@@ -1,23 +1,15 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Star detection and per-star fitting (R7, R8).
 
 use std::sync::atomic::AtomicBool;
 
 use crate::hfr::half_flux_radius;
-use crate::measure::{
-    check_canceled, Star, StarReason, StarShape, StarState, StarWarning, BOX_RADIUS_MAX_PX,
-    BOX_RADIUS_MIN_PX, BOX_SIGMA_MULTIPLE, DETECT_CONNECTED_SIGMA, DETECT_MIN_CONNECTED,
-    DETECT_PEAK_SIGMA, FWHM_PER_SIGMA, MAX_CANDIDATES, MAX_CENTER_SHIFT_PX, MAX_HWHM_STEPS,
-    MAX_MASKED_FRACTION, MIN_SIGMA_PX,
-};
+use crate::measure::{check_canceled, Star, StarReason, StarShape, StarState, StarWarning};
 use crate::psf::{fit, FitError, FitSample, Gaussian};
 use crate::stats::{median, Background};
-use crate::{Category, PixelError, Plane};
-
-/// HWHM per sigma, `sqrt(2 ln 2)`.
-const HWHM_PER_SIGMA: f64 = FWHM_PER_SIGMA / 2.0;
+use crate::{Canceled, Category, Params, Samples};
 
 /// A 3×3 local maximum that passed the detection thresholds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,14 +22,14 @@ pub struct Candidate {
 
 /// The value used for detection: valid and saturated samples keep their
 /// value; NaN, infinities and BLANK are absent.
-fn detect_value(plane: &Plane, x: u32, y: u32) -> Option<f64> {
-    match plane.value_at(y as usize * plane.width as usize + x as usize) {
+fn detect_value<S: Samples>(plane: &S, x: u32, y: u32) -> Option<f64> {
+    match plane.value_at(y as usize * plane.width() as usize + x as usize) {
         (value, Category::Valid | Category::Saturated) => Some(value),
         _ => None,
     }
 }
 
-fn neighbours(plane: &Plane, x: u32, y: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+fn neighbours<S: Samples>(plane: &S, x: u32, y: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
     (-1_i64..=1).flat_map(move |dy| {
         (-1_i64..=1).filter_map(move |dx| {
             if dx == 0 && dy == 0 {
@@ -45,7 +37,7 @@ fn neighbours(plane: &Plane, x: u32, y: u32) -> impl Iterator<Item = (u32, u32)>
             }
             let nx = i64::from(x) + dx;
             let ny = i64::from(y) + dy;
-            (nx >= 0 && ny >= 0 && nx < i64::from(plane.width) && ny < i64::from(plane.height))
+            (nx >= 0 && ny >= 0 && nx < i64::from(plane.width()) && ny < i64::from(plane.height()))
                 .then_some((nx as u32, ny as u32))
         })
     })
@@ -53,7 +45,7 @@ fn neighbours(plane: &Plane, x: u32, y: u32) -> impl Iterator<Item = (u32, u32)>
 
 /// A plateau yields one maximum: earlier neighbours in raster order must be
 /// strictly lower, later ones not higher.
-fn is_local_maximum(plane: &Plane, x: u32, y: u32, value: f64) -> bool {
+fn is_local_maximum<S: Samples>(plane: &S, x: u32, y: u32, value: f64) -> bool {
     neighbours(plane, x, y).all(|(nx, ny)| match detect_value(plane, nx, ny) {
         None => true,
         Some(other) if (ny, nx) < (y, x) => other < value,
@@ -61,16 +53,21 @@ fn is_local_maximum(plane: &Plane, x: u32, y: u32, value: f64) -> bool {
     })
 }
 
-/// Whether at least `DETECT_MIN_CONNECTED` 8-connected samples, including the
-/// peak, are support samples.
-fn has_connected_support(plane: &Plane, x: u32, y: u32, supports: impl Fn(f64) -> bool) -> bool {
+/// Whether at least `min_connected` 8-connected samples, including the peak,
+/// are support samples.
+fn has_connected_support<S: Samples>(
+    plane: &S,
+    (x, y): (u32, u32),
+    min_connected: usize,
+    supports: impl Fn(f64) -> bool,
+) -> bool {
     let mut visited = vec![(x, y)];
     let mut next = 0;
-    while next < visited.len() && visited.len() < DETECT_MIN_CONNECTED {
-        let (cx, cy) = visited[next];
+    while next < visited.len() && visited.len() < min_connected {
+        let Some(&(cx, cy)) = visited.get(next) else { break };
         next += 1;
         for (nx, ny) in neighbours(plane, cx, cy) {
-            if visited.len() >= DETECT_MIN_CONNECTED {
+            if visited.len() >= min_connected {
                 break;
             }
             if !visited.contains(&(nx, ny)) && detect_value(plane, nx, ny).is_some_and(&supports) {
@@ -78,18 +75,19 @@ fn has_connected_support(plane: &Plane, x: u32, y: u32, supports: impl Fn(f64) -
             }
         }
     }
-    visited.len() >= DETECT_MIN_CONNECTED
+    visited.len() >= min_connected
 }
 
 /// Candidates brightest first (ties in raster order), at most
-/// `MAX_CANDIDATES`, and whether more were found.
-pub fn detect(
-    plane: &Plane,
+/// `max_candidates`, and whether more were found.
+pub fn detect<S: Samples>(
+    plane: &S,
     background: Background,
+    params: &Params,
     canceled: &AtomicBool,
-) -> Result<(Vec<Candidate>, bool), PixelError> {
-    let peak_threshold = background.median + DETECT_PEAK_SIGMA * background.noise;
-    let support_threshold = background.median + DETECT_CONNECTED_SIGMA * background.noise;
+) -> Result<(Vec<Candidate>, bool), Canceled> {
+    let peak_threshold = background.median + params.detect_peak_sigma * background.noise;
+    let support_threshold = background.median + params.detect_connected_sigma * background.noise;
     // Without noise both thresholds equal the background, so a peak and its
     // support must lie strictly above it.
     let noiseless = background.noise <= 0.0;
@@ -101,30 +99,38 @@ pub fn detect(
         }
     };
     let mut candidates = Vec::new();
-    for y in 0..plane.height {
+    for y in 0..plane.height() {
         check_canceled(canceled)?;
-        for x in 0..plane.width {
+        for x in 0..plane.width() {
             let Some(value) = detect_value(plane, x, y) else {
                 continue;
             };
             if value < peak_threshold || (noiseless && value <= background.median) {
                 continue;
             }
-            if is_local_maximum(plane, x, y, value) && has_connected_support(plane, x, y, supports)
+            if is_local_maximum(plane, x, y, value)
+                && has_connected_support(plane, (x, y), params.detect_min_connected, supports)
             {
                 candidates.push(Candidate { x, y, height: value - background.median });
             }
         }
     }
     candidates.sort_by(|a, b| b.height.total_cmp(&a.height).then((a.y, a.x).cmp(&(b.y, b.x))));
-    let truncated = candidates.len() > MAX_CANDIDATES;
-    candidates.truncate(MAX_CANDIDATES);
-    Ok(candidates).map(|candidates| (candidates, truncated))
+    let truncated = candidates.len() > params.max_candidates;
+    candidates.truncate(params.max_candidates);
+    Ok((candidates, truncated))
 }
 
 /// Estimated sigma from the largest half-width at half maximum over eight
-/// directions, and the fit box radius: three sigma clamped to 4..=15 px.
-pub fn box_radius(plane: &Plane, candidate: Candidate, background: f64) -> (f64, u32) {
+/// directions, and the fit box radius: `box_sigma_multiple` sigma clamped to
+/// the radius limits.
+pub fn box_radius<S: Samples>(
+    plane: &S,
+    candidate: Candidate,
+    background: f64,
+    params: &Params,
+) -> (f64, u32) {
+    let hwhm_per_sigma = params.fwhm_per_sigma / 2.0;
     let half = background + candidate.height / 2.0;
     let directions: [(i64, i64); 8] =
         [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
@@ -133,10 +139,10 @@ pub fn box_radius(plane: &Plane, candidate: Candidate, background: f64) -> (f64,
         let step_length = ((dx * dx + dy * dy) as f64).sqrt();
         let mut previous = background + candidate.height;
         let mut hwhm = None;
-        for step in 1..=i64::from(MAX_HWHM_STEPS) {
+        for step in 1..=i64::from(params.max_hwhm_steps) {
             let x = i64::from(candidate.x) + dx * step;
             let y = i64::from(candidate.y) + dy * step;
-            if x < 0 || y < 0 || x >= i64::from(plane.width) || y >= i64::from(plane.height) {
+            if x < 0 || y < 0 || x >= i64::from(plane.width()) || y >= i64::from(plane.height()) {
                 hwhm = Some((step - 1) as f64 * step_length);
                 break;
             }
@@ -151,12 +157,12 @@ pub fn box_radius(plane: &Plane, candidate: Candidate, background: f64) -> (f64,
             }
             previous = value;
         }
-        widest = widest.max(hwhm.unwrap_or_else(|| f64::from(MAX_HWHM_STEPS) * step_length));
+        widest = widest.max(hwhm.unwrap_or_else(|| f64::from(params.max_hwhm_steps) * step_length));
     }
-    let sigma = (widest / HWHM_PER_SIGMA).max(MIN_SIGMA_PX);
-    let radius = (BOX_SIGMA_MULTIPLE * sigma)
+    let sigma = (widest / hwhm_per_sigma).max(params.min_sigma_px);
+    let radius = (params.box_sigma_multiple * sigma)
         .ceil()
-        .clamp(f64::from(BOX_RADIUS_MIN_PX), f64::from(BOX_RADIUS_MAX_PX));
+        .clamp(f64::from(params.box_radius_min_px), f64::from(params.box_radius_max_px));
     (sigma, radius as u32)
 }
 
@@ -170,17 +176,17 @@ struct BoxSamples {
     total: usize,
 }
 
-fn box_samples(plane: &Plane, cx: u32, cy: u32, radius: u32) -> BoxSamples {
+fn box_samples<S: Samples>(plane: &S, cx: u32, cy: u32, radius: u32) -> BoxSamples {
     let x0 = cx.saturating_sub(radius);
     let y0 = cy.saturating_sub(radius);
-    let x1 = (cx + radius).min(plane.width - 1);
-    let y1 = (cy + radius).min(plane.height - 1);
+    let x1 = (cx + radius).min(plane.width() - 1);
+    let y1 = (cy + radius).min(plane.height() - 1);
     let mut samples =
         BoxSamples { valid: Vec::new(), border: Vec::new(), masked: 0, saturated: 0, total: 0 };
     for y in y0..=y1 {
         for x in x0..=x1 {
             samples.total += 1;
-            match plane.value_at(y as usize * plane.width as usize + x as usize) {
+            match plane.value_at(y as usize * plane.width() as usize + x as usize) {
                 (value, Category::Valid) => {
                     samples.valid.push(FitSample { x: f64::from(x), y: f64::from(y), value });
                     if x == x0 || x == x1 || y == y0 || y == y1 {
@@ -204,14 +210,15 @@ fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
 /// Measures one candidate: not fitted near an edge, failed with its reasons,
 /// or fitted with shape and HFR.
 #[allow(clippy::too_many_lines)]
-pub fn measure_star(
-    plane: &Plane,
+pub fn measure_star<S: Samples>(
+    plane: &S,
     index: u32,
     candidate: Candidate,
     candidates: &[Candidate],
     background: Background,
+    params: &Params,
 ) -> Star {
-    let (sigma, radius) = box_radius(plane, candidate, background.median);
+    let (sigma, radius) = box_radius(plane, candidate, background.median, params);
     let samples = box_samples(plane, candidate.x, candidate.y, radius);
     let local_background = median(&samples.border).unwrap_or(background.median);
     let peak = samples
@@ -235,7 +242,7 @@ pub fn measure_star(
         box_radius: radius,
         shape: None,
     };
-    if plane.saturation.level.is_none() {
+    if !plane.saturation_known() {
         star.warnings.push(StarWarning::SaturationUnknown);
     }
     let r = i64::from(radius);
@@ -249,8 +256,8 @@ pub fn measure_star(
     }
     if candidate.x < radius
         || candidate.y < radius
-        || candidate.x + radius >= plane.width
-        || candidate.y + radius >= plane.height
+        || candidate.x + radius >= plane.width()
+        || candidate.y + radius >= plane.height()
     {
         star.state = StarState::NotFitted;
         star.reasons.push(StarReason::NearEdge);
@@ -261,7 +268,7 @@ pub fn measure_star(
         star.reasons.push(StarReason::Saturated);
         push_unique(&mut star.warnings, StarWarning::Saturated);
     }
-    if samples.masked as f64 > MAX_MASKED_FRACTION * samples.total as f64 {
+    if samples.masked as f64 > params.max_masked_fraction * samples.total as f64 {
         star.reasons.push(StarReason::TooManyMaskedSamples);
     } else if samples.masked > 0 {
         star.warnings.push(StarWarning::MaskedSamplesExcluded);
@@ -279,7 +286,7 @@ pub fn measure_star(
         c: width,
         background: local_background,
     };
-    let model = match fit(&samples.valid, initial) {
+    let model = match fit(&samples.valid, initial, params) {
         Ok(model) => model,
         Err(FitError::NoConvergence) => {
             star.reasons.push(StarReason::NoConvergence);
@@ -294,11 +301,11 @@ pub fn measure_star(
         star.reasons.push(StarReason::SigmaOutOfRange);
         return star;
     };
-    if shape.sigma_minor < MIN_SIGMA_PX || shape.sigma_major > f64::from(radius) {
+    if shape.sigma_minor < params.min_sigma_px || shape.sigma_major > f64::from(radius) {
         star.reasons.push(StarReason::SigmaOutOfRange);
     }
     if (model.x - f64::from(candidate.x)).hypot(model.y - f64::from(candidate.y))
-        > MAX_CENTER_SHIFT_PX
+        > params.max_center_shift_px
     {
         star.reasons.push(StarReason::CenterMoved);
     }
@@ -311,8 +318,8 @@ pub fn measure_star(
         star.reasons.push(StarReason::NoConvergence);
         return star;
     };
-    let fwhm_major = FWHM_PER_SIGMA * shape.sigma_major;
-    let fwhm_minor = FWHM_PER_SIGMA * shape.sigma_minor;
+    let fwhm_major = params.fwhm_per_sigma * shape.sigma_major;
+    let fwhm_minor = params.fwhm_per_sigma * shape.sigma_minor;
     let ratio = shape.sigma_minor / shape.sigma_major;
     star.state = StarState::Fitted;
     star.x = model.x;

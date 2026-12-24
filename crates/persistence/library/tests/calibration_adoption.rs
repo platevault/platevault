@@ -41,7 +41,7 @@ async fn library() -> Lib {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let (results, results_root) =
-        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Captures).await;
     let mut master = with_train(calibration_frame("Flat", Some("Ha"), 2.0, "2026-09-20"));
     master.stack_count = Some(30);
     scan_frames(
@@ -557,7 +557,7 @@ async fn an_adopted_master_changed_in_place_reads_drifted_until_its_bytes_return
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let rules = TestRules;
     let (results, results_root) =
-        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Captures).await;
     let mut flat = with_train(calibration_frame("Flat", Some("Ha"), 2.0, "2026-09-20"));
     flat.stack_count = Some(30);
     scan_frames(&catalog, &results, vec![frame(&results_root, MASTER, flat.clone())]).await;
@@ -667,7 +667,7 @@ async fn adopted_flat() -> Adopted {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let (results, results_root) =
-        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Captures).await;
     let mut flat = with_train(calibration_frame("Flat", Some("Ha"), 2.0, "2026-09-20"));
     flat.stack_count = Some(30);
     scan_frames(&catalog, &results, vec![frame(&results_root, MASTER, flat.clone())]).await;

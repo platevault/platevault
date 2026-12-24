@@ -616,11 +616,13 @@ pub(super) fn observe(
         .map_err(|error| unqualified(root, &format!("root folder ID {error}")))?;
     if file_id.is_none() {
         return Err(scoped(
-            LibraryError::IdentityConflict(format!(
-                "the {} filesystem has no remount-stable folder ID; a replacement folder \
-                 at this path could not be told apart, so it cannot be a location root",
-                volume.filesystem
-            )),
+            LibraryError::NoStableFolderId {
+                detail: format!(
+                    "the {} filesystem has no remount-stable folder ID; a replacement folder \
+                     at this path could not be told apart, so it cannot be a location root",
+                    volume.filesystem
+                ),
+            },
             root,
         ));
     }

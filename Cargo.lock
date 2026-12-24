@@ -5312,6 +5312,7 @@ dependencies = [
  "skymath 0.8.0",
  "specta",
  "sqlx",
+ "subframe-metrics",
  "target-match",
  "targeting",
  "tempfile",
@@ -5383,6 +5384,7 @@ dependencies = [
  "platevault_pixels",
  "quick-xml 0.41.0",
  "sha2 0.10.9",
+ "subframe-metrics",
  "tempfile",
  "xisf-header",
 ]
@@ -6724,6 +6726,7 @@ version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
  "domain_core",
+ "jiff",
  "skymath 0.8.0",
  "thiserror 2.0.19",
  "time",
@@ -7334,6 +7337,10 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "subframe-metrics"
+version = "0.1.0"
 
 [[package]]
 name = "subtle"

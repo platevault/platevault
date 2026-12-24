@@ -60,7 +60,7 @@ import { goneOffer, inputKey, offerChoices } from "./session-calibration"
 type Master = CalibrationInputSummary_Serialize
 
 /** What the Hide dialog's fresh read found that it had not shown: reviewed in the dialog, then confirmed again. */
-const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 
 /** The sessions pinned on, and the Projects using, a master across its versions, by key for comparison and by name for the dialog. */
 function holdersOf(use: { sessions: string[]; projects: { projectId: string; name: string }[] }, labels: Map<string, string>): Map<string, string> {
