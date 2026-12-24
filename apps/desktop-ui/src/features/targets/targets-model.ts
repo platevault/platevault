@@ -51,9 +51,9 @@ export const BUILTIN_PRESETS: readonly BuiltinPreset[] = [
 const COLUMNS: readonly TargetsColumn[] = ["designation", "favourite", "type", "altitude", "max_alt", "lunar", "img_time", "filters", "fit", "projects", "opposition", "sessions", "captured"]
 
 /** The Favourite filter (PLAN-TGT-FR-17): All, Yes or No; `?fav=`. */
-export type FavouriteFilter = "" | "yes" | "no"
+type FavouriteFilter = "" | "yes" | "no"
 
-export function parseView(search: SearchParams): TargetsView {
+function parseView(search: SearchParams): TargetsView {
   if (search.view === "planned") return "planned"
   return search.mode === "browse" ? "browse" : "my"
 }
@@ -71,9 +71,9 @@ function listOf<T extends string>(values: readonly T[], value: string | undefine
   return values.filter((v) => picked.has(v))
 }
 
-export const parseCatalogues = (value: string | undefined) => listOf(CATALOGUES, value)
-export const parseBands = (value: string | undefined) => listOf(BANDS, value)
-export const parsePreset = (value: string | undefined) => oneOf(BUILTIN_PRESETS, value)
+const parseCatalogues = (value: string | undefined) => listOf(CATALOGUES, value)
+const parseBands = (value: string | undefined) => listOf(BANDS, value)
+const parsePreset = (value: string | undefined) => oneOf(BUILTIN_PRESETS, value)
 
 /** One URL patch for every facet a FilterBar change names (Clear names them all at once). */
 export function facetSearch(patch: Record<string, string | string[]>): SearchParams {
@@ -87,7 +87,7 @@ export function facetSearch(patch: Record<string, string | string[]>): SearchPar
   return out
 }
 
-export function parseFavourite(value: string | undefined): FavouriteFilter {
+function parseFavourite(value: string | undefined): FavouriteFilter {
   return value === "yes" || value === "no" ? value : ""
 }
 

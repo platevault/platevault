@@ -41,12 +41,12 @@ export const MAX_NAME_LEN = 120;
  * only offer PixInsight / Siril, so the schema constrains to those two while
  * remaining assignable to `ProjectTool`.
  */
-export const PROJECT_TOOL_VALUES = [
+const PROJECT_TOOL_VALUES = [
   'PixInsight',
   'Siril',
 ] as const satisfies readonly ProjectTool[];
 
-export const projectToolSchema = z.enum(PROJECT_TOOL_VALUES);
+const projectToolSchema = z.enum(PROJECT_TOOL_VALUES);
 
 // ── Shared project name rule ───────────────────────────────────────────────────
 
@@ -58,7 +58,7 @@ export const projectToolSchema = z.enum(PROJECT_TOOL_VALUES);
  * field skip the length cap that the (now-retired) CreateProjectDialog
  * enforced.
  */
-export const projectNameSchema = z
+const projectNameSchema = z
   .string()
   .trim()
   .min(1, m.projects_schema_name_required())

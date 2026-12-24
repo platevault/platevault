@@ -1,5 +1,6 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
+// @vitest-environment node
 
 /**
  * altitude-scale.test.ts — shared scale helper (spec 044 Track B, T035).

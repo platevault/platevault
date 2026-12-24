@@ -15,7 +15,7 @@ path = "src/lib.rs"
 serde = { workspace = true }
 serde_json = { workspace = true }
 # circular_distance compares flat rotation across the 0/360 degree seam.
-skymath = "0.7.2"
+skymath = "0.8.0"
 # ISO-8601 date parsing and Julian-day arithmetic for observing-night proximity.
 time = { workspace = true }
 

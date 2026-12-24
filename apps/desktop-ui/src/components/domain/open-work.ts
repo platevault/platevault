@@ -69,7 +69,7 @@ export function waitsOf(next: NextAction): ProjectWait[] {
   return next.kind === "waits_on_user" ? next.waits : []
 }
 
-export type GoalUnit = "time" | "frames"
+type GoalUnit = "time" | "frames"
 
 /** One goal read in its own unit: seconds for an integration goal, frames for a frame-count goal. */
 export interface GoalAmount {

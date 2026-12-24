@@ -15,10 +15,10 @@
 //! path (`log.recent`) is always real and delivers durable entries at any
 //! time.
 
-use app_core::log_stream::{self, ExportOptions, RecentOptions};
 use contracts_core::log::{
     LogEntrySource, LogExportResponse, LogLevel, LogRecentResponse, LOG_ENTRY_CONTRACT_VERSION,
 };
+use desktop_services::log_export::{self as log_stream, ExportOptions, RecentOptions};
 use tauri::State;
 
 use crate::commands::lifecycle::AppState;

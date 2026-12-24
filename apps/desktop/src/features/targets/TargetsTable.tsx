@@ -114,15 +114,9 @@ import * as tt from './targets-table.css';
 
 export type {
   TargetSortCol,
-  SortDir,
   TargetSort,
-  TargetGroupBy,
 } from './table-model';
-export {
-  DEFAULT_TARGET_SORT,
-  DEFAULT_TARGET_GROUP_BY,
-  formatType,
-} from './table-model';
+export { DEFAULT_TARGET_SORT } from './table-model';
 
 /** Extra rows rendered above/below the viewport to avoid blank flashes on scroll. */
 const OVERSCAN = 12;

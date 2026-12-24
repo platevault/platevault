@@ -61,8 +61,7 @@ so the spec is self-contained.
   `STACKCNT` (not guaranteed); non-round-exposure (adjustable flat panels defeat
   it); per-frame catalogue-target resolution (latency).
 - Q: Which types are suggested? → A: `light`, `dark`, `flat`, `bias`.
-  **`dark_flat` is dropped** — consistent with spec 007 (R-DarkFlat-Reserved) and
-  it has no measurable signature distinct from a short dark/bias.
+  There is no dark flat type (spec 068 CAL-FR-29).
 - Q: How is FLAT detected? → A: **High ADU + low exposure.** Distributed-patch
   **median** ADU ≥ **40%** of full scale on a raw sub ⇒ flat (high confidence).
   Flats measured 45–59% vs everything else ≤8% across all cameras/projects, with
@@ -227,8 +226,7 @@ explicit choice, and an accepted suggestion is recorded with a distinct
   and on frames it cannot measure (no fabricated suggestion).
 - **FR-012**: The feature MUST NOT calibrate, register, integrate, or modify any
   image file; measurement is read-only inspection (Constitution §III).
-- **FR-013**: `dark_flat` MUST NOT be a suggested type in v1 (consistent with
-  spec 007 R-DarkFlat-Reserved).
+- **FR-013**: The suggested types are `light`, `dark`, `flat` and `bias`. There is no dark flat type (spec 068 CAL-FR-29).
 
 ### Key Entities *(include if feature involves data)*
 

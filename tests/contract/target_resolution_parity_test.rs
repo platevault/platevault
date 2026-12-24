@@ -89,7 +89,7 @@ fn serialized_enum<T: serde::Serialize>(variants: &[T]) -> BTreeSet<String> {
 
 /// Return the key set of a serialized object value.
 fn object_keys(value: &Value) -> BTreeSet<String> {
-    value.as_object().map(|obj| obj.keys().cloned().collect()).unwrap_or_default()
+    value.as_object().map_or_default(|obj| obj.keys().cloned().collect())
 }
 
 // ── TargetObjectType ─────────────────────────────────────────────────────────

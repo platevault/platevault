@@ -337,13 +337,11 @@ pub async fn target_cone_search_confirm(
 // ── target.moon_opposition.batch (#634) ──────────────────────────────────────
 //
 // Replaces the per-row TS ephemeris math (`astro/lunar-separation.ts`,
-// `astro/opposition.ts`) with a single batched Rust call, same geocentric
-// simplification and ±2°/±7-day tolerance those modules documented (no
-// observer coordinates; catalogued RA/Dec + a shared instant only —
-// Track A). `skymath::sun_position`/`moon_position` (Meeus low-accuracy
-// solar + truncated ELP-2000/82 lunar theory) replace the hand-rolled
-// `astronomy-engine` calls; `skymath::separation`/`circular_distance` replace
-// the hand-rolled vector/RA-diff helpers.
+// `astro/opposition.ts`) with a single batched Rust call. The Moon separation
+// is `planning::moon_separation_at` (skymath `lunar_separation`: topocentric,
+// target precessed to the instant), the same function the Targets list uses,
+// so both agree for one Target, site and night. `skymath::sun_position` and
+// `circular_distance` serve the opposition scan.
 
 /// One target's catalogued J2000 coordinates for a moon-separation/opposition
 /// batch request.
@@ -356,17 +354,31 @@ pub struct MoonOppositionTargetInput {
     pub dec_deg: f64,
 }
 
+/// Observer position for the topocentric Moon separation.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoonOppositionSiteInput {
+    pub latitude_deg: f64,
+    pub longitude_deg: f64,
+    /// Metres; unknown computes at sea level, as the Targets list does.
+    pub elevation_m: Option<f64>,
+}
+
 /// `target.moon_opposition.batch` request.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetMoonOppositionBatchRequest {
     pub targets: Vec<MoonOppositionTargetInput>,
     /// RFC3339 instant shared by every target in the batch: the Moon's
-    /// geocentric position, and the opposition search's start day, are the
+    /// position, and the opposition search's start day, are the
     /// same for every row on one observing night (same memoization rationale
     /// as the TS `sunRaTable` this replaces) — pass the SAME instant for a
     /// whole table render, not a per-row `now()`.
     pub at: String,
+    /// Observer for the Moon separation. Without a site the separation is
+    /// `None`: a geocentric figure would disagree with the Targets list.
+    #[serde(default)]
+    pub site: Option<MoonOppositionSiteInput>,
 }
 
 /// Opposition search result for one target.
@@ -398,10 +410,6 @@ pub struct TargetMoonOppositionBatchResponse {
     pub results: Vec<MoonOppositionResult>,
 }
 
-/// Search window: matches the TS `nextOpposition` scan (a touch over one
-/// synodic year of solar RA drift).
-const OPPOSITION_SCAN_DAYS: u32 = 366;
-
 /// Build a J2000 `Equatorial` from decimal-degree RA/Dec, wrapping RA into
 /// `[0, 360)` and clamping Dec into `[-90, 90]` (same domain-safety treatment
 /// as `targeting::coords::to_equatorial`). Returns `None` for non-finite input.
@@ -414,34 +422,12 @@ fn target_equatorial(ra_deg: f64, dec_deg: f64) -> Option<targeting::Equatorial>
     targeting::Equatorial::j2000(ra, dec).ok()
 }
 
-/// The Sun's geocentric RA (degrees) for each day offset `0..=OPPOSITION_SCAN_DAYS`
-/// from `at` — computed once per batch (see [`TargetMoonOppositionBatchRequest::at`]),
-/// never per target.
-fn sun_ra_table(at: time::OffsetDateTime) -> Vec<f64> {
-    (0..=OPPOSITION_SCAN_DAYS)
-        .map(|day| skymath::sun_position(at + time::Duration::days(i64::from(day))).ra().degrees())
-        .collect()
-}
-
-/// Next opposition-like (midnight-culmination) date for a target at `ra_deg`,
-/// searching forward from `at` using the memoized `table` (mirrors the TS
-/// `nextOpposition` coarse daily scan, FR-014/SC-003).
+/// Next opposition-like (midnight-culmination) date for a target at `ra_deg`
+/// (J2000), searching forward from `at` in the batch's memoized J2000 Sun
+/// table. Shares `platevault_core::planning::opposition_day` with the Targets
+/// list, so both compare the Sun and the target in one frame.
 fn next_opposition(ra_deg: f64, at: time::OffsetDateTime, table: &[f64]) -> OppositionResult {
-    let target_opposition_ra = targeting::Angle::from_degrees(ra_deg - 180.0).normalized_0_360();
-    let (best_day, _) = table
-        .iter()
-        .enumerate()
-        .map(|(day, &sun_ra)| {
-            let diff = skymath::circular_distance(
-                targeting::Angle::from_degrees(sun_ra),
-                target_opposition_ra,
-            )
-            .degrees()
-            .abs();
-            (u32::try_from(day).unwrap_or(u32::MAX), diff)
-        })
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .unwrap_or((0, 0.0));
+    let best_day = platevault_core::planning::opposition_day(ra_deg, table);
 
     let date = at + time::Duration::days(i64::from(best_day));
     OppositionResult {
@@ -477,8 +463,7 @@ pub async fn target_moon_opposition_batch(
 
     // Computed once per batch, not per target (moon position + the Sun's
     // daily RA table are the same for every row on one observing night).
-    let moon = skymath::moon_position(at);
-    let table = sun_ra_table(at);
+    let table = platevault_core::planning::sun_ra_j2000_table(at);
 
     let results = req
         .targets
@@ -487,7 +472,17 @@ pub async fn target_moon_opposition_batch(
             let eq = target_equatorial(t.ra_deg, t.dec_deg);
             MoonOppositionResult {
                 id: t.id,
-                moon_separation_deg: eq.map(|e| skymath::separation(moon, e).degrees()),
+                // Same function as the Targets list: topocentric Moon against the
+                // J2000 target precessed to `at`.
+                moon_separation_deg: eq.zip(req.site.as_ref()).and_then(|(e, site)| {
+                    platevault_core::planning::moon_separation_at(
+                        e,
+                        site.latitude_deg,
+                        site.longitude_deg,
+                        site.elevation_m,
+                        at,
+                    )
+                }),
                 opposition: eq.map(|_| next_opposition(t.ra_deg, at, &table)),
             }
         })
@@ -499,8 +494,45 @@ pub async fn target_moon_opposition_batch(
 #[cfg(test)]
 mod moon_opposition_tests {
     use super::{
-        target_moon_opposition_batch, MoonOppositionTargetInput, TargetMoonOppositionBatchRequest,
+        target_moon_opposition_batch, MoonOppositionSiteInput, MoonOppositionTargetInput,
+        TargetMoonOppositionBatchRequest,
     };
+
+    /// With a site the batch separation is the Targets list's function
+    /// (`planning::moon_separation_at`); without one it is `None`.
+    #[tokio::test]
+    async fn batch_separation_uses_the_shared_topocentric_function() {
+        let at = "2026-12-12T22:00:00Z";
+        let instant =
+            time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+                .unwrap();
+        let eq = targeting::Equatorial::j2000(
+            targeting::Angle::from_degrees(10.68),
+            targeting::Angle::from_degrees(41.27),
+        )
+        .unwrap();
+        let expected =
+            platevault_core::planning::moon_separation_at(eq, 52.09, 5.12, Some(5.0), instant);
+        let req = |site| TargetMoonOppositionBatchRequest {
+            targets: vec![MoonOppositionTargetInput {
+                id: "m31".to_owned(),
+                ra_deg: 10.68,
+                dec_deg: 41.27,
+            }],
+            at: at.to_owned(),
+            site,
+        };
+        let with_site = target_moon_opposition_batch(req(Some(MoonOppositionSiteInput {
+            latitude_deg: 52.09,
+            longitude_deg: 5.12,
+            elevation_m: Some(5.0),
+        })))
+        .await
+        .unwrap();
+        assert_eq!(with_site.results[0].moon_separation_deg, expected);
+        let without = target_moon_opposition_batch(req(None)).await.unwrap();
+        assert!(without.results[0].moon_separation_deg.is_none());
+    }
 
     /// #634 SUCCESS: one batched call returns both moon-separation and
     /// opposition for N targets, keyed by the caller's `id`.
@@ -512,6 +544,12 @@ mod moon_opposition_tests {
                 MoonOppositionTargetInput { id: "m42".to_owned(), ra_deg: 83.82, dec_deg: -5.39 },
             ],
             at: "2026-01-15T00:00:00Z".to_owned(),
+            // Separation is only computed with an observing site.
+            site: Some(MoonOppositionSiteInput {
+                latitude_deg: 52.09,
+                longitude_deg: 5.12,
+                elevation_m: Some(5.0),
+            }),
         };
         let resp = target_moon_opposition_batch(req).await.unwrap();
         assert_eq!(resp.results.len(), 2);
@@ -526,6 +564,32 @@ mod moon_opposition_tests {
         assert_eq!(resp.results[1].id, "m42");
     }
 
+    /// The Sun's RA of date runs about 0.41 deg ahead of its J2000 RA in
+    /// December 2026. A J2000 target whose opposite point sits 0.3 deg short
+    /// of the J2000 Sun on day 5 must resolve to day 5; comparing against the
+    /// of-date Sun picked day 4.
+    #[tokio::test]
+    async fn opposition_compares_sun_and_target_in_one_epoch() {
+        let at = time::macros::datetime!(2026-12-22 00:00 UTC);
+        let sun_day5 = skymath::precess(
+            skymath::sun_position(at + time::Duration::days(5)),
+            skymath::Epoch::J2000,
+        )
+        .ra()
+        .degrees();
+        let req = TargetMoonOppositionBatchRequest {
+            targets: vec![MoonOppositionTargetInput {
+                id: "t".to_owned(),
+                ra_deg: (sun_day5 - 0.3 - 180.0).rem_euclid(360.0),
+                dec_deg: 10.0,
+            }],
+            at: "2026-12-22T00:00:00Z".to_owned(),
+            site: None,
+        };
+        let resp = target_moon_opposition_batch(req).await.unwrap();
+        assert_eq!(resp.results[0].opposition.as_ref().unwrap().days_until, 5);
+    }
+
     /// Non-finite RA/Dec returns `None` rather than a fabricated value.
     #[tokio::test]
     async fn non_finite_coordinates_return_none() {
@@ -536,6 +600,7 @@ mod moon_opposition_tests {
                 dec_deg: 0.0,
             }],
             at: "2026-01-15T00:00:00Z".to_owned(),
+            site: None,
         };
         let resp = target_moon_opposition_batch(req).await.unwrap();
         assert_eq!(resp.results.len(), 1);
@@ -546,7 +611,11 @@ mod moon_opposition_tests {
     /// A malformed `at` is rejected, not silently defaulted.
     #[tokio::test]
     async fn invalid_at_is_rejected() {
-        let req = TargetMoonOppositionBatchRequest { targets: vec![], at: "not-a-date".to_owned() };
+        let req = TargetMoonOppositionBatchRequest {
+            targets: vec![],
+            at: "not-a-date".to_owned(),
+            site: None,
+        };
         let err = target_moon_opposition_batch(req).await.unwrap_err();
         assert_eq!(err.code, contracts_core::error_code::ErrorCode::ValueInvalid);
     }

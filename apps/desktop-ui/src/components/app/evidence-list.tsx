@@ -14,7 +14,7 @@ import type { Column } from "./contracts"
 import { DataTable } from "./data-table"
 
 /** Where a piece of evidence comes from. */
-export type EvidenceSource = "header" | "pointing" | "equipment-record" | "user" | "resolver" | "catalog"
+type EvidenceSource = "header" | "pointing" | "equipment-record" | "user" | "resolver" | "catalog"
 
 /** One piece of evidence for an association. */
 export interface Evidence {

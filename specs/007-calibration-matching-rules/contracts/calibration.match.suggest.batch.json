@@ -19,7 +19,7 @@
     },
     "CalibrationType": {
       "type": "string",
-      "description": "Calibration type. dark_flat is reserved and not valid in v1 (R-DarkFlat-Reserved).",
+      "description": "Calibration type. There is no dark_flat type (spec 068 CAL-FR-29).",
       "enum": ["dark", "flat", "bias"]
     },
     "CalibrationMatch": {

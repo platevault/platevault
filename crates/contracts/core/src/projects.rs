@@ -37,7 +37,6 @@ pub struct SourceMap {
     pub darks: Vec<String>,
     pub flats: Vec<String>,
     pub bias: Vec<String>,
-    pub dark_flats: Vec<String>,
 }
 
 /// Cleanup state summary for a project.

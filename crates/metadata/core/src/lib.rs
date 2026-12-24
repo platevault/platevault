@@ -34,9 +34,8 @@ pub use profile::{CaptureProfileError, CaptureProfileRegistry, MAX_CAPTURE_PROFI
 
 /// Canonical astronomical frame types used throughout the app.
 ///
-/// `DarkFlat` is reserved in v1; the normalization table does NOT map any
-/// IMAGETYP value to it — files land as `unclassified` and can be manually
-/// promoted via `inbox.reclassify`. (Ref: R-DarkFlat-Reserved)
+/// A string naming both dark and flat maps to no type (CAL-FR-29): the file
+/// lands as `unclassified`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameType {
@@ -44,8 +43,6 @@ pub enum FrameType {
     Dark,
     Bias,
     Flat,
-    /// Reserved — not produced by the v1 normalization table.
-    DarkFlat,
 }
 
 impl FrameType {
@@ -57,7 +54,6 @@ impl FrameType {
             Self::Dark => "dark",
             Self::Bias => "bias",
             Self::Flat => "flat",
-            Self::DarkFlat => "dark_flat",
         }
     }
 
@@ -69,7 +65,6 @@ impl FrameType {
             "dark" => Some(Self::Dark),
             "bias" => Some(Self::Bias),
             "flat" => Some(Self::Flat),
-            "dark_flat" => Some(Self::DarkFlat),
             _ => None,
         }
     }
@@ -130,8 +125,6 @@ impl EvidenceSource {
 /// The canonical mapping is loaded from the embedded TOML data file
 /// `data/imagetyp_normalization.toml` (R-IMAGETYP-Norm). Unknown values
 /// return `None` (file is marked unclassified).
-///
-/// `DarkFlat` is intentionally absent from the v1 mapping (R-DarkFlat-Reserved).
 #[derive(Clone, Debug)]
 pub struct ImageTypNormalizationTable {
     /// Lowercase-normalised key → FrameType.
@@ -207,9 +200,6 @@ pub fn v1_normalization_table() -> ImageTypNormalizationTable {
         ("dawn flat", FrameType::Flat),
         ("dusk flat", FrameType::Flat),
         ("twilight flat", FrameType::Flat),
-        // NOTE: dark_flat is intentionally absent (R-DarkFlat-Reserved).
-        // Files with "darkflat", "dark flat", "flat dark" etc. are unclassified
-        // until manually reclassified via inbox.reclassify.
     ];
 
     ImageTypNormalizationTable::from_entries(entries.iter().map(|(k, v)| ((*k).to_owned(), *v)))
@@ -264,7 +254,7 @@ pub struct RawFileMetadata {
     pub telescop: Option<String>,
     /// `DATE-OBS` (ISO 8601 string or FITS-style `YYYY-MM-DDTHH:MM:SS`).
     pub date_obs: Option<String>,
-    /// Integration count from `STACKCNT` (preferred) or `NCOMBINE`.
+    /// Integration count from `STACKCNT` (preferred), then `NCOMBINE`, then `NIMAGES`.
     ///
     /// Present only in stacked/master files that carry this keyword.
     /// Used by the master-detect crate to identify stacked calibration frames.
@@ -435,21 +425,23 @@ pub struct WcsPointing {
 /// Gated on `CTYPE1`/`CTYPE2` being genuine RA/Dec projections (e.g.
 /// `RA---TAN`/`DEC--TAN`) — a bare `CRVAL1/2` pair with no matching `CTYPE`
 /// is not trusted as a solve (could be a leftover/garbage keyword from an
-/// unrelated tool). Rotation prefers the CD matrix
-/// (`atan2(CD2_1, CD1_1)`, the position angle of the WCS Y axis under a
-/// simple rotation+scale — this does not attempt to fully decompose a
-/// skewed/flipped CD matrix, which is adequate at the planning-grade
-/// precision this app needs) over `CROTA2` when both are present; `CROTA2`
-/// alone is used verbatim when there is no CD matrix.
+/// unrelated tool). Rotation prefers the full CD matrix over `CROTA2`: it is
+/// the position angle of the displayed top edge, see
+/// [`top_edge_position_angle_deg`], so a north-up frame reads 0 deg. A
+/// partial matrix is ignored. `CROTA2` alone is used verbatim when there is
+/// no CD matrix.
+///
+/// `cd` is `[[CD1_1, CD1_2], [CD2_1, CD2_2]]`; `rows_top_down` is the stored
+/// row order of the image (XISF and `ROWORDER = TOP-DOWN` FITS are top-down,
+/// classic FITS is bottom-up).
 #[must_use]
-#[allow(clippy::too_many_arguments)] // one keyword per WCS term; a struct would just move the list
 pub fn interpret_wcs_pointing(
     ctype1: Option<&str>,
     ctype2: Option<&str>,
     crval1: Option<f64>,
     crval2: Option<f64>,
-    cd1_1: Option<f64>,
-    cd2_1: Option<f64>,
+    cd: Option<[[f64; 2]; 2]>,
+    rows_top_down: bool,
     crota2: Option<f64>,
 ) -> Option<WcsPointing> {
     if !is_ra_axis(ctype1) || !is_dec_axis(ctype2) {
@@ -458,14 +450,38 @@ pub fn interpret_wcs_pointing(
     let ra_deg = crval1.filter(|v| v.is_finite())?;
     let dec_deg = crval2.filter(|v| v.is_finite())?;
 
-    let rotation_deg = match (cd1_1, cd2_1) {
-        (Some(a), Some(b)) if a.is_finite() && b.is_finite() && (a != 0.0 || b != 0.0) => {
-            Some(b.atan2(a).to_degrees())
+    let rotation_deg = match cd {
+        Some(m)
+            if m.iter().flatten().all(|v| v.is_finite()) && (m[0][1] != 0.0 || m[1][1] != 0.0) =>
+        {
+            Some(top_edge_position_angle_deg(m, rows_top_down))
         }
         _ => crota2.filter(|v| v.is_finite()),
     };
 
     Some(WcsPointing { ra_deg, dec_deg, rotation_deg })
+}
+
+/// Sky position angle (North through East, `[0, 360)`) of the displayed top
+/// edge for a FITS CD matrix `[[CD1_1, CD1_2], [CD2_1, CD2_2]]` in degrees per
+/// pixel. The one rotation convention of the app: the header path
+/// ([`interpret_wcs_pointing`]) and the solver path
+/// (`platevault_core::solver::orientation_from_cd`) both use it.
+///
+/// Row 0 is the displayed top when `rows_top_down`, else the bottom. A
+/// north-up, east-left frame is 0 deg in both cases.
+#[must_use]
+pub fn top_edge_position_angle_deg(cd: [[f64; 2]; 2], rows_top_down: bool) -> f64 {
+    // Position angle of the stored +y axis.
+    let pa_y = cd[0][1].atan2(cd[1][1]).to_degrees();
+    let pa_top = if rows_top_down { pa_y + 180.0 } else { pa_y };
+    let r = pa_top.rem_euclid(360.0);
+    // rem_euclid can return 360.0 for tiny negative inputs after rounding.
+    if r >= 360.0 {
+        0.0
+    } else {
+        r
+    }
 }
 
 /// Whether a `CTYPE` value names the WCS RA axis (`RA---<projection>`, e.g.
@@ -490,14 +506,63 @@ mod wcs_tests {
             Some("DEC--TAN"),
             Some(10.684_708),
             Some(41.268_75),
-            Some(-0.000_193_5),
-            Some(0.000_050_1),
+            Some([[-0.000_193_5, 0.000_010_0], [0.000_050_1, 0.000_193_5]]),
+            false,
             None,
         )
         .expect("real WCS keywords must solve");
         assert!((w.ra_deg - 10.684_708).abs() < 1e-9);
         assert!((w.dec_deg - 41.268_75).abs() < 1e-9);
         assert!(w.rotation_deg.is_some());
+    }
+
+    fn rot(cd: [[f64; 2]; 2], top_down: bool) -> f64 {
+        interpret_wcs_pointing(
+            Some("RA---TAN"),
+            Some("DEC--TAN"),
+            Some(10.0),
+            Some(20.0),
+            Some(cd),
+            top_down,
+            None,
+        )
+        .unwrap()
+        .rotation_deg
+        .unwrap()
+    }
+
+    /// H10 golden values. Same matrices and answers as
+    /// `platevault_core::solver::tests::orientation_golden_values`.
+    #[test]
+    fn cd_matrix_golden_rotations() {
+        let s = 0.001;
+        // Bottom-up, North up, East left: the ordinary FITS frame is 0 deg.
+        assert!(rot([[-s, 0.0], [0.0, s]], false).abs() < 1e-9);
+        // Top-down, North up, East left.
+        assert!(rot([[-s, 0.0], [0.0, -s]], true).abs() < 1e-9);
+        // Rotated: bottom-up, +y (up) points East of North by 30 deg.
+        let r = 30.0_f64.to_radians();
+        let cd = [[-s * r.cos(), s * r.sin()], [s * r.sin(), s * r.cos()]];
+        assert!((rot(cd, false) - 30.0).abs() < 1e-9);
+        // Mirrored: the same matrix read top-down puts the top edge South.
+        assert!((rot([[-s, 0.0], [0.0, s]], true) - 180.0).abs() < 1e-9);
+        // Top-down, top edge toward East.
+        assert!((rot([[0.0, -s], [s, 0.0]], true) - 90.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn partial_or_degenerate_cd_falls_back_to_crota2() {
+        let w = interpret_wcs_pointing(
+            Some("RA---TAN"),
+            Some("DEC--TAN"),
+            Some(10.0),
+            Some(20.0),
+            Some([[0.0, 0.0], [0.0, 0.0]]),
+            false,
+            Some(7.0),
+        )
+        .unwrap();
+        assert_eq!(w.rotation_deg, Some(7.0));
     }
 
     #[test]
@@ -508,7 +573,7 @@ mod wcs_tests {
             Some(83.822_08),
             Some(-5.391_11),
             None,
-            None,
+            false,
             Some(12.5),
         )
         .unwrap();
@@ -523,7 +588,7 @@ mod wcs_tests {
             Some(83.822_08),
             Some(-5.391_11),
             None,
-            None,
+            false,
             None,
         )
         .unwrap();
@@ -534,7 +599,7 @@ mod wcs_tests {
     fn missing_or_non_equatorial_ctype_is_not_solved() {
         // No CTYPE at all.
         assert!(
-            interpret_wcs_pointing(None, None, Some(10.0), Some(20.0), None, None, None).is_none()
+            interpret_wcs_pointing(None, None, Some(10.0), Some(20.0), None, false, None).is_none()
         );
         // Galactic projection, not equatorial — CRVAL1/2 must not be trusted.
         assert!(interpret_wcs_pointing(
@@ -543,7 +608,7 @@ mod wcs_tests {
             Some(10.0),
             Some(20.0),
             None,
-            None,
+            false,
             None
         )
         .is_none());
@@ -557,7 +622,7 @@ mod wcs_tests {
             None,
             Some(20.0),
             None,
-            None,
+            false,
             None
         )
         .is_none());
@@ -635,13 +700,7 @@ mod tests {
 
     #[test]
     fn frame_type_round_trips() {
-        for ft in [
-            FrameType::Light,
-            FrameType::Dark,
-            FrameType::Bias,
-            FrameType::Flat,
-            FrameType::DarkFlat,
-        ] {
+        for ft in [FrameType::Light, FrameType::Dark, FrameType::Bias, FrameType::Flat] {
             assert_eq!(FrameType::from_str_ci(ft.as_str()), Some(ft));
         }
     }
@@ -696,8 +755,6 @@ mod tests {
         let table = v1_normalization_table();
         assert_eq!(table.normalize("UNKNOWN_TYPE"), None);
         assert_eq!(table.normalize(""), None);
-        assert_eq!(table.normalize("dark flat"), None);
-        assert_eq!(table.normalize("darkflat"), None);
     }
 
     #[test]

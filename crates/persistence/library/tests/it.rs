@@ -25,6 +25,9 @@ mod calibration_adoption;
 #[path = "calibration_custody.rs"]
 mod calibration_custody;
 
+#[path = "calibration_in_place.rs"]
+mod calibration_in_place;
+
 #[path = "calibration_inventory.rs"]
 mod calibration_inventory;
 
@@ -93,6 +96,9 @@ mod project_state;
 
 #[path = "projects.rs"]
 mod projects;
+
+#[path = "reader_load.rs"]
+mod reader_load;
 
 #[path = "rig_versions.rs"]
 mod rig_versions;

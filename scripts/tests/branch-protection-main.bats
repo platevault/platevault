@@ -17,18 +17,18 @@ teardown() {
   rm -rf -- "$TEST_ROOT"
 }
 
-@test "the checked-in file verifies and carries the seven checks" {
+@test "the checked-in file verifies and carries the four checks" {
   run bash "$SCRIPT" verify
   [ "$status" -eq 0 ]
   [[ "$output" == *"license/cla keeps its app binding"* ]]
-  [ "$(jq '.required_status_checks.checks | length' "$CONFIG")" -eq 7 ]
+  [ "$(jq '.required_status_checks.checks | length' "$CONFIG")" -eq 4 ]
 }
 
 @test "license/cla is bound to the CLA app, the rest to Actions or any app" {
   run jq -r '.required_status_checks.checks[] | "\(.context)=\(.app_id)"' "$CONFIG"
   [ "$status" -eq 0 ]
   [[ "$output" == *"license/cla=128106"* ]]
-  [[ "$output" == *"Unit + integration (L1+L2) — ubuntu-latest=15368"* ]]
+  [[ "$output" == *"ci-gate / verdict=15368"* ]]
   [[ "$output" == *"Real-UI smoke (L3) — ubuntu-latest=-1"* ]]
   [[ "$output" != *"windows-latest"* ]]
 }
@@ -65,7 +65,7 @@ teardown() {
 }
 
 @test "the file carries strict and the checks, and no classic-only key" {
-  run jq -e '(keys == ["required_status_checks"]) and .required_status_checks.strict == false and (.required_status_checks | has("contexts") | not) and (.required_status_checks.checks | length) == 7' "$CONFIG"
+  run jq -e '(keys == ["required_status_checks"]) and .required_status_checks.strict == false and (.required_status_checks | has("contexts") | not) and (.required_status_checks.checks | length) == 4' "$CONFIG"
   [ "$status" -eq 0 ]
 }
 
@@ -149,7 +149,7 @@ STUB
   live_stub '[]'
   PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" verify-live
   [ "$status" -eq 0 ]
-  [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
+  [[ "$output" == *"ruleset: matches the file (4 checks)"* ]]
   [[ "$output" == *"classic: none"* ]]
 }
 
@@ -183,9 +183,9 @@ STUB
   live_stub '[{"context": "Unit + integration (L1+L2) — windows-latest", "integration_id": 15368}]'
   PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
+  [[ "$output" == *"ruleset: matches the file (4 checks)"* ]]
   run jq -e '(.rules | map(.type)) == ["deletion", "required_status_checks"]
-    and (.rules[1].parameters.required_status_checks | length) == 7
+    and (.rules[1].parameters.required_status_checks | length) == 4
     and .rules[1].parameters.strict_required_status_checks_policy == false
     and (.rules[1].parameters.required_status_checks | map(select(.context == "license/cla"))[0].integration_id) == 128106
     and (.rules[1].parameters.required_status_checks | map(select(.context == "Real-UI smoke (L3) — ubuntu-latest"))[0] | has("integration_id") | not)
@@ -201,7 +201,7 @@ STUB
   [ "$status" -ne 0 ]
   PATH="$TEST_ROOT/bin:$PATH" run bash "$SCRIPT" apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"ruleset: matches the file (7 checks)"* ]]
+  [[ "$output" == *"ruleset: matches the file (4 checks)"* ]]
   run jq -e '(.rules | map(.type)) == ["deletion", "required_status_checks"]' "$TEST_ROOT/put.json"
   [ "$status" -eq 0 ]
 }

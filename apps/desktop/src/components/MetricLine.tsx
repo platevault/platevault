@@ -3,7 +3,7 @@
 
 import type { ReactNode } from 'react';
 
-export interface Metric {
+interface Metric {
   value: ReactNode;
   label: string;
 }

@@ -17,7 +17,7 @@ import { previousItemsQuery, projectWrite } from "./queries"
 import { pathText } from "./words"
 import { pathKey } from "@/lib/native-path"
 
-export function previousReason(m: Messages, item: PreviousItem_Serialize): string {
+function previousReason(m: Messages, item: PreviousItem_Serialize): string {
   if (item.review === "kept") return m.project_previous_kept()
   switch (item.reason) {
     case "changed_copy":
@@ -32,7 +32,7 @@ export function previousReason(m: Messages, item: PreviousItem_Serialize): strin
 }
 
 /** Keep, move or Trash one file; `after` runs once a choice has been recorded (the sheet reads its plan again there). */
-export function previousActions(m: Messages, client: QueryClient, projectId: string, item: PreviousItem_Serialize, after?: () => Promise<void>): MenuItem[] {
+function previousActions(m: Messages, client: QueryClient, projectId: string, item: PreviousItem_Serialize, after?: () => Promise<void>): MenuItem[] {
   const review = (resolution: "kept" | "moved" | "trashed") => async (): Promise<ActionResult<unknown>> => {
     const result = await projectWrite(client, () => library.projectReviewPreviousItem(projectId, item.path, resolution))
     if (result.ok) await after?.()

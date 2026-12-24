@@ -9,6 +9,7 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::time::Duration;
 
 use anyhow::Result;

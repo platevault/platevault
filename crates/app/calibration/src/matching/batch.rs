@@ -84,23 +84,22 @@ pub async fn batch_suggest(
                         Err(error_code) => {
                             // Per-item guard failures go into results with their status.
                             for kind in &types_ref {
-                                if let Some(ct) = kind_to_contract(*kind) {
-                                    results.push(BatchSessionResultDto {
-                                        session_id: session_id.clone(),
-                                        calibration_type: ct,
-                                        status: error_code.clone(),
-                                        candidates: None,
-                                    });
-                                }
+                                results.push(BatchSessionResultDto {
+                                    session_id: session_id.clone(),
+                                    calibration_type: kind_to_contract(*kind),
+                                    status: error_code.clone(),
+                                    candidates: None,
+                                });
                             }
                         }
                         Ok(matches) => {
                             for kind in &types_ref {
-                                if let Some(ct) = kind_to_contract(*kind) {
+                                {
+                                    let ct = kind_to_contract(*kind);
                                     let type_matches: Vec<_> = matches
                                         .iter()
                                         .filter(|m| m.calibration_type == *kind)
-                                        .filter_map(match_to_dto)
+                                        .map(match_to_dto)
                                         .map(|dto| apply_session_context(dto, &session_ctx))
                                         .collect();
                                     let kind_matches: Vec<_> = matches

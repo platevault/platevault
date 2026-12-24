@@ -5,59 +5,36 @@
  * drilling. The rail choice is this webview's own, kept in local storage;
  * appearance and language live in the settings store (preferences.ts).
  */
-import { useSyncExternalStore } from "react"
+import { createStore } from "@/lib/store"
+import { createPersisted, STORAGE_KEYS } from "@/lib/stored"
 
 export type GlobalPanel = "palette" | "shortcuts" | null
-
-const SIDEBAR_KEY = "platevault.sidebar"
 
 interface ShellUiState {
   panel: GlobalPanel
   sidebarCollapsed: boolean
 }
 
-function readSidebar(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_KEY) === "collapsed"
-  } catch {
-    return false
-  }
-}
+const panel = createStore<GlobalPanel>(null)
+const sidebar = createPersisted({
+  key: STORAGE_KEYS.sidebar,
+  parse: (raw) => raw === "collapsed",
+  serialise: (collapsed) => (collapsed ? "collapsed" : "expanded"),
+  fallback: false,
+})
 
-let current: ShellUiState = { panel: null, sidebarCollapsed: readSidebar() }
-const listeners = new Set<() => void>()
-
-function set(next: Partial<ShellUiState>) {
-  current = { ...current, ...next }
-  for (const listener of listeners) listener()
-}
-
-export function openPanel(panel: Exclude<GlobalPanel, null>) {
-  set({ panel })
+export function openPanel(next: Exclude<GlobalPanel, null>) {
+  panel.set(next)
 }
 
 export function closePanel() {
-  set({ panel: null })
+  panel.set(null)
 }
 
 export function toggleSidebar() {
-  const sidebarCollapsed = !current.sidebarCollapsed
-  try {
-    localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? "collapsed" : "expanded")
-  } catch {
-    // Storage refused: the choice applies until the window reloads.
-  }
-  set({ sidebarCollapsed })
+  sidebar.set((collapsed) => !collapsed)
 }
 
 export function useShellUi(): ShellUiState {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    () => current,
-  )
+  return { panel: panel.use(), sidebarCollapsed: sidebar.use() }
 }

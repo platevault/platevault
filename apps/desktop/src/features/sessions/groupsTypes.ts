@@ -368,6 +368,6 @@ export const MATCHING_SETTINGS_BOUNDS = {
 } as const;
 
 export const CALIBRATION_AGE_DEFAULTS = {
-  freshThroughDays: { min: 0, max: 1795, default: 270 },
-  redAfterDays: { min: 30, max: 1825, default: 365, yellowAbove: 730 },
+  freshThroughDays: { min: 1, max: 1795, default: 270 },
+  redAfterDays: { min: 31, max: 1825, default: 365, yellowAbove: 730 },
 } as const;

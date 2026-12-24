@@ -48,8 +48,9 @@ Owners: VSEL, PREP.
 Owners: PIX.
 
 - Rust preserves native samples, scaling, channels, CFA evidence and invalid-sample masks.
-- No debayering.
+- No debayering in measurement.
 - CFA data may be inspected as the recorded mosaic plane; no RGB-derived metric is claimed.
+- Note (owner ruling 2026-12-23, epic astro_plan-h69qs): a display-only colour view of a CFA frame is allowed in preview, thumbnails and histogram display (spec 067 PIX-FR-24). Measurement stays the recorded mosaic and no RGB-derived metric is claimed.
 - Built-in and imported metrics keep input identity, method/version, units and source.
 - SubframeSelector CSV is the initial supported import format; unsupported exports are named, not guessed.
 - Numerical methods and tolerances require fixture qualification in PIX planning.

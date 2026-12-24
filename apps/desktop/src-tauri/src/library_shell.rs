@@ -622,6 +622,9 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     // J36 P-CAL3: resume calibration processes a stop left and watch each
     // stacking output folder while the app runs.
     tauri::async_runtime::spawn(crate::commands::calibration_process::watch(Arc::clone(&library)));
+    // J38 S5 (F-32): a root that goes away reads Offline, and one that
+    // returns reads Available again, with no action from the user.
+    tauri::async_runtime::spawn(Arc::clone(&library).watch_location_availability());
     // OUTPUT (RES-FR-01): follow every open Project's `Output/` and
     // `Processing/` while the app runs; its first pass finishes interrupted
     // Copy to Output. It spawns on the runtime, so it starts inside it; Rescan

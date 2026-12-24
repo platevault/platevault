@@ -94,9 +94,11 @@ export function useTargetsTableRows({
 
   useEffect(() => {
     if (!night) return;
-    if (moonGeometryNightRef.current !== night.nightKey) {
+    // The separation is topocentric, so the cache is per night AND site.
+    const cacheKey = `${night.nightKey}|${site?.id ?? ''}`;
+    if (moonGeometryNightRef.current !== cacheKey) {
       moonGeometryCacheRef.current = new Map();
-      moonGeometryNightRef.current = night.nightKey;
+      moonGeometryNightRef.current = cacheKey;
     }
     const cache = moonGeometryCacheRef.current;
     const missing = targets.filter(
@@ -116,6 +118,13 @@ export function useTargetsTableRows({
           decDeg: t.decDeg as number,
         })),
         at: night.midnight.toISOString(),
+        site: site
+          ? {
+              latitudeDeg: site.latitudeDeg,
+              longitudeDeg: site.longitudeDeg,
+              elevationM: site.elevationM,
+            }
+          : null,
       })
       .then(unwrap)
       .then(({ results }) => {
@@ -139,7 +148,7 @@ export function useTargetsTableRows({
     return () => {
       cancelled = true;
     };
-  }, [targets, night]);
+  }, [targets, night, site]);
 
   // Grouping + sorting + per-row altitude are all derived here so a filter
   // or sort change does one O(n) pass off the render hot path, not per-row work

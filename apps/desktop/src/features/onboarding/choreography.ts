@@ -102,7 +102,7 @@ function clearCompleting(itemId: string): void {
  * with the same projection produce no further effects (module `lastStates` has
  * already advanced), so multiple mounted surfaces stay in sync.
  */
-export function ingestOnboardingState(state: OnboardingStateDto | null): void {
+function ingestOnboardingState(state: OnboardingStateDto | null): void {
   if (!state) return;
   const reduced = prefersReducedMotion();
   let dirty = false;
@@ -170,7 +170,7 @@ export function useCompletionChoreography(
 }
 
 /** Test-only: reset detector memory so specs start from a clean slate. */
-export function __resetChoreographyForTest(): void {
+function __resetChoreographyForTest(): void {
   lastStates.clear();
   completing.clear();
   for (const t of completingTimers.values()) clearTimeout(t);

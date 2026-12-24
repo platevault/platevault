@@ -87,8 +87,8 @@ All interval endpoints are inclusive unless a condition says `above` or
 | `mosaic.overlapMaxPercent` | 40 | 20 to 60 | Above 50 |
 | `darkThermal.moderateDeg` | 0.5 | 0.1 to 2 | Above 1 |
 | `darkThermal.severeDeg` | 2 | 0.5 to 5 | Above 3 |
-| `calibrationAge` item `freshThroughDays` | 270 | 0 to 1,795 | None |
-| `calibrationAge` item `redAfterDays` | 365 | 30 to 1,825 | Above 730 |
+| `calibrationAge` item `freshThroughDays` | 270 | 1 to 1,795 | None |
+| `calibrationAge` item `redAfterDays` | 365 | 31 to 1,825 | Above 730 |
 | `flatOrientation.normalThroughDeg` | 2 | 0.5 to 5 | Above 3 |
 | `flatOrientation.redAboveDeg` | 5 | Above `normalThroughDeg`, up to 15 | Above 8 |
 | `flatAge.redAfterNights` | 7 | 7 to 365 | Above 90 |

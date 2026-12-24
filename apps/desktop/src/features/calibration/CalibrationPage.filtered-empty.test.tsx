@@ -98,9 +98,9 @@ describe('CalibrationPage — filtered-empty vs truly-empty (#669)', () => {
   });
 
   it('keeps the onboarding empty state when only never-shown kinds exist (FR-001)', () => {
-    // dark_flat is filtered out at the table level, so the filter is not what
+    // bad_pixel_map is filtered out at the table level, so the filter is not what
     // emptied the list — onboarding copy is the honest message.
-    mastersState.masters = [makeMaster('df-1', 'dark_flat')];
+    mastersState.masters = [makeMaster('df-1', 'bad_pixel_map')];
     render(<CalibrationPage />);
     searchFor('dark');
 

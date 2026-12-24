@@ -25,11 +25,12 @@ optic train have a different illumination profile and are unsafe to use as
 calibration frames regardless of filter or rotation match. Cross-train flats
 are excluded entirely; the user must override explicitly.
 
-`dark_flat` is reserved in the `CalibrationType` enum but is **not matched
-in v1**. Modern flat panels make dark-flats largely unnecessary. Files with
-dark_flat IMAGETYP values land as `unclassified` at the inbox level (spec 005
-ripple). No `dark_flat` slot appears in any v1 Settings UI or contract enum
-(R-DarkFlat-Reserved).
+Amended 2026-12-23 (owner, spec 068 CAL-FR-29): there is no `dark_flat` type.
+The earlier decision (R-DarkFlat-Reserved: reserve it in the enum, do not
+match it) is superseded. Modern flat panels make dark-flats largely
+unnecessary. Dark-flat IMAGETYP values read Unknown, the state called
+`unclassified` here and in spec 005. No `dark_flat` slot appears in any
+Settings UI or contract enum.
 
 ### Rationale
 
