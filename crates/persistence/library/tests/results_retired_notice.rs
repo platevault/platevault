@@ -52,7 +52,11 @@ async fn a_retired_results_location_leaves_one_notice_with_its_unadopted_masters
         ],
     )
     .await;
-    assert!(catalog.retired_results_notices(&TestRules).await.unwrap().is_empty());
+    assert_eq!(
+        catalog.retired_results_notices(&TestRules).await.unwrap().len(),
+        0,
+        "no notice before the Results location is retired"
+    );
     drop(catalog);
     store_role_results(&fx, location.id).await;
 
@@ -73,7 +77,11 @@ async fn a_retired_results_location_leaves_one_notice_with_its_unadopted_masters
 
     catalog.dismiss_retired_results_notice(location.id).await.unwrap();
     catalog.dismiss_retired_results_notice(location.id).await.unwrap();
-    assert!(catalog.retired_results_notices(&TestRules).await.unwrap().is_empty());
+    assert_eq!(
+        catalog.retired_results_notices(&TestRules).await.unwrap().len(),
+        0,
+        "a dismissed notice is gone"
+    );
     drop(catalog);
     let catalog = Catalog::open(&fx.db).await.unwrap();
     assert!(
