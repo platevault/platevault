@@ -74,7 +74,6 @@ fn master_pipeline_cases() -> Vec<PipelineCase> {
         ("dark", "DARK", "Master Dark", FrameType::Dark, "flat"),
         ("flat", "FLAT", "Master Flat", FrameType::Flat, "dark"),
         ("bias", "BIAS", "Master Bias", FrameType::Bias, "light"),
-        ("darkflat", "DARKFLAT", "Master DarkFlat", FrameType::DarkFlat, "bias"),
     ];
     let mut cases = Vec::with_capacity(types.len() * 8 + 4);
 
@@ -190,8 +189,8 @@ fn realistic_headers_cover_master_permutations_through_scan_and_classify() {
     let cases = master_pipeline_cases();
     assert_eq!(
         cases.len(),
-        44,
-        "five frame types must exercise eight evidence paths plus four global negatives"
+        36,
+        "four frame types must exercise eight evidence paths plus four global negatives"
     );
 
     for case in cases {

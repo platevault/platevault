@@ -16,7 +16,7 @@
  * 4. Masters render flat by default; grouping by kind is opt-in (dims).
  * 5. Aging pill renders for masters with age_days > agingThresholdDays.
  * 6. Clicking a master row calls onSelect with its id.
- * 7. dark_flat kind is never shown, flat or grouped (FR-001).
+ * 7. bad_pixel_map kind is never shown, flat or grouped (FR-001).
  * 8. Usage count renders on rows (real usedBy* fields) (testid master-usage-*).
  * 9. Column headers + sort callback fire.
  */
@@ -157,10 +157,10 @@ describe('MastersTable (spec 043 §4)', () => {
     expect(onSelect).toHaveBeenCalledWith('dark-1');
   });
 
-  it('7. dark_flat kind is never shown, flat or grouped (FR-001)', () => {
+  it('7. bad_pixel_map kind is never shown, flat or grouped (FR-001)', () => {
     const darkFlatMaster = makeMaster({
       id: 'df-1',
-      kind: 'dark_flat',
+      kind: 'bad_pixel_map',
       ageDays: 5,
     });
     const { rerender } = render(
@@ -168,7 +168,7 @@ describe('MastersTable (spec 043 §4)', () => {
     );
     // Filtered out at the data level → no row for it in the flat default view.
     expect(screen.queryByTestId('master-usage-df-1')).not.toBeInTheDocument();
-    // …and still absent when grouped by kind (no dark_flat group).
+    // …and still absent when grouped by kind (no bad_pixel_map group).
     rerender(
       <MastersTable
         {...baseProps}
@@ -177,7 +177,7 @@ describe('MastersTable (spec 043 §4)', () => {
       />,
     );
     expect(
-      screen.queryByTestId('calibration-group-kind-dark_flat'),
+      screen.queryByTestId('calibration-group-kind-bad_pixel_map'),
     ).not.toBeInTheDocument();
     expect(screen.queryByTestId('master-usage-df-1')).not.toBeInTheDocument();
   });

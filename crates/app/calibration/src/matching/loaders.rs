@@ -77,11 +77,10 @@ pub(super) async fn load_masters(
 
     let type_filter: Vec<&str> = kinds
         .iter()
-        .filter_map(|k| match k {
-            CalibrationKind::Dark => Some("dark"),
-            CalibrationKind::Flat => Some("flat"),
-            CalibrationKind::Bias => Some("bias"),
-            CalibrationKind::DarkFlat => None,
+        .map(|k| match k {
+            CalibrationKind::Dark => "dark",
+            CalibrationKind::Flat => "flat",
+            CalibrationKind::Bias => "bias",
         })
         .collect();
 
