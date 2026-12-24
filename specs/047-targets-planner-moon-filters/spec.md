@@ -385,6 +385,15 @@ by soonest-next-opposition.
   unchanged, and no scalar aggregate parameter is introduced (the
   `min_lunar_separation_deg` scalar remains rejected — see plan.md:255-260
   and contracts/settings.plannerMoonAvoidance.md).
+- **FR-021** *(added 2026-12-23, D-W182)*: The Moon exposure penalty (epic
+  `astro_plan-x39a3`) MUST take the site's darkness from the site's `effectiveSqm` and no other
+  source: no Bortle table, SQM or default in the penalty code or the UI. Every penalty readout
+  MUST name the SQM it used and, when `sqmSource` is `assumed`, say "assumed". A site with a
+  different darkness gives a different multiplier for the same Moon and Target. The field,
+  its registry and its save rules are spec 063 FR-044a; this spec owns only the reading.
+  AC: given two sites that differ only in SQM (21.0 and 19.9), the same night and Target
+  give two multipliers, and each readout names its SQM; given a site with neither field, the
+  readout says "assumed" and uses the assumed class's value.
 
 ### Key Entities
 

@@ -7602,8 +7602,14 @@
   "settings_volume_local": "Internal disk",
   "settings_volume_network": "Network share",
   "settings_volume_removable": "Removable disk",
+  "walk_stop_activity": "Activity lists the scans, measurements and adoptions PlateVault ran.",
+  "walk_stop_calibration": "Calibration keeps your darks, flats, bias and masters.",
+  "walk_stop_home": "Home shows what needs you, tonight's plan and what came in.",
   "walk_stop_import": "Import copies or moves new frames from a card, a device or a folder.",
   "walk_stop_projects": "Projects hold the sessions, goals and Views of each image you build.",
+  "walk_stop_sessions": "Sessions lists every night's frames by filter, exposure and rig.",
+  "walk_stop_settings": "Settings holds locations, equipment, sites, naming and appearance.",
+  "walk_stop_targets": "Targets lists what you shoot and what is good tonight from your site.",
   "wrapup_destination_default": "{name} · Default",
   "wrapup_keeps_copy": "Keeps {name}",
   "wrapup_choose_sessions": "Choose the sessions to archive",
@@ -7902,5 +7908,47 @@
   "calibration_reason_register_failed": "Could not register",
   "calibration_stack_title": "Stack {kind}",
   "calibration_stack_no_folder": "Choose an output folder",
-  "calibration_stack_no_tool": "Choose a tool"
+  "calibration_stack_no_tool": "Choose a tool",
+  "project_folder_default_label": "Project folder default",
+  "project_folder_default_unavailable": "The last Project folder, {path}, is unavailable. Choose another.",
+  "project_folder_guard_inside_location": "Can't use this folder · it is inside {name}, a registered location",
+  "project_folder_guard_contains_location": "Can't use this folder · it contains {name}, a registered location",
+  "project_folder_guard_is_location": "Can't use this folder · it is {name}, a registered location",
+  "project_folder_guard_system_root": "Can't use this folder · it is a drive or filesystem root",
+  "project_folder_guard_system_home": "Can't use this folder · it is your home folder itself. Choose a folder inside it.",
+  "project_folder_guard_system_folder": "Can't use this folder · it is, or is inside, an operating-system folder",
+  "project_folder_guard_read_only": "Can't use this folder · it is on a read-only volume or can't be written",
+  "project_folder_guard_apply_refused": "Can't apply · the Project folder no longer passes its check: {reason}",
+  "link_chip_ready": "Ready",
+  "link_chip_other_volume": "Other volume",
+  "link_chip_removable": "Removable",
+  "link_chip_network": "Network",
+  "link_chip_privilege": "Privilege",
+  "link_chip_filesystem": "Filesystem",
+  "link_chip_ready_tooltip": "Links will work here. The Project folder and its sources are on the same volume, and a test link could be made.",
+  "link_chip_other_volume_tooltip": "The Project folder is on a different fixed disk from its sources. Links work, so Link stays selected.",
+  "link_chip_removable_tooltip": "The Project folder is on a removable drive. Links break when it is unplugged, so Copy is selected. You can still choose Link.",
+  "link_chip_network_tooltip": "The Project folder is on a network share. Links can break when the share goes offline, so Copy is selected. You can still choose Link.",
+  "link_chip_privilege_tooltip": "Windows won't let PlateVault create symlinks. Turn on Developer Mode, or use Copy.",
+  "link_chip_filesystem_tooltip": "This filesystem, such as FAT or exFAT, doesn't support symlinks, so Link is off and Copy is selected.",
+  "link_chip_siril_refused_tooltip": "Siril needs symlinks and this folder can't hold them. Apply is refused. Choose another Project folder.",
+  "location_retired_results_notice_title": "{name} was retired",
+  "location_retired_results_notice_detail": [
+    {
+      "declarations": [
+        "input count",
+        "input name",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} master not adopted from {name}. No file was changed. Go to Import masters to bring it in.",
+        "countPlural=*": "{count} masters not adopted from {name}. No file was changed. Go to Import masters to bring them in."
+      }
+    }
+  ],
+  "location_retired_results_notice_none": "PlateVault no longer has a Results location type. {name} was retired and no file was changed.",
+  "location_retired_results_notice_dismiss": "Dismiss"
 }

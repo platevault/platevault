@@ -1098,7 +1098,7 @@ pub enum CaptureLayout {
     /// an `ASIAIR/` folder there.
     Asiair,
     /// N.I.N.A.: frame-type folders in capitals (`LIGHT/`, `FLAT/`, `DARK/`,
-    /// `BIAS/`, `DARKFLAT/`), as its default `$$IMAGETYPE$$` path writes them.
+    /// `BIAS/`), as its default `$$IMAGETYPE$$` path writes them.
     Nina,
     /// `SharpCap`: a `SharpCap Captures/` folder or `*.CameraSettings.txt`
     /// sidecars.
@@ -1133,8 +1133,6 @@ pub enum LayoutMarker {
     DarkFolder,
     /// N.I.N.A.'s `BIAS/` folder.
     BiasFolder,
-    /// N.I.N.A.'s `DARKFLAT/` folder.
-    DarkflatFolder,
     /// The `SharpCap Captures/` folder.
     SharpcapCapturesFolder,
     /// `SharpCap`'s `*.CameraSettings.txt` sidecars.
@@ -1157,11 +1155,9 @@ impl LayoutMarker {
     pub const fn layout(self) -> CaptureLayout {
         match self {
             Self::AutorunFolder | Self::PlanFolder | Self::LiveFolder => CaptureLayout::Asiair,
-            Self::LightFolder
-            | Self::FlatFolder
-            | Self::DarkFolder
-            | Self::BiasFolder
-            | Self::DarkflatFolder => CaptureLayout::Nina,
+            Self::LightFolder | Self::FlatFolder | Self::DarkFolder | Self::BiasFolder => {
+                CaptureLayout::Nina
+            }
             Self::SharpcapCapturesFolder | Self::CameraSettingsFiles => CaptureLayout::SharpCap,
             Self::EkosSequenceFiles | Self::EkosScheduleFiles | Self::EkosFrameNames => {
                 CaptureLayout::Ekos

@@ -406,7 +406,6 @@ fn folder_marker(name: &str, parent: &str, depth: usize) -> Option<LayoutMarker>
         "FLAT" => Some(LayoutMarker::FlatFolder),
         "DARK" => Some(LayoutMarker::DarkFolder),
         "BIAS" => Some(LayoutMarker::BiasFolder),
-        "DARKFLAT" => Some(LayoutMarker::DarkflatFolder),
         _ => None,
     }
 }
