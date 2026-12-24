@@ -517,6 +517,13 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.templates
       case "prepare_profiles":
         return state.profiles
+      case "prepare_profile_update": {
+        const old = state.profiles.find((p) => p.id === a.profileId)
+        if (!old || old.revision !== a.expectedRevision) throw refusal("conflict", "review", old?.revision)
+        const saved: Profile = { ...old, ...(a.input as Partial<Profile>), revision: old.revision + 1 }
+        state.profiles = state.profiles.map((p) => (p === old ? saved : p))
+        return saved
+      }
       case "prepare_profile_detect":
         return []
       case "pix_list_measurement_runs":
