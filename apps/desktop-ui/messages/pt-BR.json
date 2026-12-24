@@ -4835,6 +4835,7 @@
       }
     }
   ],
+  "review_plot_median_mad": "Mediana {median}, MAD {mad}",
   "review_plot_coverage": "{count} de {total} medidos",
   "review_plot_point": "{name}: {value}",
   "review_plot_threshold_ellipsis": "Limiar…",

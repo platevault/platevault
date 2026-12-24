@@ -4527,6 +4527,7 @@
       }
     }
   ],
+  "review_plot_median_mad": "Median {median}, MAD {mad}",
   "review_plot_coverage": "{count} of {total} measured",
   "review_plot_point": "{name}: {value}",
   "review_plot_threshold_ellipsis": "Threshold…",
