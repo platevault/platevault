@@ -27,7 +27,7 @@ import type { Action, Blocker, Column, MenuItem } from "@/components/app/contrac
 import { KeyValueList } from "@/components/app/data"
 import { Notice, toast } from "@/components/app/feedback"
 import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog } from "@/components/app/form-dialog"
+import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
 import { failureMessage, readFailureMessage } from "@/components/app/run-result"
@@ -311,6 +311,8 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
     return name.toLowerCase() === other.trim().toLowerCase() ? m.settings_keyword_same({ kind: keywordText(m, kind === "group" ? "panel" : "group"), name }) : undefined
   }
   const errors = current ? { group: keywordError("group", group, panel), panel: keywordError("panel", panel, group) } : {}
+  // Both keyword problems sit on their own field (FR-046); Save stays enabled and focuses the first.
+  const blockers: Blocker[] = (["group", "panel"] as const).flatMap((field) => (errors[field] ? [{ field, label: errors[field] }] : []))
   const choose = async () => {
     const picked = await library.libraryPickFolder()
     if (!picked.ok) setPickFailed(failureMessage(m, picked.failure))
@@ -323,7 +325,6 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
     id: "save-view-settings",
     label: m.settings_save(),
     kind: "primary",
-    unavailable: blockedByErrors(m, m.settings_save(), errors),
     run: async () => {
       const result = await projectWrite(client, () =>
         library.projectSetViewSettings(projectId, revision, { mode, profileId: profileId === "" ? null : profileId, parent, keywords: current ? { group: group.trim(), panel: panel.trim() } : settings.keywords }),
@@ -337,7 +338,7 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
     },
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_view_settings()} size="md" confirm={save}>
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_view_settings()} size="md" confirm={save} blockers={blockers}>
       <SelectField
         label={m.apps_col_application()}
         value={profileId}
@@ -357,8 +358,8 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
       />
       {current ? (
         <>
-          <TextField label={keywordText(m, "group")} mono value={group} onChange={setGroup} error={errors.group} />
-          <TextField label={keywordText(m, "panel")} mono value={panel} onChange={setPanel} error={errors.panel} />
+          <TextField label={keywordText(m, "group")} mono field="group" value={group} onChange={setGroup} error={errors.group} />
+          <TextField label={keywordText(m, "panel")} mono field="panel" value={panel} onChange={setPanel} error={errors.panel} />
         </>
       ) : null}
     </FormDialog>

@@ -576,7 +576,7 @@ export interface TargetResultGroup {
   status?: "loading" | "error" | "off" | "unavailable"
 }
 
-export interface TargetPickerProps extends Pick<FieldProps, "label" | "description" | "error" | "required" | "id" | "className"> {
+export interface TargetPickerProps extends Pick<FieldProps, "label" | "description" | "error" | "field" | "required" | "id" | "className"> {
   query: string
   onQueryChange: (query: string) => void
   /** The host's results for `query`, by source. */
