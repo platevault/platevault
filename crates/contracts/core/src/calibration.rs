@@ -22,7 +22,6 @@ pub enum CalibrationKind {
     Dark,
     Flat,
     Bias,
-    DarkFlat,
     BadPixelMap,
 }
 
@@ -37,7 +36,6 @@ impl CalibrationKind {
             Self::Dark => "dark",
             Self::Flat => "flat",
             Self::Bias => "bias",
-            Self::DarkFlat => "dark_flat",
             Self::BadPixelMap => "bad_pixel_map",
         }
     }
@@ -57,8 +55,7 @@ impl std::error::Error for ParseCalibrationKindError {}
 
 /// Single canonical, strict parser for [`CalibrationKind`].
 ///
-/// Accepts the canonical serde strings plus the legacy `flat_dark` alias for
-/// `DarkFlat`. Unknown values are rejected (no silent fallback); callers that
+/// Accepts the canonical serde strings only. Unknown values are rejected (no silent fallback); callers that
 /// need a fallback apply it explicitly (e.g. `.unwrap_or(CalibrationKind::Dark)`
 /// or `.ok()`), which keeps the fallback policy visible at each call site.
 impl FromStr for CalibrationKind {
@@ -69,7 +66,6 @@ impl FromStr for CalibrationKind {
             "dark" => Ok(Self::Dark),
             "flat" => Ok(Self::Flat),
             "bias" => Ok(Self::Bias),
-            "dark_flat" | "flat_dark" => Ok(Self::DarkFlat),
             "bad_pixel_map" => Ok(Self::BadPixelMap),
             other => Err(ParseCalibrationKindError(other.to_owned())),
         }

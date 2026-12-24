@@ -137,7 +137,7 @@ in the fixed set L, R, G, B, Ha, SII, OIII, whether that band is workable
 tonight given the Moon's brightness and the target's lunar distance — rendered
 as compact per-band pills, plus a derived summary recommendation (broadband
 OK / narrowband only / avoid tonight). The imager can filter the target list
-to only the targets where their intended filter class works tonight. The user
+to only the targets where their intended filter works tonight. The user
 can see why a recommendation was made and can tune the per-band avoidance
 parameters that drive it.
 
@@ -183,9 +183,16 @@ verify pills and the derived recommendation update accordingly.
    from full (`4 * sqrt(50/12 - 1)`), SII from 7.57 d, OIII from 9.52 d.
    R, G, L and B need 20.0, 37.9, 37.9 and 56.2 d, beyond a lunation (14.77 d
    at most), so they never pass.
-8. **Given** a filter with class narrowband or broadband, **When** the planner
-   reads its Moon rule, **Then** the class selects the profile (FR-010a).
-   **Given** a filter with no class, **Then** it reads as broadband.
+8. **Given** a filter with passbands Ha 7 nm and OIII 7 nm, **When** the planner
+   reads its Moon penalty, **Then** the model reads those two passbands and
+   nothing else about the filter: no class, no name (FR-010a). **Given** a
+   filter renamed "My duo", **Then** its penalty is unchanged.
+9. **Given** the Crab Nebula 12° from a full Moon at a site of SQM 21.0, **When**
+   the Targets list renders its Ha row, **Then** it shows the exposure
+   multiplier as a number on the colour ramp with the hard-stop state "Not
+   possible" (FR-022 to FR-025); at SQM 19.9 it shows the number alone, still on
+   the red end of the ramp (golden rows in
+   [`data-model.md`](data-model.md#moon-exposure-penalty-registry)).
 
 ---
 
@@ -313,13 +320,81 @@ by soonest-next-opposition.
   `docs/research/moon-numbers-broadband.md`,
   `docs/research/moon-numbers-narrowband.md`). The formula is unchanged
   (FR-009); `docs/research/r10-moon-model.md` stays its derivation.
-- **FR-010a** (filter class, added 2026-12-23): Every filter has a class,
-  narrowband or broadband. The class selects the Moon profile. A new filter
-  gets a class guessed from its name; the user can edit it. A filter without
-  a class counts as broadband; the user can set it. There is no numeric
-  filter bandwidth. UI labels are the one words "Narrowband" and "Broadband".
-  Assumption, owner may overrule: an unmapped filter uses L (broadband) or Ha
-  (narrowband), and a dual-band filter is narrowband.
+- **FR-010a** (filter passbands, replaces the 2026-12-23 filter class, owner's
+  ruling of 2026-12-23, D-W183): The Moon and sky model takes the filter as a
+  list of passbands and nothing else: `&[Passband]` with
+  `Passband { centre_nm, fwhm_nm }`, plus the site and the Moon geometry. No
+  filter class, no filter name, no product id and no band name is an input to
+  the model, to skymath or to `moon_penalty`. A passband entered as minimum and
+  maximum edges converts on input (centre = (min + max) / 2, fwhm = max - min).
+  Every filter has 1 to 8 passbands; there is no class-only fallback and no
+  unmapped-filter rule. A passband list integrates as one filter: the
+  composite multiplier of a duo-band is the integral over its two passbands.
+  The per-band Lorentzian curves (FR-009, FR-010) are a separate mode that
+  reads the seven fixed bands, which are derived from the passbands (FR-010c);
+  they are not the model's input.
+- **FR-010b** (standard passbands and filters, D-W183): Standard passbands and
+  standard filters are typed constants in one registry module of
+  `platevault-model`, exported to TypeScript through the bindings like the other
+  registry constants (ADR 0012). They are constants, not a lookup function. The
+  user picks a standard constant or enters a custom passband (a standard line at
+  a standard width, centre and FWHM, or min and max edges). The registry holds:
+  (a) the standard lines HeII 468.6, Hβ 486.1, OIII 495.9 and 500.7, Na D 589.3,
+  OI 630.0, NII 654.8 and 658.4, Hα 656.3, SII 671.6, 672.4 (doublet centre) and
+  673.1, ArIII 713.6 nm; (b) the standard widths 3, 4, 5, 6, 7, 8.5, 10, 12, 15,
+  18, 24 and 35 nm; (c) the named single passbands L, R, G, B, Ha, SII and OIII
+  ([`data-model.md`](data-model.md#filter-passbands)); (d) the standard filters
+  Duo-band, L-eXtreme, L-eNhance, L-Ultimate, ALP-T (both constants `ALP_T_5`
+  and `ALP_T_3`) and Triad Ultra (the constant `TRIAD`, the OPT Triad Ultra),
+  each as `{ id, name, passbands, aliases, verified }`. Each passband constant
+  carries a short display name (Ha, OIII, L), from which the summary line is
+  built (FR-010d). The names and aliases of the seven named passbands are not
+  defined here: the built-in filters L, R, G, B, Ha, SII and OIII and their
+  aliases come from PLAN-EQ-FR-04a (PRs #2727 and #2730), and this spec attaches
+  a passband to each built-in by that id (PLAN-EQ-FR-04). The `aliases` of the
+  other standard filters are the FITS FILTER spellings that pre-select a
+  constant in the unknown-filter dialog; matching a header value to a constant is
+  a UI step on data and never a model input. `verified` is false for
+  every constant whose width or edges are not read on a maker's datasheet
+  ([`data-model.md`](data-model.md#filter-passbands) lists the flag per row).
+  A product with no published width or edges (L-Pro, Baader UHC-S, STC
+  Multispectra, the Neodymium notch) ships no constant; the user enters it.
+- **FR-010c** (passband validation and migration, D-W183): One validation, in
+  the filter normaliser that rejects a bad rig filter: a centre inside
+  300 to 1100 nm, an FWHM inside 0.5 to 400 nm, and 1 to 8 passbands per filter.
+  The centre and FWHM ranges are the only ranges: there is no separate rule on
+  the edges, so a centre of 300 with an FWHM of 400 is valid. A passband entered
+  as edges must have min below max, and fails on the field `passbands.<i>.maxNm`
+  (`minNm` and `maxNm` exist only on input; they convert to centre and FWHM
+  before the check and are not stored). A failure is `InvalidInput` naming the
+  field path (for example `passbands.0.centreNm`), with no write.
+  Overlapping passbands are a warning, not an error, and merge for the
+  calculation. A centre outside 400 to 750 nm saves and shows "model estimate",
+  because the Moon and sky tables are tuned there. The seven fixed bands of a
+  filter are derived from its passbands: a passband containing 656.3 gives Ha,
+  one containing 671.6 or 673.1 gives SII, one containing 495.9 or 500.7 gives
+  OIII, and the L, R, G and B windows give those bands. A filter whose passbands
+  map to no band (Hβ, ArIII) has no band and is legal; the rule "a filter passes
+  at least one band" becomes "a filter has at least one passband". Migration
+  gives each existing filter the passbands of its legacy bands through the named
+  constants (L 400 to 700, R 590 to 700, G 500 to 590, B 400 to 500 nm; Ha, SII
+  and OIII at 7 nm) and invents nothing else. A migrated passband is `verified:
+  false` for the user until edited, and the filter dialog shows its passband
+  table so the user can correct it.
+- **FR-010d** (no filter class label, D-W183): No narrowband or broadband
+  label describes a filter anywhere in the UI: not in the filter dialog, the
+  Equipment list, the Targets filter bar or a tooltip. Carve-out: the band-set
+  labels "broadband OK", "narrowband only" and "avoid tonight" (FR-009a), the
+  Targets filter on them (FR-011) and the presets "Best tonight (broadband)" and
+  "Narrowband (Moon up)" (spec 072 PLAN-TGT-FR-09) name a set of bands that are
+  viable tonight, over the seven fixed bands (in physics mode a band is viable
+  when its window has usable samples, FR-029). They are
+  band-set wording, not a stored or shown filter class, and they stay. Each filter shows a read-only passband
+  summary built from the display names of its passbands, for example "Ha 7 nm +
+  OIII 7 nm" or "L 400 to 700 nm". A derived class (broadband when the widest
+  passband is 40 nm or more or the total width is 80 nm or more, multiband for
+  two or more narrower passbands, else narrowband) may exist as an internal
+  function. It is not shown, not stored and not read by the model.
 - **FR-011**: The user MUST be able to filter the planner's target list by
   derived recommendation category, and the existing group-by-recommendation
   behavior MUST operate on the real values.
@@ -385,6 +460,167 @@ by soonest-next-opposition.
   unchanged, and no scalar aggregate parameter is introduced (the
   `min_lunar_separation_deg` scalar remains rejected — see plan.md:255-260
   and contracts/settings.plannerMoonAvoidance.md).
+- **FR-021** *(added 2026-12-23, D-W182)*: The Moon exposure penalty (epic
+  `astro_plan-x39a3`) MUST take the site's darkness from the site's `effectiveSqm` and no other
+  source: no Bortle table, SQM or default in the penalty code or the UI. Every penalty readout
+  MUST name the SQM it used and, when `sqmSource` is `assumed`, say "assumed". A site with a
+  different darkness gives a different multiplier for the same Moon and Target. The field,
+  its registry and its save rules are spec 063 FR-044a; this spec owns only the reading.
+  AC: given two sites that differ only in SQM (21.0 and 19.9), the same night and Target
+  give two multipliers, and each readout names its SQM; given a site with neither field, the
+  readout says "assumed" and uses the assumed class's value.
+
+**Moon exposure penalty** *(added 2026-12-23, D-W183, beads `astro_plan-thave` and
+`astro_plan-x39a3.1`, epic `astro_plan-x39a3`)*. The numbers, constants and golden rows
+are in [`data-model.md`](data-model.md#moon-exposure-penalty-registry). Site darkness is read from
+the site's effective SQM and its source (override, Bortle class or assumed), never from a copy
+in the penalty code or the UI. The site field (Bortle dropdown, SQM override) belongs to the
+spec "site sky darkness" (PR #2758, FR-021, D-W182, FR-044a), which this spec cites by those ids
+once #2758 lands; until then this spec states only the unset rule (FR-022a).
+
+- **FR-022** (the model): The default Moon model is physical. For a filter's
+  passbands, a site and a sample (Moon altitude and phase, the Target's altitude
+  and its separation from the Moon), it returns the exposure multiplier
+  `M = 1 + m / s`: the exposure time needed for the same signal-to-noise as a
+  moonless sky, where `m` is the scattered-moonlight photon flux and `s` the
+  dark-sky photon flux, each integrated over the passbands (overlaps merged,
+  the integration step in the registry, `integration_step_nm`). It is
+  sky-limited and independent of the Target and the camera; help text says "up
+  to" and that a colour camera on a single-line Target can do better or worse.
+  Moonlight follows Krisciunas and Schaefer 1991 (PASP 103, 1033) for the V band
+  and the wavelength shape in the registry (Rayleigh and Mie weights, solar
+  photon spectrum, lunar albedo slope, Moon-path extinction). The dark sky is the
+  natural sky spectrum scaled to the site's SQM, with no lamp lines: a lit site
+  is not modelled beyond its SQM and the tooltip says "natural sky spectrum".
+  A sample with the Moon below the site's obstruction floor has `M = 1`.
+  The golden rows are sky-limited with the opposition surge off (FR-032).
+  AC: given the golden rows of the data model, `moon_penalty` for the Crab 12°
+  from a full Moon in Ha 7 nm at SQM 21.0 is 25.9 within the stated tolerance
+  (surge off); given the same filter renamed, the same value.
+- **FR-022a** (unset site darkness): A site with no Bortle class and no SQM
+  override has a darkness that is assumed. The class is the library setting
+  `assumedBortleClass` (default Bortle 5), owned by PR #2758 (FR-044a, D-W182):
+  `ObservingSite::effective_sqm(assumed_class)` returns the SQM and `sqmSource`
+  (`override`, `bortle` or `assumed`). The penalty takes both from there and
+  shows "assumed" wherever it is shown (FR-028) when `sqmSource` is `assumed`.
+  AC: given a site with no Bortle class and no SQM, when `moon_penalty` runs,
+  then it uses the `effective_sqm` value and `sqmSource` is `assumed` (the
+  default class reads 20.0, and `assumedBortleClass` 6 reads 18.9, as in #2758
+  FR-044a-AC-01); given a site with an SQM override, then `sqmSource` is
+  `override` and the override is used. The setting, the Bortle dropdown, the SQM
+  override and their storage are the site sky darkness spec (PR #2758), not this one.
+- **FR-023** (the number and the ramp): Wherever the penalty is shown, the UI
+  shows the multiplier as a number ("1.8x", one decimal below 10x, whole above)
+  with a continuous colour ramp: green at 1x, amber at the first stop, red at the
+  second stop, red beyond it up to the hard stop. The stops are the amber stop
+  and the red stop of the registry; colours interpolate between stops. The UI
+  shows no word for a class: no good, poor, failing and no narrowband or
+  broadband. The legend is the ramp with the configured stop values read from
+  Settings, the hard stop and the "Not possible" swatch. AC: given the stops 1.5 and 3, `M` 2.2 reads "2.2x" in a
+  colour between the amber and red tokens; with the stops edited to 2 and 5, the
+  same `M` reads a colour nearer amber.
+- **FR-024** (hard stop, "Not possible"): A sample is Not possible when `M` is
+  above the not-possible limit or the Moon is closer than the not-possible
+  separation (both in the registry), whatever `M`. It is a state distinct from the
+  ramp: a cross-hatch on a neutral fill, an icon with an accessible name, and
+  the words "Not possible" in the cell's tooltip, its aria text and wherever the
+  state is shown as a state. The number stays visible. AC: the Crab 12° from a
+  full Moon at SQM 21.0 in Ha shows Not possible; a Target 4° from a first-quarter
+  Moon shows Not possible whatever its number is.
+- **FR-025** (colour never alone): Colour never carries the state alone. The
+  number is always text; the hard stop has its icon, hatch and words; the strip
+  has a text alternative (FR-028). The ramp colours are theme tokens
+  (`--moon-ramp-green`, `--moon-ramp-amber`, `--moon-ramp-red`,
+  `--moon-hard-stop`) defined per theme and checked at 3:1 against the theme's
+  background in every shipped theme, and the colour-blind check passes in every
+  shipped theme: under each of protan, deutan and tritan simulation (Machado
+  2009), the pairwise CIEDE2000 difference between the green, amber, red and
+  hard-stop fills is at least the registry value `colour_blind_delta_e` (10; a
+  difference of about 2.3 is just noticeable, so 10 is clearly separate). AC:
+  the theme check computes the six pairs per simulation per theme and fails the
+  build on any pair below the value. The four class tokens of the first
+  proposal (`--moon-good`, `--moon-poor`, `--moon-failing`, `--moon-impossible`) do
+  not exist.
+- **FR-026** (every threshold is a setting): Every limit is a typed registry
+  default with a Settings field, none hardcoded: the amber stop, the red stop,
+  the not-possible limit, the not-possible separation, the usable limit (FR-029), the
+  low-confidence separation and Moon altitude (FR-027), the sample interval,
+  the Moon model (FR-030) and the opposition surge switch (FR-032). Settings >
+  Target Planner > Moon holds them as library defaults, a Project overrides each
+  field and resets it to the library value, in the same shape as the per-band
+  curves (spec 063 FR-044b). Each field is validated against its registry range and the order `1 < amber <
+  red < not-possible`; an
+  invalid value is marked, and Save sends nothing. Reset restores the registry
+  defaults in one action.
+- **FR-027** (low confidence): A sample whose separation from the Moon is
+  below the low-confidence separation or whose Moon is above the obstruction
+  floor but below the low-confidence altitude (both in the registry) shows "Low
+  confidence" as a cue next to the number (an icon with an accessible name and
+  the words in the tooltip), because the model is not validated there: the
+  measured sky is about 0.4 mag brighter than the model within 20° of the Moon,
+  and about 0.2 mag fainter than it at a Moon altitude under 10°. The number
+  stays visible and keeps its colour.
+- **FR-028** (the strip): Under the altitude graph the UI draws a strip 6 px
+  high, one cell per sample (one per sample interval of the registry), on the
+  graph's x scale, each cell filled from the ramp or the hard-stop fill. A cell
+  has a tooltip on hover and focus, `23:40 · 2.2x · Moon 52° away, 18° high`,
+  plus the SQM and the word "assumed" when the site's darkness is assumed
+  (FR-022a) and the low-confidence cue. The strip is
+  `role="img"` with an `aria-label` that gives the worst, best and median `M` and
+  the share of dark time that is Not possible. The best window of the altitude
+  graph stays marked. A Target card shows the strip for the Target's best
+  filter: the filter of the selected rig with the lowest median `M` over the
+  window (ties go to the first filter in the rig's order). The Target page shows
+  it for every filter of the selected rig.
+- **FR-029** (composition with the window grade): A sample is usable when it
+  is not Not possible and `M` is at or below the usable limit of the registry. The curved window is the stretch of usable samples; the Moon-free
+  window is unchanged; the night grade keeps its words (good, marginal, poor) and
+  is the only place those words appear. Its rule, new in this spec: the share is
+  the usable time divided by the Moon-free window; the night is good when the
+  share is at least `night_grade_share` (75 %), poor when no sample is usable and
+  marginal otherwise. The UI adds the Moon yield beside it, `sum(dt / M) / sum(dt)`
+  over the window ("0.62 of a Moon-free night"), display only: it grades
+  nothing and ranks nothing in this spec. A window can read good while a cell
+  inside it reads 2.9x; the strip shows that. AC: given a Moon-free window of 8
+  hours of which 6 hours are usable, the grade is good; given 5.9 hours, marginal;
+  given none, poor. In curve mode (FR-030) the window
+  is computed as before, and the strip and the yield are not shown.
+- **FR-030** (curve mode, import and export): The Lorentzian curve of FR-009
+  stays as a second Moon model, "Curve", chosen by the Moon model setting
+  (physics by default; one global switch, `curve_mode_scope`, default pending
+  the owner; a per-band override is the alternative and a later change), as the format of Target Scheduler (Classic Separation 0
+  to 180, Width 1 to 14), ACP (MoonAvoid distance and width) and Voyager. In
+  curve mode the planner behaves as it did before this spec, with the defaults of
+  the data-model "Default table", which apply to curve mode only. The bands come from the
+  filter's passbands (FR-010c). Export fits `(distance, width)` per band at the
+  red stop for the user's site and prints the fit error (2° to 4° rms when the
+  contour stays under 120°); when the contour saturates, export writes 180/14
+  and says so. Import keeps the imported `(distance, width)` as that band's
+  curve, in curve mode, with no migration of stored curves. AC: given a Target
+  Scheduler profile with Ha 60/7, when the user imports it, then the Ha curve is
+  60/7 and the Moon model setting is unchanged; given the default red stop and
+  SQM 21.0, when the user exports Ha, then the file reads 180/14 and the dialog
+  says the contour saturated.
+- **FR-031** (what Rust owns): `skymath` gets the wavelength-continuous
+  functions: `moon_photons(lambda_nm, geometry, params)` (Krisciunas and
+  Schaefer V band plus the spectral shape and the Fraunhofer table),
+  `dark_sky_photons(lambda_nm, sqm, params)` (continuum and airglow lines) and
+  `passband_moon_to_sky(&[(centre_nm, fwhm_nm)], ...)`. They take centre and
+  FWHM pairs and know no filter concept. PlateVault keeps the policy:
+  `Passband`, the standard constants, the validation, the thresholds, the site
+  darkness, `moon_penalty(passbands, site, sample) -> MoonPenalty { multiplier,
+  hard_stop, low_confidence, sqm_source }`, the per-sample series and the usable rule. The
+  UI does no physics; it reads the generated bindings. A new skymath release
+  follows 0.8.0.
+- **FR-032** (accuracy and unverified inputs): The penalty is an estimate and
+  says so. Broadband agrees with measured sky to about 0.2 mag (20 % in `M - 1`).
+  Narrowband agrees with the ESO SkyCalc model to about 15 % and has no measured
+  check, so plan for 40 %. Golden rows for OIII are marked `unverified` because
+  the OIII dark sky at 0.57 of V is unconfirmed. The opposition surge term
+  (-0.35 mag x exp(-alpha / 6°)) is an optional setting, off by default: SAAO
+  data support it and DECam and BASS data do not. Not verified in this spec and
+  tracked by `astro_plan-x39a3.2`: the widths of unverified filter constants,
+  the sky continuum at 589 to 713 nm, and the airglow cluster near 655.4 nm.
 
 ### Key Entities
 
@@ -422,7 +658,7 @@ by soonest-next-opposition.
   originate from placeholder generators after release; audit of the planner
   on any date shows real values or explicit unknown states only.
 - **SC-005**: A user can go from opening the planner to a Moon-safe shortlist
-  (sorted by lunar distance, filtered to their filter class) in under 30
+  (sorted by lunar distance, filtered to the filters of their rig) in under 30
   seconds using only planner controls.
 - **SC-006**: 100% of guidance recommendations expose an in-place explanation
   of their inputs and thresholds.
@@ -433,6 +669,12 @@ by soonest-next-opposition.
 - **SC-008**: Changing any band's guidance parameter updates every visible
   pill and recommendation without restart, and reset-to-defaults restores
   shipped behavior in one action.
+- **SC-009** *(D-W183)*: With 500 targets, 49 samples and every filter of one
+  rig, the penalty data (`moon_penalty` per target, sample and filter) is computed in
+  under 0.2 seconds in Rust on the reference development machine, measured by a
+  benchmark in `platevault-model`. Every penalty cell
+  has its number as text, and a screen reader hears the same facts as the
+  strip's `aria-label`.
 
 ## Assumptions
 
@@ -450,8 +692,9 @@ by soonest-next-opposition.
   separation. Target type/brightness (e.g., "galaxies don't benefit from
   narrowband") does NOT influence Track A guidance — galaxies are handled
   naturally by reading the L/R/G/B pills; no target-type auto-modulation.
-  (Amended 2026-12-23: the filter's narrowband or broadband class selects its
-  profile, FR-010a; there is still no per-target selector.)
+  (Amended 2026-12-23, D-W183: the physical penalty reads the filter's
+  passbands, FR-010a and FR-022, and the Lorentzian guidance above is curve
+  mode, FR-030; there is still no per-target selector.)
 - **Fixed filter vocabulary**: the band set is the fixed broadband set
   L/R/G/B and narrowband set Ha/SII/OIII; it is not derived from the user's
   actual filter inventory in session metadata.

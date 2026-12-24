@@ -615,6 +615,34 @@ describe("navigation", () => {
     expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
   })
 
+  it("keeps shortcuts working with focus on an aria-disabled button, which cancels its own keydowns", async () => {
+    const user = userEvent.setup()
+    libraryHost()
+    const { history } = renderShell(["/", "/projects"], "/")
+    await screen.findByRole("heading", { level: 1, name: "page /" })
+    const button = document.createElement("button")
+    button.setAttribute("aria-disabled", "true")
+    button.addEventListener("keydown", (e) => e.preventDefault())
+    document.body.append(button)
+    try {
+      button.focus()
+      await user.keyboard("?")
+      expect(await screen.findByRole("dialog", { name: m.shortcuts_title() })).toBeInTheDocument()
+    } finally {
+      button.remove()
+    }
+    expect(history.location.pathname).toBe("/")
+  })
+
+  it("still lets a handled key stop the shortcuts", async () => {
+    libraryHost()
+    renderShell(["/", "/sessions"], "/")
+    const heading = await screen.findByRole("heading", { level: 1, name: "page /" })
+    heading.addEventListener("keydown", (e) => e.preventDefault())
+    fireEvent.keyDown(heading, { key: "?" })
+    expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
+  })
+
   it("opens a page by its G key with single-key shortcuts on, never while typing in a field", async () => {
     const user = userEvent.setup()
     libraryHost()
