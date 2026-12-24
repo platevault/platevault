@@ -187,6 +187,9 @@ fn verdict(
     // staying Unknown at any coverage above the angle-free bound.
     // shortcut: a rig turned between two frames that both record nothing is
     // not told apart; a solved or ROTATANG-bearing frame is never assumed.
+    // This is the accepted owner-level trade-off of astro_plan-wn8h1: it can
+    // join a pair whose angles were hidden, which the monotone docs exclude
+    // otherwise.
     let unrotated = |framing: &FramingEvidence| {
         framing.sky_angle_deg.is_none() && framing.rotator_deg.is_none()
     };
@@ -257,6 +260,9 @@ fn framing_of(evidence: &Evidence<'_>) -> Option<FramingEvidence> {
 /// were all there, and nothing linked it further), so it was a session
 /// already. So hiding a sky angle or a rotator (an input that turns a
 /// verdict into Unknown) splits sessions or leaves them; it never merges two.
+/// One exception, the accepted trade-off of astro_plan-wn8h1: when both
+/// frames lack sky angle and rotator, `verdict` measures them at one assumed
+/// angle, so hiding both angles of a solved pair can join it.
 ///
 /// A frame that leaves the pool (removed, moved to another key, or its
 /// centre hidden) is not such an input: no rule that joins two frames which
