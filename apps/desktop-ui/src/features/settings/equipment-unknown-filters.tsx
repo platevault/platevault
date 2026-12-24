@@ -135,7 +135,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
 }
 
 /** "Add {value}": a new filter on the rig named and matching the value, with the bands the user confirms. */
-export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, refusing } = useDialogForm<{ bands: Band[] }>(open, () => ({ bands: guessBands(value) }))
@@ -175,7 +175,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => refusing(settingsWrite(client, save), {}),
+        run: () => refusing(settingsWrite(client, save).then((r) => (r.ok && onSaved?.(), r)), {}),
       }}
     >
       <TextField label={m.equipment_name()} value={value} onChange={() => undefined} readOnly />

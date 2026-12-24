@@ -10,7 +10,9 @@ import { type ComponentType, createContext, type ReactNode, useContext } from "r
 
 export type AddPrerequisiteProps = { onSaved?: () => void }
 export type AddPrerequisiteKind = "camera" | "location" | "site"
-export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>>
+/** Add a filter value to a rig's filter list (Import review's unknown FILTER). */
+export type AddFilterProps = { rigId: string; value: string; onSaved?: () => void }
+export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>> & { filter: ComponentType<AddFilterProps> }
 
 const AddPrerequisiteContext = createContext<AddPrerequisiteControls | null>(null)
 
@@ -20,3 +22,6 @@ export function AddPrerequisiteProvider({ controls, children }: { controls: AddP
 
 /** The control to render, or null where none is supplied. */
 export const useAddPrerequisite = (kind: AddPrerequisiteKind) => useContext(AddPrerequisiteContext)?.[kind] ?? null
+
+/** The add-filter-to-rig control, or null where none is supplied. */
+export const useAddFilter = () => useContext(AddPrerequisiteContext)?.filter ?? null
