@@ -41,8 +41,9 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { type ActionResult, library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
@@ -113,6 +114,7 @@ function cleaned(search: SearchParams): SearchParams {
 export function TargetsPage() {
   const m = useMessages()
   const navigate = useNavigate()
+  const AddSite = useAddPrerequisite("site")
   const client = useQueryClient()
   const search = useSearch({ strict: false }) as SearchParams
   const shared = usePlanningSite()
@@ -294,6 +296,7 @@ export function TargetsPage() {
     page: data,
     simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
+    addSite: AddSite ? <AddSite /> : undefined,
   }) ?? planNotice
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
@@ -569,6 +572,8 @@ function pageNotice(
     page: TargetsPage_Serialize | undefined
     simbadSkipped: boolean
     onAddSite: () => void
+    /** The add-site overlay, where the shell supplies one: the page keeps its place. */
+    addSite?: ReactNode
   },
 ): PageNotice | null {
   const { result } = input
@@ -595,7 +600,7 @@ function pageNotice(
       actions: <ActionButton action={{ id: "dismiss-preset", label: m.verb_dismiss(), run: input.dismissPreset }} />,
     }
   if (input.page?.planningUnavailable === "no_site")
-    return { tone: "info", title: m.targets_add_site_in_settings(), actions: <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
+    return { tone: "info", title: m.targets_add_site_in_settings(), actions: input.addSite ?? <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
   if (input.simbadSkipped) return { tone: "offline", title: m.targets_lookup_not_searched() }
   return null
 }

@@ -248,7 +248,7 @@ function cameraDraftOf(camera: Camera | null): CameraDraft {
   }
 }
 
-function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | null; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function CameraDialog({ camera, gone, open, onOpenChange, onSaved }: { camera: Camera | null; gone: boolean; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<CameraDraft>(open, () => cameraDraftOf(camera))
@@ -291,7 +291,7 @@ function CameraDialog({ camera, gone, open, onOpenChange }: { camera: Camera | n
       open={open}
       onOpenChange={onOpenChange}
       title={camera ? m.settings_edit_title({ name: camera.alias ?? camera.model }) : m.equipment_add_camera()}
-      confirm={{ id: "save-camera", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), CAMERA_PATHS) }}
+      confirm={{ id: "save-camera", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save().then((r) => (r.ok && onSaved?.(), r)), CAMERA_PATHS) }}
     >
       {gone && camera ? <DeletedElsewhere name={camera.alias ?? camera.model} /> : null}
       <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} error={shown(errors, "model")} autoFocus />

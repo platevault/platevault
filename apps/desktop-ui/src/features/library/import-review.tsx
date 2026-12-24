@@ -25,6 +25,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { FolderPlus } from "lucide-react"
 import { useState } from "react"
 import { type ActionResult, type ImportCalibrationInput_Serialize, type ImportCameraOption, type ImportDestination, type ImportItem, type ImportKindReview_Serialize, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, type InputKind, library, type NamingFrameType } from "@/api/ipc"
+import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionBar, ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
@@ -76,10 +77,12 @@ export function ReviewStep({ op, mode, onMode, editable, track = (call) => call(
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
+  const AddCamera = useAddPrerequisite("camera")
   const write = <T,>(call: () => Promise<ActionResult<T>>) => importWrite(client, op.id, call)
   const recheck = () => write(() => track(() => library.importRecheck(op.id, op.revision)))
   const locationName = (id: string) => op.destinations.find((d) => d.locationId === id)?.name ?? "–"
   const s = op.summary
+  const noCameraSaved = op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0)
   // STO-IMP-FR-02: a missing Calibration location blocks only the calibration items; register one here and the preview rechecks.
   const needsCalibration = op.items.some((i) => i.block?.kind === "missing_role" && i.block.role === "calibration")
   const addCalibration: Action = {
@@ -128,12 +131,15 @@ export function ReviewStep({ op, mode, onMode, editable, track = (call) => call(
             title={m.import_camera_needed_title()}
             actions={
               editable ? (
-                <ActionBar
-                  actions={[
-                    { id: "camera-recheck", label: m.apps_check_again(), run: recheck },
-                    ...(op.items.some((i) => needsCamera(i) && i.camera!.choices.length === 0) ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/settings/equipment" }) }] : []),
-                  ]}
-                />
+                <>
+                  <ActionBar
+                    actions={[
+                      { id: "camera-recheck", label: m.apps_check_again(), run: recheck },
+                      ...(!AddCamera && noCameraSaved ? [{ id: "camera-add", label: m.equipment_add_camera(), run: () => void navigate({ to: "/settings/equipment" }) }] : []),
+                    ]}
+                  />
+                  {AddCamera && noCameraSaved ? <AddCamera onSaved={() => void recheck()} /> : null}
+                </>
               ) : undefined
             }
           >
