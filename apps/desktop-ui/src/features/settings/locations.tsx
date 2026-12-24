@@ -81,9 +81,13 @@ export function isScanning(row: LocationRow): boolean {
   return row.scan?.state === "running"
 }
 
+/** How often the location list is read again (as Activity's running-jobs read does), since no library event reports a registration. */
+const LOCATIONS_REFRESH_MS = 3000
+
 /** The registered locations with their newest scans; `null` until every read answered. */
 export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void; footprintError: unknown; retryFootprints: () => void } {
-  const locations = useQuery(locationsQuery())
+  // A location can be registered or re-selected outside this page, and the library emits no event for it: read the list again on a short interval.
+  const locations = useQuery({ ...locationsQuery(), refetchInterval: LOCATIONS_REFRESH_MS })
   const footprints = useQuery(footprintsQuery())
   const states = locations.data ?? []
   const scans = useQueries({ queries: states.map((state) => scanHistoryQuery(state.location.id)) })
@@ -265,7 +269,7 @@ function FailureDetail({ row }: { row: LocationRow }) {
 /** A running scan's progress, from the status read `ScanWatch` polls, else from the row. */
 function ScanProgress({ name, scan }: { name: string; scan: ScanOperation }) {
   const m = useMessages()
-  const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: false })
+  const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: LOCATIONS_REFRESH_MS })
   const shown = status.data ?? scan
   return (
     <p>

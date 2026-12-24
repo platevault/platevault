@@ -19,10 +19,13 @@ import { useRef, useState } from "react"
 import { equipmentQuery } from "@/api/equipment"
 import { failureOf, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useAddRig } from "@/app/add-rig"
+import { useRoutable } from "@/app/navigation"
 import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { ChoiceListField, TextAreaField, TextField } from "@/components/app/fields"
 import { ConfirmDialog } from "@/components/app/confirm-dialog"
+import { PlaceLink } from "@/components/app/previews"
 import { ActionError } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { readFailureMessage } from "@/components/app/run-result"
@@ -36,6 +39,9 @@ import { type Subject, SubjectsField } from "./subjects-field"
 export function NewProjectDialog({ open, onOpenChange, initialSubjects = [], initialRigIds = [], onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; initialSubjects?: Subject[]; initialRigIds?: string[]; onCreated?: (id: string, revision: number, name: string) => void }) {
   return open ? <NewProjectForm initialSubjects={initialSubjects} initialRigIds={initialRigIds} onCreated={onCreated} onClose={() => onOpenChange(false)} /> : null
 }
+
+// Settings › Equipment, for a shell that supplies no rig overlay.
+const EQUIPMENT_SETTINGS = "/settings/equipment"
 
 function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: { initialSubjects: Subject[]; initialRigIds: string[]; onCreated?: (id: string, revision: number, name: string) => void; onClose: () => void }) {
   const m = useMessages()
@@ -66,8 +72,13 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
       setTemplateId(template.id)
     }
   }
+  const addRig = (id: string) => setRigIds((ids) => [...ids, id])
   const goalError = goals.values.map((goal) => goalKindsError(m, goal)).find(Boolean)
   const label = m.newproject_create()
+  const routable = useRoutable()
+  const AddRig = useAddRig()
+  // The fix sits next to the reason only when there is no rig to pick at all: the rig form overlay (keeps this draft) where the shell supplies one, else a link to Equipment when that route exists.
+  const noRigsToPick = savedRigs?.length === 0
   // The library refuses a Project without a subject or a rig (project_create), so Create says so first.
   const missing = name.trim() === "" ? m.project_name_required() : subjects.length === 0 ? m.project_subject_required() : selectedRigIds.length === 0 ? m.project_rig_required() : (goalError ?? null)
   // Escape, an outside click or Cancel on a typed draft asks before it is thrown away.
@@ -109,7 +120,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
           value={selectedRigIds}
           options={(rigs.data ?? []).map((rig) => ({ value: rig.id, label: rig.colorKind ? `${rig.name} · ${rig.colorKind === "mono" ? m.equipment_mono() : m.equipment_osc()}` : rig.name }))}
           onChange={setRigIds}
-          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs onCreated={(id) => setRigIds((ids) => [...ids, id])} />}
+          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs onCreated={addRig} />}
         />
       )}
       <GoalValuesEditor
@@ -125,6 +136,16 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
         />
       ) : null}
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
+      {/* Why Create does nothing, in words next to the form: the blockers preview alone is invisible until hovered. */}
+      {/* A live region that is always mounted: one mounted with its text is not announced. Its text changes only when the reason does, so typing does not re-announce. */}
+      <p role="status" data-testid="create-blocked-reason">
+        {dirty && missing ? (
+          <>
+            {m.actions_blocked({ action: label })} · {missing}
+            {noRigsToPick ? AddRig ? <AddRig onCreated={addRig} /> : routable(EQUIPMENT_SETTINGS) ? <PlaceLink link={{ to: EQUIPMENT_SETTINGS }}>{m.rigs_add_one()}</PlaceLink> : null : null}
+          </>
+        ) : null}
+      </p>
     </FormDialog>
     {asking ? (
       <ConfirmDialog
