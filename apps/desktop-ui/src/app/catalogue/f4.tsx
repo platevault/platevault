@@ -260,12 +260,12 @@ function FreeSpace() {
   )
 }
 
-/** A rig picker with no saved rig: where rigs are added, as text until Settings › Equipment is registered. */
+/** A rig picker with no saved rig: it offers to add one. */
 function NoRigs() {
   return (
     <ComponentSection components={["NoSavedRigs"]} description={d.catalogue_f4_no_rigs_desc()} level={3}>
       <Specimen caption={d.catalogue_f4_no_rigs_state()}>
-        <NoSavedRigs />
+        <NoSavedRigs onCreated={() => undefined} />
       </Specimen>
     </ComponentSection>
   )

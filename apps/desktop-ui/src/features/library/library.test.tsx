@@ -1155,7 +1155,7 @@ describe("Session intake", () => {
     expect(confirmed[1]).toEqual({ expected: [{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }], equipmentId: "rig-esprit" })
   })
 
-  it("says where rigs are added when none is saved, and confirms nothing", async () => {
+  it("says no rig is saved, and confirms nothing", async () => {
     mockHost((command) => {
       if (command === "library_session") return rigSession()
       if (command === "pix_session_intake") return rigStep()
@@ -1164,9 +1164,6 @@ describe("Session intake", () => {
     })
     renderAt(`/sessions/${SESSION_ID}?step=rig`)
     expect(await screen.findByText(m.rigs_none_saved())).toBeInTheDocument()
-    // Settings › Equipment is not registered here, so the line names it without linking.
-    expect(screen.getByText(m.rigs_add_in_settings())).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: m.rigs_add_in_settings() })).toBeNull()
     expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
     expect(screen.getByRole("button", { name: m.session_confirm_rig() })).toHaveAttribute("aria-disabled", "true")
   })
