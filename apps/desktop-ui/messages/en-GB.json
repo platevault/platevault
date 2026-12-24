@@ -551,6 +551,21 @@
     }
   ],
   "fields_label_unit": "{label} ({unit})",
+  "fields_invalid_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} field needs attention",
+        "countPlural=*": "{count} fields need attention"
+      }
+    }
+  ],
   "fields_choose_ellipsis": "Choose…",
   "fields_path_none_folder": "No folder",
   "fields_path_none_file": "No file",
