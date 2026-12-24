@@ -235,3 +235,56 @@ fn the_phase_names_the_site_colours() {
         [CfaChannel::Green, CfaChannel::Red, CfaChannel::Blue, CfaChannel::Green]
     );
 }
+
+/// 16x16 RGGB mosaic, 8x8 cells. Cell k holds `[1000, 1050, 1050, 1100][k % 4]`
+/// at all four sites, so each channel has the same values and the pooled
+/// statistics are known by hand: 256 samples, 1000 x 64, 1050 x 128, 1100 x 64,
+/// median 1050, MAD 25 (deviations 0 x 128 and 50 x 128, the even-count median
+/// of the two middle ones), min 1000 and max 1100.
+fn neutral_fixture() -> Plane {
+    let values = (0..16_u32 * 16)
+        .map(|i| {
+            let (x, y) = (i % 16, i / 16);
+            [1000_u16, 1050, 1050, 1100][((y / 2) * 8 + x / 2) as usize % 4]
+        })
+        .collect();
+    let mut mosaic = plane(16, 16, StoredSamples::U16(values), evidence("RGGB", None, None, None));
+    mosaic.saturation.level = Some(65535.0);
+    mosaic
+}
+
+fn stretched(stretch: &Stretch) -> platevault_pixels::display::ColourTile {
+    let mosaic = neutral_fixture();
+    let stats = platevault_pixels::display::statistics(&mosaic);
+    render_colour_tile(&mosaic, &stats, Region { x: 0, y: 0, width: 8, height: 8 }, 0, stretch)
+        .expect("a tile")
+}
+
+#[test]
+fn auto_stretch_is_linked_and_maps_the_median_to_a_quarter() {
+    // Hand computed: sigma = 1.4826 * 25 / 100 = 0.37065 of the range, the
+    // shadows -2.8 sigma below the median 0.5 fall under 0 and clamp to 0, and
+    // the midtones that send 0.5 to 0.25 are 0.75.
+    let tile = stretched(&Stretch::Auto);
+    let applied = tile.applied;
+    assert_eq!(applied.kind, platevault_pixels::display::StretchKind::Auto);
+    assert_eq!((applied.black, applied.white), (1000.0, 1100.0));
+    assert!(applied.shadows.abs() < 1e-12 && (applied.midtones - 0.75).abs() < 1e-12);
+    assert!((applied.highlights - 1.0).abs() < 1e-12);
+    // Cell values 1000, 1050, 1050, 1100: black, the median at 0.25 * 255 = 63.75
+    // (one 8-bit step allowed), white. Every pixel is gray, so R = G = B.
+    for (k, pixel) in tile.data.chunks_exact(3).enumerate() {
+        let expected = [0_u8, 64, 64, 255][k % 4];
+        assert!(pixel.iter().all(|&v| v.abs_diff(expected) <= 1), "pixel {k}: {pixel:?}");
+        assert!(pixel[0] == pixel[1] && pixel[1] == pixel[2], "pixel {k} is not neutral");
+    }
+    assert_eq!(tile.masks, None);
+}
+
+#[test]
+fn linear_and_mtf_modes_work_on_colour() {
+    let linear = stretched(&Stretch::Linear { black: 1000.0, white: 1100.0 });
+    assert_eq!(&linear.data[..12], [0, 0, 0, 128, 128, 128, 128, 128, 128, 255, 255, 255]);
+    let mtf = stretched(&Stretch::Mtf { shadows: 0.0, midtones: 0.5, highlights: 1.0 });
+    assert_eq!(&mtf.data[..12], [0, 0, 0, 128, 128, 128, 128, 128, 128, 255, 255, 255]);
+}
