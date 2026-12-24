@@ -7302,6 +7302,7 @@
   "shell_not_found_search_action": "Pesquisar",
   "status_bar_scan_finished": "Escaneamento de {name} concluído",
   "status_bar_scans_failed": "Não foi possível ler as tarefas em execução",
+  "review_fwhm_undersampled": "{value}, subamostrado",
   "review_value_px": "{value} px",
   "review_value_arcsec": "{value}″",
   "review_value_adu": "{value} ADU",
