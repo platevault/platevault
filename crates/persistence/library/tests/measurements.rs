@@ -610,9 +610,9 @@ fn column(
         position,
         class,
         units,
-        units_basis: units
-            .map(|_| vec![PreambleEntry { key: "Scale Unit".into(), value: "arcsec".into() }])
-            .unwrap_or_default(),
+        units_basis: units.map_or_default(|_| {
+            vec![PreambleEntry { key: "Scale Unit".into(), value: "arcsec".into() }]
+        }),
         reason: reason.map(str::to_owned),
         warnings: Vec::new(),
     }

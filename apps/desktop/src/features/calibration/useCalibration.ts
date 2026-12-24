@@ -243,7 +243,7 @@ export function useInvalidateCalibrationMaster() {
 // ── Settings: prefill_suggestion + aging threshold ───────────────────────────
 
 /** Default aging threshold in days — matches SettingsState::default() on Rust side. */
-export const DEFAULT_AGING_THRESHOLD_DAYS = 90;
+const DEFAULT_AGING_THRESHOLD_DAYS = 90;
 
 export function useCalibrationSettings(): {
   prefillSuggestion: boolean;

@@ -48,7 +48,7 @@ import { nameText, pathText } from "@/lib/path-text"
 const KINDS: readonly ProfileKind[] = ["wbpp", "siril", "seti", "generic"]
 const TOKENS = ["view"] as const
 
-export function kindText(m: Messages, kind: ProfileKind): string {
+function kindText(m: Messages, kind: ProfileKind): string {
   const words: Record<ProfileKind, string> = { wbpp: m.settings_app_kind_wbpp(), siril: m.settings_app_kind_siril(), seti: m.settings_app_kind_seti(), generic: m.apps_other() }
   return words[kind]
 }

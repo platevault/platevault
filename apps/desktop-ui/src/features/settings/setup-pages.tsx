@@ -140,13 +140,16 @@ export function SetupPage() {
   // No Captures location: Start scan is disabled with a short hover note, never a standing explanation (owner ruling 2026-12-10).
   const noCaptures: Action["unavailable"] = { action: m.actions_blocked({ action: start.label }), reason: m.setup_captures_needed(), blockers: [], native: true }
   const status = running ? m.setup_footer_running() : unscanned.length > 0 ? m.setup_footer_unindexed({ count: unscanned.length, n: formatCount(unscanned.length) }) : finished ? m.setup_footer_finished() : undefined
+  const canOpenUnscanned = captures && !finished && !running
   // One step and no strip (D-W172): the footer carries Start scan, then Open library. Setup has no skip.
   // The step's label names its region: the page title, so no two regions share the Scan section's name.
   const flow: StepFlow = {
-    steps: [{ id: "setup", label: m.setup_welcome_title(), state: "current", summary: status }],
+    steps: [{ id: "setup", label: m.setup_welcome_title(), state: "current", optional: canOpenUnscanned, summary: status }],
     current: "setup",
     ordered: false,
     proceed: finished ? openLibrary : { ...start, unavailable: captures ? undefined : noCaptures },
+    // Journey J18 S3a: with a Captures location the user may open the library without scanning; Start scan stays the primary action.
+    skip: canOpenUnscanned ? openLibrary : undefined,
     next: null,
   }
   const counts = scanCounts(active)

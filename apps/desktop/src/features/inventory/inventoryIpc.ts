@@ -19,8 +19,6 @@ import type {
   InventoryFrameListResponse,
   InventoryFrameRelinkRequest,
   InventoryFrameRelinkResponse,
-  InventoryReconcileRunRequest,
-  InventoryReconcileRunResponse,
   RootConfigGetRequest,
   RootConfigSetRequest,
   RootInventoryConfig,
@@ -39,12 +37,6 @@ export async function inventoryFrameList(
       req as Parameters<typeof commands.inventoryFrameList>[0],
     ),
   );
-}
-
-export async function inventoryReconcileRun(
-  req: InventoryReconcileRunRequest,
-): Promise<InventoryReconcileRunResponse> {
-  return unwrap(await commands.inventoryReconcileRun(req));
 }
 
 export async function inventoryFrameRelink(

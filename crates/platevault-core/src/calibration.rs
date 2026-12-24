@@ -111,11 +111,11 @@ fn classify(effective: &CaptureMetadata, relative_path: &NativePath) -> Option<C
 }
 
 /// Whole-token `master`, its plural, or `master` joined to a frame word.
-fn has_master_token(image_type: &str) -> bool {
+pub(crate) fn has_master_token(image_type: &str) -> bool {
     image_type.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|token| {
         let Some(rest) = token.strip_prefix("master") else { return false };
         let rest = rest.strip_suffix('s').unwrap_or(rest);
-        matches!(rest, "" | "dark" | "bias" | "offset" | "flat" | "light" | "darkflat")
+        matches!(rest, "" | "dark" | "bias" | "offset" | "flat" | "light")
     })
 }
 

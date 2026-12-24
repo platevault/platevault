@@ -99,8 +99,8 @@ pub fn group_by_night(assets: &[Asset]) -> GroupingResult {
             m.image_type.as_deref().unwrap_or("?").to_lowercase(),
             night.unwrap_or_default(),
             m.filter.as_deref().unwrap_or("?"),
-            m.exposure_seconds.map(|v| v.to_string()).unwrap_or_default(),
-            m.gain.map(|v| v.to_string()).unwrap_or_default(),
+            m.exposure_seconds.map_or_default(|v| v.to_string()),
+            m.gain.map_or_default(|v| v.to_string()),
         );
         sessions.entry(key).or_default().push(asset.id);
     }
@@ -531,7 +531,7 @@ impl World {
             files.push(PinnedFile {
                 asset_id: Some(asset.id),
                 sha256: hex::encode(Sha256::digest(fs::read(&file).unwrap())),
-                fingerprint: asset.fingerprint.clone(),
+                fingerprint: asset.fingerprint,
             });
         }
         PinState::Pinned {

@@ -102,7 +102,7 @@
         },
         "calibrationTypes": {
           "type": "array",
-          "description": "Subset of calibration types to suggest. When omitted, all configured types (dark, flat, bias) are returned. dark_flat is not a valid value in v1.",
+          "description": "Subset of calibration types to suggest. When omitted, all configured types (dark, flat, bias) are returned. There is no dark_flat type (spec 068 CAL-FR-29).",
           "items": { "$ref": "#/$defs/CalibrationType" },
           "uniqueItems": true
         }

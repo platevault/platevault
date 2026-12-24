@@ -89,8 +89,6 @@ pub mod inbox_plan;
 /// Resolves scan traversal options from persisted ingestion settings.
 pub mod inbox_scan;
 pub mod inventory;
-pub mod log_stream;
-pub mod native;
 /// Onboarding use cases and item registry (spec 056) — successor to the
 /// removed spec-010 first-project coach.
 pub mod onboarding;

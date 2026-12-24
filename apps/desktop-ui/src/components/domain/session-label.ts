@@ -22,6 +22,17 @@ export function keyParts(key: string): { night: string | null; filter: string | 
   return { night, filter: filter && filter !== "?" ? filter : null, exposure: Number.isFinite(exposure) ? exposure : null }
 }
 
+/**
+ * What a session's capture key says about a stacked image among the lights (F-16):
+ * the integration count, `"master"` when only IMAGETYP says so, null for a plain light session.
+ */
+export function stackedOf(key: string): number | "master" | null {
+  const value = key.split("|").find((p) => p.startsWith("stacked="))?.slice("stacked=".length)
+  if (value === "master") return value
+  const count = Number(value)
+  return value && Number.isInteger(count) && count > 1 ? count : null
+}
+
 /** "18 Sep · Ha · 300 s · framing 2"; a dash for an unnamed night, "{night} no filter" without a filter. */
 export function sessionLabel(m: Messages, session: Session): string {
   if (session.name) return session.name

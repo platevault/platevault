@@ -13,7 +13,7 @@
  * chooses Check now, and the row names the folder.
  */
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { data, type LocationState, library, type NativePathWire } from "@/api/ipc"
+import { data, type LocationState, library, libraryReads, type NativePathWire } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { onWindows } from "@/app/shortcuts"
 import { ActionBar } from "@/components/app/actions"
@@ -39,7 +39,7 @@ export function DeveloperModeCheck({ rows, refusal }: { rows: { state: LocationS
   const path = target?.state.location.path ?? null
   const name = target?.state.location.name ?? ""
   // The read-only status: no folder involved, so it runs on open and may refetch freely.
-  const status = useQuery({ queryKey: ["library", "developer-mode"], queryFn: () => data(library.libraryDeveloperMode()) })
+  const status = useQuery({ queryKey: ["library", "developer-mode"], queryFn: () => data(libraryReads.libraryDeveloperMode()) })
   // A mutation, not a query: the probe writes, so a library refetch (a saved profile invalidates every library query) must never run it.
   const checked = useMutation({ mutationFn: (folder: NativePathWire) => data(library.libraryCheckSymlinks(folder)) })
   // The result belongs to the folder that was probed: a different target reads Not checked until asked again.

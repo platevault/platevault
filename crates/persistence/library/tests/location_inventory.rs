@@ -83,3 +83,18 @@ async fn blank_display_name_is_refused_as_the_display_name_field() {
     assert_eq!(after.decision_revision, location.decision_revision);
     catalog.close().await.unwrap();
 }
+
+/// A parent spelled with `..` that resolves inside a registered location
+/// overlaps it: the overlap check normalises the parent first (PREP-FR-22).
+#[tokio::test]
+async fn dotdot_parent_resolving_inside_a_location_overlaps_it() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let location = catalog.register_location(&fx.registration()).await.unwrap();
+    let sneaky = NativePath::from_path(&fx.root.join("../Captures/x"));
+    let found = catalog.overlapping_location(&sneaky).await.unwrap();
+    assert_eq!(found.map(|l| l.id), Some(location.id));
+    let outside = NativePath::from_path(&fx.root.join("../Other/x"));
+    assert!(catalog.overlapping_location(&outside).await.unwrap().is_none());
+    catalog.close().await.unwrap();
+}

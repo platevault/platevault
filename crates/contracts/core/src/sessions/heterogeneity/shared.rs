@@ -966,8 +966,6 @@ pub enum ErrorCode {
     CalibrationCoolingSetPointRequired,
     #[serde(rename = "calibration.flat_gain_required")]
     CalibrationFlatGainRequired,
-    #[serde(rename = "calibration.dark_flat_unsupported")]
-    CalibrationDarkFlatUnsupported,
     #[serde(rename = "reclassification.plan_not_found")]
     ReclassificationPlanNotFound,
     #[serde(rename = "reclassification.plan_not_open")]
@@ -1226,7 +1224,6 @@ fn domain_detail_fields(code: ErrorCode) -> &'static [&'static str] {
         ErrorCode::EquipmentOpticalProfileReviewRequired => &["sessionId", "differences"],
         ErrorCode::CalibrationCoolingSetPointRequired => &["sessionId", "cameraId"],
         ErrorCode::CalibrationFlatGainRequired => &["sessionId", "evidenceRefs"],
-        ErrorCode::CalibrationDarkFlatUnsupported => &["sourceRecordId"],
         ErrorCode::ReclassificationPlanNotFound => &["planId"],
         ErrorCode::ReclassificationPlanNotOpen => &["planId", "state"],
         ErrorCode::ReclassificationPlanStale => {

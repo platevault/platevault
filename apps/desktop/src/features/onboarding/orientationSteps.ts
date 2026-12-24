@@ -4,8 +4,8 @@
 /**
  * The six orientation-walk stops (spec 056, T012; FR-002/FR-006).
  *
- * Five whole-page workflow spotlights in the sidebar's workflow order, then a
- * final stop anchored on the sidebar Getting started section — the L1→L2 bridge
+ * Five workflow stops, each spotlighting its sidebar nav item in workflow
+ * order, then a final stop anchored on the sidebar Getting started section — the L1→L2 bridge
  * that introduces the checklists (FR-002). Data only; `OrientationWalk` maps
  * these onto the library-agnostic joyride adapter.
  *
@@ -21,7 +21,7 @@
 import { m } from '@/lib/i18n';
 
 export interface OrientationStop {
-  /** CSS selector for the whole-page / section spotlight target. */
+  /** CSS selector for the sidebar element the stop spotlights. */
   target: string;
   /** Route to navigate to before showing the stop; absent = stay put. */
   route?: string;
@@ -33,61 +33,55 @@ export interface OrientationStop {
    * Tooltip placement. REQUIRED and never undefined: react-joyride's
    * `getFallbackPlacements` calls `placement.startsWith(...)` and the adapter
    * forwards the key verbatim, so an undefined placement throws in a render
-   * loop. Whole-page stops use `center`: the target (the frame `<main>`) fills
-   * the viewport, so an anchored placement (`auto`/`bottom`) has no room and
-   * the floater fails to render — `center` positions the copy on the viewport
-   * and keeps the full-page dim overlay (its own whole-page spotlight, FR-002;
-   * a per-element cutout of the whole page would be pointless). The section
-   * stop anchors to its `right` with a real cutout on the small target.
+   * loop. Every stop anchors to the `right` of a sidebar element.
    */
-  placement: 'center' | 'right';
+  placement: 'right';
 }
 
 /**
- * Selector for the app's whole-page content region (route-independent).
+ * Selector for a sidebar nav item (`data-guide-anchor="nav.<id>"` in Sidebar).
  *
- * Targets the frame `<main>` by data-testid, not its class: the app-shell
- * migration to vanilla-extract hashes the `frameMain` class, so a literal
- * `.pv-frame__main` selector no longer resolves and react-joyride would fail to
- * spotlight (tooltip never renders).
+ * Each stop highlights its own nav item and puts the tooltip to its right with
+ * an arrow. A whole-page (`frame-main`) target forced `center` placement: no
+ * arrow, and the card sat over the page's own controls (rc.4 walk F-6).
  */
-const PAGE_SPOTLIGHT = '[data-testid="frame-main"]';
+const navAnchor = (id: string) => `[data-guide-anchor="nav.${id}"]`;
 
 export const ORIENTATION_STOPS: OrientationStop[] = [
   {
     route: '/inbox',
-    target: PAGE_SPOTLIGHT,
+    target: navAnchor('inbox'),
     title: () => m.onboarding_walk_stop_inbox_title(),
     body: () => m.onboarding_walk_stop_inbox_body(),
-    placement: 'center',
+    placement: 'right',
   },
   {
     route: '/sessions',
-    target: PAGE_SPOTLIGHT,
+    target: navAnchor('sessions'),
     title: () => m.onboarding_walk_stop_sessions_title(),
     body: () => m.onboarding_walk_stop_sessions_body(),
-    placement: 'center',
+    placement: 'right',
   },
   {
     route: '/calibration',
-    target: PAGE_SPOTLIGHT,
+    target: navAnchor('calibration'),
     title: () => m.onboarding_walk_stop_calibration_title(),
     body: () => m.onboarding_walk_stop_calibration_body(),
-    placement: 'center',
+    placement: 'right',
   },
   {
     route: '/targets',
-    target: PAGE_SPOTLIGHT,
+    target: navAnchor('targets'),
     title: () => m.onboarding_walk_stop_targets_title(),
     body: () => m.onboarding_walk_stop_targets_body(),
-    placement: 'center',
+    placement: 'right',
   },
   {
     route: '/projects',
-    target: PAGE_SPOTLIGHT,
+    target: navAnchor('projects'),
     title: () => m.onboarding_walk_stop_projects_title(),
     body: () => m.onboarding_walk_stop_projects_body(),
-    placement: 'center',
+    placement: 'right',
   },
   {
     // No route: the final stop stays on /projects and spotlights the sidebar

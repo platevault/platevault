@@ -46,30 +46,3 @@ export const actions = style({
   flexShrink: 0,
   flexWrap: 'wrap',
 });
-
-export const stats = style({
-  display: 'flex',
-  gap: 'var(--pv-sp-4)',
-  marginBottom: 'var(--pv-sp-4)',
-  flexWrap: 'wrap',
-});
-
-export const stat = style({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '1px',
-});
-
-export const statValue = style({
-  fontSize: 'var(--pv-text-md)',
-  fontWeight: 'var(--pv-weight-semibold)',
-  fontVariantNumeric: 'tabular-nums',
-});
-
-export const statLabel = style({
-  fontSize: 'var(--pv-text-xs)',
-  color: vars.textMuted,
-  textTransform: 'uppercase',
-  letterSpacing: 'var(--pv-tracking-normal)',
-  fontWeight: 'var(--pv-weight-medium)',
-});

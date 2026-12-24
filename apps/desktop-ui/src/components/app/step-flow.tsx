@@ -54,7 +54,7 @@ import { Refusal } from "./refusal"
  */
 export type StepAccess = "current" | "open" | "reopenable" | "locked" | "read-only"
 
-export function stepAccess(flow: StepFlow, stepId: string): StepAccess {
+function stepAccess(flow: StepFlow, stepId: string): StepAccess {
   if (flow.proceed === null) return "read-only"
   if (stepId === flow.current) return "current"
   if (!flow.ordered) return "open"
@@ -103,7 +103,7 @@ function openBefore(flow: StepFlow, stepId: string): FlowStep[] {
  * Null once the flow is finished. Call it during render, so the words follow
  * the language.
  */
-export function flowProceed(flow: StepFlow): Action | null {
+function flowProceed(flow: StepFlow): Action | null {
   const proceed = flow.proceed
   if (!proceed) return null
   const gate = stepOf(flow, flow.current)?.gate
@@ -119,7 +119,7 @@ export function flowProceed(flow: StepFlow): Action | null {
  * selection step has no Skip: proceeding with nothing selected skips it. Skip
  * is never primary.
  */
-export function flowSkip(flow: StepFlow): Action | undefined {
+function flowSkip(flow: StepFlow): Action | undefined {
   if (!flow.skip || flow.proceed === null || !stepOf(flow, flow.current)?.optional) return undefined
   return { ...flow.skip, kind: "standard" }
 }
@@ -130,7 +130,7 @@ export function flowSkip(flow: StepFlow): Action | undefined {
  * or a failure stays on the step. Without `next` (local steps, or a terminal
  * action that turns the page read-only) they are `flowProceed` and `flowSkip`.
  */
-export function useFlowActions(flow: StepFlow): { proceed: Action | null; skip: Action | undefined } {
+function useFlowActions(flow: StepFlow): { proceed: Action | null; skip: Action | undefined } {
   const follow = useFollowLink()
   const proceed = flowProceed(flow)
   const skip = flowSkip(flow)

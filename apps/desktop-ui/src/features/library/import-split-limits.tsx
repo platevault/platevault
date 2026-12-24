@@ -7,7 +7,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
-import { type ActionResult, data, failureOf, type ImportOperation_Serialize, type ImportSession_Serialize, library, type SplitLimits } from "@/api/ipc"
+import { type ActionResult, data, failureOf, type ImportOperation_Serialize, type ImportSession_Serialize, library, libraryReads, type SplitLimits } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionBar } from "@/components/app/actions"
@@ -32,7 +32,7 @@ const CENTRE_MAX = 60
 const ROTATION_MAX = 90
 
 /** The import's accepted limits, with a null limit read as the default. */
-export function acceptedLimits(limits: SplitLimits): Limits {
+function acceptedLimits(limits: SplitLimits): Limits {
   return { maxCentreOffsetArcmin: limits.maxCentreOffsetArcmin ?? DEFAULT.maxCentreOffsetArcmin, maxRotationDeg: limits.maxRotationDeg ?? DEFAULT.maxRotationDeg }
 }
 
@@ -59,7 +59,7 @@ export function useSplitDraft(op: ImportOperation_Serialize) {
   // No previous data is kept: a reply belongs to the limits in its key, so a late reply for older limits is never shown.
   const preview = useQuery({
     queryKey: [...libraryKey("importSplitPreview", op.id, current ?? accepted), op.revision],
-    queryFn: () => data(library.importSplitPreview(op.id, current ?? accepted)),
+    queryFn: () => data(libraryReads.importSplitPreview(op.id, current ?? accepted)),
     enabled: current !== null,
   })
   /** The preview answers the limits now on the sliders. */

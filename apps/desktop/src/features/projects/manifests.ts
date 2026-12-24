@@ -55,7 +55,7 @@ export async function getProjectNote(
 }
 
 /** `project.note.update` — replace the project's free-text notes (spec 024). */
-export async function updateProjectNote(
+async function updateProjectNote(
   req: ProjectNoteUpdateRequest,
 ): Promise<ProjectNoteUpdateResult> {
   return unwrap(await commands.noteUpdate(req));

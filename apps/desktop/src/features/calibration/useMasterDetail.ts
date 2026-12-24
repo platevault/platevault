@@ -48,7 +48,7 @@ function missingFlagLabel(flag: CalibrationMatchMissingFlag): string {
   }
 }
 
-export interface DetailState {
+interface DetailState {
   confirmedNames: string[];
   compatibleNames: string[];
   loading: boolean;

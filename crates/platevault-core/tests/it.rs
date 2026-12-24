@@ -46,6 +46,8 @@ mod archive_destinations;
 #[path = "calendar.rs"]
 mod calendar;
 
+// Its one test is Unix-only: master adoption is unsupported elsewhere.
+#[cfg(unix)]
 #[path = "calibration_import.rs"]
 mod calibration_import;
 
@@ -84,6 +86,9 @@ mod custody_smb;
 
 #[path = "duplicate_scan.rs"]
 mod duplicate_scan;
+
+#[path = "f17_load.rs"]
+mod f17_load;
 
 #[path = "firstrun_no_criteria.rs"]
 mod firstrun_no_criteria;
@@ -181,6 +186,9 @@ mod network;
 #[path = "planning_library.rs"]
 mod planning_library;
 
+#[path = "planning_moon_separation.rs"]
+mod planning_moon_separation;
+
 #[path = "planning_obstruction_floor.rs"]
 mod planning_obstruction_floor;
 
@@ -249,6 +257,9 @@ mod session_matching;
 
 #[path = "source_paths.rs"]
 mod source_paths;
+
+#[path = "site_time_zone.rs"]
+mod site_time_zone;
 
 #[path = "state_boundaries.rs"]
 mod state_boundaries;
