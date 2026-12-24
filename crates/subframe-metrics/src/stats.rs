@@ -3,7 +3,7 @@
 
 //! Order statistics, clipped background and pair-difference noise (R7).
 
-use crate::{Category, MaskCounts, Params, Samples};
+use crate::{Category, Layout, MaskCounts, Params, Samples};
 
 /// The median of `values`, reordering them. Even counts average the two
 /// middle values.
@@ -144,41 +144,69 @@ fn pair_median(diffs: &mut [f64]) -> Spread {
     }
 }
 
+/// Background noise: one value for the frame and, for a 2x2 mosaic, one per
+/// phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Noise {
+    /// The noise of a mono plane, or the median of the four phases of a mosaic.
+    pub frame: f64,
+    /// A mosaic's noise per phase `(y % 2) * 2 + x % 2`.
+    pub phases: Option<[f64; 4]>,
+}
+
 /// The noise of the plane, `1.4826 * MAD(x[i,j] - x[i,j+1]) / sqrt(2)` on
 /// valid pairs, taken horizontally and vertically (the lower value), or
 /// `None` when the plane is constant, noiseless at its resolution or has no
 /// valid pair (PIX-FR-19). A star or hot pixel touches a few pairs, which the
-/// median ignores, and a gradient adds a constant to every difference.
+/// median ignores, and a gradient adds a constant to every difference. A 2x2
+/// mosaic pairs samples 2 apart, so both share a phase, and reports the noise
+/// of each phase and their median; `None` unless all four phases have one.
 #[must_use]
-pub fn pair_noise<S: Samples>(samples: &S, params: &Params) -> Option<f64> {
+pub fn pair_noise<S: Samples>(samples: &S, params: &Params) -> Option<Noise> {
     let width = samples.width() as usize;
     let height = samples.height() as usize;
-    let mut diffs = Vec::new();
-    let mut spreads = [Spread::Empty; 2];
-    for (vertical, spread) in spreads.iter_mut().enumerate() {
-        let (across, down) = if vertical == 1 { (0, 1) } else { (1, 0) };
-        diffs.clear();
+    let mosaic = samples.layout() == Layout::Mosaic2x2;
+    let step = if mosaic { 2 } else { 1 };
+    let mut groups = vec![Vec::new(); if mosaic { 4 } else { 1 }];
+    let mut spreads = [[Spread::Empty; 2]; 4];
+    for vertical in 0..2 {
+        let (across, down) = if vertical == 1 { (0, step) } else { (step, 0) };
+        groups.iter_mut().for_each(Vec::clear);
         for y in 0..height.saturating_sub(down) {
             for x in 0..width.saturating_sub(across) {
-                let index = y * width + x;
-                let next = (y + down) * width + x + across;
-                if let ((a, Category::Valid), (b, Category::Valid)) =
-                    (samples.value_at(index), samples.value_at(next))
-                {
-                    diffs.push((a - b).abs());
+                let phase = if mosaic { (y % 2) * 2 + x % 2 } else { 0 };
+                let first = samples.value_at(y * width + x);
+                let second = samples.value_at((y + down) * width + x + across);
+                if let ((a, Category::Valid), (b, Category::Valid)) = (first, second) {
+                    if let Some(group) = groups.get_mut(phase) {
+                        group.push((a - b).abs());
+                    }
                 }
             }
         }
-        *spread = pair_median(&mut diffs);
-    }
-    let lowest = match spreads {
-        [Spread::Noiseless, _] | [_, Spread::Noiseless] | [Spread::Empty, Spread::Empty] => {
-            return None
+        for (group, spread) in groups.iter_mut().zip(&mut spreads) {
+            let [by_row, by_column] = spread;
+            *(if vertical == 1 { by_column } else { by_row }) = pair_median(group);
         }
-        [Spread::Median(a), Spread::Median(b)] => a.min(b),
-        [Spread::Median(value), Spread::Empty] | [Spread::Empty, Spread::Median(value)] => value,
-    };
-    Some(params.mad_to_sigma * lowest / std::f64::consts::SQRT_2)
+    }
+    let mut sigmas = [0.0; 4];
+    for (sigma, spread) in sigmas.iter_mut().zip(&spreads).take(groups.len()) {
+        let lowest = match *spread {
+            [Spread::Noiseless, _] | [_, Spread::Noiseless] | [Spread::Empty, Spread::Empty] => {
+                return None
+            }
+            [Spread::Median(a), Spread::Median(b)] => a.min(b),
+            [Spread::Median(value), Spread::Empty] | [Spread::Empty, Spread::Median(value)] => {
+                value
+            }
+        };
+        *sigma = params.mad_to_sigma * lowest / std::f64::consts::SQRT_2;
+    }
+    if mosaic {
+        Some(Noise { frame: median(&sigmas)?, phases: Some(sigmas) })
+    } else {
+        Some(Noise { frame: sigmas.first().copied()?, phases: None })
+    }
 }
 
 #[cfg(test)]
