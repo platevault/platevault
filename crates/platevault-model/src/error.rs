@@ -44,6 +44,13 @@ pub enum LibraryError {
     StalePrefill { session_id: Uuid, current: Option<Uuid> },
     #[error("filesystem identity conflict: {0}")]
     IdentityConflict(String),
+    /// An `identity_conflict` refusing a location root whose filesystem (exFAT,
+    /// `ReFS`) has no remount-stable folder ID, so a replaced folder or swapped
+    /// drive could not be told from the original. The response carries
+    /// [`IdentityConflictReason::NoStableFolderId`]; `detail` is the English
+    /// diagnostic.
+    #[error("filesystem identity conflict: {detail}")]
+    NoStableFolderId { detail: String },
     /// An `identity_conflict` refusing Open: View entries the application
     /// would read no longer match their Apply snapshot (PREP-FR-10). The
     /// response names the first of them and counts the rest; `detail` is
@@ -240,12 +247,24 @@ pub struct ErrorResponse {
     /// since Apply; boxed so the response stays below the workspace's
     /// `large-error-threshold`.
     pub drift: Option<Box<ViewDrift>>,
+    /// Why an `identity_conflict` refusal happened, when the client words it
+    /// specially (the Add library folder dialog offers Import instead).
+    pub identity_reason: Option<IdentityConflictReason>,
     /// Why an `invalid_input` refusal of a master version or Hide refused,
     /// and the master it names; boxed like `drift`.
     pub master_refusal: Option<Box<MasterRefusal>>,
     // Every approved item a Trash conflict turned back: its id and path,
     // and why (gone or changed since its review).
     pub refused: Box<[TrashRefusal]>,
+}
+
+/// The typed reason of an `identity_conflict` the client words specially.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum IdentityConflictReason {
+    /// The volume's filesystem (exFAT, `ReFS`) gives folders no stable ID.
+    NoStableFolderId,
 }
 
 /// Why a master cannot be added as a version or hidden (CAL-FR-14,
@@ -475,7 +494,7 @@ impl LibraryError {
             | Self::WindowConflict { .. }
             | Self::ApprovalRefused { .. }
             | Self::StalePrefill { .. } => LibraryErrorCode::Conflict,
-            Self::IdentityConflict(_) | Self::ViewDrift { .. } => {
+            Self::IdentityConflict(_) | Self::NoStableFolderId { .. } | Self::ViewDrift { .. } => {
                 LibraryErrorCode::IdentityConflict
             }
             Self::AccessDenied(_) => LibraryErrorCode::AccessDenied,
@@ -516,6 +535,7 @@ impl LibraryError {
             correction: None,
             field: None,
             drift: None,
+            identity_reason: None,
             master_refusal: None,
             refused: Box::default(),
         };
@@ -552,6 +572,9 @@ impl LibraryError {
                 response.master_refusal = Some(Box::new(refusal.clone()));
             }
             Self::ViewDrift { drift, .. } => response.drift = Some(drift.clone()),
+            Self::NoStableFolderId { .. } => {
+                response.identity_reason = Some(IdentityConflictReason::NoStableFolderId);
+            }
             Self::OwnCopy { operation_id, .. } => response.identity = Some(*operation_id),
             _ => {}
         }
