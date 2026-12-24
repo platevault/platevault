@@ -122,6 +122,53 @@ fn level_1_means_each_channel_over_the_valid_cells() {
     assert_eq!(masks, None);
 }
 
+/// A 6x6 mosaic is 3x3 cells; level 1 bins 2x2 cells, so the right column and
+/// bottom row of output pixels are partial blocks. Without the clamp to the
+/// cell grid the last block reads past the plane (PIX-FR-25 block mean).
+#[test]
+fn level_1_partial_edge_blocks_average_only_the_cells_they_hold() {
+    let values = (0..36_u16).map(|i| 4 * (i + 1)).collect();
+    let mut mosaic = plane(6, 6, StoredSamples::U16(values), evidence("RGGB", None, None, None));
+    mosaic.saturation = Saturation { level: None, source: SaturationSource::TypeMaximum };
+    assert_eq!(colour_grid(&mosaic, 1), Some((2, 2)));
+    let (data, masks) = render(&mosaic, 1);
+    // (x, y) holds 4 * (6y + x + 1). Block (0,0) has 4 cells, (1,0) and (0,1)
+    // two, (1,1) one: for example R of (1,0) is mean(4*5, 4*17) = 44.
+    assert_eq!(data, [32, 46, 60, 44, 58, 72, 104, 118, 132, 116, 130, 144]);
+    assert_eq!(masks, None);
+}
+
+/// An odd width and height drop the last column and row: 5x5 is 2x2 cells.
+#[test]
+fn odd_dimensions_render_whole_cells_only() {
+    let values = (0..25_u16).map(|i| 2 * (i + 1)).collect();
+    let mosaic = plane(5, 5, StoredSamples::U16(values), evidence("RGGB", None, None, None));
+    assert_eq!(colour_grid(&mosaic, 0), Some((2, 2)));
+    let (data, masks) = render(&mosaic, 0);
+    assert_eq!(data, [2, 8, 14, 6, 12, 18, 22, 28, 34, 26, 32, 38]);
+    assert_eq!(masks, None);
+}
+
+/// Worst category wins whatever the visit order: +inf beats -inf, -inf beats
+/// saturated, and a saturated red site (visited first) loses to a NaN blue
+/// site (visited last).
+#[test]
+fn the_worst_category_wins_in_any_visit_order() {
+    let mut values: Vec<f32> = (0..16_u8).map(|i| f32::from(2 * (i + 1))).collect();
+    values[1] = f32::NEG_INFINITY; // cell 0: -inf green first ...
+    values[4] = f32::INFINITY; // ... then +inf green
+    values[2] = f32::NEG_INFINITY; // cell 1: -inf red ...
+    values[7] = 200.0; // ... and a saturated blue
+    values[8] = 200.0; // cell 2: saturated red, visited first ...
+    values[13] = f32::NAN; // ... then a NaN blue, visited last
+    values[10] = 200.0; // cell 3: saturated red ...
+    values[11] = f32::NEG_INFINITY; // ... and -inf green, visited later
+    let mosaic = plane(4, 4, StoredSamples::F32(values), evidence("RGGB", None, None, None));
+    let (_, masks) = render(&mosaic, 0);
+    // Codes: NaN 1, +inf 2, -inf 3, saturated 5.
+    assert_eq!(masks, Some(vec![2, 3, 1, 3]));
+}
+
 #[test]
 fn the_reference_frame_renders_to_1562_by_1044() {
     // Only the geometry is read: no samples are decoded.
