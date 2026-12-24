@@ -3101,6 +3101,7 @@
   "measure_metric_hfr": "HFR",
   "measure_metric_eccentricity": "Excentricidade",
   "measure_metric_star_count": "Contagem de estrelas",
+  "measure_metric_noise": "Ruído",
   "measure_metric_background": "Fundo",
   "measure_metric_snr": "SNR",
   "measure_not_reported": "Não informado",

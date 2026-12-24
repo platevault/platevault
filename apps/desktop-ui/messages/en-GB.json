@@ -2923,6 +2923,7 @@
   "measure_metric_hfr": "HFR",
   "measure_metric_eccentricity": "Eccentricity",
   "measure_metric_star_count": "Star count",
+  "measure_metric_noise": "Noise",
   "measure_metric_background": "Background",
   "measure_metric_snr": "SNR",
   "measure_not_reported": "Not reported",
