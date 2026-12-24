@@ -14,7 +14,15 @@ include = ["/src/**/*.rs", "/tests/**/*.rs", "/README.md", "/LICENSE", "/Cargo.t
 [lib]
 path = "src/lib.rs"
 
+[features]
+# Seeded synthetic frames for tests and qualification. Test-only: no release
+# build enables it.
+fixtures = []
+
 [dependencies]
+
+[dev-dependencies]
+subframe-metrics = { path = ".", features = ["fixtures"] }
 
 [lints]
 workspace = true

@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 # Seeded synthetic frames and FITS/XISF writers for qualification and
 # integration tests. Test-only: no release build enables it.
-fixtures = []
+fixtures = ["subframe-metrics/fixtures"]
 
 [dependencies]
 fits-header = "0.5.0"
