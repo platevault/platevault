@@ -23,6 +23,7 @@ import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/for
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
+import { FILTER_NAME_MAX } from "./equipment-sections"
 import { readError } from "./parts"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
@@ -138,9 +139,9 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
 export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, refusing } = useDialogForm<{ bands: Band[] }>(open, () => ({ bands: guessBands(value) }))
+  const { values, set, refusing } = useDialogForm<{ name: string; bands: Band[] }>(open, () => ({ name: value.slice(0, FILTER_NAME_MAX), bands: guessBands(value) }))
   const label = m.settings_save()
-  const errors = { bands: values.bands.length > 0 ? undefined : m.equipment_pick_band() }
+  const errors = { bands: values.bands.length > 0 ? undefined : m.equipment_pick_band(), name: values.name.trim() ? undefined : m.settings_name_required() }
   // While a save's outcome is unknown (its reply was lost), the request is
   // held as sent: its filter list, list revision and submission id
   // (PLAN-EQ-FR-06). Retry sends it again unchanged, never rebuilt over a
@@ -154,7 +155,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
     const sending = held.current ?? {
       filters: [
         ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, bands: f.bands })),
-        { id: null, createId: createId.current, name: value, matchValues: [value], bands: values.bands },
+        { id: null, createId: createId.current, name: values.name.trim(), matchValues: [value], bands: values.bands },
       ],
       revision: rig.filters.revision,
       submissionId: crypto.randomUUID(),
@@ -178,7 +179,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
         run: () => refusing(settingsWrite(client, save), {}),
       }}
     >
-      <TextField label={m.equipment_name()} value={value} onChange={() => undefined} readOnly />
+      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} disabled={unknownOutcome} error={errors.name} />
       <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} error={errors.bands} />
     </FormDialog>
   )
