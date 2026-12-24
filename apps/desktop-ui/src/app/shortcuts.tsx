@@ -21,6 +21,7 @@ import { SwitchField } from "@/components/app/fields"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import type { Messages } from "@/lib/i18n"
+import { hotkeyCaps, HOTKEYS } from "./hotkeys"
 import { ALL_NAV_ITEMS, isRoutable, type NavItem, useRoutable } from "./navigation"
 import { getPreferences, setSingleKeyShortcuts, useMessages, usePreferences } from "./preferences"
 import { closePanel, openPanel, toggleSidebar, useShellUi } from "./ui-state"
@@ -30,16 +31,10 @@ function platform(): string {
   return typeof navigator !== "undefined" ? navigator.platform : ""
 }
 
-const isMac = /Mac|iPhone|iPad/.test(platform())
-
 /** True on Windows, where symlinks need Developer Mode (setup's Locations step). Read when called, so a test can stub the platform. */
 export function onWindows(): boolean {
   return /^Win/.test(platform())
 }
-/** The modifier's key-cap legend, printed on the key and the same in every shipped locale. */
-export const MOD_LABEL = isMac ? "⌘" : "Ctrl"
-/** The command palette's chord, as printed on the keys. */
-export const PALETTE_SHORTCUT = `${MOD_LABEL} K`
 
 /** How long the `G` of a go-to sequence waits for its second key. */
 const GO_TO_WAIT_MS = 1200
@@ -221,41 +216,32 @@ export function useGlobalShortcuts() {
   }, [router])
 }
 
-/** One shortcut: what it does, and its chords as printed on the caps; a row with two chords takes either. */
-export interface Shortcut {
+/** One row of the table: what a registry entry does, and its chords as printed on the caps; a row with two chords takes either. */
+interface ShortcutRow {
+  id: string
   keys: string[][]
   label: string
 }
 
-/** The app's shortcuts in the chosen language; a go-to key is listed once its page is registered. */
-function appShortcuts(m: Messages, routable: (to: string) => boolean): Shortcut[] {
-  return [
-    { keys: [[MOD_LABEL, "K"]], label: m.shortcuts_search() },
-    { keys: [[MOD_LABEL, "↩"]], label: m.shortcuts_proceed() },
-    { keys: [["⌃", "1-9"]], label: m.shortcuts_go_to_step() },
-    { keys: [["?"]], label: m.shortcuts_show() },
-    { keys: [["/"]], label: m.shortcuts_focus_search() },
-    { keys: [["["]], label: m.shortcuts_toggle_sidebar() },
-    { keys: [["⇧", "F10"]], label: m.shortcuts_context_menu() },
-    ...ALL_NAV_ITEMS.filter((item) => routable(item.to)).map((item) => ({ keys: [["G", item.goKey.toUpperCase()]], label: m.shortcuts_go_to({ name: item.label }) })),
-    { keys: [["↑"], ["↓"]], label: m.shortcuts_move_rows() },
-    { keys: [[m.key_home()], [m.key_end()]], label: m.shortcuts_first_last_row() },
-    { keys: [[m.key_page_up()], [m.key_page_down()]], label: m.shortcuts_page_rows() },
-    { keys: [["↩"]], label: m.shortcuts_open_row() },
-    { keys: [[m.key_space()]], label: m.shortcuts_select_row() },
-    { keys: [[m.key_escape()]], label: m.shortcuts_close() },
-  ]
+/** The registry's entries in the chosen language. The go-to entry is one row per page, once its page is registered. */
+function registryRows(m: Messages, routable: (to: string) => boolean): ShortcutRow[] {
+  return HOTKEYS.flatMap((hotkey): ShortcutRow[] => {
+    const keys = hotkeyCaps(hotkey.id, m)
+    // Every other label is a message with no inputs (hotkeys.test.ts reads each from both catalogues).
+    if (hotkey.id !== "go-to") return [{ id: hotkey.id, keys, label: (m[hotkey.message] as () => string)() }]
+    return ALL_NAV_ITEMS.filter((item) => routable(item.to)).map((item) => ({
+      id: `${hotkey.id}:${item.goKey}`,
+      keys: keys.map((chord) => [...chord, item.goKey.toUpperCase()]),
+      label: m.shortcuts_go_to({ name: item.label }),
+    }))
+  })
 }
 
-interface ShortcutRow extends Shortcut {
-  id: string
-}
-
-/** Every app shortcut in one table. */
+/** Every hotkey in the registry in one table. */
 export function ShortcutsTable() {
   const m = useMessages()
   const routable = useRoutable()
-  const rows: ShortcutRow[] = appShortcuts(m, routable).map((row, index) => ({ ...row, id: `app:${index}` }))
+  const rows = registryRows(m, routable)
   const columns: Column<ShortcutRow>[] = [
     { id: "action", header: m.shortcuts_col_action(), rowHeader: true, sortValue: (row) => row.label, cell: (row) => row.label },
     {
