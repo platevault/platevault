@@ -1250,6 +1250,16 @@ export const commands = {
 	 */
 	pixFrameStars: (assetId: string) => typedError<FrameStars_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_frame_stars", { assetId })),
 	/**
+	 *  Per-zone summaries of the valid record's stars: count, median FWHM,
+	 *  eccentricity, HFR and background, and mean angle, null below three fitted
+	 *  stars.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown asset; `InvalidInput` for too many zones or a
+	 *  zone that is not finite or has no area.
+	 */
+	pixFrameTiles: (assetId: string, zones: FrameZone[]) => typedError<FrameTiles, ErrorResponse>(__TAURI_INVOKE("pix_frame_tiles", { assetId, zones })),
+	/**
 	 *  Observed, fitted and residual arrays of one recorded star.
 	 * 
 	 *  # Errors
@@ -6684,6 +6694,16 @@ export type FrameThumbnail_Serialize = {
 	decodedAt: string,
 };
 
+/**
+ *  Per-zone summaries of a frame's valid record, in the order of the zones
+ *  asked for; empty zones when the frame has no valid record.
+ */
+export type FrameTiles = {
+	assetId: string,
+	measurementId: string | null,
+	tiles: ZoneSummary[],
+};
+
 /**  The user's explicit accept of one frame's suggested type (FR-007). */
 export type FrameTypeChoice = {
 	assetId: string,
@@ -6691,6 +6711,14 @@ export type FrameTypeChoice = {
 	frameType: SuggestedFrameType,
 	/**  The user knowingly replaces the type the frame already records (FR-007). */
 	replaceRecorded: boolean,
+};
+
+/**  A half-open pixel rectangle of a frame, in storage pixels. */
+export type FrameZone = {
+	x0: number | null,
+	y0: number | null,
+	width: number | null,
+	height: number | null,
 };
 
 /**
@@ -15152,6 +15180,34 @@ export type Writability = { state: "writable" } | { state: "not_writable"; detai
  *  failed write still blocks only its item.
  */
 { state: "unknown"; detail: string };
+
+/**  One detected star inside a zone. */
+export type ZoneStar = {
+	index: number,
+	x: number | null,
+	y: number | null,
+	state: StarState,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	angleDeg: number | null,
+};
+
+/**
+ *  The summary of one zone. Every median and the mean angle are null below
+ *  three fitted stars. There is no noise value: the stars carry none.
+ */
+export type ZoneSummary = {
+	zone: FrameZone,
+	/**  Fitted and failed stars inside the zone. */
+	stars: ZoneStar[],
+	fittedCount: number,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	hfrPx: number | null,
+	background: number | null,
+	/**  Mean major-axis angle in `[0, 180)`. */
+	angleDeg: number | null,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {
