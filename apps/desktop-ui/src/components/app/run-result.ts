@@ -95,6 +95,7 @@ export function failureMessage(m: Messages, failure: RunFailure): string {
   if (failure.source !== "library") return m.action_failure_unreachable()
   recordFailure(failure)
   if (failure.error.masterRefusal?.reason === "camera_conflict") return m.action_failure_camera_conflict()
+  if (failure.error.identityReason === "no_stable_folder_id") return m.action_failure_no_stable_folder_id()
   const code = String(failure.error.code)
   const resolve = Object.hasOwn(LIBRARY_FAILURE, code) ? LIBRARY_FAILURE[code as LibraryErrorCode] : undefined
   return resolve ? resolve(m) : m.action_failure_unknown()

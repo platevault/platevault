@@ -38,6 +38,9 @@ const KEY_VERSION: &str = "capture-v1";
 
 /// Night is the header `DATE-LOC` calendar date under a local-noon boundary.
 pub const BASIS_DATE_LOC: &str = "date-loc-noon";
+/// Night is `DATE-OBS` read in the selected Site's IANA zone under a
+/// local-noon boundary (the single rule, `sessions::observing_night_in_zone`).
+pub const BASIS_SITE_ZONE: &str = "site-zone-noon";
 /// Night is `DATE-OBS` shifted by the header site longitude (east positive)
 /// under a mean-solar-noon boundary.
 pub const BASIS_LONGITUDE: &str = "longitude-mean-solar-noon";
@@ -204,7 +207,7 @@ pub(crate) fn group_frames<'a>(
 ) -> GroupingResult {
     let mut buckets: BTreeMap<CaptureKey, Bucket> = BTreeMap::new();
     for (index, frame) in frames.iter().enumerate() {
-        let capture = derive(frame.metadata);
+        let capture = derive(frame.metadata, None);
         let bucket = buckets.entry(capture.key).or_insert_with(|| Bucket {
             date_basis: capture.date_basis,
             lights: capture.light,
@@ -325,7 +328,7 @@ struct Capture {
     provisional: Vec<String>,
 }
 
-fn derive(meta: &CaptureMetadata) -> Capture {
+fn derive(meta: &CaptureMetadata, site_zone: Option<&str>) -> Capture {
     let mut key =
         KeyWriter { key: KEY_VERSION.to_owned(), provisional: Vec::new(), raw: &meta.raw };
 
@@ -339,7 +342,7 @@ fn derive(meta: &CaptureMetadata) -> Capture {
         ImageTypeEvidence::Absent => key.unknown_from_header("type", Some("IMAGETYP")),
     }
 
-    let night = night(meta);
+    let night = night(meta, site_zone);
     key.provisional.extend(night.notes);
     match night.value {
         Some((date, basis)) => key.known("night", &format!("{date}@{basis}")),
@@ -514,13 +517,13 @@ struct Night {
 }
 
 /// The capture key a frame of `meta` groups under, as indexing derives it.
-pub(crate) fn capture_key(meta: &CaptureMetadata) -> CaptureKey {
-    derive(meta).key
+pub(crate) fn capture_key(meta: &CaptureMetadata, site_zone: Option<&str>) -> CaptureKey {
+    derive(meta, site_zone).key
 }
 
 /// The observing night sessions are keyed by, for naming templates' `{date}`.
-pub(crate) fn observing_night(meta: &CaptureMetadata) -> Option<Date> {
-    night(meta).value.map(|(date, _)| date)
+pub(crate) fn observing_night(meta: &CaptureMetadata, site_zone: Option<&str>) -> Option<Date> {
+    night(meta, site_zone).value.map(|(date, _)| date)
 }
 
 /// When a frame was captured, for capture order: `DATE-OBS` in UTC, else
@@ -536,9 +539,10 @@ fn capture_instant(meta: &CaptureMetadata) -> Option<PrimitiveDateTime> {
 /// Header-derived observing night; never consults the clock.
 ///
 /// Precedence: `DATE-LOC` with a time of day (local noon boundary), then
-/// `DATE-OBS` plus site longitude (mean solar noon), then the provisional UTC
+/// `DATE-OBS` in the Site zone when known (the one rule), else plus site
+/// longitude (mean solar noon, only for a Site with no zone), then the provisional UTC
 /// date of `DATE-OBS`. Skipped evidence is named in the notes.
-fn night(meta: &CaptureMetadata) -> Night {
+fn night(meta: &CaptureMetadata, site_zone: Option<&str>) -> Night {
     let mut notes = Vec::new();
     if let Some(raw) = meta.date_local.as_deref() {
         match parse_header_time(raw) {
@@ -563,6 +567,15 @@ fn night(meta: &CaptureMetadata) -> Night {
         _ => None,
     };
     if let Some(utc) = utc {
+        // The Site's own zone first: the one observing-night rule. The
+        // longitude rule below only serves a Site with no zone yet, and its
+        // distinct basis tag marks those keys for re-keying.
+        if let Some(zone) = site_zone {
+            match sessions::observing_night_in_zone(utc.assume_utc(), zone) {
+                Ok(date) => return Night { value: Some((date, BASIS_SITE_ZONE)), notes },
+                Err(error) => notes.push(format!("night: site zone {zone:?}: {error}")),
+            }
+        }
         match meta.site_longitude_deg.map(east_longitude) {
             Some(Some(longitude)) => {
                 let shift = Duration::seconds_f64(longitude * 240.0);
@@ -740,5 +753,40 @@ mod offset_tests {
     fn a_23_59_offset_is_a_real_zone() {
         assert_eq!(instant("2026-09-01T12:00:00+23:59"), Some(datetime!(2026-08-31 12:01:00)));
         assert_eq!(instant("2026-09-01T12:00:00-2359"), Some(datetime!(2026-09-02 11:59:00)));
+    }
+}
+
+#[cfg(test)]
+mod site_zone_tests {
+    use super::{night, BASIS_LONGITUDE, BASIS_SITE_ZONE};
+    use crate::CaptureMetadata;
+    use time::macros::date;
+
+    fn meta(date_obs: &str) -> CaptureMetadata {
+        CaptureMetadata {
+            date_obs: Some(date_obs.to_owned()),
+            site_longitude_deg: Some(151.2),
+            ..CaptureMetadata::default()
+        }
+    }
+
+    #[test]
+    fn site_zone_names_the_night_and_beats_the_longitude_rule() {
+        // 15:00Z on Dec 22 is 02:00 Dec 23 in Sydney (+11, DST): night of Dec 22.
+        let found = night(&meta("2026-12-22T15:00:00"), Some("Australia/Sydney"));
+        assert_eq!(found.value, Some((date!(2026 - 12 - 22), BASIS_SITE_ZONE)));
+    }
+
+    #[test]
+    fn no_zone_keeps_the_marked_longitude_fallback() {
+        let found = night(&meta("2026-12-22T15:00:00"), None);
+        assert_eq!(found.value.map(|(_, basis)| basis), Some(BASIS_LONGITUDE));
+    }
+
+    #[test]
+    fn unknown_zone_is_noted_and_falls_back() {
+        let found = night(&meta("2026-12-22T15:00:00"), Some("Not/AZone"));
+        assert_eq!(found.value.map(|(_, basis)| basis), Some(BASIS_LONGITUDE));
+        assert!(found.notes.iter().any(|n| n.contains("Not/AZone")));
     }
 }

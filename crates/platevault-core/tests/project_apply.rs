@@ -528,7 +528,7 @@ async fn adopted_siril_master_flat(world: &World) -> AdoptedMaster {
         .register_location(
             NativePath::from_path(&source_root),
             "Siril".into(),
-            LocationRole::Results,
+            LocationRole::Captures,
         )
         .await
         .unwrap();

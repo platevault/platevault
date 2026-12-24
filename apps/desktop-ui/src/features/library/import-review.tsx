@@ -162,7 +162,7 @@ type Write = <T>(call: () => Promise<ActionResult<T>>) => Promise<ActionResult<T
 
 function Destinations({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()
-  const roleName = (d: ImportDestination) => (d.role === "captures" ? m.import_captures_location() : d.role === "calibration" ? m.import_calibration_location() : m.status_role_results())
+  const roleName = (d: ImportDestination) => (d.role === "captures" ? m.import_captures_location() : m.import_calibration_location())
   const several = (d: ImportDestination) => op.destinations.filter((x) => x.role === d.role).length > 1
   const columns: Column<ImportDestination>[] = [
     { id: "location", header: m.import_destination(), rowHeader: true, truncate: true, sortValue: (d) => d.name, cell: (d) => d.name },

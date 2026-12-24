@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+use subframe_metrics::{Category, MaskCounts};
+
 /// The container a frame was decoded from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Container {
@@ -214,62 +216,6 @@ pub enum PlaneKind {
     Channel { index: u32, count: u32, color_space: Option<String> },
 }
 
-/// The validity category of one sample (R6). Masked samples are never
-/// replaced; statistics and fits read `Valid` samples only.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum Category {
-    Valid,
-    Nan,
-    PosInf,
-    NegInf,
-    Blank,
-    Saturated,
-}
-
-impl Category {
-    /// The display mask code: 0 for a valid sample, 1 to 5 for the masked
-    /// categories in declaration order.
-    #[must_use]
-    pub const fn code(self) -> u8 {
-        match self {
-            Self::Valid => 0,
-            Self::Nan => 1,
-            Self::PosInf => 2,
-            Self::NegInf => 3,
-            Self::Blank => 4,
-            Self::Saturated => 5,
-        }
-    }
-}
-
-/// Counts of masked samples per category.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct MaskCounts {
-    pub nan: u64,
-    pub pos_inf: u64,
-    pub neg_inf: u64,
-    pub blank: u64,
-    pub saturated: u64,
-}
-
-impl MaskCounts {
-    pub fn add(&mut self, category: Category) {
-        match category {
-            Category::Valid => {}
-            Category::Nan => self.nan += 1,
-            Category::PosInf => self.pos_inf += 1,
-            Category::NegInf => self.neg_inf += 1,
-            Category::Blank => self.blank += 1,
-            Category::Saturated => self.saturated += 1,
-        }
-    }
-
-    #[must_use]
-    pub const fn total(&self) -> u64 {
-        self.nan + self.pos_inf + self.neg_inf + self.blank + self.saturated
-    }
-}
-
 /// One sample read back: the stored value, the scaled value and its category.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
@@ -447,6 +393,39 @@ impl std::error::Error for PixelError {
             Self::Io(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+impl From<crate::Canceled> for PixelError {
+    fn from(_: crate::Canceled) -> Self {
+        Self::Canceled
+    }
+}
+
+impl crate::Samples for Plane {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// `Channel` maps to `Mono`: the measure wrapper refuses multi-plane
+    /// images before the call and clears star metrics of a lone channel.
+    fn layout(&self) -> crate::Layout {
+        match self.kind {
+            PlaneKind::CfaMosaic(_) => crate::Layout::Mosaic2x2,
+            PlaneKind::Mono | PlaneKind::Channel { .. } => crate::Layout::Mono,
+        }
+    }
+
+    fn saturation_known(&self) -> bool {
+        self.saturation.level.is_some()
+    }
+
+    fn value_at(&self, index: usize) -> (f64, Category) {
+        Self::value_at(self, index)
     }
 }
 

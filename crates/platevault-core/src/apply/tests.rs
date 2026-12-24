@@ -76,6 +76,11 @@ fn one_copy_with_three_corrected_fields_lists_three_values() {
     assert_eq!(fields, ["equipment", "filter", "object"]);
 }
 
+/// The host's Apply probes without the Project folder guard. A macOS temp
+/// folder sits under `/var`, a system folder, so the guard would refuse every
+/// `tempdir()` here; the guard has its own tests below and in `project_folder`.
+const UNGUARDED: Os = Os { parent_guard: |_, _| None, ..Os::SYSTEM };
+
 #[allow(clippy::unnecessary_wraps)]
 fn developer_mode_off(_folder: &Path) -> std::io::Result<SymlinkCapability> {
     Ok(SymlinkCapability::DeveloperModeOff)
@@ -123,7 +128,7 @@ fn profile(behavior: InputBehavior, proven: bool) -> Profile {
 /// The blockers of a Project in `mode` whose View opens in `profile`,
 /// where symlinks can be made.
 fn blockers_with(parent: &Path, mode: ViewMode, profile: Option<Profile>) -> Vec<ApplyBlocker> {
-    let os = Os { symlinks: links_available, ..Os::SYSTEM };
+    let os = Os { symlinks: links_available, ..UNGUARDED };
     check(&ApplyInputs { profile, ..inputs(parent, mode) }, os).blockers
 }
 
@@ -246,7 +251,7 @@ fn apply_refuses_a_saved_parent_that_no_longer_passes_the_guard() {
 #[test]
 fn symlinks_mode_without_developer_mode_refuses_with_its_own_error() {
     let temp = tempfile::tempdir().unwrap();
-    let os = Os { symlinks: developer_mode_off, ..Os::SYSTEM };
+    let os = Os { symlinks: developer_mode_off, ..UNGUARDED };
     let checked = check(&inputs(temp.path(), ViewMode::Symlinks), os);
     assert_eq!(checked.blockers, [ApplyBlocker::SymlinksUnavailable]);
     let error = refusal(&checked.blockers);
@@ -263,7 +268,7 @@ fn symlinks_mode_without_developer_mode_refuses_with_its_own_error() {
 #[test]
 fn symlinks_mode_on_a_volume_without_links_refuses_naming_the_folder() {
     let temp = tempfile::tempdir().unwrap();
-    let os = Os { symlinks: no_links, ..Os::SYSTEM };
+    let os = Os { symlinks: no_links, ..UNGUARDED };
     let checked = check(&inputs(temp.path(), ViewMode::Symlinks), os);
     let parent = NativePath::from_path(temp.path());
     assert_eq!(checked.blockers, [ApplyBlocker::LinksUnsupported { path: parent.clone() }]);
@@ -286,14 +291,14 @@ fn siril() -> Profile {
 fn a_siril_project_in_copies_mode_needs_symlinks() {
     let temp = tempfile::tempdir().unwrap();
     let copies = || ApplyInputs { profile: Some(siril()), ..inputs(temp.path(), ViewMode::Copies) };
-    let off = Os { symlinks: developer_mode_off, ..Os::SYSTEM };
+    let off = Os { symlinks: developer_mode_off, ..UNGUARDED };
     assert_eq!(check(&copies(), off).blockers, [ApplyBlocker::SymlinksUnavailable]);
-    let none = Os { symlinks: no_links, ..Os::SYSTEM };
+    let none = Os { symlinks: no_links, ..UNGUARDED };
     assert_eq!(
         check(&copies(), none).blockers,
         [ApplyBlocker::LinksUnsupported { path: NativePath::from_path(temp.path()) }]
     );
-    let able = Os { symlinks: links_available, ..Os::SYSTEM };
+    let able = Os { symlinks: links_available, ..UNGUARDED };
     assert_eq!(check(&copies(), able).blockers, Vec::new());
 }
 

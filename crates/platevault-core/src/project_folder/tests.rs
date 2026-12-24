@@ -188,3 +188,20 @@ fn an_existing_parent_is_canonicalised_before_the_guard() {
     let missing = NativePath::from_path(&real.join("new"));
     assert_eq!(resolve_parent(&missing).unwrap(), missing);
 }
+
+/// PREP-AC-41: a stored default that is a file, or that no longer parses for
+/// this operating system, is `Missing`.
+#[test]
+fn a_stored_default_that_is_a_file_or_does_not_parse_is_missing() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    assert_eq!(
+        default_unavailable(&NativePath::from_path(&file), None),
+        Some(DefaultUnavailable::Missing),
+        "a file is not a folder"
+    );
+    let other_os =
+        if cfg!(windows) { unix("/data/projects") } else { windows(r"C:\Users\Sjors\Astro") };
+    assert_eq!(default_unavailable(&other_os, None), Some(DefaultUnavailable::Missing));
+}

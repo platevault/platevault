@@ -259,8 +259,8 @@ impl Library {
     /// Choose the location a role's items go to when the role has several.
     ///
     /// # Errors
-    /// `InvalidInput` for a retired location, one of another role or the
-    /// Results role; otherwise as [`Self::set_import_type`].
+    /// `InvalidInput` for a retired location, or one of another role;
+    /// otherwise as [`Self::set_import_type`].
     pub async fn choose_import_location(
         &self,
         id: Uuid,
@@ -270,10 +270,7 @@ impl Library {
     ) -> Result<ImportOperation, LibraryError> {
         self.preview_record(id, expected_revision).await?;
         let location = self.catalog().location(location_id).await?;
-        if role == LocationRole::Results
-            || location.role != role
-            || location.lifecycle != LocationLifecycle::Active
-        {
+        if location.role != role || location.lifecycle != LocationLifecycle::Active {
             return Err(LibraryError::InvalidInput(format!(
                 "{} is not an active {role:?} location",
                 location.name

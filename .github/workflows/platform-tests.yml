@@ -6,10 +6,10 @@ name: Platform tests (Windows + macOS)
 # queue was waiting on a 33 min Windows leg and a 61 min macOS leg. These run
 # before a release instead, so no version ships untested on those platforms.
 #
-# nightly.yml also calls it, for the Windows leg only, when main has moved since
-# the last green nightly: a Windows-only regression then shows within a day, not
-# at the next candidate. That run also writes the Windows rust-cache the
-# candidate run restores (main's cache is readable from a candidate tag).
+# nightly.yml also calls it, for both legs, when main has moved since the last
+# green nightly: a Windows- or macOS-only regression then shows within a day,
+# not at the next candidate. ci.yml checks only the OS-specific crates on those
+# OSes (os-macos, os-windows); this is the whole suite.
 #
 # release-candidate.yml calls this workflow for every release candidate, and its
 # `release/rc` verdict is red when either platform fails, which blocks the
@@ -27,7 +27,7 @@ on:
   workflow_call:
     inputs:
       os:
-        description: JSON list of runner labels for the legs. release-candidate.yml passes none (both); nightly.yml passes only windows-latest.
+        description: JSON list of runner labels for the legs. release-candidate.yml and nightly.yml pass none (both).
         type: string
         default: '["windows-latest","macos-latest"]'
       release-scripts:
@@ -72,12 +72,16 @@ jobs:
       # it. On Windows this previously manifested as a permanently-cached,
       # half-linked `commands-*.exe` failing every run with
       # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139) until the cache key was bumped.
-      # If this key is ever bumped again to escape a similarly poisoned cache,
-      # also purge the stale `v0-rust-rust-windows-latest-*` entries via
-      # `gh cache list` / `gh cache delete`.
+      #
+      # Restores the per-OS cache that ci.yml's os-macos and os-windows jobs
+      # save on a push to main (`ci-os-v1`; main's cache is readable from a
+      # candidate tag) and saves none: the 10 GB repository quota holds one
+      # cache per OS. If a key is ever bumped again to escape a poisoned cache,
+      # purge the stale entries via `gh cache list` / `gh cache delete`.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "rust-${{ matrix.os }}-v2"
+          shared-key: ci-os-v1
+          save-if: false
 
       - uses: pnpm/action-setup@v6
         with:

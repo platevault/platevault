@@ -22,7 +22,7 @@ import { readError } from "./parts"
 import { homeWrite, invalidateLibraryReads } from "./queries"
 
 /** The review moved since it was shown: reviewed again, nothing written. */
-export const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+export const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 
 export function OwnCopyTrash({ operationId, onTrashed }: { operationId: string; onTrashed: () => void }) {
   const m = useMessages()

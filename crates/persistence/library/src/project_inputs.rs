@@ -93,6 +93,20 @@ pub struct SessionAdd {
 }
 
 impl Catalog {
+    /// The parent folder last saved for a Project (PREP-FR-22), or `None`
+    /// while none was.
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog or a corrupt record.
+    pub async fn project_folder_default(&self) -> Result<Option<NativePath>> {
+        let mut conn = self.reader().await?;
+        let row: Option<String> =
+            sqlx::query_scalar("SELECT parent FROM project_folder_default WHERE id = 1")
+                .fetch_optional(&mut *conn)
+                .await?;
+        row.as_deref().map(from_json).transpose()
+    }
+
     /// What Project `id` holds as its intent, read in one snapshot.
     ///
     /// # Errors
@@ -410,6 +424,9 @@ impl Catalog {
             .bind(settings.parent.as_ref().map(to_json).transpose()?)
             .execute(&mut *conn)
             .await?;
+            if let Some(parent) = &settings.parent {
+                remember_project_folder(conn, parent).await?;
+            }
             commit_revision(conn, id, next).await?;
             read_desired_for_display(conn, id).await?
         });
@@ -616,4 +633,17 @@ async fn picker_candidates(conn: &mut SqliteConnection, id: Uuid) -> Result<Vec<
         });
     }
     Ok(found)
+}
+
+/// The Project folder default becomes `parent`, in the transaction that saved
+/// it as a Project's parent.
+async fn remember_project_folder(conn: &mut SqliteConnection, parent: &NativePath) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO project_folder_default (id, parent) VALUES (1, ?1) \
+         ON CONFLICT (id) DO UPDATE SET parent = excluded.parent",
+    )
+    .bind(to_json(parent)?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }

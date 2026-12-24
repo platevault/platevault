@@ -816,3 +816,380 @@ fn a_confirmed_off_field_target_is_assessed_beside_the_containment_rule() {
     );
     assert_eq!(state(without.as_slice(), holding.id), Some(AssociationState::Suggested));
 }
+
+/// M 33 (70′×42′) fills the field; the HII regions inside it (IC 131, IC 133)
+/// are small. The big object leads the offered candidates (rc.4 walk F-13).
+#[test]
+fn the_largest_object_in_the_field_leads_over_small_objects_inside_it() {
+    let frames = [header_pointed(Some("M 33"), 23.4621, 30.66)];
+    let offered = index().candidates_for_frames(&frames, &[]);
+    let names: Vec<&str> = offered.iter().map(|a| a.candidate.designation.as_str()).collect();
+    assert_eq!(names.first().copied(), Some("M 33"), "{names:?}");
+}
+
+/// M 33 centred just outside the field (1.3° off, field radius ≈ 1.12°) is
+/// still offered and still leads over the small objects inside it.
+#[test]
+fn a_large_object_just_outside_the_field_is_offered_and_leads() {
+    let frames = [header_pointed(Some("M 33"), 23.4621, 30.66 + 1.3)];
+    let offered = index().candidates_for_frames(&frames, &[]);
+    let names: Vec<&str> = offered.iter().map(|a| a.candidate.designation.as_str()).collect();
+    assert_eq!(names.first().copied(), Some("M 33"), "{names:?}");
+}
+
+// ── Coverage fixtures (F-13) ─────────────────────────────────────────────────
+//
+// Each row is one real field against the bundled seed. `first` leads the
+// offered list; `absent` is not offered. Scores print with --nocapture.
+
+fn long(mut frame: CaptureMetadata, focal_mm: f64) -> CaptureMetadata {
+    frame.focal_length_mm = Some(focal_mm);
+    frame
+}
+
+fn offered_at(
+    label: Option<&str>,
+    ra: f64,
+    dec: f64,
+    focal_mm: f64,
+) -> Vec<targets::TargetAssessment> {
+    index().candidates_for_frames(&[long(header_pointed(label, ra, dec), focal_mm)], &[])
+}
+
+fn offered_designations(offered: &[targets::TargetAssessment]) -> Vec<&str> {
+    offered.iter().map(|a| a.candidate.designation.as_str()).collect()
+}
+
+/// `(cover, fill, part)` of the named candidate.
+fn coverage_of(offered: &[targets::TargetAssessment], name: &str) -> Option<(f64, f64, bool)> {
+    offered.iter().find(|a| a.candidate.designation == name).and_then(|a| {
+        a.evidence.iter().find_map(|e| match e {
+            EvidenceItem::Coverage { cover, fill, part } => Some((*cover, *fill, *part)),
+            _ => None,
+        })
+    })
+}
+
+struct Fixture {
+    name: &'static str,
+    label: Option<&'static str>,
+    at: (f64, f64),
+    focal_mm: f64,
+    first: Option<&'static str>,
+    present: &'static [&'static str],
+    absent: &'static [&'static str],
+}
+
+/// Rows around M 31: parts of a large object, its satellites and the edge.
+fn fixtures_m31() -> Vec<Fixture> {
+    vec![
+        // M 31 fills a 400 mm field to 60 % and is 77 % inside it: a part of M 31.
+        Fixture {
+            name: "M31 centred, 400 mm",
+            label: None,
+            at: (10.6847, 41.2688),
+            focal_mm: 400.0,
+            first: Some("M 31"),
+            present: &[],
+            absent: &["M 32", "M 110"],
+        },
+        // A 2000 mm detail 0.5° off the centre: the enclosing object, as a part.
+        Fixture {
+            name: "M31 detail, 2000 mm",
+            label: None,
+            at: (10.6847, 41.2688 + 0.5),
+            focal_mm: 2000.0,
+            first: Some("M 31"),
+            present: &["M 31"],
+            absent: &[],
+        },
+        // The same detail south of M 31: M 31, not its satellite.
+        Fixture {
+            name: "M31 detail south, 2000 mm",
+            label: None,
+            at: (10.6847, 41.2688 - 0.5),
+            focal_mm: 2000.0,
+            first: Some("M 31"),
+            present: &["M 31"],
+            absent: &["M 32"],
+        },
+        // M 32 sits at the pointing of a 1000 mm frame of M 31: offered, but M 31 leads.
+        Fixture {
+            name: "M32 grazing in M31 frame, 1000 mm",
+            label: None,
+            at: (10.6743, 40.8652),
+            focal_mm: 1000.0,
+            first: Some("M 31"),
+            present: &["M 31", "M 32"],
+            absent: &[],
+        },
+        // The field is filled by M 32, M 31 only underlies it: M 32 wins.
+        Fixture {
+            name: "M32 fills the field, 12000 mm",
+            label: None,
+            at: (10.6743, 40.8652),
+            focal_mm: 12000.0,
+            first: Some("M 32"),
+            present: &["M 31", "M 32"],
+            absent: &[],
+        },
+        // Centred 1.45° off a 1.12° field: the edge keeps M 31 offered.
+        Fixture {
+            name: "M31 just outside, 400 mm",
+            label: None,
+            at: (10.6847, 41.2688 + 1.45),
+            focal_mm: 400.0,
+            first: Some("M 31"),
+            present: &["M 31"],
+            absent: &[],
+        },
+        // Far from M 31: nothing.
+        Fixture {
+            name: "beyond M31, 400 mm",
+            label: None,
+            at: (10.6847, 41.2688 + 2.0),
+            focal_mm: 400.0,
+            first: None,
+            present: &[],
+            absent: &["M 31"],
+        },
+    ]
+}
+
+/// Rows of whole objects, compact objects at the pointing and empty sky.
+fn fixtures_whole() -> Vec<Fixture> {
+    vec![
+        // M 33 whole in the field; IC 131 inside it has no measured extent and ranks last.
+        Fixture {
+            name: "M33 vs IC131, 400 mm",
+            label: Some("M 33"),
+            at: (23.4621, 30.66),
+            focal_mm: 400.0,
+            first: Some("M 33"),
+            present: &["M 33", "IC 131"],
+            absent: &[],
+        },
+        // M 33 centred 1.3° off: still offered at its edge.
+        Fixture {
+            name: "M33 off-centre, 400 mm",
+            label: None,
+            at: (23.4621, 30.66 + 1.3),
+            focal_mm: 400.0,
+            first: Some("M 33"),
+            present: &["M 33"],
+            absent: &[],
+        },
+        // Orion: M 42 leads, M 43 (no measured extent) follows.
+        Fixture {
+            name: "M42 with M43, 400 mm",
+            label: None,
+            at: (83.8221, -5.3911),
+            focal_mm: 400.0,
+            first: Some("M 42"),
+            present: &["M 43"],
+            absent: &[],
+        },
+        Fixture {
+            name: "M42 detail, 1000 mm",
+            label: None,
+            at: (83.8221, -5.3911),
+            focal_mm: 1000.0,
+            first: Some("M 42"),
+            present: &["M 42"],
+            absent: &[],
+        },
+        // The Crab (7′×5′) fills 0.2 % of a 400 mm field but sits on the pointing:
+        // a whole object at the pointing is offered however small it fills.
+        Fixture {
+            name: "Crab, 400 mm",
+            label: None,
+            at: (83.6331, 22.0145),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 1"],
+            absent: &[],
+        },
+    ]
+}
+
+/// Compact whole objects at the pointing, offered on main at 400 mm.
+fn fixtures_compact() -> Vec<Fixture> {
+    vec![
+        Fixture {
+            name: "M57 at the pointing, 400 mm",
+            label: None,
+            at: (283.3963, 33.0287),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 57"],
+            absent: &[],
+        },
+        Fixture {
+            name: "M27 at the pointing, 400 mm",
+            label: None,
+            at: (299.9016, 22.7211),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 27"],
+            absent: &[],
+        },
+        Fixture {
+            name: "M13 at the pointing, 400 mm",
+            label: None,
+            at: (250.4217, 36.4613),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 13"],
+            absent: &[],
+        },
+        Fixture {
+            name: "M51 at the pointing, 400 mm",
+            label: None,
+            at: (202.4696, 47.1952),
+            focal_mm: 400.0,
+            first: None,
+            present: &["M 51"],
+            absent: &[],
+        },
+        Fixture {
+            name: "Crab named, 400 mm",
+            label: Some("M 1"),
+            at: (83.6331, 22.0145),
+            focal_mm: 400.0,
+            first: Some("M 1"),
+            present: &["M 1"],
+            absent: &[],
+        },
+        Fixture {
+            name: "Crab, 4000 mm",
+            label: None,
+            at: (83.6331, 22.0145),
+            focal_mm: 4000.0,
+            first: Some("M 1"),
+            present: &["M 1"],
+            absent: &[],
+        },
+        // North America nebula detail: NGC 7000 as a part, its Gulf of Mexico below it.
+        Fixture {
+            name: "North America detail, 800 mm",
+            label: None,
+            at: (314.7, 44.3),
+            focal_mm: 800.0,
+            first: Some("NGC 7000"),
+            present: &["NGC 7000", "NAME Gulf of Mexico"],
+            absent: &[],
+        },
+        // Empty sky: nothing.
+        Fixture {
+            name: "empty sky, 400 mm",
+            label: None,
+            at: (100.0, -70.0),
+            focal_mm: 400.0,
+            first: None,
+            present: &[],
+            absent: &[],
+        },
+    ]
+}
+
+#[test]
+fn fixture_table_of_real_fields() {
+    for row in fixtures_m31().into_iter().chain(fixtures_whole()).chain(fixtures_compact()) {
+        let offered = offered_at(row.label, row.at.0, row.at.1, row.focal_mm);
+        let names = offered_designations(&offered);
+        let scores: Vec<String> = offered
+            .iter()
+            .take(4)
+            .map(|a| match coverage_of(&offered, &a.candidate.designation) {
+                Some((cover, fill, part)) => format!(
+                    "{} cover {cover:.2} fill {fill:.2} part {part}",
+                    a.candidate.designation
+                ),
+                None => format!("{} unmeasured", a.candidate.designation),
+            })
+            .collect();
+        eprintln!("{}: {scores:?}", row.name);
+        match row.first {
+            Some(first) => {
+                assert_eq!(names.first().copied(), Some(first), "{}: {names:?}", row.name);
+            }
+            None if row.present.is_empty() => {
+                assert!(offered.is_empty(), "{}: {names:?}", row.name);
+            }
+            None => {}
+        }
+        for name in row.present {
+            assert!(names.contains(name), "{}: {name} missing in {names:?}", row.name);
+        }
+        for name in row.absent {
+            assert!(!names.contains(name), "{}: {name} offered in {names:?}", row.name);
+        }
+    }
+}
+
+/// A part of a large object is labelled as such and never Suggested; a whole
+/// object that fits is not a part.
+#[test]
+fn a_part_of_a_large_object_is_labelled_and_never_suggested() {
+    let offered = offered_at(None, 10.6847, 41.2688 + 0.5, 2000.0);
+    let m31 = offered.iter().find(|a| a.candidate.designation == "M 31").expect("M 31");
+    assert_eq!(m31.state, AssociationState::NeedsReview);
+    assert!(coverage_of(&offered, "M 31")
+        .is_some_and(|(cover, fill, part)| part && cover < 0.1 && fill > 0.9));
+    let whole = offered_at(None, 23.4621, 30.66, 400.0);
+    assert!(coverage_of(&whole, "M 33").is_some_and(|(cover, _, part)| !part && cover > 0.95));
+}
+
+/// The 25 % edge of the old share is gone: whether a centre just outside the
+/// field is offered follows the cover of the object, which flips with distance.
+#[test]
+fn an_object_beyond_the_field_is_offered_only_while_it_covers_enough_of_it() {
+    let near = offered_at(None, 23.4621, 30.66 + 1.3, 400.0);
+    let far = offered_at(None, 23.4621, 30.66 + 2.0, 400.0);
+    assert!(coverage_of(&near, "M 33").is_some_and(|(cover, ..)| cover >= targets::EDGE_MIN_COVER));
+    assert!(!offered_designations(&far).contains(&"M 33"), "{:?}", offered_designations(&far));
+}
+
+/// All panels of a mosaic count together: the union covers more of the object
+/// than any panel, and each panel alone is still offered as a part of it.
+#[test]
+fn a_mosaic_is_graded_on_the_union_of_its_panels() {
+    let panels = [(0.0, 0.3), (0.0, -0.3), (0.4, 0.0), (-0.4, 0.0)];
+    let frame =
+        |(dra, ddec): (f64, f64)| long(header_pointed(None, 10.6847 + dra, 41.2688 + ddec), 1000.0);
+    let union: Vec<_> = panels.iter().map(|&p| frame(p)).collect();
+    let all = index().candidates_for_frames(&union, &[]);
+    let (union_cover, ..) = coverage_of(&all, "M 31").expect("M 31 offered for the mosaic");
+    for panel in panels {
+        let alone = index().candidates_for_frames(&[frame(panel)], &[]);
+        let (cover, _, part) =
+            coverage_of(&alone, "M 31").expect("a panel alone still offers M 31");
+        assert!(part && union_cover > cover, "{panel:?}: {cover} vs {union_cover}");
+    }
+}
+
+/// The named constants are fractions of an area.
+#[test]
+fn the_threshold_block_holds_fractions() {
+    for share in [
+        targets::WHOLE_COVER,
+        targets::WHOLE_MIN_FILL,
+        targets::PART_MIN_FILL,
+        targets::EDGE_MIN_COVER,
+        targets::CONTAINED_MIN_FILL,
+    ] {
+        assert!(share > 0.0 && share < 1.0, "{share}");
+    }
+}
+
+/// Library Targets are graded the same way: a saved M 31 in a 2000 mm frame
+/// records its coverage as a part.
+#[test]
+fn saved_targets_carry_coverage_evidence_too() {
+    let m31 = sized(seed("M 31"), 199.53, 70.79);
+    let assessment = assess_target(&m31, &[long(header_pointed(None, M31_RA, M31_DEC), 2000.0)]);
+    assert!(assessment
+        .evidence
+        .iter()
+        .any(|e| matches!(e, EvidenceItem::Coverage { part: true, .. })));
+}

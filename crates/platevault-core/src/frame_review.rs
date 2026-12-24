@@ -22,6 +22,7 @@ use platevault_pixels::display::{self, PlaneStatistics, Region};
 use platevault_pixels::measure::{self, FrameMeasurement, Measurement, StarMetrics};
 use platevault_pixels::PixelError;
 use sha2::{Digest, Sha256};
+use subframe_metrics::METHOD;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, Mutex, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -62,7 +63,7 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// The built-in method this build measures with.
 fn method() -> MeasurementMethod {
-    MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version)
+    MeasurementMethod::new(METHOD.name, METHOD.version)
 }
 
 /// Measurement runs, previews, thumbnails, star diagnostics and imports for

@@ -173,7 +173,7 @@ describe("Import masters", () => {
       const reassigned: Record<string, unknown>[] = []
       await run((fields) => {
         reassigned.push(fields)
-        if (fields.sessionId === "s2") throw { code: "conflict", identity: "s2", scope: null, retry: "review", currentRevision: 5, successors: [], window: null, correction: null, field: null, drift: null, refused: [], masterRefusal: null }
+        if (fields.sessionId === "s2") throw { code: "conflict", identity: "s2", scope: null, retry: "review", currentRevision: 5, successors: [], window: null, correction: null, field: null, drift: null, refused: [], identityReason: null, masterRefusal: null }
         return null
       })
       await userEvent.click(await screen.findByRole("checkbox", { name: m.calibration_import_better_for({ sessions: "Ha · 24 Sep, Ha · 26 Sep" }) }))

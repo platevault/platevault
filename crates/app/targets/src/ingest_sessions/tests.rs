@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::*;
+use time::UtcOffset;
 
 fn meta_imagetyp(t: &str) -> RawFileMetadata {
     RawFileMetadata { image_typ: Some(t.to_owned()), ..RawFileMetadata::default() }
@@ -69,9 +70,29 @@ fn session_key_uses_utc_fallback() {
         date_obs: Some("2026-03-15T21:00:00".to_owned()),
         ..RawFileMetadata::default()
     };
-    let (key, has_loc) = derive_session_key("M 31", &m);
+    let (key, has_loc) = derive_session_key("M 31", &m, None);
     assert!(!has_loc, "UTC fallback marks observer location absent");
     assert_eq!(key, "M 31|Ha|1x1|100|2026-03-15");
+}
+
+#[test]
+fn session_key_uses_the_site_zone_not_utc() {
+    // 15:00Z Dec 22 = 02:00 Dec 23 in Sydney (+11): UTC would name the 22nd
+    // here but the 21st for 02:00Z; both belong to the Sydney night of Dec 22.
+    let frame = |at: &str| RawFileMetadata {
+        filter: Some("Ha".to_owned()),
+        x_binning: Some("1".to_owned()),
+        y_binning: Some("1".to_owned()),
+        gain: Some("100".to_owned()),
+        date_obs: Some(at.to_owned()),
+        ..RawFileMetadata::default()
+    };
+    let zone = Some("Australia/Sydney");
+    let (late, has_loc) = derive_session_key("M 31", &frame("2026-12-22T15:00:00"), zone);
+    let (early, _) = derive_session_key("M 31", &frame("2026-12-22T02:00:00"), zone);
+    assert!(has_loc);
+    assert_eq!(late, "M 31|Ha|1x1|100|2026-12-22");
+    assert_eq!(early, late, "one imaging night, one key");
 }
 
 // ── T075/FR-052: target propagation to linked projects ────────────────────

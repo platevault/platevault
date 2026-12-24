@@ -140,7 +140,7 @@ pub(super) fn sessions(
                 object: metadata.object.clone(),
                 filter: metadata.filter.clone(),
                 exposure_seconds: metadata.exposure_seconds,
-                night: observing_night(metadata),
+                night: observing_night(metadata, None),
                 target: None,
                 target_chosen: false,
                 recommended: None,
