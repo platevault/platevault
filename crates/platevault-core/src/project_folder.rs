@@ -109,12 +109,13 @@ pub fn parent_refusal(
 /// `NotWritable` when a file cannot be made in `parent`, which a read-only
 /// volume and a folder without write permission both refuse. A missing
 /// folder is no refusal here: it is unavailable, which Apply and the picker
-/// report on their own.
+/// report on their own. A path that exists but is a file is refused even where
+/// the OS reports it as not found (Windows, `ERROR_PATH_NOT_FOUND`).
 #[must_use]
 pub fn write_refusal(parent: &Path) -> Option<ProjectFolderRefusal> {
     match tempfile::Builder::new().prefix(WRITE_CHECK_PREFIX).tempfile_in(parent) {
         Ok(_removed_on_drop) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !parent.exists() => None,
         Err(_) => Some(ProjectFolderRefusal::NotWritable),
     }
 }
