@@ -535,7 +535,8 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<platevault_model::passband::PassbandEdges>()
         .typ::<platevault_model::passband::StandardLine>()
         .typ::<platevault_model::passband::NamedPassband>()
-        .typ::<platevault_model::passband::StandardFilter>();
+        .typ::<platevault_model::passband::StandardFilter>()
+        .typ::<platevault_model::camera_response::BayerChannel>();
     // Registry constants (ADR 0012): the values live in `platevault_model::registry`.
     let builder = platevault_model::registry::exports()
         .into_iter()
