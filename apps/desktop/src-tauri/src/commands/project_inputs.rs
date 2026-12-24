@@ -330,10 +330,7 @@ pub async fn project_folder_link_recommendation(
         }
         None => false,
     };
-    library
-        .project_link_recommendation(project_id, &parent, siril)
-        .await
-        .map_err(fail(project_id))
+    library.project_link_recommendation(project_id, &parent, siril).await.map_err(fail(project_id))
 }
 
 /// The View step's settings: the input mode, this Project's keyword names

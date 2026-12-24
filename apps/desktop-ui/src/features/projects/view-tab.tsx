@@ -36,6 +36,7 @@ import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { type Keyword, KEYWORD, keywordText } from "@/lib/keywords"
 import { ApplySheet } from "./apply-sheet"
+import { LinkChipView, modeFor, useProjectFolder } from "./project-folder"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
 import { ViewWait } from "./view-wait"
 import { type ApplyRun, cancelApply, dismissApply, retryApply, showLatestApply, useApplyRun } from "./apply-run"
@@ -297,10 +298,14 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
   // The draft is of what the dialog opened on: its revision and keywords never follow a re-read underneath it.
   const [{ revision, settings }] = useState(opened)
   const profiles = useQuery(libraryQuery("prepareProfiles"))
-  const [mode, setMode] = useState<ViewMode>(settings.mode)
+  // The mode the user chose here; none means the Project's own, or the probe's preselection once the folder changes (PREP-FR-23).
+  const [chosenMode, setChosenMode] = useState<ViewMode | null>(null)
   const [profileId, setProfileId] = useState(settings.profileId ?? "")
-  const [parent, setParent] = useState<NativePathWire | null>(settings.parent)
+  const [picked, setPicked] = useState<NativePathWire | undefined>(undefined)
   const [pickFailed, setPickFailed] = useState<string | null>(null)
+  const folder = useProjectFolder({ projectId, profileId: profileId === "" ? null : profileId, saved: settings.parent, picked, onPick: setPicked })
+  const mode = modeFor(settings.mode, chosenMode, folder)
+  const parent = folder.parent
   // The keywords the View uses now: this Project's own, else the Settings defaults (PRJ-FR-28).
   const current = settings.keywords ?? keywords
   const [group, setGroup] = useState(current?.group ?? "")
@@ -310,13 +315,13 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
     if (!KEYWORD.test(name)) return m.settings_keyword_invalid({ name: name || "–" })
     return name.toLowerCase() === other.trim().toLowerCase() ? m.settings_keyword_same({ kind: keywordText(m, kind === "group" ? "panel" : "group"), name }) : undefined
   }
-  const errors = current ? { group: keywordError("group", group, panel), panel: keywordError("panel", panel, group) } : {}
+  const errors = { ...(current ? { group: keywordError("group", group, panel), panel: keywordError("panel", panel, group) } : {}), folder: folder.error ?? (folder.blocked ? m.common_loading() : undefined) }
   const choose = async () => {
-    const picked = await library.libraryPickFolder()
-    if (!picked.ok) setPickFailed(failureMessage(m, picked.failure))
-    else if (picked.data) {
+    const result = await library.libraryPickFolder()
+    if (!result.ok) setPickFailed(failureMessage(m, result.failure))
+    else if (result.data) {
       setPickFailed(null)
-      setParent(picked.data)
+      setPicked(result.data)
     }
   }
   const save: Action = {
@@ -344,7 +349,8 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
         options={[{ value: "", label: m.project_view_no_application() }, ...(profiles.data ?? []).map((p) => ({ value: p.id, label: p.name }))]}
         onChange={setProfileId}
       />
-      <SegmentedField<ViewMode> label={m.project_view_mode()} value={mode} options={[{ value: "symlinks", label: modeText(m, "symlinks") }, { value: "copies", label: modeText(m, "copies") }]} onChange={setMode} />
+      <SegmentedField<ViewMode> label={m.project_view_mode()} value={mode} options={[{ value: "symlinks", label: modeText(m, "symlinks"), disabled: folder.recommendation ? !folder.recommendation.linkSelectable : false }, { value: "copies", label: modeText(m, "copies"), disabled: folder.recommendation ? !folder.recommendation.copyOffered : false }]} onChange={setChosenMode} />
+      {folder.recommendation ? <LinkChipView recommendation={folder.recommendation} /> : null}
       <TextField
         label={m.project_view_folder()}
         value={parent ? pathText(parent) : ""}
@@ -352,7 +358,7 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
         onChange={() => undefined}
         readOnly
         mono
-        error={pickFailed ?? undefined}
+        error={pickFailed ?? folder.error ?? folder.defaultNote}
         action={<ActionButton action={{ id: "choose", label: m.verb_choose(), opensDialog: true, run: choose }} />}
       />
       {current ? (

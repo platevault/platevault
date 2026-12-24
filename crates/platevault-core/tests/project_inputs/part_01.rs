@@ -1002,7 +1002,11 @@ async fn the_picker_reads_the_guard_reason_and_probes_only_an_accepted_parent() 
     let before = std::fs::read_dir(&captures).unwrap().count();
     let error = library.project_link_recommendation(None, &inside, false).await.unwrap_err();
     assert!(matches!(error, LibraryError::InvalidField { .. }), "{error:?}");
-    assert_eq!(std::fs::read_dir(&captures).unwrap().count(), before, "a refused parent is not written to");
+    assert_eq!(
+        std::fs::read_dir(&captures).unwrap().count(),
+        before,
+        "a refused parent is not written to"
+    );
 
     let ok = world.temp.path().join("Picked");
     std::fs::create_dir_all(&ok).unwrap();
@@ -1010,7 +1014,10 @@ async fn the_picker_reads_the_guard_reason_and_probes_only_an_accepted_parent() 
     assert_eq!(library.project_parent_refusal(&ok).await.unwrap(), None);
     let recommendation = library.project_link_recommendation(None, &ok, false).await.unwrap();
     assert_eq!(recommendation.chip, LinkChip::Ready);
-    let left: Vec<_> = std::fs::read_dir(ok.to_path_buf().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let left: Vec<_> = std::fs::read_dir(ok.to_path_buf().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert!(left.is_empty(), "no probe left: {left:?}");
 }
 

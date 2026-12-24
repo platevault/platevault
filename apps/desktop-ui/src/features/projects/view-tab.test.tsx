@@ -177,6 +177,79 @@ describe("View step", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByRole("combobox", { name: m.apps_col_application() })).toHaveTextContent(m.project_view_no_application())
   })
 
+  // PREP-AC-42: the refusal names the location on the field, and nothing is saved.
+  it("names the guard's reason on the folder field and saves nothing for a refused folder", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      library_pick_folder: () => path("/data/captures/Proj"),
+      project_folder_check: () => ({ reason: "overlaps_location", location: "Captures" }),
+    })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: new RegExp(m.verb_choose()) }))
+    expect(await within(dialog).findByText(m.project_folder_guard_overlaps_location({ name: "Captures" }))).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(sent("project_set_view_settings")).toHaveLength(0)
+  })
+
+  // PREP-AC-44: a picked folder on a removable drive preselects Copy with the Removable chip; an explicit Link is kept.
+  it("preselects the probe's mode for a picked folder, shows its chip", async () => {
+    const user = userEvent.setup()
+    const recommendation = { preselected: "copies", chip: "removable", linkSelectable: true, copyOffered: true }
+    const withSymlinks = inputs(null)
+    withSymlinks.desired.settings.mode = "symlinks"
+    const { sent } = host({
+      project_inputs: () => withSymlinks,
+      project_set_view_settings: () => inputs(null).desired,
+      library_pick_folder: () => path("/Volumes/USB/Astro"),
+      project_folder_link_recommendation: () => recommendation,
+    })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: new RegExp(m.verb_choose()) }))
+    expect(await within(dialog).findByText(m.link_chip_removable())).toBeInTheDocument()
+    const save = within(dialog).getByRole("button", { name: m.settings_save() })
+    await user.click(save)
+    await waitFor(() => expect(sent("project_set_view_settings")).toHaveLength(1))
+    expect(sent("project_set_view_settings")[0]!.args).toMatchObject({ settings: { mode: "copies", parent: { display: "/Volumes/USB/Astro" } } })
+  })
+
+  it("keeps an explicit Link on a Copy recommendation", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({
+      project_set_view_settings: () => inputs(null).desired,
+      library_pick_folder: () => path("/Volumes/USB/Astro"),
+      project_folder_link_recommendation: () => ({ preselected: "copies", chip: "removable", linkSelectable: true, copyOffered: true }),
+    })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("button", { name: new RegExp(m.verb_choose()) }))
+    await within(dialog).findByText(m.link_chip_removable())
+    await user.click(within(dialog).getByRole("button", { name: modeText(m, "symlinks") }))
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(sent("project_set_view_settings")).toHaveLength(1))
+    expect(sent("project_set_view_settings")[0]!.args).toMatchObject({ settings: { mode: "symlinks" } })
+  })
+
+  // PREP-AC-41: with no folder yet, the library default pre-fills; one that is gone reads unavailable and is not used.
+  it.each([
+    ["pre-fills an available default", { state: "available", parent: path("/home/me/Astro") }, "/home/me/Astro", null],
+    ["says an unavailable default is unavailable and pre-fills nothing", { state: "unavailable", parent: path("/mnt/gone"), cause: { cause: "missing" } }, "", m.project_folder_default_unavailable({ path: "/mnt/gone" })],
+  ])("%s", async (_name, fallback, shown, note) => {
+    const user = userEvent.setup()
+    const none = inputs(null)
+    none.desired.settings.parent = null
+    host({ project_inputs: () => none, project_folder_default: () => fallback })
+    renderView()
+    await user.click(await screen.findByRole("button", { name: new RegExp(m.view_edit_settings()) }))
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => expect(within(dialog).getByRole("textbox", { name: m.project_view_folder() })).toHaveValue(shown))
+    if (note) expect(await within(dialog).findByText(note)).toBeInTheDocument()
+  })
+
   it("saves a changed GROUP keyword with the View settings at the reviewed revision", async () => {
     const user = userEvent.setup()
     const { sent } = host({ project_set_view_settings: () => inputs(null).desired })

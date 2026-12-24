@@ -92,9 +92,10 @@ const UNSAVED = { code: "persistence_failure", identity: null, scope: null, retr
 const ONLINE: LookupSettingsRecord = { settings: { online: true, provider: "sesame" }, revision: 0 }
 
 /** The library's answers: `rigs` from `library_list_equipment`, `search` for any search (one My targets hit), the `lookup` setting, and `project_create` recorded. */
-function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE, createFails = false }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord; createFails?: boolean } = {}) {
+function host(rigs: () => Equipment[] = () => RIGS, templates: () => GoalTemplate[] = () => TEMPLATES, { search = SEARCH, lookup = ONLINE, createFails = false, extra = {} }: { search?: TargetsSearchResults; lookup?: LookupSettingsRecord; createFails?: boolean; extra?: Record<string, (args: unknown) => unknown> } = {}) {
   const created: unknown[] = []
   mockIPC((command, args) => {
+    if (extra[command]) return extra[command](args)
     if (command === "library_list_equipment") return rigs()
     if (command === "goal_template_list") return templates()
     if (command === "targets_search") return search
@@ -152,6 +153,39 @@ describe("New Project", () => {
     await waitFor(() => expect(handed).toEqual([["p-new", 4, "Cygnus HOO"]]))
     expect(created).toHaveLength(1)
     expect(router.state.location.pathname).toBe("/")
+  })
+
+  // PREP-AC-41: the library default pre-fills the Project folder and is saved on the new Project with the probe's mode.
+  it("pre-fills the Project folder default and saves it on the new Project after Create", async () => {
+    const folder = { encoding: "unix-bytes" as const, payload: [], display: "/home/me/Astro" }
+    const settings = { mode: "symlinks", keywords: null, profileId: null, parent: null }
+    const saved: unknown[] = []
+    const created = host(undefined, undefined, {
+      extra: {
+        project_folder_default: () => ({ state: "available", parent: folder }),
+        project_folder_link_recommendation: () => ({ preselected: "copies", chip: "network", linkSelectable: true, copyOffered: true }),
+        project_inputs: () => ({ desired: { revision: 5, settings } }),
+        project_set_view_settings: (args) => void saved.push(args),
+      },
+    })
+    const { user } = renderDialog()
+    await readySheet(user)
+    expect(await screen.findByDisplayValue("/home/me/Astro")).toBeInTheDocument()
+    expect(await screen.findByText(m.link_chip_network())).toBeInTheDocument()
+    await user.click(createButton())
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(created).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ projectId: "p-new", expectedRevision: 5, settings: { mode: "copies", parent: { display: "/home/me/Astro" } } })
+  })
+
+  it("names the guard's reason on the Project folder field and blocks Create", async () => {
+    const folder = { encoding: "unix-bytes" as const, payload: [], display: "/usr/local/astro" }
+    const created = host(undefined, undefined, { extra: { project_folder_default: () => ({ state: "available", parent: folder }), project_folder_check: () => ({ reason: "system_folder" }) } })
+    const { user } = renderDialog()
+    await readySheet(user)
+    expect((await screen.findAllByText(m.project_folder_guard_system_folder())).length).toBeGreaterThan(0)
+    await user.click(createButton())
+    expect(created).toHaveLength(0)
   })
 
   it("a failed create leaves the sheet open and hands nothing to onCreated", async () => {
