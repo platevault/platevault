@@ -17,8 +17,8 @@
 use std::collections::BTreeMap;
 
 use persistence_library::ReadSnapshot;
-use platevault_pixels::measure;
 use serde::{Deserialize, Serialize};
+use subframe_metrics::METHOD;
 use time::Date;
 use uuid::Uuid;
 
@@ -359,7 +359,7 @@ async fn goal_bands_in(
     snapshot: &mut ReadSnapshot,
     project: &Project,
 ) -> Result<Vec<Band>, LibraryError> {
-    let method = MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version);
+    let method = MeasurementMethod::new(METHOD.name, METHOD.version);
     let basis = snapshot.project_progress_basis(project.id, &method).await?;
     let mut rigs = Vec::with_capacity(project.rig_ids.len());
     for id in &project.rig_ids {
@@ -399,7 +399,7 @@ async fn project_gaps(
     {
         let project = snapshot.project(id).await?;
         let desired = snapshot.project_desired(id).await?;
-        let method = MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version);
+        let method = MeasurementMethod::new(METHOD.name, METHOD.version);
         let basis = snapshot.project_progress_basis(id, &method).await?;
         for revision in [desired.revision, basis.revision] {
             if revision != project.revision {

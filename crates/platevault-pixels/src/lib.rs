@@ -26,8 +26,7 @@ pub mod fixtures;
 pub mod level;
 pub mod measure;
 pub mod plane;
-mod stars;
 
 pub use plane::*;
-use subframe_metrics::{hfr, psf, stats};
+use subframe_metrics::stats;
 pub use subframe_metrics::{Canceled, Category, Layout, MaskCounts, Params, Samples};

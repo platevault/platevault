@@ -5311,6 +5311,7 @@ dependencies = [
  "skymath 0.8.0",
  "specta",
  "sqlx",
+ "subframe-metrics",
  "target-match",
  "targeting",
  "tempfile",

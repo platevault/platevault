@@ -9,9 +9,9 @@
 //! and has no dependencies. Every constant of the method is a field of
 //! [`Params`], whose `Default` holds the published values.
 //!
-//! Star detection and the full-frame measurement join this crate in later
-//! releases. Until then `stats`, `psf` and `hfr` are the building blocks they
-//! use.
+//! [`measure`] runs the method on one plane and returns a
+//! [`FrameMeasurement`]; [`cutouts`] returns the observed, fitted and
+//! residual arrays of one star's box.
 //!
 //! Outside tests the crate denies `unwrap`, `expect` and slice indexing, except
 //! in the fixed-size solver in `psf`. A degenerate plane (empty, one pixel, all
@@ -29,9 +29,17 @@
     clippy::cast_lossless
 )]
 
-pub mod hfr;
-pub mod psf;
+mod hfr;
+mod measure;
+mod psf;
 mod samples;
+mod stars;
 pub mod stats;
 
+pub use measure::{
+    cutouts, measure, scratch_bytes, Cutouts, FrameMeasurement, Method, PlaneUnits, Star,
+    StarMetrics, StarReason, StarShape, StarState, StarWarning, METHOD, PARAMETERS,
+    REASON_CFA_UNQUALIFIED, REASON_MULTICHANNEL_UNQUALIFIED, REASON_NO_FITTED_STARS,
+    REASON_NO_VALID_SAMPLES,
+};
 pub use samples::*;
