@@ -140,10 +140,12 @@ export function issuesWords(m: Messages, counts: IssueView["counts"]): string {
 }
 
 /** The Sessions filter a library count opens; the other issues on Sessions are per-session rows, opened by the Issues facet. */
-const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-target" | "not-in-project" | "needs-calibration"; label: (m: Messages) => string }>> = {
+const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-target" | "not-in-project" | "needs-calibration" | "duplicates"; label: (m: Messages) => string }>> = {
   "needs-target": { filter: "needs-target", label: (m) => m.sessions_filter_needs_target() },
   "not-in-project": { filter: "not-in-project", label: (m) => m.sessions_filter_not_in_project() },
   "needs-calibration": { filter: "needs-calibration", label: (m) => m.sessions_filter_needs_calibration() },
+  // The Duplicates issue is the library's, on no session: it opens the Sessions that hold extra copies, not an issues list that would be empty.
+  duplicates: { filter: "duplicates", label: (m) => m.sessions_filter_duplicates() },
 }
 
 /** One severity's Sessions issues, one entry per filter its library counts name, the rest under the Issues facet (J37 S1, J38 S2). */
