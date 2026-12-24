@@ -32,8 +32,8 @@
 //!
 //! A development build (no `custom-protocol`) loads its frontend from `devUrl`,
 //! the production frontend in transition: `apps/desktop-ui`, served on
-//! `127.0.0.1:5180`. A bundled build still embeds the legacy `dist` until the
-//! cutover promotes the replacement into `apps/desktop/src`.
+//! `127.0.0.1:5180`. A bundled build embeds `apps/desktop-ui/dist`
+//! (`frontendDist` in `library/tauri.conf.json`).
 //!
 //! In `dev-tools` (debug-only) builds the MCP bridge always starts, bound to IPv4
 //! loopback, so an agent can drive that page:
