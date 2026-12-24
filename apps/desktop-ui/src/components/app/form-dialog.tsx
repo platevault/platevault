@@ -35,7 +35,9 @@ import {
 } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import type { Messages } from "@/lib/i18n"
-import type { Action, StepFlow } from "./contracts"
+import type { Action, Blocker, StepFlow } from "./contracts"
+import { splitBlockers, useFieldBlockers } from "./field-blockers"
+import { FieldBlockersProvider } from "./field-blockers-context"
 import { ConfirmDialog } from "./confirm-dialog"
 import { ActionError } from "./feedback"
 import { BlockersPreview } from "./previews"
@@ -236,6 +238,11 @@ interface FormDialogBaseProps extends DialogCommitOptions {
 interface FormDialogActionProps {
   /** The dialog's action. Its `run` commits the fields: a failure keeps the dialog open with the error. */
   confirm: Action
+  /**
+   * What stops the action (FR-046). A blocker that names a `field` shows on the Field with that `field` and does not disable the action:
+   * choosing it focuses the first invalid field and runs nothing. A blocker without `field` is standing: the action turns unavailable and previews it.
+   */
+  blockers?: readonly Blocker[]
   steps?: never
   /** The fields (components/app/fields.tsx). */
   children: ReactNode
@@ -308,6 +315,7 @@ function StepsFormDialog({ steps, children, cancel, open, onOpenChange, ...dialo
       cancel={steps.proceed === null ? m.verb_close() : cancel}
       strip={<StepStrip flow={steps} viewing={viewing} onSelect={(step) => setShown({ step, at: steps.current })} selectable={(step) => stepReached(steps, step)} />}
       confirm={proceed ?? reopen}
+      blockers={proceed ? steps.steps.find((step) => step.id === viewing)?.gate?.blockers : undefined}
       skip={skip}
       closeOnConfirm={proceed !== null && last}
       actionsKey={`${viewing}:${access}:${proceed?.unavailable ? "unavailable" : "available"}:${skip ? "skip" : ""}`}
@@ -319,6 +327,7 @@ function StepsFormDialog({ steps, children, cancel, open, onOpenChange, ...dialo
 
 interface DialogFrameProps extends FormDialogBaseProps {
   confirm?: Action
+  blockers?: readonly Blocker[]
   strip?: ReactNode
   skip?: Action
   closeOnConfirm?: boolean
@@ -330,13 +339,25 @@ interface DialogFrameProps extends FormDialogBaseProps {
 /** What can take focus in a step's fields. */
 const FOCUSABLE = "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex='-1'])"
 
-function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip, closeOnConfirm = true, actionsKey, children, ...options }: DialogFrameProps) {
+function DialogFrame({ trigger, title, size = "md", confirm: declared, blockers, cancel, strip, skip, closeOnConfirm = true, actionsKey, children, ...options }: DialogFrameProps) {
   const formId = useId()
   const form = useRef<HTMLFormElement>(null)
   const { isOpen, setOpen, commit: startCommit, busy, error, finalFocus } = useDialogCommit(options)
   const [reviewing, setReviewing] = useState(false)
-  /** Runs the action, or opens its ConfirmDialog first when it has one. */
-  const act = (action: Action) => (action.confirm ? setReviewing(true) : commit(action.run, closeOnConfirm))
+  const m = useMessages()
+  const { focusFirstInvalid } = useFieldBlockers(blockers ?? [])
+  const { byField, standing } = splitBlockers(blockers ?? [])
+  // A standing blocker makes the action unavailable (a step's gate already says so); a field blocker never does.
+  const confirm: Action | undefined =
+    declared && standing.length > 0 && !declared.unavailable
+      ? { ...declared, unavailable: { action: m.actions_blocked({ action: declared.label }), reason: m.refusal_blockers({ count: standing.length }), blockers: standing } }
+      : declared
+  /** Runs the action, or opens its ConfirmDialog first when it has one. While a field is invalid it focuses that field and runs nothing (FR-046). */
+  const act = (action: Action) => {
+    if (byField.size > 0 && focusFirstInvalid(form.current)) return
+    if (action.confirm) setReviewing(true)
+    else commit(action.run, closeOnConfirm)
+  }
 
   // Skip leaves with its step, and a gate wraps or unwraps the action; focus then stays in the footer, on its last control.
   useLayoutEffect(() => {
@@ -387,7 +408,7 @@ function DialogFrame({ trigger, title, size = "md", confirm, cancel, strip, skip
         <form ref={form} id={formId} noValidate onSubmit={submit} className="flex min-w-0 flex-col gap-3">
           {/* Only there to disable every field while a commit runs; it is no named group. */}
           <fieldset role="none" disabled={busy} className="flex min-w-0 flex-col gap-3">
-            {children}
+            <FieldBlockersProvider blockers={blockers}>{children}</FieldBlockersProvider>
           </fieldset>
           {error ? <ActionError message={error} /> : null}
         </form>

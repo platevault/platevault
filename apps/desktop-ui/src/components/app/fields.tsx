@@ -30,6 +30,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { getLocale } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import type { Column } from "./contracts"
+import { useFieldBlockerMessages } from "./field-blockers-context"
 import { KeyValueList, PathText } from "./data"
 import { DataTable } from "./data-table"
 import { type FolderSource, FolderPicker, type PathPickerMode } from "./folder-picker"
@@ -56,6 +57,8 @@ export interface FieldProps {
   tip?: string
   /** Names the field and the problem; several messages show one per line. */
   error?: string | readonly string[]
+  /** The field's stable identifier (FR-045): a blocker that names it shows here, from the enclosing FormDialog or StepPage. */
+  field?: string
   /** Marks the control invalid with no error line, for a host that shows the problem only as the field's state. */
   invalid?: boolean
   required?: boolean
@@ -79,7 +82,7 @@ export interface FieldProps {
 }
 
 /** The props every concrete field shares with Field. */
-type FieldChrome = Pick<FieldProps, "label" | "description" | "tip" | "error" | "invalid" | "required" | "id" | "className" | "hideLabel">
+type FieldChrome = Pick<FieldProps, "label" | "description" | "tip" | "error" | "field" | "invalid" | "required" | "id" | "className" | "hideLabel">
 
 const joinIds = (...ids: Array<string | undefined>) => ids.filter(Boolean).join(" ") || undefined
 
@@ -103,10 +106,11 @@ function FieldErrors({ id, errors }: { id: string; errors: readonly string[] }) 
   )
 }
 
-export function Field({ label, description, tip, error, invalid = false, required, id, className, after, hideLabel = false, children }: FieldProps) {
+export function Field({ label, description, tip, error, field, invalid = false, required, id, className, after, hideLabel = false, children }: FieldProps) {
   const inRow = useInSettingsSection()
   const autoId = useId()
-  const errors = toErrors(error)
+  const blocked = useFieldBlockerMessages(field)
+  const errors = toErrors(blocked.length > 0 ? [...toErrors(error), ...blocked] : error)
   const isInvalid = errors.length > 0 || invalid
   const control = (controlId: string, labelId: string, descriptionId: string | undefined, errorId: string | undefined): FieldControlProps => ({
     id: controlId,
