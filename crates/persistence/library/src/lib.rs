@@ -557,6 +557,8 @@ mod storage_overview;
 pub use storage_overview::{ArchiveOwner, DuplicateCopy, SessionDuplicates, VerifiedTransfer};
 mod location_inventory;
 pub use location_inventory::LocationFootprint;
+mod retired_results;
+pub use retired_results::RetiredResultsNotice;
 pub mod footprint;
 mod targets_list;
 // Handoff profiles: the application a Project's View opens in.

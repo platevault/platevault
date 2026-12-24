@@ -132,7 +132,7 @@ const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
   "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
   "librarySessionDuplicates", "libraryPreviewMetadata", "librarySearchTargets", "libraryResolveTarget",
   "libraryListEquipment", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
-  "libraryListOperations", "libraryLocationFootprints", "libraryUnreadScopes", "libraryDataLocation",
+  "libraryListOperations", "libraryLocationFootprints", "libraryRetiredResultsNotices", "libraryUnreadScopes", "libraryDataLocation",
   "libraryBuildIdentity", "libraryDeveloperMode", "librarySessionFilterCounts", "librarySessionsBrowse",
   "libraryCheckSymlinks", "libraryCleanupReview", "calibrationListInputs", "calibrationInput",
   "calibrationReviewAdoption", "calibrationImportMastersPreview", "calibrationImportMastersPick",

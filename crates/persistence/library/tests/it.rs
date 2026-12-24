@@ -103,6 +103,9 @@ mod reader_load;
 #[path = "results_retired.rs"]
 mod results_retired;
 
+#[path = "results_retired_notice.rs"]
+mod results_retired_notice;
+
 #[path = "rig_versions.rs"]
 mod rig_versions;
 

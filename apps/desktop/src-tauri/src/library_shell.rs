@@ -168,6 +168,8 @@ macro_rules! library_commands {
             ipc::library_retire_location,
             ipc::library_list_operations,
             ipc::library_location_footprints,
+            ipc::library_retired_results_notices,
+            ipc::library_dismiss_retired_results_notice,
             ipc::library_unread_scopes,
             ipc::activity_list_operations,
             ipc::activity_running_operations,
