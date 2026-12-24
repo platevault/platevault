@@ -8457,5 +8457,13 @@
     }
   ],
   "location_retired_results_notice_none": "O PlateVault não tem mais um tipo de local Resultados. {name} foi desativado e nenhum arquivo foi alterado.",
-  "location_retired_results_notice_dismiss": "Dispensar"
+  "location_retired_results_notice_dismiss": "Dispensar",
+  "developer_mode_links_title": "Links na pasta do Projeto",
+  "developer_mode_links_no_folder": "Nenhuma pasta de Projeto definida ainda. Crie um Projeto e verifique aqui.",
+  "developer_mode_links_junction": "Junção",
+  "developer_mode_links_hard_link": "Link físico",
+  "developer_mode_links_can": "Pode ser criado",
+  "developer_mode_links_cannot": "Não pode ser criado",
+  "developer_mode_links_not_applicable": "Não se aplica aqui",
+  "developer_mode_links_note": "Apenas informativo. Uma View nunca usa junção nem link físico."
 }

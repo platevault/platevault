@@ -333,6 +333,22 @@ pub async fn project_folder_link_recommendation(
     library.project_link_recommendation(project_id, &parent, siril).await.map_err(fail(project_id))
 }
 
+/// What a symlink, a junction and a hard link could do in the Project folder
+/// `parent`, as reported only (PREP-AC-48): no View is built with a junction or
+/// a hard link. The guard runs first, so a refused folder is never probed.
+///
+/// # Errors
+/// `InvalidField` naming `parent` when the guard refuses it; the OS error when
+/// `parent` cannot hold a file.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_link_report(
+    library: State<'_, Arc<Library>>,
+    parent: platevault_core::NativePath,
+) -> Reply<platevault_core::LinkProbe> {
+    library.project_link_report(&parent).await.map_err(fail(None))
+}
+
 /// The View step's settings: the input mode, this Project's keyword names
 /// (`null` uses the Settings defaults), the application the View is handed
 /// to and the processing location. A mode switch reaches the View only

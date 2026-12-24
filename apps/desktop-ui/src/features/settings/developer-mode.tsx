@@ -21,6 +21,7 @@ import type { Action } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
+import { ProjectFolderLinkReport } from "./developer-mode-links"
 import { readError } from "./parts"
 import { locationsQuery } from "./queries"
 
@@ -114,7 +115,14 @@ export function DeveloperModeSection() {
   const windows = onWindows()
   const locations = useQuery({ ...locationsQuery(), enabled: windows })
   if (!windows) return null
-  if (locations.data && !locations.isError) return <DeveloperModeCheck rows={locations.data.filter((state) => state.location.lifecycle === "active").map((state) => ({ state }))} />
+  if (locations.data && !locations.isError) {
+    return (
+      <>
+        <DeveloperModeCheck rows={locations.data.filter((state) => state.location.lifecycle === "active").map((state) => ({ state }))} />
+        <ProjectFolderLinkReport />
+      </>
+    )
+  }
   const again: Action = { id: "check-locations", label: m.apps_check_again(), run: () => void locations.refetch() }
   return (
     <Section
