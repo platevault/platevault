@@ -68,16 +68,6 @@ export function setPlannerDateMs(dateMs: number | null): void {
   emit();
 }
 
-/** Non-hook read: the resolved planning date, `Date.now()` when unset ("tonight"). */
-export function getPlannerDateMs(): number {
-  return overrideDateMs ?? Date.now();
-}
-
-/** Non-hook read: `true` when the user has chosen a date other than "tonight". */
-export function isPlannerDateOverridden(): boolean {
-  return overrideDateMs !== null;
-}
-
 /** React hook: the resolved planning date (epoch ms); re-renders on `setPlannerDateMs`. */
 export function usePlannerDateMs(): number {
   return useSyncExternalStore(subscribe, snapshotResolved, snapshotResolved);
@@ -91,7 +81,7 @@ export function useIsPlannerDateOverridden(): boolean {
 }
 
 /** Test-only: reset to "tonight" (avoid cross-test leakage). */
-export function __resetPlannerDateForTest(): void {
+function __resetPlannerDateForTest(): void {
   overrideDateMs = null;
   lastTonightDayKey = null;
   emit();

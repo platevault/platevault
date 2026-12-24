@@ -46,7 +46,7 @@ import { ViewTab } from "./view-tab"
 import { useWrapUp, type WrapUpChrome } from "./wrap-up"
 
 export const PROJECT_TABS = ["sessions", "calibrate", "view", "output"] as const
-export type ProjectTabId = (typeof PROJECT_TABS)[number]
+type ProjectTabId = (typeof PROJECT_TABS)[number]
 
 type Search = Record<string, string | undefined>
 
@@ -55,7 +55,7 @@ function tabOf(stage: string | undefined): ProjectTabId {
 }
 
 /** The header every tab of the Project shares. */
-export interface ProjectChrome {
+interface ProjectChrome {
   path: PathItem[]
   status: ReactNode
   actions: Action[]

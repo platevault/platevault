@@ -15,7 +15,7 @@ import { projectStateLabel, projectStateVariant } from '@/lib/lifecycle';
 
 // ── Linked sessions ──────────────────────────────────────────────────────────
 
-export interface LinkedSession {
+interface LinkedSession {
   id: string;
   createdAt: string;
   filter: string;
@@ -81,7 +81,7 @@ export function LinkedSessionsList({
 
 // ── Linked projects ──────────────────────────────────────────────────────────
 
-export interface LinkedProject {
+interface LinkedProject {
   id: string;
   name: string;
   lifecycle: string;

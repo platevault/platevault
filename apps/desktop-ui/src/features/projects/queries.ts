@@ -19,10 +19,10 @@
 import { type QueryClient, type QueryKey, useQuery } from "@tanstack/react-query"
 import type { Messages } from "@/lib/i18n"
 import { type ActionResult, type LibraryCommand, type Project, type ProjectSummary } from "@/api/ipc"
-import { libraryKey, libraryQuery } from "@/api/query"
+import { libraryQuery } from "@/api/query"
 
 /** How many Projects one `project_list` or `project_rows` page reads: the list page and the header read the same page. */
-export const PROJECT_PAGE = 1000
+const PROJECT_PAGE = 1000
 
 /** Every Project, open and closed, by name. */
 export const projectsQuery = () => libraryQuery("projectList", null, true, 0, PROJECT_PAGE)
@@ -36,7 +36,6 @@ export const closeStatusQuery = (projectId: string) => libraryQuery("projectClos
 export const closedSnapshotQuery = (projectId: string) => libraryQuery("projectClosedSnapshot", projectId)
 export const applyPreviewQuery = (projectId: string) => libraryQuery("projectApplyPreview", projectId)
 export const previousItemsQuery = (projectId: string) => libraryQuery("projectPreviousItems", projectId)
-export const candidatesQuery = (projectId: string) => libraryQuery("projectCandidates", projectId)
 export const rigQuery = (rigId: string) => libraryQuery("rigFiltersGet", rigId)
 export const locationsQuery = () => libraryQuery("libraryListLocations")
 
@@ -136,7 +135,3 @@ export function useProjectRecord(projectId: string): ProjectRecord {
   return read.error ? { state: "failed", retry: read.refetch } : { state: "unavailable" }
 }
 
-/** The key of every read of `command` for one Project. */
-export function projectKey(command: LibraryCommand, projectId: string): QueryKey {
-  return [...libraryKey(command), projectId]
-}

@@ -128,9 +128,6 @@ export function nextOpposition(
   };
 }
 
-/** The explicit unknown opposition result (no coordinates). */
-export const UNKNOWN_OPPOSITION: OppositionResult | null = null;
-
 /** Date-level display month + day (e.g. "Dec 17"), locale-aware. */
 const SHORT_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
   month: 'short',

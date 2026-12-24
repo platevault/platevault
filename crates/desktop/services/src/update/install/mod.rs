@@ -146,8 +146,8 @@ impl OsInstaller {
 }
 
 impl Installer for OsInstaller {
-    #[cfg_attr(not(windows), allow(unused_variables))]
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    // Each platform's install path leaves a different subset of the parameters unused.
+    #[allow(unused_variables)]
     fn install(
         &self,
         mut payload: Payload<'_>,

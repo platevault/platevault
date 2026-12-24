@@ -30,9 +30,6 @@ import { SegControl } from '@/ui';
 import type { DockPlacement } from '@/ui';
 import { m } from '@/lib/i18n';
 
-/** The user-facing three-way choice. `'adaptive'` is `override === null`. */
-export type DetailDockMode = 'adaptive' | DockPlacement;
-
 export interface DetailDockPlacementControlProps {
   /**
    * Current explicit pin, or `null` when following the automatic width rule

@@ -52,6 +52,18 @@ describe("ThemePicker", () => {
     expect(saved[0]).toEqual({ field: "theme", choice: { mode: "system" } })
   })
 
+  it("clicking a theme's name or swatch selects it, not only the radio dot", async () => {
+    const user = userEvent.setup()
+    render(<ThemePicker />)
+    await user.click(screen.getByRole("button", { name: m.theme_picker_dark() }))
+    await user.click(screen.getByText("Nord"))
+    expect(document.documentElement.dataset.theme).toBe("nord")
+    const option = document.querySelector("[data-theme-option=dracula] [data-theme]")
+    expect(option).not.toBeNull()
+    await user.click(option as Element)
+    expect(document.documentElement.dataset.theme).toBe("dracula")
+  })
+
   it("Dark and Light keep one theme choice; leaving Match system applies the pair's theme of that mode", async () => {
     const user = userEvent.setup()
     act(() => {

@@ -51,7 +51,7 @@ function confidenceLabel(m: Messages, confidence: Confidence): string {
 }
 
 /** The recorded IMAGETYP as the user reads it: a type, the unrecognised text, or a dash when the header holds none. */
-export function recordedText(m: Messages, recorded: RecordedImageType): string {
+function recordedText(m: Messages, recorded: RecordedImageType): string {
   switch (recorded.kind) {
     case "known":
       return typeLabel(m, recorded.frameType)
@@ -63,7 +63,7 @@ export function recordedText(m: Messages, recorded: RecordedImageType): string {
 }
 
 /** The proposed types as one value: "Light / Dark" when the measurement cannot tell them apart. */
-export function suggestedText(m: Messages, candidates: SuggestedFrameType[], masterOrProcessed: boolean): string {
+function suggestedText(m: Messages, candidates: SuggestedFrameType[], masterOrProcessed: boolean): string {
   if (candidates.length > 0) return candidates.map((c) => typeLabel(m, c)).join(" / ")
   return masterOrProcessed ? m.frame_suggest_master() : "–"
 }

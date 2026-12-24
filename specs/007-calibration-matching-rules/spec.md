@@ -201,11 +201,9 @@ partial success: if one session lacks observer_location, that session returns
 ### Functional Requirements
 
 - **FR-001**: The matching engine MUST support calibration types `dark`, `flat`,
-  and `bias` in v1. `dark_flat` is reserved in the `CalibrationType` enum for
-  forward-compatibility but MUST NOT be matched, suggested, or assigned in v1.
-  Files with dark_flat IMAGETYP values land as `unclassified` at the inbox level
-  (spec 005 ripple). The `dark_flat` slot MUST NOT appear in any Settings UI
-  filter chip, assignment dropdown, or calibration type selector in v1.
+  and `bias`, and no other type. There is no dark flat type (owner, 2026-12-23;
+  CAL-FR-29 in spec 068). Values CAL-FR-29 names, such as "Dark Flat", read
+  Unknown. Unknown is the state this spec and spec 005 call `unclassified`.
 - **FR-002**: Matching rules MUST be configurable independently per
   calibration type (dark, bias, flat).
 - **FR-003**: Dark matching MUST default to gain (exact), offset (exact),
@@ -234,7 +232,7 @@ partial success: if one session lacks observer_location, that session returns
 
 ### Key Entities
 
-- **Calibration Type**: Dark, bias, flat, or dark flat.
+- **Calibration Type**: Dark, bias or flat.
 - **Matching Rule**: Selected metadata fields, tolerances, and hard/soft
   classification per calibration type.
 - **Calibration Master**: A calibration artifact (file or directory) with

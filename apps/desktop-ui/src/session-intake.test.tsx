@@ -43,18 +43,18 @@ afterEach(() => {
 
 const KEY = "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300"
 
-function librarySession() {
+function librarySession(successors: string[] = []) {
   const session = { id: SESSION_ID, key: KEY, groupingRevision: 4, decisionRevision: 7, assetIds: [], provisional: [], dateBasis: "date-loc-noon" }
   return {
-    detail: { summary: { session, locationIds: [], assetCount: 6, captureCount: 6, availability: "available", lastObservedAt: null, provisional: false, successors: [] }, assets: [], members: [], associations: [], lineage: [] },
+    detail: { summary: { session, locationIds: [], assetCount: 6, captureCount: 6, availability: "available", lastObservedAt: null, provisional: false, successors }, assets: [], members: [], associations: [], lineage: [] },
     targetAssessments: [],
   }
 }
 
-function admission(ready: boolean) {
+function admission(ready: boolean, superseded = false) {
   const unresolved = { state: "unresolved" }
   return {
-    intake: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 1, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: ready, unreviewedFrames: 0, changedFrames: 0 },
+    intake: { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 1, superseded, targetConfirmed: true, rigId: "rig-1", reviewFinished: ready, unreviewedFrames: 0, changedFrames: 0 },
     calibration: { sessionId: SESSION_ID, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
     health: { bias: "intact", dark: "intact", flat: "intact" },
     blockers: ready ? [] : [{ blocker: "not_ready", readiness: "needs_review" }],
@@ -162,5 +162,24 @@ describe("Reopen review on a Ready session", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen review" })).toBeNull(), { timeout: TEST_MS })
     press("u")
     await waitFor(() => expect(commandsSent(review, "pix_session_review_mark")).toHaveLength(1), { timeout: TEST_MS })
+  }, 4 * TEST_MS)
+
+  it("keeps a superseded session on its detail with the successor link instead of a review error", async () => {
+    const review = install(true)
+    const base = librarySession(["00000000-0000-4000-8000-0000000000aa"])
+    mockIPC((command, payload) => {
+      if (command === "plugin:event|listen") return (payload as { handler?: unknown } | undefined)?.handler
+      if (command === "plugin:event|unlisten") return null
+      if (command === "library_session") return base
+      if (command === "pix_session_intake") return admission(true, true)
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      if (command === "library_list_locations" || command === "library_list_sessions") return []
+      if (command === "rig_filters_get") return null
+      return null
+    })
+    openReviewStep()
+    expect(await screen.findByText("A regroup replaced this session", {}, { timeout: TEST_MS })).toBeTruthy()
+    expect(screen.queryByText(/invalid values/i)).toBeNull()
+    expect(commandsSent(review, "pix_session_review_frames")).toEqual([])
   }, 4 * TEST_MS)
 })

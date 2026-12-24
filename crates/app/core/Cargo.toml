@@ -23,7 +23,6 @@ audit = { path = "../../audit" }
 contracts_core = { path = "../../contracts/core" }
 domain_core = { path = "../../domain/core" }
 fs_executor = { path = "../../fs/executor" }
-percent-encoding = { workspace = true }
 fs_inventory = { path = "../../fs/inventory" }
 fs_pathsafe = { path = "../../fs/pathsafe" }
 dunce = { workspace = true }
@@ -77,8 +76,6 @@ tempfile = { workspace = true }
 # spec 048 T010: forces two fixture frames to a single mtime so the
 # moved-vs-catalogued `file_record` comparison tests the writer, not the clock.
 filetime = "0.2"
-rstest = { workspace = true }
-proptest = { workspace = true }
 # artifact_reconcile_batching.rs counts sqlx statement-execution tracing events
 # to assert each reconcile phase batches its writes.
 tracing-subscriber = { workspace = true }
@@ -94,10 +91,10 @@ targeting_resolver = { path = "../../targeting/resolver", features = ["test-fixt
 # gates the `test_support` modules in both persistence crates; must not be
 # enabled in production builds.
 app_core_inbox = { path = "../inbox" }
+desktop_services = { path = "../../desktop/services" }
 persistence_core = { path = "../../persistence/core", features = ["test-fixture"] }
 persistence_plans = { path = "../../persistence/plans", features = ["test-fixture"] }
 persistence_lifecycle = { path = "../../persistence/lifecycle", features = ["test-fixture"] }
-persistence_sessions = { path = "../../persistence/sessions", features = ["test-fixture"] }
 
 [features]
 # Developer-mode surface (spec 021). Release binaries must NOT enable this.

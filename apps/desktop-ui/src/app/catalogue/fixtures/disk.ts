@@ -27,7 +27,7 @@ const TREE: Record<string, readonly string[]> = {
 
 const DENIED = new Set(["/Volumes/Astro-T7/Locked"])
 
-export const DISK_ROOTS: readonly FolderRoot[] = [
+const DISK_ROOTS: readonly FolderRoot[] = [
   { id: "astro", name: "Astro", mountPath: "/Volumes/Astro", mounted: true },
   { id: "astro-t7", name: "Astro-T7", mountPath: "/Volumes/Astro-T7", mounted: true },
   { id: "archive", name: "Archive", mountPath: "/Volumes/Archive", mounted: false },
@@ -44,7 +44,7 @@ function entry(folder: string, name: string): FolderEntry {
 }
 
 /** The fixture disk's listing of `path`, after a short delay. */
-export function listFixtureFolder(path: string): Promise<FolderListing> {
+function listFixtureFolder(path: string): Promise<FolderListing> {
   return new Promise((resolve, reject) =>
     setTimeout(() => {
       if (DENIED.has(path)) resolve({ denied: true })

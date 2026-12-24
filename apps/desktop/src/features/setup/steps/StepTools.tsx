@@ -11,7 +11,7 @@ import { m } from '@/lib/i18n';
 import { useFilePicker } from '@/shared/native/picker';
 import { unwrap } from '@/api/ipc';
 
-export interface ToolConfig {
+interface ToolConfig {
   enabled: boolean;
   path: string | null;
 }
