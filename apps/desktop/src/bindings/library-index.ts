@@ -8669,7 +8669,7 @@ export type LocationFootprint = {
  */
 export type LocationLifecycle = "active" | "retired";
 
-export type LocationRole = "captures" | "calibration" | "results";
+export type LocationRole = "captures" | "calibration";
 
 /**  A registered location with its last recorded access failure, if any. */
 export type LocationState = {

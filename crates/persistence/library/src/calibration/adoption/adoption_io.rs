@@ -65,7 +65,8 @@ pub(super) fn processing_location(
         id: project_id,
         name: "Processing".into(),
         path: NativePath::from_path(folder),
-        role: LocationRole::Results,
+        // Never stored or read: a placeholder, since the folder is no registered location.
+        role: LocationRole::Calibration,
         identity,
         decision_revision: 0,
         availability: Availability::Available,

@@ -471,7 +471,7 @@ async fn refuses_a_camera_an_adopted_master_was_taken_with() {
         location_at(&catalog, &fx, "Astro-T7/Calibration", LocationRole::Calibration).await;
     std::fs::create_dir_all(calibration_root.join("masters")).unwrap();
     let (results, results_root) =
-        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Captures).await;
     let mut flat = with_train(calibration_frame("Flat", Some("Ha"), 2.0, "2026-09-20"));
     flat.stack_count = Some(30);
     scan_frames(&catalog, &results, vec![frame(&results_root, "master_flat_Ha.fit", flat)]).await;
