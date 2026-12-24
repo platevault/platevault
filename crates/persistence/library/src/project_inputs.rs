@@ -647,3 +647,100 @@ async fn remember_project_folder(conn: &mut SqliteConnection, parent: &NativePat
     .await?;
     Ok(())
 }
+
+/// A session [`Catalog::project_confirmable_sessions`] found: its suggested
+/// rig and its Target.
+#[derive(Clone, Debug)]
+pub struct ConfirmableCandidate {
+    pub session_id: Uuid,
+    pub target_id: Uuid,
+    pub rig_id: Uuid,
+    pub date_basis: Option<String>,
+}
+
+impl Catalog {
+    /// The sessions one step from the Add sessions… picker of Project `id`
+    /// (F-26): current sessions with live frames that the Project doesn't
+    /// hold, whose Target counts as confirmed and is a subject, whose review
+    /// is finished, and whose rig is not confirmed but suggested, the
+    /// suggested rig being on the Project's list. Confirming that rig makes
+    /// them Ready. An open Project only. Read-only.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown Project; `PersistenceFailure` for a corrupt
+    /// record.
+    pub async fn project_confirmable_sessions(
+        &self,
+        id: Uuid,
+    ) -> Result<Vec<ConfirmableCandidate>> {
+        let mut conn = self.reader().await?;
+        let mut snapshot = conn.begin().await?;
+        let found = confirmable_candidates(&mut snapshot, id).await?;
+        snapshot.rollback().await?;
+        Ok(found)
+    }
+}
+
+async fn confirmable_candidates(
+    conn: &mut SqliteConnection,
+    id: Uuid,
+) -> Result<Vec<ConfirmableCandidate>> {
+    if !read_lifecycle(conn, id).await?.is_open() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT s.id AS session_id, s.date_basis, ea.equipment_id AS rig_id \
+         FROM sessions s \
+         JOIN associations ea ON ea.session_id = s.id AND ea.kind = 'equipment' \
+         AND ea.state = 'suggested' AND ea.equipment_id IS NOT NULL \
+         WHERE s.superseded_by IS NULL \
+         AND EXISTS (SELECT 1 FROM project_rigs pr WHERE pr.project_id = ?1 \
+         AND pr.equipment_id = ea.equipment_id) \
+         AND EXISTS (SELECT 1 FROM live_assets a WHERE a.session_id = s.id) \
+         AND NOT EXISTS (SELECT 1 FROM project_sessions held WHERE held.project_id = ?1 \
+         AND held.session_id = s.id) \
+         ORDER BY s.date_basis, s.id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    let subjects: BTreeSet<Uuid> =
+        sqlx::query("SELECT target_id FROM project_subjects WHERE project_id = ?1")
+            .bind(id.to_string())
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|row| parse_uuid(&row.try_get::<String, _>("target_id")?))
+            .collect::<Result<_>>()?;
+    let targets = crate::admission::CurrentTargets::read(conn).await?;
+    let mut found = Vec::new();
+    for row in &rows {
+        let session_id = parse_uuid(&row.try_get::<String, _>("session_id")?)?;
+        let admission = admission::read_admission(conn, session_id).await?;
+        // Only the rig is missing: the Target counts as confirmed and review is done.
+        let intake = &admission.intake;
+        if intake.superseded
+            || intake.readiness() != SessionReadiness::NeedsRig
+            || !intake.review_finished
+            || intake.unreviewed_frames > 0
+            || intake.changed_frames > 0
+        {
+            continue;
+        }
+        let Some(target_id) =
+            crate::admission::session_target(conn, session_id, &targets).await?.target()
+        else {
+            continue;
+        };
+        if !subjects.contains(&target_id) {
+            continue;
+        }
+        found.push(ConfirmableCandidate {
+            session_id,
+            target_id,
+            rig_id: parse_uuid(&row.try_get::<String, _>("rig_id")?)?,
+            date_basis: row.try_get("date_basis")?,
+        });
+    }
+    Ok(found)
+}

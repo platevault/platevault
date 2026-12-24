@@ -18,7 +18,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { type ActionResult, type Availability, failureOf, type InputKind, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
+import { type ActionResult, type Availability, type ConfirmAndAdded, failureOf, type InputKind, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
@@ -35,6 +35,7 @@ import { formatCount, formatList, formatDegrees, formatDuration, formatExposure,
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
+import { ConfirmableSessions } from "./session-picker-confirmable"
 import { EXPANDED_FACETS, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerActions, pickerReads, pickerRow, selectMatching } from "./session-picker-model"
 import { startText } from "@/lib/capture-time"
 import { locationsQuery } from "./queries"
@@ -48,6 +49,8 @@ export interface SessionPickerProps {
   /** Why nothing can be added now (a Closed Project, no subject or rig), or null. */
   unavailable: string | null
   add: (rows: PickerAdd[]) => Promise<ActionResult<unknown>>
+  /** Confirms the suggested rig of these sessions, then adds what stands Ready (F-26). */
+  confirmAndAdd: (sessions: string[]) => Promise<ActionResult<ConfirmAndAdded>>
   /** Sky coverage on or off: one state shared with the Project's Sessions step. */
   sky: boolean
   onSky: (on: boolean) => void
@@ -307,6 +310,7 @@ export function SessionPicker(props: SessionPickerProps) {
         }}
         empty={ordered.length === 0 ? <NoneReady /> : m.project_add_no_match()}
       />
+      <ConfirmableSessions items={picker.data?.confirmable ?? []} confirmAndAdd={props.confirmAndAdd} unavailable={blocked} />
       <PickerSummaryList summary={summary} outside={outside} rigName={rigName} />
     </FormDialog>
   )

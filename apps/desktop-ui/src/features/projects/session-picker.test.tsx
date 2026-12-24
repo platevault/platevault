@@ -319,7 +319,7 @@ function renderPicker() {
   const history = createMemoryHistory({ initialEntries: ["/picker"] })
   const Page = () => {
     const [sky, onSky] = useState(false)
-    return <SessionPicker projectId={P} projectName="NGC 7000 HOO" unavailable={null} add={add} sky={sky} onSky={onSky} onClose={() => {}} />
+    return <SessionPicker projectId={P} projectName="NGC 7000 HOO" unavailable={null} add={add} confirmAndAdd={() => Promise.reject(new Error("not used"))} sky={sky} onSky={onSky} onClose={() => {}} />
   }
   const pages = (appWindow: AnyRoute): AnyRoute[] => [createRoute({ getParentRoute: () => appWindow, path: "/picker", component: Page })]
   client = createQueryClient()

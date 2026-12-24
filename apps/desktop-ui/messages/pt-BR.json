@@ -7179,6 +7179,26 @@
   "project_add_none": "Nenhuma sessão pronta para adicionar",
   "project_add_none_hint": "Uma sessão fica pronta quando o Alvo e o equipamento estão confirmados.",
   "project_add_none_link": "Confirme-os na página Sessões",
+  "project_add_confirmable_title": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} sessão está a um passo de ficar pronta",
+        "countPlural=*": "{n} sessões estão a um passo de ficar prontas"
+      }
+    }
+  ],
+  "project_add_confirmable_hint": "Cada uma tem um alvo deste projeto e um equipamento sugerido da sua lista. Confirmar o equipamento reagrupa a sessão no campo desse equipamento, então uma que volte a precisar de revisão fica confirmada, mas não é adicionada.",
+  "project_add_confirmable_row": "{session} · {rig}",
+  "project_add_confirmable_action": "Confirmar e adicionar",
+  "project_add_left_out": "Equipamento confirmado, não adicionadas: {sessions}. Termine antes a revisão delas na página Sessões.",
   "project_add_pending": "Adicionando sessões",
   "project_add_no_match": "Nenhuma sessão corresponde aos filtros",
   "project_duplicate_part_count": "{part} ({count})",

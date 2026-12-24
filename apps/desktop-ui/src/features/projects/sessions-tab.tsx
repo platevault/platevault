@@ -21,7 +21,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
+import { type ActionResult, type ConfirmAndAdded, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
@@ -163,6 +163,7 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
           projectName={header.name}
           unavailable={locked ? m.project_closed() : missingInputs(m, header)}
           add={writes.addSessions}
+          confirmAndAdd={writes.confirmAndAddSessions}
           sky={sky}
           onSky={setSky}
           onClose={() => setDialog(null)}
@@ -184,6 +185,7 @@ interface Writes {
   removeSessions: (sessions: string[]) => Promise<ActionResult<unknown>>
   moveSessions: (sessions: string[], groupId: string) => Promise<ActionResult<unknown>>
   addSessions: (rows: PickerAdd[]) => Promise<ActionResult<unknown>>
+  confirmAndAddSessions: (sessions: string[]) => Promise<ActionResult<ConfirmAndAdded>>
   /** True while an add call has not settled, so a second click cannot send the same revision twice. */
   adding: boolean
   createGroup: (rigId: string, name: string, sessions: string[]) => Promise<ActionResult<unknown>>
@@ -220,6 +222,7 @@ function useWrites(projectId: string, revision: number): Writes {
       setAdding(true)
       return write(() => library.projectAddSessions(projectId, revision, rows.map((s) => ({ sessionId: s.sessionId, expected: s.basis, decisionRevision: s.decisionRevision, targetId: s.targetId })), null)).finally(() => setAdding(false))
     },
+    confirmAndAddSessions: (sessions) => write(() => library.projectConfirmAndAddSessions(projectId, revision, sessions)),
     createGroup: (rigId, name, sessions) => write(() => library.projectCreateGroup(projectId, revision, rigId, name, sessions)),
     splitGroup: (groupId, sessions, name) => write(() => library.projectSplitGroup(projectId, revision, groupId, sessions, name)),
     renameGroup: (groupId, name) => write(() => library.projectRenameGroup(projectId, revision, groupId, name)),
