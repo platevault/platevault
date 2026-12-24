@@ -48,8 +48,9 @@ const CARD_SIZE: usize = 80;
 const MAX_HEADER_BLOCKS: usize = 32;
 
 /// Keywords that carry the filter name, in reading order: `FILTER` first, then
-/// the aliases `patched_copy` writes beside it for other readers.
-const FILTER_KEYWORDS: [&str; 5] = ["FILTER", "INSFLNAM", "FILT-1", "FILTNAM", "FILTNAME"];
+/// the aliases a patched copy writes beside it for other readers. The reader
+/// and the writer (`platevault_core::patched_copy`) share this one list.
+pub const FILTER_KEYWORDS: [&str; 5] = ["FILTER", "INSFLNAM", "FILT-1", "FILTNAM", "FILTNAME"];
 
 // ── FitsExtractor ─────────────────────────────────────────────────────────────
 
