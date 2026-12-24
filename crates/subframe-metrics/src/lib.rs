@@ -29,6 +29,8 @@
     clippy::cast_lossless
 )]
 
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 mod hfr;
 mod measure;
 mod psf;
