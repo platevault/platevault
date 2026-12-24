@@ -8,6 +8,7 @@ license.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+metadata_core = { path = "../metadata/core" }
 safe-filename = { path = "../safe-filename" }
 serde.workspace = true
 thiserror.workspace = true
