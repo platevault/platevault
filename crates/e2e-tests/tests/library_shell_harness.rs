@@ -18,7 +18,9 @@ use common::library::{
     drift_pixels, register_calibration, scan_and_wait, seed_failed_apply_and_master_offer,
     seed_ngc7000_project, write_flat, write_light,
 };
-use common::library::{eventually, ipc, press, VolumeTable};
+#[cfg(unix)]
+use common::library::{eventually, VolumeTable};
+use common::library::{ipc, press};
 use common::E2eApp;
 use serde_json::json;
 
