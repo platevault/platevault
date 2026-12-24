@@ -389,3 +389,123 @@ async fn a_session_with_a_suggested_target_and_rig_is_confirmed_and_added_in_one
     let after = world.library.project_session_picker(world.project).await.unwrap();
     assert!(after.confirmable.is_empty(), "both are confirmed now");
 }
+
+/// VSEL-FR-22: the rig confirmations and the add are separate writes. When
+/// the add fails, nothing is added and the Project keeps its revision, and the
+/// rig stays confirmed (the user's decision); the error reaches the caller.
+#[tokio::test]
+async fn a_failed_add_leaves_the_rig_confirmed_and_the_project_untouched() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let ha = world.admissible(HA[0]).await;
+    world
+        .sql(
+            "UPDATE associations SET state = 'suggested' WHERE session_id = ?1 AND kind = 'equipment'",
+            &[&ha.id.to_string()],
+        )
+        .await;
+    world
+        .sql("UPDATE equipment SET pixel_size_um = NULL WHERE id = ?1", &[&world.rig.to_string()])
+        .await;
+    world
+        .sql(
+            "CREATE TRIGGER inject_add_failure BEFORE INSERT ON project_sessions \
+             BEGIN SELECT RAISE(ABORT, 'injected add failure'); END",
+            &[],
+        )
+        .await;
+
+    let before = world.catalog().project_desired(world.project).await.unwrap();
+    let failed = world
+        .library
+        .confirm_and_add_project_sessions(world.project, before.revision, &[ha.id])
+        .await;
+    assert!(failed.is_err(), "the add failure reaches the caller: {failed:?}");
+
+    let after = world.catalog().project_desired(world.project).await.unwrap();
+    assert_eq!(after.revision, before.revision, "a failed add bumps no revision");
+    assert!(after.sessions.is_empty(), "nothing was added");
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+    assert!(picker.confirmable.is_empty(), "the rig stays confirmed, as FR-22 says");
+}
+
+/// VSEL-FR-22: Target, rig and add are three writes with no rollback. When the
+/// rig write fails after the Target was confirmed, the Target stays confirmed,
+/// nothing is added, the Project keeps its revision and the error reaches the
+/// caller.
+#[tokio::test]
+async fn a_failed_rig_write_leaves_the_target_confirmed_and_nothing_added() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let ha = world.admissible(HA[0]).await;
+    world
+        .sql(
+            "UPDATE associations SET state = 'suggested' WHERE session_id = ?1 AND kind IN ('equipment', 'target')",
+            &[&ha.id.to_string()],
+        )
+        .await;
+    world
+        .sql(
+            "CREATE TRIGGER inject_rig_failure BEFORE UPDATE ON associations \
+             WHEN NEW.kind = 'equipment' \
+             BEGIN SELECT RAISE(ABORT, 'injected rig failure'); END",
+            &[],
+        )
+        .await;
+
+    let before = world.catalog().project_desired(world.project).await.unwrap();
+    let failed = world
+        .library
+        .confirm_and_add_project_sessions(world.project, before.revision, &[ha.id])
+        .await;
+    assert!(failed.is_err(), "the rig failure reaches the caller: {failed:?}");
+
+    let after = world.catalog().project_desired(world.project).await.unwrap();
+    assert_eq!(after.revision, before.revision, "a failed rig write bumps no revision");
+    assert!(after.sessions.is_empty(), "nothing was added");
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+    let found: Vec<(Uuid, Option<Uuid>, bool)> =
+        picker.confirmable.iter().map(|c| (c.session_id, c.rig_id, c.confirms_target)).collect();
+    assert_eq!(
+        found,
+        vec![(ha.id, Some(world.rig), false)],
+        "the Target stays confirmed, the rig is still only suggested"
+    );
+}
+
+/// A session whose rig is confirmed and whose Target is only suggested is
+/// offered as a Target step alone (no rig), and the command confirms the
+/// Target and adds it.
+#[tokio::test]
+async fn a_session_with_only_a_suggested_target_is_confirmed_and_added() {
+    let world = catalogued(ViewMode::Symlinks).await;
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+    let ha = world.admissible(HA[0]).await;
+    world
+        .sql(
+            "UPDATE associations SET state = 'suggested' WHERE session_id = ?1 AND kind = 'target'",
+            &[&ha.id.to_string()],
+        )
+        .await;
+    world
+        .sql("UPDATE equipment SET pixel_size_um = NULL WHERE id = ?1", &[&world.rig.to_string()])
+        .await;
+
+    let picker = world.library.project_session_picker(world.project).await.unwrap();
+    let found: Vec<(Uuid, Option<Uuid>, bool)> =
+        picker.confirmable.iter().map(|c| (c.session_id, c.rig_id, c.confirms_target)).collect();
+    assert_eq!(found, vec![(ha.id, None, true)], "a Target step alone");
+
+    let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+    let done = world
+        .library
+        .confirm_and_add_project_sessions(world.project, revision, &[ha.id])
+        .await
+        .unwrap();
+    assert_eq!(done.added, vec![ha.id]);
+    let after = world.library.project_session_picker(world.project).await.unwrap();
+    assert!(after.confirmable.is_empty(), "the Target is confirmed now");
+}

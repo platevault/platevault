@@ -493,9 +493,11 @@ impl Library {
     /// is refused before any rig is confirmed. Confirming a rig regroups the
     /// session on that rig's field (PRJ-FR-31), and a regrouped session needs
     /// its review and calibration again, so such a session is confirmed but
-    /// left out, with its blockers named.
+    /// left out, with its blockers named. A suggested Target is confirmed
+    /// first. Each confirmation is its own write: if a later one fails, the
+    /// earlier ones stay and nothing is added.
     ///
-    /// shortcut: the rig confirmations and the add are separate writes. Move
+    /// shortcut: the rig confirmations and the add are separate writes (VSEL-FR-22). Move
     /// both into one catalog transaction when rig confirmation gains one.
     ///
     /// # Errors
