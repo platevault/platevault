@@ -230,6 +230,7 @@ macro_rules! library_commands {
             crate::commands::project_inputs::project_folder_default,
             crate::commands::project_inputs::project_folder_check,
             crate::commands::project_inputs::project_folder_link_recommendation,
+            crate::commands::project_inputs::project_folder_link_report,
             // apply (066 VSEL-FR-14, 069 PREP-FR-18)
             crate::commands::project_apply::project_apply_preview,
             crate::commands::project_apply::project_apply,

@@ -7941,5 +7941,13 @@
     }
   ],
   "location_retired_results_notice_none": "PlateVault no longer has a Results location type. {name} was retired and no file was changed.",
-  "location_retired_results_notice_dismiss": "Dismiss"
+  "location_retired_results_notice_dismiss": "Dismiss",
+  "developer_mode_links_title": "Project folder links",
+  "developer_mode_links_no_folder": "No Project folder is set yet. Create a Project, then check here.",
+  "developer_mode_links_junction": "Junction",
+  "developer_mode_links_hard_link": "Hard link",
+  "developer_mode_links_can": "Can be made",
+  "developer_mode_links_cannot": "Can't be made",
+  "developer_mode_links_not_applicable": "Not applicable here",
+  "developer_mode_links_note": "Reported only. A View never holds a junction or a hard link."
 }

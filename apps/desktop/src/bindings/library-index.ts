@@ -859,6 +859,16 @@ export const commands = {
 	 */
 	projectFolderLinkRecommendation: (projectId: string | null, parent: NativePathWire, profileId: string | null) => typedError<LinkRecommendation, ErrorResponse>(__TAURI_INVOKE("project_folder_link_recommendation", { projectId, parent, profileId })),
 	/**
+	 *  What a symlink, a junction and a hard link could do in the Project folder
+	 *  `parent`, as reported only (PREP-AC-48): no View is built with a junction or
+	 *  a hard link. The guard runs first, so a refused folder is never probed.
+	 * 
+	 *  # Errors
+	 *  `InvalidField` naming `parent` when the guard refuses it; the OS error when
+	 *  `parent` cannot hold a file.
+	 */
+	projectFolderLinkReport: (parent: NativePathWire) => typedError<LinkProbe, ErrorResponse>(__TAURI_INVOKE("project_folder_link_report", { parent })),
+	/**
 	 *  The Apply sheet: the new View as a folder tree, every reason Apply can't
 	 *  run, the files `PlateVault` didn't place, the copies a tool changed and
 	 *  what `View (previous)/` holds, with the new View's footprint. Writes
@@ -8718,6 +8728,36 @@ export type LinkChip =
 "privilege" | 
 /**  A filesystem that holds no symlinks, such as FAT or exFAT. */
 "filesystem";
+
+/**  What the probe found about the Project folder's volume (PREP-FR-23 a to f). */
+export type LinkProbe = {
+	/**  The kind of volume the Project folder is on. */
+	volumeKind: VolumeKind,
+	/**  Some source location is on another volume than the Project folder. */
+	otherVolume: boolean,
+	/**  Every source is on a volume of the Project folder's kind. */
+	sameKindAsSources: boolean,
+	/**
+	 *  Whether a file symlink was created, read back and removed there; on
+	 *  Windows without the right, `DeveloperModeOff`.
+	 */
+	symlink: SymlinkCapability,
+	/**
+	 *  Whether a directory junction can be made there. Windows only, and
+	 *  reported only: a View holds none. `None` where it is not applicable.
+	 */
+	junction: boolean | null,
+	/**
+	 *  Whether a hard link can be made there. Reported only: a View holds
+	 *  none.
+	 */
+	hardLink: boolean,
+	/**
+	 *  Whether a copy of a source would be a copy-on-write clone: the folder
+	 *  shares a volume with a source and its filesystem clones.
+	 */
+	clones: boolean,
+};
 
 /**  The mode the probe preselects, with its chip (PREP-FR-23). */
 export type LinkRecommendation = {

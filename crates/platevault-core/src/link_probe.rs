@@ -146,6 +146,21 @@ impl Library {
         };
         Ok(self.probe_project_links(parent, &sources).await?.recommend(siril))
     }
+
+    /// The raw probe of the Project folder `parent` for Settings > Developer
+    /// mode (PREP-AC-48): what a symlink, a junction and a hard link could do
+    /// there, as reported only. The guard runs first, as for the
+    /// recommendation, and no source is compared.
+    ///
+    /// # Errors
+    /// As [`Self::project_link_recommendation`].
+    pub async fn project_link_report(
+        &self,
+        parent: &NativePath,
+    ) -> Result<LinkProbe, LibraryError> {
+        self.check_project_parent(parent).await?;
+        self.probe_project_links(parent, &[]).await
+    }
 }
 
 #[cfg(test)]
