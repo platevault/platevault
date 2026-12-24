@@ -28,6 +28,7 @@ targeting = { version = "0.1.0", path = "../targeting" }
 # The one rectilinear field-of-view formula (`sessions::fov_angle_deg`).
 sessions = { path = "../sessions" }
 camino.workspace = true
+dunce.workspace = true
 tracing.workspace = true
 patterns = { path = "../patterns" }
 safe-filename = { path = "../safe-filename" }

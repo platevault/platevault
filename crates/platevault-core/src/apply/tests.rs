@@ -192,6 +192,7 @@ fn inputs(parent: &Path, mode: ViewMode) -> ApplyInputs {
         subjects: 1,
         rigs: 1,
         parent: Some(NativePath::from_path(parent)),
+        parent_overlap: None,
         basis: ProjectBasis { mode, keywords: GroupKeywords::default(), groups: Vec::new() },
         basis_digest: String::new(),
         unsettled: Vec::new(),
@@ -212,6 +213,32 @@ fn inputs(parent: &Path, mode: ViewMode) -> ApplyInputs {
         unresolved: Vec::new(),
         owned_root: None,
     }
+}
+
+/// PREP-AC-43: Apply refuses a Project whose saved parent no longer passes
+/// the Project folder guard, with the guard's reason, and builds nothing.
+#[test]
+fn apply_refuses_a_saved_parent_that_no_longer_passes_the_guard() {
+    let temp = tempfile::tempdir().unwrap();
+    let overlapped = ApplyInputs {
+        parent_overlap: Some("Captures".into()),
+        ..inputs(temp.path(), ViewMode::Copies)
+    };
+    let os = Os { symlinks: links_available, ..Os::SYSTEM };
+    let refused =
+        |refusal: crate::ProjectFolderRefusal| ApplyBlocker::ProcessingLocationUnavailable {
+            path: NativePath::from_path(temp.path()),
+            detail: refusal.describe(),
+        };
+    let overlap = crate::ProjectFolderRefusal::OverlapsLocation { location: "Captures".into() };
+    assert_eq!(check(&overlapped, os).blockers, [refused(overlap)]);
+    let read_only =
+        Os { parent_guard: |_, _| Some(crate::ProjectFolderRefusal::NotWritable), ..os };
+    assert_eq!(
+        check(&inputs(temp.path(), ViewMode::Copies), read_only).blockers,
+        [refused(crate::ProjectFolderRefusal::NotWritable)]
+    );
+    assert!(fs::read_dir(temp.path()).unwrap().next().is_none(), "nothing was built");
 }
 
 /// Windows with Developer Mode off: a Symlinks Project is refused with
