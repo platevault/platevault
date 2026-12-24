@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 
 use persistence_library::ProjectDarkBasis;
-use platevault_pixels::measure;
+use subframe_metrics::METHOD;
 use uuid::Uuid;
 
 use crate::calibration::{exposure_mismatch, Rules};
@@ -167,7 +167,7 @@ fn subject_progress(goals: &[GoalProgress]) -> Vec<SubjectProgress> {
 
 /// The measurement method a goal's median-FWHM bar reads: this build's.
 pub(crate) fn progress_method() -> MeasurementMethod {
-    MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version)
+    MeasurementMethod::new(METHOD.name, METHOD.version)
 }
 
 /// One exposure-mismatch warning per joined Target, rig and channel whose

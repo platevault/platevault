@@ -1,5 +1,5 @@
 // Copyright (C) 2024-2026 Sjors Robroek
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 
 //! Star detection and per-star fitting (R7, R8).
 
@@ -64,7 +64,7 @@ fn has_connected_support<S: Samples>(
     let mut visited = vec![(x, y)];
     let mut next = 0;
     while next < visited.len() && visited.len() < min_connected {
-        let (cx, cy) = visited[next];
+        let Some(&(cx, cy)) = visited.get(next) else { break };
         next += 1;
         for (nx, ny) in neighbours(plane, cx, cy) {
             if visited.len() >= min_connected {

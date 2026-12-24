@@ -3,10 +3,10 @@
 
 //! Hostile and degenerate planes never panic and yield `None` or empty results.
 
-use subframe_metrics::hfr::half_flux_radius;
-use subframe_metrics::psf::{fit, FitError, FitSample, Gaussian};
+use std::sync::atomic::AtomicBool;
+
 use subframe_metrics::stats::{clipped_background, len, mask_counts, median, valid_values};
-use subframe_metrics::{Category, Layout, MaskCounts, Params, Samples};
+use subframe_metrics::{measure, Canceled, Category, Layout, MaskCounts, Params, Samples};
 
 struct Grid {
     width: u32,
@@ -74,14 +74,24 @@ fn mask_counts_cover_every_masked_sample() {
 }
 
 #[test]
-fn empty_and_non_finite_inputs_give_no_result() {
+fn empty_input_has_no_median() {
     assert_eq!(median(&[]), None);
-    assert_eq!(half_flux_radius(&[], 0.0, 0.0, 0.0, 5.0), None);
-    let nan = [FitSample { x: 0.0, y: 0.0, value: f64::NAN }];
-    assert_eq!(half_flux_radius(&nan, 0.0, 0.0, 0.0, 5.0), None);
-    let initial =
-        Gaussian { amplitude: 1.0, x: 0.0, y: 0.0, a: 1.0, b: 0.0, c: 1.0, background: 0.0 };
-    assert_eq!(fit(&[], initial, &Params::default()), Err(FitError::Degenerate));
-    let few = [FitSample { x: 0.0, y: 0.0, value: 1.0 }];
-    assert_eq!(fit(&few, initial, &Params::default()), Err(FitError::Degenerate));
+}
+
+#[test]
+fn measure_never_panics_on_degenerate_planes() {
+    let cancel = AtomicBool::new(false);
+    for (name, grid) in degenerate_planes() {
+        let Ok(frame) = measure(&grid, &Params::default(), &cancel) else {
+            panic!("{name}: not canceled");
+        };
+        assert!(frame.stars.is_empty(), "{name}");
+        assert!(!frame.truncated, "{name}");
+    }
+}
+
+#[test]
+fn measure_honours_cancel() {
+    let grid = Grid::filled(4, 4, (1.0, Category::Valid));
+    assert_eq!(measure(&grid, &Params::default(), &AtomicBool::new(true)), Err(Canceled));
 }
