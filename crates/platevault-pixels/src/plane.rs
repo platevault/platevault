@@ -331,7 +331,7 @@ impl Plane {
         self.classify(self.samples.stored(index))
     }
 
-    fn classify(&self, stored: StoredValue) -> (f64, Category) {
+    pub(crate) fn classify(&self, stored: StoredValue) -> (f64, Category) {
         let value = self.scaling.apply(stored.as_f64());
         let category = match stored {
             StoredValue::Float(raw) if raw.is_nan() => Category::Nan,
