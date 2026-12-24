@@ -31,7 +31,7 @@ import { useSize } from "@/lib/use-size"
 import { cn } from "@/lib/utils"
 import { initialRect, keepMounted, measureOrEstimate, observeRect, spacing } from "@/lib/virtual"
 
-export type ThumbnailActivation = "set" | "toggle" | "range"
+type ThumbnailActivation = "set" | "toggle" | "range"
 
 /** A frame's thumbnail: pending while it decodes, an image URL, or why it has no pixels ("Offline"). */
 export type Thumbnail = { state: "pending" } | { state: "ready"; url: string } | { state: "unreadable"; reason: string }

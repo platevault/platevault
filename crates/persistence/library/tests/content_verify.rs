@@ -1006,18 +1006,61 @@ async fn a_frame_read_by_the_run_then_denied_to_a_canceled_scan_is_read_again_on
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "PR-justified: the full 210-case matrix, about 25 s each; nightly (heavy.yml), the queue runs representative_cases_keep_the_restore_invariant_in_every_mount"]
 async fn no_scan_restores_a_digest_bound_frame_without_reading_its_current_bytes() {
     matrix(Mount::Mounted).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "PR-justified: the full 210-case matrix, about 25 s each; nightly (heavy.yml), the queue runs representative_cases_keep_the_restore_invariant_in_every_mount"]
 async fn no_scan_restores_a_held_frame_of_a_location_marked_offline_without_a_read() {
     matrix(Mount::MarkedOffline).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "PR-justified: the full 210-case matrix, about 25 s each; nightly (heavy.yml), the queue runs representative_cases_keep_the_restore_invariant_in_every_mount"]
 async fn no_scan_restores_a_held_frame_of_a_location_that_lost_its_root_without_a_read() {
     matrix(Mount::LostRoot).await;
+}
+
+/// Ten cases of the matrix per mount. Every prior state, event and on-disk
+/// change appears at least once, with an unchanged file, same-length edits
+/// (stats kept, bytes changed), a retry, a deleted file and a denied one.
+const REPRESENTATIVE_CASES: [(Prior, Event, DiskChange); 10] = [
+    (Prior::Available, Event::Verify, DiskChange::SameLength),
+    (Prior::Unverified, Event::Resume, DiskChange::Grew),
+    (Prior::ReadByRun, Event::Retry, DiskChange::Shrank),
+    (Prior::Missing, Event::FullRescan, DiskChange::Deleted),
+    (Prior::Unreadable, Event::Cancel, DiskChange::Unreadable),
+    (Prior::Unreadable, Event::FullRescan, DiskChange::SameLength),
+    (Prior::Unreadable, Event::Verify, DiskChange::None),
+    (Prior::UnreadableAfterRead, Event::Resume, DiskChange::None),
+    (Prior::IdentityConflict, Event::FullRescan, DiskChange::SameLength),
+    (Prior::Available, Event::Retry, DiskChange::None),
+];
+
+/// The matrix's invariant and counts, over [`REPRESENTATIVE_CASES`] in each of
+/// the three mounts. The cases have their own catalogs and folders, so they run
+/// concurrently, at most [`AT_ONCE`] at a time.
+// PR-justified: 30 real catalogs, each migrated, scanned and verified several
+// times (about 3.7 s, eight at a time); a smaller set missed the `Unreadable` hold in a forced fault.
+#[tokio::test(flavor = "multi_thread")]
+async fn representative_cases_keep_the_restore_invariant_in_every_mount() {
+    let mut running = tokio::task::JoinSet::new();
+    let mut breaches = Vec::new();
+    for mount in [Mount::Mounted, Mount::MarkedOffline, Mount::LostRoot] {
+        for (prior, event, change) in REPRESENTATIVE_CASES {
+            if running.len() == AT_ONCE {
+                breaches.extend(running.join_next().await.unwrap().unwrap());
+            }
+            running.spawn(one_case(mount, prior, event, change));
+        }
+    }
+    while let Some(case) = running.join_next().await {
+        breaches.extend(case.unwrap());
+    }
+    breaches.sort();
+    assert!(breaches.is_empty(), "{} breaches:\n{}", breaches.len(), breaches.join("\n"));
 }
 
 /// 7 prior states x 5 events x 6 on-disk changes for one mount: 210 cases, with

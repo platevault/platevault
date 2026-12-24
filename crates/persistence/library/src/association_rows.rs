@@ -107,8 +107,7 @@ pub async fn confirm_one(
     };
     let evidence = prior
         .filter(|prior| prior.subject_id == Some(subject))
-        .map(|prior| prior.evidence)
-        .unwrap_or_default();
+        .map_or_default(|prior| prior.evidence);
     let association = Association {
         session_id: session.id,
         kind,

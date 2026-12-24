@@ -30,7 +30,7 @@ pub struct DetectInput<'a> {
 }
 
 pub struct MasterDetection {
-    pub frame_type: FrameType,         // base type (Dark/Bias/Flat/Light/DarkFlat); OFFSET→Bias
+    pub frame_type: FrameType,         // base type (Dark/Bias/Flat/Light; no DarkFlat, spec 068 CAL-FR-29); OFFSET→Bias
     pub is_master: bool,
     pub detector: &'static str,        // provenance — which detector matched
 }

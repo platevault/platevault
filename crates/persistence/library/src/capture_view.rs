@@ -298,7 +298,7 @@ impl CaptureView {
     }
 
     pub fn copies_of(&self, key: &str) -> Vec<&Asset> {
-        self.copies.get(key).map(|copies| copies.iter().collect()).unwrap_or_default()
+        self.copies.get(key).map_or_default(|copies| copies.iter().collect())
     }
 
     pub fn quality(&self, key: &str) -> ApplicableQuality {

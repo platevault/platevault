@@ -18,7 +18,7 @@ const base = style({
   whiteSpace: 'nowrap',
 });
 
-export const dot = style({
+const dot = style({
   display: 'inline-block',
   width: '6px',
   height: '6px',

@@ -120,8 +120,7 @@ pub async fn assign(
             ))
         }
         Ok(decision) => {
-            let calibration_type = kind_to_contract(master.kind)
-                .ok_or_else(|| "dark_flat type cannot be assigned in v1".to_owned())?;
+            let calibration_type = kind_to_contract(master.kind);
 
             let assignment_id = domain_core::ids::new_id();
             let assigned_at = Timestamp::now_iso();

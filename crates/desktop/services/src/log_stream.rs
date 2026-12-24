@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 
-use app_core::log_stream::{self, LOG_BUFFER_SIZE};
+use crate::log_export::{self, LOG_BUFFER_SIZE};
 use audit::bus::EventBus;
 use audit::event_bus::EventEnvelope;
 use contracts_core::log::{LogEntry, LogLevel};
@@ -94,7 +94,7 @@ impl LogFeed {
         for row in rows {
             cursor = cursor.max(row.event_id);
             let entry =
-                log_stream::project_event(row.event_id, &row.topic, &row.emitted_at, &row.payload);
+                log_export::project_event(row.event_id, &row.topic, &row.emitted_at, &row.payload);
             if entry.level.rank() >= self.level.rank() {
                 self.pending.push_back(entry);
             }

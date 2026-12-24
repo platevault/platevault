@@ -6,7 +6,8 @@
 import { describe, expect, it } from "vitest"
 import type { PickerRow as ReadRow } from "@/api/ipc"
 import { asset, HEADER_FOV, row } from "./session-picker-fixture"
-import { captureInstant, filterRows, hiddenSelected, MISSING_OBJECT, pickerActions, pickerReads, type ReadSnapshot, selectMatching } from "./session-picker-model"
+import { captureInstant } from "@/lib/capture-time"
+import { filterRows, hiddenSelected, MISSING_OBJECT, pickerActions, pickerReads, type ReadSnapshot, selectMatching } from "./session-picker-model"
 
 describe("geometry evidence (VSEL-FR-04)", () => {
   it("draws a footprint only with a pointing, a sky angle and the read's field", () => {

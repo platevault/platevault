@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test"
+import { installTauriStub } from "./support/tauri-stub"
 
 // Layout jsdom cannot check: a pinned table's state row spans every column, so
 // its message and Retry must hold to the visible frame, at the Review list's
@@ -9,50 +10,36 @@ type List = "empty" | "fails"
 
 async function openReview(page: Page, list: List) {
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.addInitScript(
-    ({ session, list: kind }) => {
-      const w = window as unknown as Record<string, unknown>
-      w.isTauri = true
-      w.__PLATEVAULT_PREFERENCES__ = {
-        preferences: { theme: { mode: "fixed", theme: "platevault-light" }, systemThemes: { dark: "platevault-dark", light: "platevault-light" }, language: "en-GB", singleKeyShortcuts: true },
-        fallbacks: [],
-      }
-      // The smallest rows height: the store clamps 1 px up to the minimum.
-      localStorage.setItem("platevault.review", JSON.stringify({ rowsHeightPx: 1 }))
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
+  await page.addInitScript(() => localStorage.setItem("platevault.review", JSON.stringify({ rowsHeightPx: 1 })))
+  await installTauriStub(page, {
+    theme: "platevault-light",
+    data: { session: SESSION, list },
+    handlers: (data) => {
+      const session = data.session
       const key = "capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=Ha|exposure_s=300"
       const unresolved = { state: "unresolved" }
-      let callback = 1
-      w.__TAURI_INTERNALS__ = {
-        transformCallback: () => callback++,
-        unregisterCallback() {},
-        convertFileSrc: (x: string) => x,
-        invoke: async (command: string) => {
-          if (command === "plugin:event|listen") return 1
-          if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
-          if (command === "library_session")
-            return {
-              detail: { summary: { session: { id: session, key, groupingRevision: 4, decisionRevision: 7, assetIds: [], provisional: [], dateBasis: "date-loc-noon" }, locationIds: [], assetCount: 0, captureCount: 0, availability: "available", lastObservedAt: null, provisional: false, successors: [] }, assets: [], members: [], associations: [], lineage: [] },
-              targetAssessments: [],
-            }
-          if (command === "pix_session_intake")
-            return {
-              intake: { sessionId: session, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 0, changedFrames: 0 },
-              calibration: { sessionId: session, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
-              health: { bias: "intact", dark: "intact", flat: "intact" },
-              blockers: [{ blocker: "not_ready", readiness: "needs_review" }],
-            }
-          if (command === "pix_session_review_list") {
-            if (kind === "fails") throw { code: "source_unavailable", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
-            return { sessionId: session, groupingRevision: 4, filter: "all", counts: { all: 0, picked: 0, rejected: 0, unreviewed: 0 }, frames: [] }
+      return (command) => {
+        if (command === "library_session")
+          return {
+            detail: { summary: { session: { id: session, key, groupingRevision: 4, decisionRevision: 7, assetIds: [], provisional: [], dateBasis: "date-loc-noon" }, locationIds: [], assetCount: 0, captureCount: 0, availability: "available", lastObservedAt: null, provisional: false, successors: [] }, assets: [], members: [], associations: [], lineage: [] },
+            targetAssessments: [],
           }
-          if (command.startsWith("library_list") || command === "pix_list_measurement_runs") return []
-          return null
-        },
+        if (command === "pix_session_intake")
+          return {
+            intake: { sessionId: session, groupingRevision: 4, superseded: false, targetConfirmed: true, rigId: "rig-1", reviewFinished: false, unreviewedFrames: 0, changedFrames: 0 },
+            calibration: { sessionId: session, generation: 0, matchingPending: false, dark: unresolved, flat: unresolved, bias: unresolved },
+            health: { bias: "intact", dark: "intact", flat: "intact" },
+            blockers: [{ blocker: "not_ready", readiness: "needs_review" }],
+          }
+        if (command === "pix_session_review_list") {
+          if (data.list === "fails") throw { code: "source_unavailable", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null }
+          return { sessionId: session, groupingRevision: 4, filter: "all", counts: { all: 0, picked: 0, rejected: 0, unreviewed: 0 }, frames: [] }
+        }
+        if (command.startsWith("library_list") || command === "pix_list_measurement_runs") return []
+        return undefined
       }
     },
-    { session: SESSION, list },
-  )
+  })
   await page.goto(`/#/sessions/${SESSION}?step=review`)
 }
 

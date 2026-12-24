@@ -4,11 +4,13 @@
 //! Source hashing (read-only): the root revalidated around every source read,
 //! the contained, no-follow open, and the digests taken from it.
 
+#[cfg(unix)]
+use super::file_ids_match;
 use super::{
-    file_ids_match, fingerprint_matches, load_asset, load_location, measurements, same_root,
-    same_volume, scoped, Asset, Availability, BTreeSet, Catalog, Component, Digest, FileIdentity,
-    LibraryError, LibraryErrorCode, Location, NativePath, ObservationFingerprint, Path, PathBuf,
-    Read, Result, Sha256, SourceProbe, Uuid, HASH_BUFFER, UNIX_EPOCH,
+    fingerprint_matches, load_asset, load_location, measurements, same_root, same_volume, scoped,
+    Asset, Availability, BTreeSet, Catalog, Component, Digest, FileIdentity, LibraryError,
+    LibraryErrorCode, Location, NativePath, ObservationFingerprint, Path, PathBuf, Read, Result,
+    Sha256, SourceProbe, Uuid, HASH_BUFFER, UNIX_EPOCH,
 };
 
 pub async fn blocking<T, F>(work: F) -> Result<T>

@@ -38,7 +38,7 @@ export function conflictOf<T>(command: LibraryCommand, identity: string | null, 
  * changed keeps the typed value. `conflicts` names the changed fields saved
  * since as another value; `edited` is true when the user changed any field.
  */
-export function threeWay<D>(base: D, saved: D, typed: D, fields: readonly (keyof D)[], same: (field: keyof D, a: D, b: D) => boolean) {
+function threeWay<D>(base: D, saved: D, typed: D, fields: readonly (keyof D)[], same: (field: keyof D, a: D, b: D) => boolean) {
   const merged = { ...typed }
   const conflicts: (keyof D)[] = []
   for (const field of fields) {

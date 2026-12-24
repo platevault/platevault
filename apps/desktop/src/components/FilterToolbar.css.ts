@@ -110,9 +110,6 @@ export const multiSummary = style({
   },
 });
 
-// When the <details> is open, highlight the summary border.
-export const multiOpen = style({});
-
 export const multiMenu = style({
   position: 'absolute',
   zIndex: 50,

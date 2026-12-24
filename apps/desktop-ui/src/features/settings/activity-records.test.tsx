@@ -244,10 +244,10 @@ describe("Activity audit records", () => {
       serve(dated)
       const user = renderAt("/activity")
       await screen.findByText(/· November$/)
-      await user.type(screen.getByLabelText("From"), "2026-12-01")
+      await user.type(screen.getByLabelText("From"), "01/12/2026")
       await waitFor(() => expect(screen.queryByText("Naming saved · November")).toBeNull())
       expect(screen.getByText("Naming saved · December")).toBeInTheDocument()
-      await user.type(screen.getByLabelText("To"), "2026-12-05")
+      await user.type(screen.getByLabelText("To"), "05/12/2026")
       await waitFor(() => expect(screen.queryByText("Naming saved · December")).toBeNull())
       expect(screen.getByText("No operations")).toBeInTheDocument()
     },

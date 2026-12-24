@@ -914,7 +914,7 @@ fn roots_without_stable_folder_ids_are_refused_before_any_batch() {
             name: "Card".into(),
             path: NativePath::from_path(&root),
             role: LocationRole::Captures,
-            identity: FileIdentity { volume: file.identity.volume.clone(), file_id: None },
+            identity: FileIdentity { volume: file.identity.volume, file_id: None },
             decision_revision: 1,
             availability: Availability::Available,
             free_bytes: None,

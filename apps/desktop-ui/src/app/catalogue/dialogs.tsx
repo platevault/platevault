@@ -15,6 +15,7 @@ import { ConfirmDialog, type ConfirmGroup } from "@/components/app/confirm-dialo
 import type { Action, ConfirmSpec, FileRow } from "@/components/app/contracts"
 import { TextField } from "@/components/app/fields"
 import { type DialogCommit, FormDialog } from "@/components/app/form-dialog"
+import { AddToProjectShell } from "@/components/domain/add-to-project-dialog"
 import { Section } from "@/components/app/page"
 import { Button } from "@/components/ui/button"
 import { formatBytes } from "@/lib/format"
@@ -155,6 +156,27 @@ function FormSpecimens({ rigName }: { rigName: string }) {
   )
 }
 
+/** The shared Add to Project dialog on two sample Projects. */
+function AddToProjectSpecimen() {
+  const m = useMessages()
+  const [open, setOpen] = useState(false)
+  const [projectId, setProjectId] = useState("p1")
+  const names = [TARGET_NAMES[0]!, TARGET_NAMES[1] ?? TARGET_NAMES[0]!]
+  return (
+    <ComponentSection components={["AddToProjectShell"]} description={d.catalogue_dialogs_form_caption()} level={3}>
+      <Specimen caption={d.catalogue_dialogs_state_default()}>
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>{opener(m.session_add_to_project())}</Button>
+        <AddToProjectShell
+          open={open}
+          onOpenChange={setOpen}
+          project={{ value: projectId, options: names.map((name, i) => ({ value: `p${i + 1}`, label: name })), onChange: setProjectId }}
+          confirm={{ id: "add-session", label: m.session_add_session(), run: done }}
+        />
+      </Specimen>
+    </ComponentSection>
+  )
+}
+
 export function DialogsCatalogue() {
   const target = TARGET_NAMES[0]!
   const rig = RIG_NAMES[0]!
@@ -163,6 +185,7 @@ export function DialogsCatalogue() {
       <div className="space-y-6">
         <ConfirmSpecimens archiveName={target} />
         <FormSpecimens rigName={rig} />
+        <AddToProjectSpecimen />
       </div>
     </Section>
   )

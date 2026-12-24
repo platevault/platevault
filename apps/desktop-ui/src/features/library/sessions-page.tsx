@@ -29,7 +29,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { keepPreviousData, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { Layers } from "lucide-react"
-import type { ArchiveProgress, IssueSeverity, LibraryCleanupReport, SessionBrowseQuery, SessionSortColumn, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
+import type { ArchiveProgress, LibraryCleanupReport, SessionBrowseQuery, SessionSortColumn, SessionSummary, TrashedAsset_Serialize } from "@/api/ipc"
 import type { IssueKind } from "@/components/app/issue-copy"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -40,7 +40,7 @@ import { EmptyState } from "@/components/app/feedback"
 import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { parseIssueFilter, withIssueItems } from "@/components/app/issue-actions"
-import { issueCopy } from "@/components/app/issue-copy"
+import { ISSUE_SEVERITIES, issueCopy } from "@/components/app/issue-copy"
 import { useRowIssues } from "@/app/row-issues"
 import { ListPage } from "@/components/templates/list-page"
 import { formatCount, formatDateTime, formatExposure, formatNight } from "@/lib/format"
@@ -52,7 +52,7 @@ import { LibraryCleanupDialog, useCleanupReport } from "./library-cleanup"
 import { ArchiveSessionsDialog, useArchiveReport } from "./sessions-archive"
 import { pendingSessionIds } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, type SessionsBrowse, sessionsBrowseQuery, sessionQuery, trashedFramesQuery } from "./queries"
-import { keyParts, sessionLabel } from "@/components/domain/session-label"
+import { keyParts, sessionLabel, stackedOf } from "@/components/domain/session-label"
 import { pathText } from "@/lib/path-text"
 import { useSessionDetail } from "./session-dock"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
@@ -109,7 +109,6 @@ type Search = { filter?: string; issues?: string; severity?: string; library?: s
 const NO_RIG = "none"
 /** A rig id the IPC takes: the command's `Vec<Uuid>` fails on anything else, so the rest never leaves the page. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const SEVERITIES: readonly IssueSeverity[] = ["danger", "warning", "info"]
 /** The columns the library sorts by; any other column has no order. */
 const SORT_COLUMNS: readonly SessionSortColumn[] = ["session", "night", "filter", "exposure", "frames", "duplicates", "availability", "provisional", "rig"]
 /** Newest night first: the library's own default order. */
@@ -182,7 +181,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   // The needs-calibration members share this read's key, so it can hold data while Home counts none: only a count above zero reads it.
   const pendingIds = pending && dashboard.data && (dashboard.data.topLine.needsCalibration === 0 || calibration.data) ? pendingSessionIds(dashboard.data, dashboard.data.topLine.needsCalibration > 0 ? (calibration.data?.rows ?? []) : []) : null
   // `?severity=` keeps only that severity's issues. Without `?library=1` it reads the issues a session owns; with it, the library's own counts the session is a member of count too (J38 S2).
-  const severity = SEVERITIES.find((s) => s === search.severity)
+  const severity = ISSUE_SEVERITIES.find((s) => s === search.severity)
   const browseArgs: SessionsBrowse = {
     status: filter === "all" ? null : FILTERS[filter],
     rig: picked.length > 0 ? { equipmentIds: picked.filter((id) => UUID.test(id)), includeNoRig: picked.includes(NO_RIG) } : null,
@@ -316,6 +315,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
                 {" "}
               </span>
             ))}
+            {stackedOf(s.session.key) !== null && <span>{stackedOf(s.session.key) === "master" ? m.session_stack_warning_master() : m.session_stack_warning({ count: stackedOf(s.session.key) as number })} </span>}
             {own.dismissed.map((issue) => (
               <span key={issue.id}>{`${issueCopy(m, issue).text} (${m.issues_filter_dismissed()})`} </span>
             ))}

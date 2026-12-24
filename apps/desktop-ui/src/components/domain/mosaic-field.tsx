@@ -18,7 +18,7 @@ import { useMessages } from "@/app/preferences"
 import { UnknownValue } from "@/components/app/feedback"
 import { formatCount, formatDec, formatDegrees, formatRa } from "@/lib/format"
 
-export interface FieldSize {
+interface FieldSize {
   widthDeg: number
   heightDeg: number
 }

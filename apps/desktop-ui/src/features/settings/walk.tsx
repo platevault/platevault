@@ -93,7 +93,13 @@ function subscribe(listener: () => void): () => void {
 function stopBody(m: Messages): Record<string, string | undefined> {
   return {
     "/projects": m.walk_stop_projects(),
+    "/targets": m.walk_stop_targets(),
+    "/sessions": m.walk_stop_sessions(),
+    "/calibration": m.walk_stop_calibration(),
     "/import": m.walk_stop_import(),
+    "/activity": m.walk_stop_activity(),
+    "/settings": m.walk_stop_settings(),
+    "/": m.walk_stop_home(),
   }
 }
 

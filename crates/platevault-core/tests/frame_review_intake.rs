@@ -86,6 +86,8 @@ impl World {
                 ("OBJECT", object.as_str()),
                 ("FILTER", "'Ha'"),
                 ("EXPTIME", "300"),
+                ("FOCALLEN", "206.264806247"),
+                ("XPIXSZ", "2"),
                 ("DATE-OBS", date.as_str()),
             ];
             if let Some(gain) = gain {
@@ -201,6 +203,24 @@ async fn session_intake_marks_update_library_quality_and_finish_reopens() {
         world.review().reopen_review(world.session, session.grouping_revision).await,
         Err(LibraryError::InvalidInput(_))
     ));
+}
+
+/// A focal length of 206.264806 mm makes the scale equal the pixel size in um, in arcsec per pixel.
+#[tokio::test]
+async fn review_frame_carries_its_pixel_scale() {
+    let world = World::new().await;
+    let list = world
+        .review()
+        .session_review_list(
+            world.session,
+            ReviewFilter::All,
+            &ReviewSort::default(),
+            &NameTemplate::FileName,
+        )
+        .await
+        .unwrap();
+    let scale = list.frames[0].pixel_scale_arcsec.expect("focal length, pixel size and size known");
+    assert!((scale - 2.0).abs() < 1e-6, "{scale}");
 }
 
 #[tokio::test]

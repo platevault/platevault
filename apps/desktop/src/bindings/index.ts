@@ -3079,7 +3079,7 @@ export type CalibrationFingerprint_Serialize = {
 };
 
 /**  Kind of calibration master frame. */
-export type CalibrationKind = "dark" | "flat" | "bias" | "dark_flat" | "bad_pixel_map";
+export type CalibrationKind = "dark" | "flat" | "bias" | "bad_pixel_map";
 
 /**  A calibration master as seen in list views. */
 export type CalibrationMaster = CalibrationMaster_Serialize | CalibrationMaster_Deserialize;
@@ -3386,11 +3386,7 @@ export type CalibrationTolerances = {
 	requireSameOffset: boolean,
 };
 
-/**
- *  Calibration type exposed in v1 contracts.
- * 
- *  `dark_flat` is intentionally absent per FR-001 (R-DarkFlat-Reserved).
- */
+/**  Calibration type exposed in v1 contracts. */
 export type CalibrationType = "dark" | "flat" | "bias";
 
 export type Camera = {
@@ -6612,7 +6608,6 @@ export type InventoryFrameRelinkResponse = {
 
 /**
  *  Frame type for an inventory session.
- *  `DarkFlat` is reserved but never returned in v1.
  *  (`Mixed` removed 2026-07-03: Inbox single-type ingest — spec 041 — splits
  *  mixed folders into single-type items at ingest, so a session is never mixed.)
  */
@@ -7608,7 +7603,7 @@ export type MetaValue_Serialize = {
  * 
  *  All fields are optional; absent keys cause fallback substitution. The
  *  `frame_type` field accepts the closed enum
- *  `["light","dark","flat","bias","dark_flat"]`.
+ *  `["light","dark","flat","bias"]`.
  */
 export type MetadataBundleDto = MetadataBundleDto_Serialize | MetadataBundleDto_Deserialize;
 
@@ -7617,7 +7612,7 @@ export type MetadataBundleDto = MetadataBundleDto_Serialize | MetadataBundleDto_
  * 
  *  All fields are optional; absent keys cause fallback substitution. The
  *  `frame_type` field accepts the closed enum
- *  `["light","dark","flat","bias","dark_flat"]`.
+ *  `["light","dark","flat","bias"]`.
  */
 export type MetadataBundleDto_Deserialize = {
 	target: string | null,
@@ -7638,7 +7633,7 @@ export type MetadataBundleDto_Deserialize = {
  * 
  *  All fields are optional; absent keys cause fallback substitution. The
  *  `frame_type` field accepts the closed enum
- *  `["light","dark","flat","bias","dark_flat"]`.
+ *  `["light","dark","flat","bias"]`.
  */
 export type MetadataBundleDto_Serialize = {
 	target?: string | null,
@@ -7684,6 +7679,14 @@ export type MoonOppositionResult = {
 	moonSeparationDeg: number | null,
 	/**  `None` for out-of-domain RA/Dec. */
 	opposition: OppositionResult | null,
+};
+
+/**  Observer position for the topocentric Moon separation. */
+export type MoonOppositionSiteInput = {
+	latitudeDeg: number | null,
+	longitudeDeg: number | null,
+	/**  Metres; unknown computes at sea level, as the Targets list does. */
+	elevationM: number | null,
 };
 
 /**
@@ -11487,12 +11490,17 @@ export type TargetMoonOppositionBatchRequest = {
 	targets: MoonOppositionTargetInput[],
 	/**
 	 *  RFC3339 instant shared by every target in the batch: the Moon's
-	 *  geocentric position, and the opposition search's start day, are the
+	 *  position, and the opposition search's start day, are the
 	 *  same for every row on one observing night (same memoization rationale
 	 *  as the TS `sunRaTable` this replaces) — pass the SAME instant for a
 	 *  whole table render, not a per-row `now()`.
 	 */
 	at: string,
+	/**
+	 *  Observer for the Moon separation. Without a site the separation is
+	 *  `None`: a geocentric figure would disagree with the Targets list.
+	 */
+	site?: MoonOppositionSiteInput | null,
 };
 
 /**  `target.moon_opposition.batch` response. */

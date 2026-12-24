@@ -9,11 +9,7 @@ path = "src/lib.rs"
 
 [dependencies]
 persistence_core = { path = "../core" }
-serde.workspace = true
-serde_json.workspace = true
 sqlx.workspace = true
-thiserror.workspace = true
-time.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 uuid.workspace = true
 
@@ -21,7 +17,6 @@ uuid.workspace = true
 persistence_core = { path = "../core", features = ["test-fixture"] }
 # Self-reference activates test-fixture feature for tests/ integration tests.
 persistence_topology = { path = ".", features = ["test-fixture"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uuid.workspace = true
 
