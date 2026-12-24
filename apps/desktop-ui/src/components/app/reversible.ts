@@ -93,7 +93,7 @@ export function reversible<T>(action: Omit<Action, "run" | "confirm" | "quick">,
 }
 
 /** What the library holds is unknown after a lost reply: "changed elsewhere, review it", never "Retry" (the Undo notice is gone). */
-const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 
 /**
  * An Undo's write answer for the notice. A lost reply (the library was unreachable) may still have committed, so the

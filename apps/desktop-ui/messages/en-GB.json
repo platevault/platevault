@@ -6743,6 +6743,8 @@
   "action_failure_conflict": "The record changed elsewhere. Review the current version.",
   "action_failure_identity_conflict": "Another record already has this identity.",
   "action_failure_camera_conflict": "Camera conflict",
+  "action_failure_no_stable_folder_id": "This drive's file system (exFAT or ReFS) gives folders no stable ID, so PlateVault could not tell a replaced folder or a swapped drive from the original. It can't be added as a library folder.",
+  "import_instead_of_library_folder": "Import this folder",
   "action_failure_access_denied": "PlateVault was denied access to a file or folder this needs.",
   "action_failure_source_unavailable": "The source is unavailable. Reconnect its drive, then retry.",
   "action_failure_unsupported_format": "PlateVault doesn't support this file format.",

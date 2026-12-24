@@ -196,7 +196,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
 
 /** The library's structured refusal, as the generated client receives it. */
 export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry"] = "retry", currentRevision: number | null = null, field: ErrorResponse["field"] = null): ErrorResponse {
-  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, masterRefusal: null, refused: [] }
+  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 }
 
 /** An Undo token as the library answers an undoable write with one. */

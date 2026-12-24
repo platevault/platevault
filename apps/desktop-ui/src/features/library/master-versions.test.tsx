@@ -52,7 +52,7 @@ const three = () => [
   version("v2", "dark-sep.fits", { kind: "processing", projectId: "p", projectName: "M31 LRGB", offerId: "o", relativePath: path("m.fits") }, { dateLocal: null, dateObs: "2026-09-10T22:30:00Z" }, SHA2),
   version("v3", "dark-undated.fits", { kind: "import", folder: path("/Users/me/masters"), relativePath: path("d.fits") }, { dateLocal: null, dateObs: null }, SHA3),
 ]
-const failure = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+const failure = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 
 const original = globalThis.ResizeObserver
 beforeAll(() => {

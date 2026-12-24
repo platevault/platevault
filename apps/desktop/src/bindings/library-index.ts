@@ -6136,6 +6136,11 @@ export type ErrorResponse = {
 	 */
 	drift: ViewDrift | null,
 	/**
+	 *  Why an `identity_conflict` refusal happened, when the client words it
+	 *  specially (the Add library folder dialog offers Import instead).
+	 */
+	identityReason: IdentityConflictReason | null,
+	/**
 	 *  Why an `invalid_input` refusal of a master version or Hide refused,
 	 *  and the master it names; boxed like `drift`.
 	 */
@@ -7125,6 +7130,11 @@ export type HomeSession = {
 	session: SessionSummary,
 	actions: SessionAction[],
 };
+
+/**  The typed reason of an `identity_conflict` the client words specially. */
+export type IdentityConflictReason = 
+/**  The volume's filesystem (exFAT, `ReFS`) gives folders no stable ID. */
+"no_stable_folder_id";
 
 export type ImageFormat = "fits" | "xisf" | "unsupported";
 
