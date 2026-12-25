@@ -278,7 +278,11 @@ fn moon_text(moon: MoonCriterion) -> String {
         MoonCriterion::None => "no Moon limit".to_owned(),
         MoonCriterion::BelowHorizon => "Moon below the horizon".to_owned(),
         MoonCriterion::MinSeparation { min_separation_deg } => {
-            format!("Moon at least {min_separation_deg} degrees away while up")
+            // One decimal, rounded up so "at least" never understates the limit. The
+            // epsilon absorbs float noise from the multiply ((0.1 + 0.2) * 10.0 is
+            // 3.0000000000000004); `+ 0.0` turns the -0.0 that a 0.0 limit yields into 0.0.
+            let degrees = (min_separation_deg * 10.0 - 1e-9).ceil() / 10.0 + 0.0;
+            format!("Moon at least {degrees:.1} degrees away while up")
         }
     }
 }

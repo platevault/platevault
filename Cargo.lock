@@ -1725,6 +1725,7 @@ dependencies = [
  "persistence_targets",
  "platevault_core",
  "platevault_eject_windows",
+ "platevault_model",
  "platevault_notify_macos",
  "platevault_picker_windows",
  "platevault_pixels",
@@ -5002,6 +5003,7 @@ checksum = "17359afc20d7ab31fdb42bb844c8b3bb1dabd7dcf7e68428492da7f16966fcef"
 name = "patterns"
 version = "0.1.0"
 dependencies = [
+ "metadata_core",
  "proptest",
  "safe-filename",
  "serde",
@@ -5068,6 +5070,7 @@ dependencies = [
  "audit_types",
  "codspeed-divan-compat",
  "domain_core",
+ "metadata_core",
  "persistence_core",
  "sea-query",
  "serde_json",

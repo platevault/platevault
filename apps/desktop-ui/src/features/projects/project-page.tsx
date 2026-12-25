@@ -40,7 +40,7 @@ import { ProjectDetailsDialog } from "./details-dialog"
 import { OutputTab } from "./output-tab"
 import { PlanningLead } from "./planning-box"
 import { useCloseRun } from "./close-run"
-import { closedSnapshotQuery, inputsQuery, isLocked, missingInputs, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
+import { applyMissing, closedSnapshotQuery, inputsQuery, isLocked, type ProjectHeader, useProjectHeader, useProjectRecord } from "./queries"
 import { SessionsTab } from "./sessions-tab"
 import { ViewTab } from "./view-tab"
 import { useWrapUp, type WrapUpChrome } from "./wrap-up"
@@ -190,7 +190,7 @@ function useProjectChrome(header: ProjectHeader, tab: ProjectTabId, wrapUp: Wrap
     run: dialogs.edit,
   }
   const duplicate: Action = { id: "duplicate", label: m.project_duplicate(), icon: Copy, opensDialog: true, run: dialogs.duplicate }
-  const missingApply = missingInputs(m, header)
+  const missingApply = applyMissing(m, header, inputs.data?.desired.sessions.length)
   const apply: Action = {
     id: "apply",
     label: m.project_apply(),

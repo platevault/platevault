@@ -839,7 +839,28 @@
   "session_add_session": "Adicionar sessão",
   "session_added_to_project": "{session} adicionada a {project}",
   "sessions_add_count": "Adicionar {count} sessões",
-  "sessions_add_needs_target": "{count} selecionada(s) sem Alvo. Desmarque-as ou dê um Alvo a elas primeiro.",
+  "sessions_add_needs_target": "{count} selecionada(s) sem Alvo: {names}. Desmarque-as ou dê um Alvo a elas primeiro.",
+  "sessions_add_left_out": "{count} selecionada(s) sem Alvo ficará(ão) de fora: {names}. Dê um Alvo a elas primeiro.",
+  "sessions_added_some_to_project": [
+    {
+      "declarations": [
+        "input count",
+        "input project",
+        "input skipped",
+        "input names",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} sessões adicionadas a {project}. De fora, sem Alvo: {names}",
+        "count=*, countPlural=one": "{count} sessão adicionada a {project}. De fora, sem Alvo: {names}",
+        "count=*, countPlural=*": "{count} sessões adicionadas a {project}. De fora, sem Alvo: {names}"
+      }
+    }
+  ],
   "session_no_target_chosen": "nenhum Alvo escolhido",
   "session_target_for": "Alvo de {name}",
   "session_choose_a_target": "Escolha um Alvo",
@@ -1507,6 +1528,7 @@
   "project_no_pending_changes": "Nenhuma alteração pendente",
   "project_no_sessions": "Nenhuma sessão",
   "project_no_suggestions": "Nenhuma sessão correspondente para adicionar",
+  "project_apply_needs_sessions": "Adicione uma sessão primeiro. Ainda não há nada para aplicar.",
   "project_no_sessions_add": "Nenhuma sessão adicionada",
   "project_sessions_none": "Nenhuma sessão mantida",
   "project_none_tonight": "Nenhuma hoje à noite",
@@ -3116,6 +3138,7 @@
   "measure_metric_hfr": "HFR",
   "measure_metric_eccentricity": "Excentricidade",
   "measure_metric_star_count": "Contagem de estrelas",
+  "measure_metric_noise": "Ruído",
   "measure_metric_background": "Fundo",
   "measure_metric_snr": "SNR",
   "measure_not_reported": "Não informado",
@@ -4850,6 +4873,7 @@
       }
     }
   ],
+  "review_plot_median_mad": "Mediana {median}, MAD {mad}",
   "review_plot_coverage": "{count} de {total} medidos",
   "review_plot_point": "{name}: {value}",
   "review_plot_threshold_ellipsis": "Limiar…",
@@ -5190,6 +5214,10 @@
   "domain_join_choose_bias": "Escolha o bias primeiro",
   "domain_join_choose_darks": "Escolha os darks primeiro",
   "domain_join_choose_flats": "Escolha os flats primeiro",
+  "domain_join_choose_kinds": "Escolha {kinds} primeiro",
+  "domain_join_kind_bias": "bias",
+  "domain_join_kind_darks": "darks",
+  "domain_join_kind_flats": "flats",
   "domain_join_needs_review": [
     {
       "declarations": [
@@ -7317,6 +7345,7 @@
   "shell_not_found_search_action": "Pesquisar",
   "status_bar_scan_finished": "Escaneamento de {name} concluído",
   "status_bar_scans_failed": "Não foi possível ler as tarefas em execução",
+  "review_fwhm_undersampled": "{value}, subamostrado",
   "review_value_px": "{value} px",
   "review_value_arcsec": "{value}″",
   "review_value_adu": "{value} ADU",
@@ -7907,7 +7936,7 @@
   "project_subject_complete": "{subject}: completo",
   "project_subject_incomplete": "{subject}: incompleto",
   "project_subject_weakest": "Painel mais fraco: {panel}",
-  "project_channel_ratio": "{channel}: {counted} contado · {goal} da meta",
+  "project_channel_ratio": "{channel}: {counted} do tempo contado · {goal} do tempo da meta",
   "project_goals_read_failed": "Não foi possível ler o progresso das metas",
   "project_warning_exposure_mismatch": "Exposição incompatível para {subject} em {rig}, canal {channel}: lights {lights}, darks {darks}",
   "project_warning_panel_balance": "Painéis de {subject} desequilibrados no canal {channel} (faixa ±{band} %): {panels}",
@@ -8277,6 +8306,27 @@
   "import_move_trashes_sources": "Arquivos de origem para a Lixeira: {count}",
   "project_goals_unsaved_lost": "As edições não salvas serão perdidas",
   "equipment_matches_example": "Ha, SII",
+  "filterconf_built_in_title": "Filtros integrados",
+  "filterconf_built_in_aliases": "Apelidos integrados",
+  "filterconf_own_aliases": "Seus apelidos",
+  "filterconf_add_alias": "Adicionar apelido",
+  "filterconf_add_alias_title": "Adicionar um apelido a {filter}",
+  "filterconf_alias_field": "Apelido",
+  "filterconf_alias_required": "Informe um apelido",
+  "filterconf_edit_alias": "Editar apelido {alias}",
+  "filterconf_edit_alias_title": "Editar o apelido {alias}",
+  "filterconf_remove_alias": "Remover apelido {alias}",
+  "filterconf_remove_alias_title": "Remover o apelido {alias}?",
+  "filterconf_reset_aliases": "Redefinir apelidos",
+  "filterconf_reset_aliases_title": "Redefinir os apelidos de {filter}?",
+  "filterconf_reset_aliases_change": "Seus apelidos de {filter} são removidos. Os apelidos integrados permanecem.",
+  "filterconf_unmapped_title": "Valores FILTER sem correspondência",
+  "filterconf_unmapped_sessions": "Sessões",
+  "filterconf_unmapped_state": "Sem correspondência",
+  "filterconf_unmapped_map": "Associar a filtro",
+  "filterconf_unmapped_map_title": "Associar {value} a um filtro",
+  "filterconf_unmapped_target": "Filtro",
+  "filterconf_unmapped_create": "Criar filtro",
   "equipment_unknown_filter": [
     {
       "declarations": [

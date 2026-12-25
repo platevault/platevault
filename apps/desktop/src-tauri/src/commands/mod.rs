@@ -35,6 +35,7 @@ pub mod dev_digest;
 pub mod e2e_window;
 pub mod envelope;
 pub mod equipment;
+pub mod filter_aliases;
 pub mod firstrun;
 pub mod frame_review;
 pub mod frame_type_suggestion;
