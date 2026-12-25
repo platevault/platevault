@@ -419,7 +419,7 @@ async fn size_or_fov_unknown_reads_dash_with_reason() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let esprit = esprit(&library).await;
-    let blind = rig(&library, "No focal length", ColorKind::Mono, None, &lrgb()).await;
+    let blind = rig(&library, "No focal length", ColorKind::Mono, None, &[]).await;
 
     // NGC 6992 (Eastern Veil) has no catalogued size in the seed.
     let request = TargetsQuery {

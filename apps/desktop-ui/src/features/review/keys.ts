@@ -27,21 +27,6 @@ export type ReviewKey =
   | { id: "zoom" | "fullscreen" | "compare" | "view" | "height" | "select-all" | "corners" | "inspector" | "finish" | "toggle-selected" | "escape" }
   | { id: "filter"; filter: ReviewFilter }
 
-/** The key-cap legends the toolbar, the menus and the palette print (shared by every locale). */
-export const REVIEW_KEYS = {
-  previous: "K",
-  next: "J",
-  pick: "P",
-  reject: "X",
-  unreviewed: "U",
-  zoom: "Z",
-  fullscreen: "F",
-  compare: "C",
-  view: "V",
-  height: "T",
-  inspector: "I",
-} as const
-
 /** Controls that own the arrow keys while they have focus. */
 const ARROW_OWNERS = "[role=tablist],[role=separator],[role=slider],[role=radiogroup],[role=menu],[role=listbox],[data-workspace-handle]"
 /** Where Space toggles the current frame instead of acting on the focused control. */

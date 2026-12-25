@@ -21,13 +21,13 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type InputKind, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { nightsLeftText } from "@/components/domain/deadline-fields"
-import { BoxTable } from "@/components/app/box"
+import { Box, BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
@@ -49,7 +49,7 @@ import { usePendingSection } from "./pending-panel"
 import { hasPanelMap, PanelMap } from "./panel-map"
 import { PickerSky } from "./picker-sky"
 import { SessionPicker } from "./session-picker"
-import type { PickerAdd } from "./session-picker"
+import { chooseFirst, type PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
 import { defaultGroupName } from "./group-name"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
@@ -569,18 +569,6 @@ function HeldTable({ ctx, highlighted }: { ctx: SectionContext; highlighted: str
 // Suggestions
 // ---------------------------------------------------------------------------
 
-function chooseFirst(m: Messages, kind: InputKind | undefined): string {
-  switch (kind) {
-    case "dark":
-      return m.domain_join_choose_darks()
-    case "bias":
-      return m.domain_join_choose_bias()
-    case "flat":
-    case undefined:
-      return m.domain_join_choose_flats()
-  }
-}
-
 export function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
   const blocker = suggestion.blockers[0]
   if (!blocker) return m.status_ready()
@@ -594,8 +582,8 @@ export function admissionText(m: Messages, suggestion: ProjectSuggestion): strin
     case "rig_mismatch":
       return m.project_blocker_rig_mismatch()
     case "calibration_unsettled":
-      // PRJ-FR-09: the first unsettled kind, as the session picker words it; the row's other kinds show once this one is settled.
-      return chooseFirst(m, blocker.kinds[0])
+      // PRJ-FR-09: every unsettled kind at once, as the session picker words it.
+      return chooseFirst(m, blocker.kinds)
   }
 }
 
@@ -666,7 +654,8 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
   const { m } = ctx
   if (goals.length === 0) return null
   return (
-    <div>
+    // A padded Box, so the lines sit inside the card instead of flush against its edge.
+    <Box>
       <ul aria-label={m.project_goals_title()}>
         {goals.map((g, i) => {
           const line = goalLine(m, g)
@@ -704,7 +693,7 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
           </p>
         )
       })}
-    </div>
+    </Box>
   )
 }
 

@@ -16,8 +16,8 @@
  * - A colour pixel with a mask code is drawn in a mark colour, because its
  *   value alone would hide the NaN or saturated sample.
  */
-import type { AppliedStretch, FramePreview_Serialize, PreviewTile, StarRecord, Stretch as WireStretch } from "@/api/ipc"
-import type { RegionRect, RegionStar, RegionStats } from "@/components/domain/corner-grid"
+import type { AppliedStretch, FramePreview_Serialize, PreviewTile, Stretch as WireStretch, ZoneSummary } from "@/api/ipc"
+import type { RegionStats } from "@/components/domain/corner-grid"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 
 /** The library's largest tile side (`MAX_TILE_SIDE`). */
@@ -28,8 +28,6 @@ const MAX_LEVEL = 8
 const DETAIL_BLOCK = 512
 /** CornerGrid's largest tile side: the corner inspector fetches its nine regions at this size. */
 const CORNER_SIDE = 320
-/** A zone with fewer fitted stars reads no median (CornerGrid shows "–"). */
-const MIN_ZONE_STARS = 3
 /** `Category::code` of a saturated sample; every other non-zero code is an invalid one. */
 const MASK_SATURATED = 5
 /** What a masked colour pixel is drawn as: its value stays valid, so the mark is the only evidence. */
@@ -275,23 +273,11 @@ export function wireStretch(stretch: Stretch, auto: AppliedStretch | null): Wire
   return { kind: "auto" }
 }
 
-function median(values: number[]): number | null {
-  if (values.length === 0) return null
-  const sorted = [...values].sort((a, b) => a - b)
-  const mid = sorted.length >> 1
-  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
-}
-
-/** The recorded stars inside `zone` and the medians over its fitted ones, as CornerGrid draws them. */
-export function zoneStats(stars: readonly StarRecord[], zone: RegionRect): RegionStats {
-  const inZone: RegionStar[] = []
-  for (const s of stars) {
-    if (s.x === null || s.y === null || s.state === "not_fitted") continue
-    if (s.x < zone.x0 || s.y < zone.y0 || s.x >= zone.x0 + zone.width || s.y >= zone.y0 + zone.height) continue
-    inZone.push({ id: s.index, x: s.x, y: s.y, state: s.state, fwhmPx: s.fwhmPx, eccentricity: s.eccentricity, angleDeg: s.positionAngleDeg })
+/** One zone's summary from the library (`pix_frame_tiles`), as CornerGrid draws it. */
+export function regionStatsOf(zone: ZoneSummary): RegionStats {
+  return {
+    stars: zone.stars.flatMap((s) => (s.x === null || s.y === null || s.state === "not_fitted" ? [] : [{ id: s.index, x: s.x, y: s.y, state: s.state, fwhmPx: s.fwhmPx, eccentricity: s.eccentricity, angleDeg: s.angleDeg }])),
+    fwhmPx: zone.fwhmPx,
+    eccentricity: zone.eccentricity,
   }
-  const fitted = inZone.filter((s) => s.state === "fitted")
-  const enough = fitted.length >= MIN_ZONE_STARS
-  const values = (pick: (s: RegionStar) => number | null) => fitted.map(pick).filter((v): v is number => v !== null)
-  return { stars: inZone, fwhmPx: enough ? median(values((s) => s.fwhmPx)) : null, eccentricity: enough ? median(values((s) => s.eccentricity)) : null }
 }

@@ -252,3 +252,8 @@ deep_classify
 # staged public helper for solver backends; its first production caller lands
 # in bead astro-plan-lfi1y.1 (alias astro_plan-lfi1y.1), so only tests reach it until then.
 normalize_rotation_deg
+
+# Passband registry (platevault-model passband.rs). The filter record that validates and
+# summarises passbands is bead astro-plan-x39a3.4 (alias astro_plan-x39a3.4); only tests reach these until it lands.
+passband_summary
+validate_passbands
