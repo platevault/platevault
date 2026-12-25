@@ -5,13 +5,14 @@
  * item is saved, for the caller to read again.
  */
 import { useQuery } from "@tanstack/react-query"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
-import type { AddPrerequisiteProps } from "@/app/add-prerequisite"
-import { ActionButton } from "@/components/app/actions"
+import type { AddFilterProps, AddPrerequisiteProps, ReconnectProps } from "@/app/add-prerequisite"
+import { ActionButton, useAction } from "@/components/app/actions"
 import { CameraDialog } from "./equipment-page"
-import { AddLocationDialog } from "./locations"
-import { sitesQuery } from "./queries"
+import { AddUnknownFilterDialog } from "./equipment-unknown-filters"
+import { AddLocationDialog, useLocationActions, useLocationRows } from "./locations"
+import { rigsQuery, sitesQuery } from "./queries"
 import { SiteDialog } from "./sites-page"
 
 export function AddCameraOverlay({ onSaved }: AddPrerequisiteProps) {
@@ -46,6 +47,46 @@ export function AddSiteOverlay({ onSaved }: AddPrerequisiteProps) {
     <>
       <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), opensDialog: true, run: () => setOpen(true), unavailable: ready ? undefined : { action: m.tonight_add_site(), reason: m.common_loading(), blockers: [] } }} />
       {open && ready ? <SiteDialog site={null} sites={sites.data.sites} open onOpenChange={setOpen} onSaved={onSaved} /> : null}
+    </>
+  )
+}
+
+/** Adds an unknown FILTER value to a rig's filters; waits for the rig read, whose list revision the save is made over. */
+export function AddFilterToRigOverlay({ rigId, value, onSaved }: AddFilterProps) {
+  const m = useMessages()
+  const [open, setOpen] = useState(false)
+  const rigs = useQuery(rigsQuery())
+  const rig = rigs.data?.find((r) => r.equipment.id === rigId)
+  return (
+    <>
+      <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value, rig: rig?.equipment.name ?? "" }), opensDialog: true, run: () => setOpen(true), unavailable: rig ? undefined : { action: m.equipment_add_value({ value }), reason: m.common_loading(), blockers: [] } }} />
+      {open && rig ? <AddUnknownFilterDialog rig={rig} value={value} open onOpenChange={setOpen} onSaved={onSaved} /> : null}
+    </>
+  )
+}
+
+/**
+ * Reconnect (VSEL-FR-09): the location's own Remap flow (folder picker, review,
+ * apply) over the caller. Runs once when mounted, so the caller mounts it
+ * keyed per click. shortcut: it starts from the location row's Remap action,
+ * so a retired location (no actions) does nothing.
+ */
+export function ReconnectOverlay({ locationId }: ReconnectProps) {
+  const { rows } = useLocationRows()
+  const { rowActions, dialogs } = useLocationActions(rows)
+  const runner = useAction()
+  const started = useRef(false)
+  useEffect(() => {
+    if (started.current || !rows) return
+    started.current = true
+    const row = rows.find((r) => r.state.location.id === locationId)
+    const remap = row ? rowActions(row).find((item) => "id" in item && item.id === "remap") : undefined
+    if (remap && "run" in remap) runner.run(remap)
+  })
+  return (
+    <>
+      {runner.feedback}
+      {dialogs}
     </>
   )
 }
