@@ -218,7 +218,7 @@ dependencies = [
  "sessions",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "sqlx",
  "target-match",
  "targeting",
@@ -894,7 +894,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "time",
 ]
 
@@ -1737,7 +1737,7 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "specta",
  "specta-typescript",
  "sqlx",
@@ -4039,7 +4039,7 @@ name = "metadata_core"
 version = "0.1.0"
 dependencies = [
  "serde",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "thiserror 2.0.19",
  "toml 0.9.12+spec-1.1.0",
 ]
@@ -5113,7 +5113,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "specta",
  "sqlx",
  "sqlx-core",
@@ -5312,7 +5312,7 @@ dependencies = [
  "sessions",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "specta",
  "sqlx",
  "subframe-metrics",
@@ -5349,7 +5349,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "specta",
  "specta-typescript",
  "sqlx",
@@ -6730,7 +6730,7 @@ dependencies = [
  "codspeed-divan-compat",
  "domain_core",
  "jiff",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "thiserror 2.0.19",
  "time",
  "uuid",
@@ -6901,9 +6901,9 @@ dependencies = [
 
 [[package]]
 name = "skymath"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d670c40ea019ac240c2511a253ecb83d716a378c2ca16b7cbae7bc6007499483"
+checksum = "d0b4cdcc364d53f5291dee099e837a5379ae1b7fbaf16badc5e54cfa7189573d"
 dependencies = [
  "jiff",
  "thiserror 2.0.19",
@@ -7567,7 +7567,7 @@ name = "targeting"
 version = "0.1.0"
 dependencies = [
  "simbad-resolver",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "target-match",
  "uuid",
 ]
@@ -7584,7 +7584,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "simbad-resolver",
- "skymath 0.8.0",
+ "skymath 0.9.0",
  "sqlx",
  "targeting",
  "tempfile",
