@@ -279,7 +279,7 @@ const TOKENS = [['frame_type', 'D F B'], ['camera', ''], ['filter', 'flats'], ['
 const freshWb = (sel) => ({
   step: 'frames', sel: new Set(sel), kf: new Set(),
   keys: { D: { bin: 1, exp: 1, gain: 1, offset: 1, temp: 1, night: 0 }, F: { bin: 1, exp: 0, gain: 1, offset: 1, temp: 0, filter: 1, night: 1 }, B: { bin: 1, exp: 0, gain: 1, offset: 1, temp: 1, night: 0 } }, tol: { exp: 1, temp: 1 },
-  match: { dexp: 5, dtemp: 3, dgain: true, doff: true, fwin: 'Same or next night', frot: 2, fcal: 'Bias', btemp: 3, bgain: true, boff: true },
+  match: { dexp: 5, dtemp: 3, dgain: true, doff: true, fwin: 'Same or next night', frot: 2, btemp: 3, bgain: true, boff: true },
   integ: { B: PRESET('B'), D: PRESET('D'), F: PRESET('F') },
   out: { engine: 'PlateVault (built-in)', fmt: 'XISF 32-bit float', vol: CALVOLS[0].name, pattern: '{frame_type}_{camera}_{filter}_g{gain}_{exposure}s_{date}', replace: false, assign: true, raws: 'keep', avol: ARCHVOLS[0].name }, run: null,
 });
@@ -355,7 +355,6 @@ function reach(w, gs, i) {
 }
 function warnings(w, gs) {
   const o = [];
-  if (w.match.fcal === 'Bias') gs.filter((g) => g.kind === 'F').forEach((g) => { if (!C.masters.some((m) => m.kind === 'B' && m.cam === g.cam && m.gain === g.gain) && !gs.some((x) => x.kind === 'B' && x.cam === g.cam && x.gain === g.gain)) o.push(`${g.filter || 'Flat'} flats on ${g.cam} have no bias`); });
   gs.filter((g) => g.frames < 3).forEach((g) => o.push(`${KN(g.kind)} group of ${g.frames} frames is too small for rejection`));
   return o;
 }
@@ -370,8 +369,7 @@ function sirilScript(w, gs) {
   ['B', 'D', 'F'].forEach((k) => gs.filter((g) => g.kind === k).forEach((g) => {
     const c = w.integ[k], rej = SRL[c.rej], s = rej.startsWith('rej') ? `${rej} ${c.lo} ${c.hi}` : rej, nm = k === 'B' ? 'bias' : k === 'D' ? 'dark' : 'flat';
     L.push('', `# ${KN(k)} · ${g.cam} · ${g.frames} frames${k === 'F' ? ' · ' + g.filter : ''}`, `cd "PlateVault inputs/${g.name}"`, `convert ${nm} -out=../process`, 'cd ../process');
-    if (k === 'F' && w.match.fcal === 'Bias') L.push('preprocess flat -bias=bias_stacked');
-    L.push(`stack ${k === 'F' && w.match.fcal === 'Bias' ? 'pp_flat' : nm} ${s} ${SNM[c.norm]} -out=../masters/${g.name}`, 'cd ..');
+    L.push(`stack ${nm} ${s} ${SNM[c.norm]} -out=../masters/${g.name}`, 'cd ..');
   }));
   return L.join('\n');
 }
@@ -392,7 +390,7 @@ function wbStep(w, gs) {
   if (w.step === 'match') {
     const m = w.match, r = [0, 1, 2].map((i) => reach(w, gs, i)), rk = (x) => `<span class="kw"><span class="${x.ok === x.n ? 'ok' : 'no'}">${sm(x.ok === x.n ? 'check' : 'warning')}${x.ok}/${x.n}</span></span>`, ws = warnings(w, gs);
     return `<div class="mcards"><div class="icard"><div class="ic-h">${ck('D')}<b>Darks</b>${rk(r[0])}</div>${numF('Exposure within', 'wbmatch', 'dexp', m.dexp, '%')}${numF('Temperature within', 'wbmatch', 'dtemp', m.dtemp, '°C')}${chk('wbmatch', 'dgain', m.dgain, 'Gain')}${chk('wbmatch', 'doff', m.doff, 'Offset')}</div>
-    <div class="icard"><div class="ic-h">${ck('F')}<b>Flats</b>${rk(r[1])}</div><div class="field f3"><span class="field-label">Window</span>${wbSel('wbmatch', m.fwin, ['Same night', 'Same or next night', '30 nights', '60 nights'], 'fwin')}</div>${numF('Rotator within', 'wbmatch', 'frot', m.frot, '°')}<div class="field f3"><span class="field-label">Calibrate with ${help('Flats take a master bias, or nothing.')}</span>${wbSel('wbmatch', m.fcal, ['Bias', 'Nothing'], 'fcal')}</div></div>
+    <div class="icard"><div class="ic-h">${ck('F')}<b>Flats</b>${rk(r[1])}</div><div class="field f3"><span class="field-label">Window</span>${wbSel('wbmatch', m.fwin, ['Same night', 'Same or next night', '30 nights', '60 nights'], 'fwin')}</div>${numF('Rotator within', 'wbmatch', 'frot', m.frot, '°')}</div>
     <div class="icard"><div class="ic-h">${ck('B')}<b>Bias</b>${rk(r[2])}</div>${numF('Temperature within', 'wbmatch', 'btemp', m.btemp, '°C')}${chk('wbmatch', 'bgain', m.bgain, 'Gain')}${chk('wbmatch', 'boff', m.boff, 'Offset')}</div></div>${ws.length ? `<div class="kw" style="margin-top:8px">${kw(ws.map((x) => ['no', x]))}</div>` : ''}`;
   }
   if (w.step === 'integrate') {
