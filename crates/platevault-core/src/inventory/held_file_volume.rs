@@ -66,7 +66,7 @@ fn a_memo_reads_the_volume_once_for_many_files() {
 
     let before = reads();
     for path in &paths {
-        probe_readable_fingerprint(path, None).unwrap();
+        probe_readable_fingerprint_in(path, None, &VolumeMemo::default()).unwrap();
     }
     assert_eq!(reads() - before, 5, "without a memo every file reads its volume");
 }
