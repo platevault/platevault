@@ -3056,6 +3056,10 @@ export const INTEGRATION_STEP_NM = 5.0 as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
+export const MOON_AVOIDANCE_DEFAULTS = [{"band":"L","distanceDeg":100.0,"widthDays":14.0},{"band":"R","distanceDeg":60.0,"widthDays":10.0},{"band":"G","distanceDeg":100.0,"widthDays":14.0},{"band":"B","distanceDeg":160.0,"widthDays":16.0},{"band":"Ha","distanceDeg":50.0,"widthDays":4.0},{"band":"SII","distanceDeg":55.0,"widthDays":4.0},{"band":"OIII","distanceDeg":80.0,"widthDays":4.0}] as const;
+
+export const MOON_AVOIDANCE_RANGES = {"distanceDeg":{"max":180.0,"min":0.0},"widthDays":{"max":30.0,"min":0.5}} as const;
+
 export const NAMED_PASSBANDS = [{"broadband":true,"id":"L","name":"L","passband":{"centreNm":550.0,"fwhmNm":300.0},"verified":false},{"broadband":true,"id":"R","name":"R","passband":{"centreNm":645.0,"fwhmNm":110.0},"verified":false},{"broadband":true,"id":"G","name":"G","passband":{"centreNm":545.0,"fwhmNm":90.0},"verified":false},{"broadband":true,"id":"B","name":"B","passband":{"centreNm":450.0,"fwhmNm":100.0},"verified":false},{"broadband":false,"id":"HA","name":"Ha","passband":{"centreNm":656.3,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"SII","name":"SII","passband":{"centreNm":672.4,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"OIII","name":"OIII","passband":{"centreNm":500.7,"fwhmNm":7.0},"verified":false}] as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
@@ -3081,6 +3085,8 @@ export const STANDARD_WIDTHS_NM = [3.0,4.0,5.0,6.0,7.0,8.5,10.0,12.0,15.0,18.0,2
 export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
+export const SYNODIC_DAYS = 29.530589 as const;
 
 export const UPDATE_OFFER_EVENT = "update:offer" as const;
 

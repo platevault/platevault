@@ -6,6 +6,8 @@
 //! per entry, so the generated bindings carry each value and no TypeScript
 //! file retypes it. A new registry constant adds one line here.
 
+pub mod moon_avoidance;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -16,6 +18,9 @@ use crate::passband::{
     STANDARD_FILTERS, STANDARD_LINES, STANDARD_WIDTHS_NM,
 };
 use crate::Band;
+use crate::registry::moon_avoidance::{
+    MOON_AVOIDANCE_DEFAULTS, MOON_AVOIDANCE_RANGES, SYNODIC_DAYS,
+};
 use crate::{BuiltinPreset, Catalogue, Darkness, ProjectLifecycle};
 
 fn value<T: Serialize + ?Sized>(constant: &T) -> Value {
@@ -49,6 +54,9 @@ pub fn exports() -> Vec<(&'static str, Value)> {
         ("DARKNESS_LEVELS", value(&Darkness::ALL)),
         ("BUILTIN_PRESETS", value(&BuiltinPreset::ALL)),
         ("PLANNER_CATALOGUES", value(&Catalogue::ALL)),
+        ("MOON_AVOIDANCE_DEFAULTS", value(&MOON_AVOIDANCE_DEFAULTS)),
+        ("MOON_AVOIDANCE_RANGES", value(&MOON_AVOIDANCE_RANGES)),
+        ("SYNODIC_DAYS", value(&SYNODIC_DAYS)),
     ]
 }
 
@@ -76,5 +84,11 @@ mod tests {
         assert_eq!(find("DARKNESS_LEVELS"), json!(["civil", "nautical", "astronomical"]));
         assert_eq!(find("PLANNER_CATALOGUES")[0], "messier");
         assert_eq!(find("BUILTIN_PRESETS")[6], "fits_nicely");
+        let moon = &all.iter().find(|(n, _)| *n == "MOON_AVOIDANCE_DEFAULTS").unwrap().1;
+        assert_eq!(
+            moon[3],
+            serde_json::json!({"band": "B", "distanceDeg": 160.0, "widthDays": 16.0})
+        );
+        assert_eq!(moon[5]["band"], "SII");
     }
 }
