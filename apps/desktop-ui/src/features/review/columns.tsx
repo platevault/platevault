@@ -20,7 +20,7 @@ import { pathText } from "@/lib/path-text"
 type Frame = ReviewFrame_Serialize
 
 /** The metrics the table shows and the plots draw, in order. */
-export const FRAME_METRICS: readonly MetricId[] = ["fwhm_median", "hfr_median", "eccentricity_median", "star_count", "background_median"]
+export const FRAME_METRICS: readonly MetricId[] = ["fwhm_median", "hfr_median", "eccentricity_median", "star_count", "background_median", "background_noise"]
 
 export function metricLabel(m: Messages, metric: MetricId): string {
   switch (metric) {
@@ -34,9 +34,24 @@ export function metricLabel(m: Messages, metric: MetricId): string {
     case "fitted_star_count":
       return m.review_tab_stars()
     case "background_median":
-    case "background_noise":
       return m.measure_metric_background()
+    case "background_noise":
+      return m.measure_metric_noise()
   }
+}
+
+/** A fitted FWHM below this many pixels is labelled undersampled (PIX-FR-22): a chosen threshold, not a measured limit. */
+const UNDERSAMPLED_FWHM_PX = 2
+
+/** True for a pixel FWHM under the undersampling threshold. The value stays shown; threshold selection ignores it. */
+export function isUndersampledFwhm(value: number): boolean {
+  return value < UNDERSAMPLED_FWHM_PX
+}
+
+/** A measured FWHM with its unit, and the undersampled label when it falls under the threshold (PIX-FR-22). */
+function formatFwhm(m: Messages, value: number, units: MetricValue["units"]): string {
+  const text = formatMetric(m, value, units)
+  return units === "px" && isUndersampledFwhm(value) ? m.review_fwhm_undersampled({ value: text }) : text
 }
 
 export function metricOf(frame: Frame, metric: MetricId): MetricValue | null {
@@ -129,7 +144,7 @@ function metricColumn(m: Messages, metric: MetricId): Column<Frame> {
       if (!value) return f.state.state === "cached" ? "–" : measurementWord(m, f)
       return (
         <>
-          {formatMetric(m, value.value!, value.units)}
+          {metric === "fwhm_median" ? formatFwhm(m, value.value!, value.units) : formatMetric(m, value.value!, value.units)}
           <ValueNote frame={f} value={value} label={metricLabel(m, metric)} />
         </>
       )
