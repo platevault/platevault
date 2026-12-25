@@ -47,7 +47,7 @@ use walk::{Halt, Walk};
 
 #[path = "inventory/held.rs"]
 mod held;
-pub(crate) use held::HeldFile;
+pub(crate) use held::{HeldFile, VolumeMemo};
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -263,10 +263,23 @@ pub fn probe_readable_fingerprint(
     path: &Path,
     recorded: Option<&VolumeIdentity>,
 ) -> Result<ObservationFingerprint, LibraryError> {
+    probe_readable_fingerprint_in(path, recorded, &VolumeMemo::default())
+}
+
+/// [`probe_readable_fingerprint`] reading the volume through `memo`, so a run
+/// over many files asks the operating system once per volume.
+///
+/// # Errors
+/// As [`probe_readable_fingerprint`].
+pub(crate) fn probe_readable_fingerprint_in(
+    path: &Path,
+    recorded: Option<&VolumeIdentity>,
+    memo: &VolumeMemo,
+) -> Result<ObservationFingerprint, LibraryError> {
     let held = HeldFile::open(path)?;
     #[cfg(test)]
     run_after_open_hook();
-    let observed = held.fingerprint(recorded)?;
+    let observed = held.fingerprint_in(recorded, memo)?;
     held.check_readable()?;
     Ok(observed)
 }
