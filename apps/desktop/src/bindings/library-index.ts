@@ -1250,6 +1250,16 @@ export const commands = {
 	 */
 	pixFrameStars: (assetId: string) => typedError<FrameStars_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_frame_stars", { assetId })),
 	/**
+	 *  Per-zone summaries of the valid record's stars: count, median FWHM,
+	 *  eccentricity, HFR and background, and mean angle, null below three fitted
+	 *  stars.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown asset; `InvalidInput` for too many zones or a
+	 *  zone that is not finite or has no area.
+	 */
+	pixFrameTiles: (assetId: string, zones: FrameZone[]) => typedError<FrameTiles, ErrorResponse>(__TAURI_INVOKE("pix_frame_tiles", { assetId, zones })),
+	/**
 	 *  Observed, fitted and residual arrays of one recorded star.
 	 * 
 	 *  # Errors
@@ -2197,6 +2207,42 @@ export const commands = {
 	 */
 	rigUnknownFilters: (equipmentId: string | null) => typedError<RigFilterValues[], ErrorResponse>(__TAURI_INVOKE("rig_unknown_filters", { equipmentId })),
 	/**
+	 *  The built-in filters with their seeded aliases and the user's own.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListBuiltInFilters: () => typedError<BuiltInFilter[], ErrorResponse>(__TAURI_INVOKE("library_list_built_in_filters")),
+	/**
+	 *  Add the user's own alias to a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter, or a blank, too long or taken alias.
+	 */
+	libraryAddBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_add_built_in_alias", { filter, alias })),
+	/**
+	 *  Remove one of the user's own aliases of a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryRemoveBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_remove_built_in_alias", { filter, alias })),
+	/**
+	 *  Clear the user's own aliases of a built-in filter; the seeded ones stay.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryResetBuiltInAliases: (filter: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_reset_built_in_aliases", { filter })),
+	/**
+	 *  FILTER values on confirmed sessions that no built-in, alias or filter
+	 *  record claims.
+	 * 
+	 *  # Errors
+	 *  Persistence failures.
+	 */
+	libraryUnmappedFilterValues: () => typedError<RigFilterValue[], ErrorResponse>(__TAURI_INVOKE("library_unmapped_filter_values")),
+	/**
 	 *  FILTER values a rig's Not now hid from Settings → Equipment, every rig
 	 *  (PLAN-EQ-FR-04, PLAN-EQ-AC-04).
 	 * 
@@ -2990,6 +3036,8 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const BAYER_RESPONSE = [{"centreNm":610.0,"id":"R","pixelShare":1.0,"sigmaNm":50.0,"verified":false},{"centreNm":535.0,"id":"G","pixelShare":2.0,"sigmaNm":40.0,"verified":false},{"centreNm":465.0,"id":"B","pixelShare":1.0,"sigmaNm":35.0,"verified":false}] as const;
+
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
@@ -2998,19 +3046,35 @@ export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
+export const INTEGRATION_STEP_NM = 5.0 as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
+
+export const NAMED_PASSBANDS = [{"broadband":true,"id":"L","name":"L","passband":{"centreNm":550.0,"fwhmNm":300.0},"verified":false},{"broadband":true,"id":"R","name":"R","passband":{"centreNm":645.0,"fwhmNm":110.0},"verified":false},{"broadband":true,"id":"G","name":"G","passband":{"centreNm":545.0,"fwhmNm":90.0},"verified":false},{"broadband":true,"id":"B","name":"B","passband":{"centreNm":450.0,"fwhmNm":100.0},"verified":false},{"broadband":false,"id":"HA","name":"Ha","passband":{"centreNm":656.3,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"SII","name":"SII","passband":{"centreNm":672.4,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"OIII","name":"OIII","passband":{"centreNm":500.7,"fwhmNm":7.0},"verified":false}] as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
+export const PASSBAND_LIMITS = {"centreMaxNm":1100.0,"centreMinNm":300.0,"fwhmMaxNm":400.0,"fwhmMinNm":0.5,"maxPassbands":8,"modelTunedCentreMaxNm":750.0,"modelTunedCentreMinNm":400.0} as const;
+
 export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
+export const STANDARD_FILTERS = [{"aliases":["l-extreme","lextreme","l extreme"],"id":"L_EXTREME","name":"L-eXtreme","passbands":[{"centreNm":656.3,"fwhmNm":7.0},{"centreNm":500.7,"fwhmNm":7.0}],"verified":true},{"aliases":["l-ultimate","lultimate","l ultimate"],"id":"L_ULTIMATE","name":"L-Ultimate","passbands":[{"centreNm":656.3,"fwhmNm":3.0},{"centreNm":500.7,"fwhmNm":3.0}],"verified":false},{"aliases":["l-enhance","lenhance","l enhance"],"id":"L_ENHANCE","name":"L-eNhance","passbands":[{"centreNm":656.3,"fwhmNm":10.0},{"centreNm":500.7,"fwhmNm":24.0},{"centreNm":486.1,"fwhmNm":24.0}],"verified":false},{"aliases":["alp-t","alpt","alp-t 5nm","alp-t 5 nm"],"id":"ALP_T_5","name":"ALP-T 5 nm","passbands":[{"centreNm":656.3,"fwhmNm":5.0},{"centreNm":500.7,"fwhmNm":5.0}],"verified":false},{"aliases":["alp-t 3nm","alp-t 3 nm"],"id":"ALP_T_3","name":"ALP-T 3 nm","passbands":[{"centreNm":656.3,"fwhmNm":3.0},{"centreNm":500.7,"fwhmNm":3.0}],"verified":true},{"aliases":["duo-band","duoband","duo band"],"id":"DUO_BAND","name":"Duo-band","passbands":[{"centreNm":656.3,"fwhmNm":15.0},{"centreNm":500.7,"fwhmNm":35.0}],"verified":true},{"aliases":["triad","triad ultra","triad-ultra"],"id":"TRIAD","name":"Triad Ultra","passbands":[{"centreNm":486.1,"fwhmNm":5.0},{"centreNm":500.7,"fwhmNm":4.0},{"centreNm":656.3,"fwhmNm":4.0},{"centreNm":672.4,"fwhmNm":4.0}],"verified":false}] as const;
+
+export const STANDARD_LINES = [{"centreNm":468.6,"id":"HEII_468_6","name":"HeII"},{"centreNm":486.1,"id":"HBETA_486_1","name":"Hβ"},{"centreNm":495.9,"id":"OIII_495_9","name":"OIII"},{"centreNm":500.7,"id":"OIII_500_7","name":"OIII"},{"centreNm":589.3,"id":"NAD_589_3","name":"Na D"},{"centreNm":630.0,"id":"OI_630_0","name":"OI"},{"centreNm":654.8,"id":"NII_654_8","name":"NII"},{"centreNm":656.3,"id":"HA_656_3","name":"Ha"},{"centreNm":658.4,"id":"NII_658_4","name":"NII"},{"centreNm":671.6,"id":"SII_671_6","name":"SII"},{"centreNm":672.4,"id":"SII_672_4","name":"SII"},{"centreNm":673.1,"id":"SII_673_1","name":"SII"},{"centreNm":713.6,"id":"ARIII_713_6","name":"ArIII"}] as const;
+
+export const STANDARD_WIDTHS_NM = [3.0,4.0,5.0,6.0,7.0,8.5,10.0,12.0,15.0,18.0,24.0,35.0] as const;
+
 export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
+export const UPDATE_OFFER_EVENT = "update:offer" as const;
+
+export const UPDATE_STATUS_EVENT = "update:status" as const;
 
 /* Types */
 /**  Who performed a recorded action: the user, or the app on its own. */
@@ -4511,6 +4575,18 @@ export type BasisSession_Serialize = {
 	calibration: SettledCalibration_Serialize,
 };
 
+/**  One Bayer channel: a Gaussian response with peak 1 and its pixel share. */
+export type BayerChannel = {
+	/**  "R", "G", "B". */
+	id: string,
+	centreNm: number,
+	sigmaNm: number,
+	/**  Pixels of this channel per RGGB cell (the two greens are one channel). */
+	pixelShare: number,
+	/**  False: Gaussian proxies of the design note, no measured sensor curve. */
+	verified: boolean,
+};
+
 /**  The span of a row's best window. */
 export type BestWindow = BestWindow_Serialize | BestWindow_Deserialize;
 
@@ -4566,6 +4642,17 @@ export type BlockReason = "permission_denied" | "permission_not_determined" | "u
 export type BuildIdentity = {
 	gitSha: string,
 	devBuild: boolean,
+};
+
+/**
+ *  A built-in filter as Settings shows it: the aliases it ships with (kept,
+ *  never edited) and the user's own (added, edited and removed by the user,
+ *  and cleared by a reset).
+ */
+export type BuiltInFilter = {
+	name: string,
+	seededAliases: string[],
+	userAliases: string[],
 };
 
 /**
@@ -6684,6 +6771,16 @@ export type FrameThumbnail_Serialize = {
 	decodedAt: string,
 };
 
+/**
+ *  Per-zone summaries of a frame's valid record, in the order of the zones
+ *  asked for; empty zones when the frame has no valid record.
+ */
+export type FrameTiles = {
+	assetId: string,
+	measurementId: string | null,
+	tiles: ZoneSummary[],
+};
+
 /**  The user's explicit accept of one frame's suggested type (FR-007). */
 export type FrameTypeChoice = {
 	assetId: string,
@@ -6691,6 +6788,14 @@ export type FrameTypeChoice = {
 	frameType: SuggestedFrameType,
 	/**  The user knowingly replaces the type the frame already records (FR-007). */
 	replaceRecorded: boolean,
+};
+
+/**  A half-open pixel rectangle of a frame, in storage pixels. */
+export type FrameZone = {
+	x0: number | null,
+	y0: number | null,
+	width: number | null,
+	height: number | null,
 };
 
 /**
@@ -9177,6 +9282,20 @@ export type NameTemplate =
 /**  A naming-token template resolved with its fallbacks (STO-IMP-FR-07). */
 { kind: "tokens"; template: string };
 
+/**
+ *  A named single passband (FR-010b(c)). `verified` is false for every row:
+ *  no maker publishes edges for them, so they are conventions.
+ */
+export type NamedPassband = {
+	id: string,
+	/**  Display name: "L", "Ha". */
+	name: string,
+	passband: Passband,
+	/**  Shown as edges ("L 400 to 700 nm") rather than as a width. */
+	broadband: boolean,
+	verified: boolean,
+};
+
 /**  A token that resolved to its fallback because the metadata lacked it. */
 export type NamingFallback = {
 	token: string,
@@ -9796,6 +9915,21 @@ export type PanelOutline = {
 	groupId: string,
 	corners: OutlineCorner[],
 	skyAngleDeg: number | null,
+};
+
+/**  One top-hat passband, in nm. Stored on the filter record as JSON. */
+export type Passband = {
+	centreNm: number,
+	fwhmNm: number,
+};
+
+/**
+ *  A passband entered as minimum and maximum edges. It converts to a
+ *  [`Passband`] on input and is never stored (FR-010a).
+ */
+export type PassbandEdges = {
+	minNm: number,
+	maxNm: number,
 };
 
 /**
@@ -13338,6 +13472,32 @@ export type SplitLimits = {
 };
 
 /**
+ *  A standard multi-band filter (FR-010b(d)). `aliases` are FITS FILTER
+ *  comparison keys (trimmed, NFC, lowercase) that pre-select the constant in
+ *  the unknown-filter dialog. They are data for a UI step and never a model
+ *  input.
+ */
+export type StandardFilter = {
+	id: string,
+	name: string,
+	passbands: Passband[],
+	aliases: string[],
+	/**
+	 *  True only for a width read on the maker's page and a centre at or
+	 *  better than nominal.
+	 */
+	verified: boolean,
+};
+
+/**  A standard emission or airglow line (FR-010b(a)). */
+export type StandardLine = {
+	id: string,
+	/**  Display name: "Ha", "OIII". */
+	name: string,
+	centreNm: number,
+};
+
+/**
  *  Observed, fitted and residual arrays of one star's fit box, row-major.
  *  A failed star returns only the observed array.
  */
@@ -15152,6 +15312,34 @@ export type Writability = { state: "writable" } | { state: "not_writable"; detai
  *  failed write still blocks only its item.
  */
 { state: "unknown"; detail: string };
+
+/**  One detected star inside a zone. */
+export type ZoneStar = {
+	index: number,
+	x: number | null,
+	y: number | null,
+	state: StarState,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	angleDeg: number | null,
+};
+
+/**
+ *  The summary of one zone. Every median and the mean angle are null below
+ *  three fitted stars. There is no noise value: the stars carry none.
+ */
+export type ZoneSummary = {
+	zone: FrameZone,
+	/**  Fitted and failed stars inside the zone. */
+	stars: ZoneStar[],
+	fittedCount: number,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	hfrPx: number | null,
+	background: number | null,
+	/**  Mean major-axis angle in `[0, 180)`. */
+	angleDeg: number | null,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

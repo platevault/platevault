@@ -10,7 +10,11 @@ import { type ComponentType, createContext, type ReactNode, useContext } from "r
 
 export type AddPrerequisiteProps = { onSaved?: () => void }
 export type AddPrerequisiteKind = "camera" | "location" | "site"
-export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>>
+/** Add a filter value to a rig's filter list (Import review's unknown FILTER). */
+export type AddFilterProps = { rigId: string; value: string; onSaved?: () => void }
+/** Reconnect a location: picks the folder it moved to, reviews the remap and applies it, over the caller. Mount it once per click, keyed. */
+export type ReconnectProps = { locationId: string }
+export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>> & { filter: ComponentType<AddFilterProps>; reconnect: ComponentType<ReconnectProps> }
 
 const AddPrerequisiteContext = createContext<AddPrerequisiteControls | null>(null)
 
@@ -20,3 +24,9 @@ export function AddPrerequisiteProvider({ controls, children }: { controls: AddP
 
 /** The control to render, or null where none is supplied. */
 export const useAddPrerequisite = (kind: AddPrerequisiteKind) => useContext(AddPrerequisiteContext)?.[kind] ?? null
+
+/** The add-filter-to-rig control, or null where none is supplied. */
+export const useAddFilter = () => useContext(AddPrerequisiteContext)?.filter ?? null
+
+/** The reconnect-location control, or null where none is supplied. */
+export const useReconnect = () => useContext(AddPrerequisiteContext)?.reconnect ?? null

@@ -72,6 +72,7 @@ pub const SETTINGS_TABLES: &[&str] = &[
     "rig_filter_lists",
     "rig_filters",
     "rig_hidden_filters",
+    "builtin_filter_aliases",
     "observing_sites",
     "planning_settings",
     "profiles",
@@ -173,6 +174,7 @@ pub async fn equipment_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
         ("rigFilters", "SELECT * FROM rig_filters ORDER BY equipment_id, position, filter_id"),
         ("rigFilterLists", "SELECT * FROM rig_filter_lists ORDER BY equipment_id"),
         ("hiddenFilters", "SELECT * FROM rig_hidden_filters ORDER BY equipment_id, value"),
+        ("builtinFilterAliases", "SELECT * FROM builtin_filter_aliases ORDER BY alias_key"),
     ] {
         tables.insert(key.into(), rows_json(conn, sql).await?);
     }
