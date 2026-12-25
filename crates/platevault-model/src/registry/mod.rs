@@ -48,6 +48,7 @@ pub fn exports() -> Vec<(&'static str, Value)> {
         ),
         ("MOON_PENALTY_THRESHOLDS", value(&moon_penalty::MOON_PENALTY_THRESHOLDS)),
         ("MOON_MODEL_DEFAULT", value(&moon_penalty::MOON_MODEL_DEFAULT)),
+        ("MOON_SAMPLE_INTERVAL_MIN", value(&moon_penalty::MOON_SAMPLE_INTERVAL_MIN)),
         ("BAYER_RESPONSE", value(&BAYER_RESPONSE)),
         ("INTEGRATION_STEP_NM", value(&INTEGRATION_STEP_NM)),
     ]

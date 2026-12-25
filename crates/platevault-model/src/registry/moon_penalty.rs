@@ -38,6 +38,10 @@ pub const MOON_PENALTY_THRESHOLDS: MoonPenaltyThresholds = MoonPenaltyThresholds
     not_possible_separation_deg: 5.0,
 };
 
+/// Minutes between the samples of a night's penalty series (spec 047 data-model
+/// `sample_interval_min`). The strip scale is bead astro_plan-p274p's.
+pub const MOON_SAMPLE_INTERVAL_MIN: f64 = 10.0;
+
 /// Which Moon model plans a night (spec 047 FR-030).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
