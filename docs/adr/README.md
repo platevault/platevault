@@ -20,6 +20,7 @@ old one `Superseded`.
 | [0010](0010-threat-model.md) | Threat model, honest mistakes and not deliberate local races | Accepted | 2026-12-21 |
 | [0011](0011-standalone-measurement-crate.md) | Frame measurement moves to a standalone MPL-2.0 crate behind a Samples trait | Proposed | 2026-12-23 |
 | [0012](0012-registry-ownership-and-helper-homes.md) | Registry ownership per layer, Rust-to-TypeScript export, and helper homes | Proposed | 2026-12-23 |
+| [0013](0013-drop-legacy-app.md) | Drop the legacy app after the rebuilt shell ships in a release candidate | Proposed | 2026-12-24 |
 
 ## Status values
 
