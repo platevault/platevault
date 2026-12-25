@@ -1318,6 +1318,25 @@ mod window_state_tests {
         assert!(keyed_store_path(home, exe, &a.path().join("missing")).is_err());
     }
 
+    /// Pins the namespace and derivation. The same literal is asserted in
+    /// `library_shell`'s `each_data_directory_names_its_own_webview_store`, so
+    /// drift on either side fails a Linux test.
+    #[test]
+    fn keyed_store_uuid_is_pinned_for_a_fixed_data_dir() {
+        let path = keyed_store_path(
+            std::path::Path::new("/h"),
+            std::ffi::OsStr::new("desktop_shell"),
+            std::path::Path::new("/"),
+        )
+        .unwrap();
+        assert_eq!(
+            path,
+            std::path::Path::new(
+                "/h/Library/WebKit/desktop_shell/WebsiteDataStore/ce90c542-9e57-57e9-802d-0b8b1c6b3536"
+            )
+        );
+    }
+
     #[test]
     fn reset_removes_only_the_instance_window_state_file() {
         let root = tempfile::tempdir().expect("failed to create temporary instance root");

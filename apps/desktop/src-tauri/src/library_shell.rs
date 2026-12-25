@@ -1654,6 +1654,14 @@ mod test_host_inputs {
         assert!(webview_store_id(&run.path().join("missing")).is_err());
     }
 
+    /// Pins the namespace and derivation. The e2e harness asserts the same
+    /// literal (`keyed_store_uuid_is_pinned_for_a_fixed_data_dir`).
+    #[test]
+    fn webview_store_id_is_pinned_for_a_fixed_data_dir() {
+        let id = webview_store_id(std::path::Path::new("/")).expect("root store");
+        assert_eq!(uuid::Uuid::from_bytes(id).to_string(), "ce90c542-9e57-57e9-802d-0b8b1c6b3536");
+    }
+
     /// A named directory is used verbatim. Without one an `e2e` build refuses
     /// to start, and any other build takes the platform default.
     #[test]
