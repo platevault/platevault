@@ -1250,6 +1250,16 @@ export const commands = {
 	 */
 	pixFrameStars: (assetId: string) => typedError<FrameStars_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_frame_stars", { assetId })),
 	/**
+	 *  Per-zone summaries of the valid record's stars: count, median FWHM,
+	 *  eccentricity, HFR and background, and mean angle, null below three fitted
+	 *  stars.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown asset; `InvalidInput` for too many zones or a
+	 *  zone that is not finite or has no area.
+	 */
+	pixFrameTiles: (assetId: string, zones: FrameZone[]) => typedError<FrameTiles, ErrorResponse>(__TAURI_INVOKE("pix_frame_tiles", { assetId, zones })),
+	/**
 	 *  Observed, fitted and residual arrays of one recorded star.
 	 * 
 	 *  # Errors
@@ -2196,6 +2206,42 @@ export const commands = {
 	 *  `NotFound` for an unknown `equipment_id`.
 	 */
 	rigUnknownFilters: (equipmentId: string | null) => typedError<RigFilterValues[], ErrorResponse>(__TAURI_INVOKE("rig_unknown_filters", { equipmentId })),
+	/**
+	 *  The built-in filters with their seeded aliases and the user's own.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListBuiltInFilters: () => typedError<BuiltInFilter[], ErrorResponse>(__TAURI_INVOKE("library_list_built_in_filters")),
+	/**
+	 *  Add the user's own alias to a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter, or a blank, too long or taken alias.
+	 */
+	libraryAddBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_add_built_in_alias", { filter, alias })),
+	/**
+	 *  Remove one of the user's own aliases of a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryRemoveBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_remove_built_in_alias", { filter, alias })),
+	/**
+	 *  Clear the user's own aliases of a built-in filter; the seeded ones stay.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryResetBuiltInAliases: (filter: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_reset_built_in_aliases", { filter })),
+	/**
+	 *  FILTER values on confirmed sessions that no built-in, alias or filter
+	 *  record claims.
+	 * 
+	 *  # Errors
+	 *  Persistence failures.
+	 */
+	libraryUnmappedFilterValues: () => typedError<RigFilterValue[], ErrorResponse>(__TAURI_INVOKE("library_unmapped_filter_values")),
 	/**
 	 *  FILTER values a rig's Not now hid from Settings → Equipment, every rig
 	 *  (PLAN-EQ-FR-04, PLAN-EQ-AC-04).
@@ -4585,6 +4631,17 @@ export type BuildIdentity = {
 };
 
 /**
+ *  A built-in filter as Settings shows it: the aliases it ships with (kept,
+ *  never edited) and the user's own (added, edited and removed by the user,
+ *  and cleared by a reset).
+ */
+export type BuiltInFilter = {
+	name: string,
+	seededAliases: string[],
+	userAliases: string[],
+};
+
+/**
  *  The built-in presets (PLAN-TGT-FR-09, PLAN-TGT-FR-12). The app offers no
  *  "Avoid tonight".
  */
@@ -6700,6 +6757,16 @@ export type FrameThumbnail_Serialize = {
 	decodedAt: string,
 };
 
+/**
+ *  Per-zone summaries of a frame's valid record, in the order of the zones
+ *  asked for; empty zones when the frame has no valid record.
+ */
+export type FrameTiles = {
+	assetId: string,
+	measurementId: string | null,
+	tiles: ZoneSummary[],
+};
+
 /**  The user's explicit accept of one frame's suggested type (FR-007). */
 export type FrameTypeChoice = {
 	assetId: string,
@@ -6707,6 +6774,14 @@ export type FrameTypeChoice = {
 	frameType: SuggestedFrameType,
 	/**  The user knowingly replaces the type the frame already records (FR-007). */
 	replaceRecorded: boolean,
+};
+
+/**  A half-open pixel rectangle of a frame, in storage pixels. */
+export type FrameZone = {
+	x0: number | null,
+	y0: number | null,
+	width: number | null,
+	height: number | null,
 };
 
 /**
@@ -13482,6 +13557,32 @@ export type StandardLine = {
 };
 
 /**
+ *  A standard multi-band filter (FR-010b(d)). `aliases` are FITS FILTER
+ *  comparison keys (trimmed, NFC, lowercase) that pre-select the constant in
+ *  the unknown-filter dialog. They are data for a UI step and never a model
+ *  input.
+ */
+export type StandardFilter = {
+	id: string,
+	name: string,
+	passbands: Passband[],
+	aliases: string[],
+	/**
+	 *  True only for a width read on the maker's page and a centre at or
+	 *  better than nominal.
+	 */
+	verified: boolean,
+};
+
+/**  A standard emission or airglow line (FR-010b(a)). */
+export type StandardLine = {
+	id: string,
+	/**  Display name: "Ha", "OIII". */
+	name: string,
+	centreNm: number,
+};
+
+/**
  *  Observed, fitted and residual arrays of one star's fit box, row-major.
  *  A failed star returns only the observed array.
  */
@@ -15296,6 +15397,34 @@ export type Writability = { state: "writable" } | { state: "not_writable"; detai
  *  failed write still blocks only its item.
  */
 { state: "unknown"; detail: string };
+
+/**  One detected star inside a zone. */
+export type ZoneStar = {
+	index: number,
+	x: number | null,
+	y: number | null,
+	state: StarState,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	angleDeg: number | null,
+};
+
+/**
+ *  The summary of one zone. Every median and the mean angle are null below
+ *  three fitted stars. There is no noise value: the stars carry none.
+ */
+export type ZoneSummary = {
+	zone: FrameZone,
+	/**  Fitted and failed stars inside the zone. */
+	stars: ZoneStar[],
+	fittedCount: number,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	hfrPx: number | null,
+	background: number | null,
+	/**  Mean major-axis angle in `[0, 180)`. */
+	angleDeg: number | null,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

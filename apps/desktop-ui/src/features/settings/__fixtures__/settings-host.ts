@@ -140,6 +140,10 @@ export interface Catalog {
   workflow: WorkflowSettingsRecord_Serialize
   libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
+  /** The user's own aliases of built-in filters, by filter name; absent for none. */
+  userAliases?: Record<string, string[]>
+  /** FILTER values no configured filter claims; absent for none. */
+  unmapped?: { value: string; sessionIds: string[] }[]
   cameras: Camera[]
   sites: ObservingSite[]
   defaultSiteId: string | null
@@ -369,6 +373,23 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "rig_unknown_filters":
       case "rig_hidden_filters":
         return []
+      case "library_unmapped_filter_values":
+        return state.unmapped ?? []
+      case "library_list_built_in_filters":
+        return ["L", "R", "G", "B", "Ha", "SII", "OIII"].map((name) => ({ name, seededAliases: name === "L" ? ["l", "lum", "luminance", "clear"] : [name.toLowerCase()], userAliases: state.userAliases?.[name] ?? [] }))
+      case "library_add_built_in_alias": {
+        const own = (state.userAliases ??= {})
+        own[a.filter as string] = [...(own[a.filter as string] ?? []), (a.alias as string).trim()]
+        return null
+      }
+      case "library_remove_built_in_alias": {
+        const own = (state.userAliases ??= {})
+        own[a.filter as string] = (own[a.filter as string] ?? []).filter((alias) => alias.toLowerCase() !== (a.alias as string).trim().toLowerCase())
+        return null
+      }
+      case "library_reset_built_in_aliases":
+        ;(state.userAliases ??= {})[a.filter as string] = []
+        return null
       case "library_list_equipment":
         return state.rigs.map((r) => r.equipment)
       case "library_save_equipment": {

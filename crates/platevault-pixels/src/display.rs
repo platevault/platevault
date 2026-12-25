@@ -18,7 +18,7 @@
 
 use crate::measure::MAD_TO_SIGMA;
 use crate::stats::{mad_in_place, median_in_place, valid_values};
-use crate::{Category, PixelError, Plane, Sample};
+use crate::{Category, PixelError, Plane, Sample, StoredSamples, StoredValue};
 
 /// Largest tile side.
 pub const MAX_TILE_SIDE: u32 = 1024;
@@ -96,9 +96,146 @@ pub struct DisplayTile {
     pub mask: Option<Vec<u8>>,
 }
 
-/// Statistics of the plane's valid samples.
+/// An f32 plane under this many samples takes its median and MAD from every
+/// sample (PIX-FR-27).
+pub const STATS_EXACT_BELOW: usize = 1_000_000;
+/// A sampled f32 median and MAD read at least this many valid samples; fewer
+/// fall back to every sample.
+pub const STATS_SAMPLE_MIN: usize = 500_000;
+
+/// The stride of the f32 sample: odd, so it is not a multiple of the CFA
+/// period of 2, and not a multiple of the row length, so it does not lock onto
+/// one column. Aims at 600000 samples, 20 % over [`STATS_SAMPLE_MIN`].
+#[must_use]
+pub fn stats_sample_step(width: u32, len: usize) -> usize {
+    let mut step = (len / 600_000).max(1) | 1;
+    while step > 1 && (width as usize).is_multiple_of(step) {
+        step -= 2;
+    }
+    step
+}
+
+/// Statistics of the plane's valid samples. For 16-bit integer samples the
+/// values come from one histogram pass and equal a sort. For f32 planes of
+/// [`STATS_EXACT_BELOW`] samples or more, the minimum, maximum and valid count
+/// are exact and the median and MAD come from a strided sample
+/// ([`stats_sample_step`]); every other plane reads every sample.
 #[must_use]
 pub fn statistics(plane: &Plane) -> PlaneStatistics {
+    match &plane.samples {
+        StoredSamples::U16(values) => {
+            let mut counts = vec![0_u64; 1 << 16];
+            for value in values {
+                counts[usize::from(*value)] += 1;
+            }
+            histogram_statistics(plane, &counts, |index| StoredValue::Int(index as i64))
+        }
+        StoredSamples::I16(values) => {
+            let mut counts = vec![0_u64; 1 << 16];
+            for value in values {
+                counts[(i32::from(*value) + 32768) as usize] += 1;
+            }
+            histogram_statistics(plane, &counts, |index| StoredValue::Int(index as i64 - 32768))
+        }
+        StoredSamples::F32(values) if values.len() >= STATS_EXACT_BELOW => {
+            sampled_statistics(plane, values)
+        }
+        _ => exact_statistics(plane),
+    }
+}
+
+/// The value at 0-based `rank` of `entries`, sorted by value with counts.
+fn value_at_rank(entries: &[(f64, u64)], rank: u64) -> f64 {
+    let mut seen = 0_u64;
+    for (value, count) in entries {
+        seen += count;
+        if rank < seen {
+            return *value;
+        }
+    }
+    entries.last().map_or(f64::NAN, |entry| entry.0)
+}
+
+/// The median of `entries` (sorted, `total` samples), averaging the two
+/// middle values of an even count as `median_in_place` does.
+fn weighted_median(entries: &[(f64, u64)], total: u64) -> f64 {
+    f64::midpoint(value_at_rank(entries, (total - 1) / 2), value_at_rank(entries, total / 2))
+}
+
+/// Exact statistics from a 65536-bin count of the stored values. Each value is
+/// classified once through the plane's own rules.
+fn histogram_statistics(
+    plane: &Plane,
+    counts: &[u64],
+    stored: impl Fn(usize) -> StoredValue,
+) -> PlaneStatistics {
+    let mut entries: Vec<(f64, u64)> = counts
+        .iter()
+        .enumerate()
+        .filter(|(_, count)| **count > 0)
+        .filter_map(|(index, count)| match plane.classify(stored(index)) {
+            (value, Category::Valid) => Some((value, *count)),
+            _ => None,
+        })
+        .collect();
+    entries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let valid: u64 = entries.iter().map(|entry| entry.1).sum();
+    let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+        return PlaneStatistics { valid: 0, min: None, max: None, median: None, mad: None };
+    };
+    let (min, max) = (first.0, last.0);
+    let median = weighted_median(&entries, valid);
+    let mut deviations: Vec<(f64, u64)> =
+        entries.iter().map(|(value, count)| ((value - median).abs(), *count)).collect();
+    deviations.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    PlaneStatistics {
+        valid,
+        min: Some(min),
+        max: Some(max),
+        median: Some(median),
+        mad: Some(weighted_median(&deviations, valid)),
+    }
+}
+
+/// An f32 plane: exact minimum, maximum and valid count, sampled median and
+/// MAD. A sample with fewer than [`STATS_SAMPLE_MIN`] valid values (a heavily
+/// masked plane) falls back to every sample.
+fn sampled_statistics(plane: &Plane, values: &[f32]) -> PlaneStatistics {
+    let mut valid = 0_u64;
+    let (mut min, mut max) = (f64::NAN, f64::NAN);
+    for stored in values {
+        if let (value, Category::Valid) = plane.classify(StoredValue::Float(f64::from(*stored))) {
+            if valid == 0 || value.total_cmp(&min).is_lt() {
+                min = value;
+            }
+            if valid == 0 || value.total_cmp(&max).is_gt() {
+                max = value;
+            }
+            valid += 1;
+        }
+    }
+    if valid == 0 {
+        return PlaneStatistics { valid: 0, min: None, max: None, median: None, mad: None };
+    }
+    let step = stats_sample_step(plane.width, values.len());
+    let mut sample: Vec<f64> = values
+        .iter()
+        .step_by(step)
+        .filter_map(|stored| match plane.classify(StoredValue::Float(f64::from(*stored))) {
+            (value, Category::Valid) => Some(value),
+            _ => None,
+        })
+        .collect();
+    if sample.len() < STATS_SAMPLE_MIN {
+        return exact_statistics(plane);
+    }
+    let median = median_in_place(&mut sample);
+    let mad = median.and_then(|median| mad_in_place(&mut sample, median));
+    PlaneStatistics { valid, min: Some(min), max: Some(max), median, mad }
+}
+
+/// Every valid sample, sorted: the reference for the faster paths.
+fn exact_statistics(plane: &Plane) -> PlaneStatistics {
     let mut values = valid_values(plane);
     let min = values.iter().copied().min_by(f64::total_cmp);
     let max = values.iter().copied().max_by(f64::total_cmp);

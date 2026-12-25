@@ -1112,6 +1112,19 @@ describe("Session intake", () => {
     expect(screen.getByRole("button", { name: m.session_custom_target() })).toBeInTheDocument()
   })
 
+  it("names the OBJECT in the empty Target table instead of saying No OBJECT when the frames have one", async () => {
+    const read = librarySession()
+    const named = { ...read, targetAssessments: [], detail: { ...read.detail, assets: [{ id: "a-1", effective: { raw: {}, object: "NGC 6334" } }] } } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return named
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_object_is({ object: "NGC 6334" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.session_no_object())).toBeNull()
+  })
+
   it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
     mockIPC((command) => {
       if (command === "library_session") {
