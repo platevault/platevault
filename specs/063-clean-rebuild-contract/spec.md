@@ -321,6 +321,7 @@ The stage model runs across the feature specs (D-W1, D-W94, D-W101):
 - Pixel review and scientific measurement are read-only; the product does not produce calibrated, registered, integrated, or stretched output images.
 - Optional future capabilities listed in the product flow remain deferred.
 - The rebuild starts from a fresh catalog, with no catalog migration and no requirement to read or upgrade an earlier catalog. (D-W115)
+- Dropping the legacy app has no upgrade story, because no install base exists (owner ruling of 2026-12-24). The order, tag and layout are in [ADR 0013](../../docs/adr/0013-drop-legacy-app.md).
 
 ## Scoped decisions before feature approval
 
