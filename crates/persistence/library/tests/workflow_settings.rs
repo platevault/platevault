@@ -10,8 +10,9 @@
 
 use persistence_library::{Catalog, WORKFLOW_SETTINGS_ID};
 use platevault_model::{
-    CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, GroupKeywords, LibraryError,
-    LibraryErrorCode, Revision, StorageSettings, ViewMode, WorkflowSettings,
+    CalibrationSettings, DarkBiasRules, FieldPath, FlatRules, GroupKeywords, KeywordMatching,
+    LibraryError, LibraryErrorCode, MatchField, Revision, StorageSettings, ViewMode,
+    WorkflowSettings,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::Connection;
@@ -207,4 +208,70 @@ async fn a_row_saved_under_the_older_keyword_rule_reads_and_can_be_corrected() {
     let corrected = WorkflowSettings { keywords: wire_keywords("GROUP", "PANEL2"), ..old };
     let at = catalog.save_workflow_settings(at, &corrected).await.unwrap();
     assert_eq!(catalog.workflow_settings().await.unwrap(), (corrected, at));
+}
+
+fn edited_keywords() -> KeywordMatching {
+    let mut rules = KeywordMatching::default()
+        .with_keys(MatchField::Gain, &["GAIN", "ISO"])
+        .with_keys(MatchField::ImageType, &["dark", "flat"]);
+    rules.path_overrides_header = true;
+    rules.bare_celsius_token = false;
+    rules
+}
+
+#[tokio::test]
+async fn edited_keyword_matching_reads_back_whole_and_the_defaults_read_when_never_saved() {
+    let (dir, catalog) = catalog().await;
+    let (read, _) = catalog.workflow_settings().await.unwrap();
+    assert_eq!(read.keyword_matching, KeywordMatching::default(), "seeded rules until edited");
+
+    let settings = WorkflowSettings { keyword_matching: edited_keywords(), ..changed() };
+    let at = catalog.save_workflow_settings(0, &settings).await.unwrap();
+    assert_eq!(catalog.workflow_settings().await.unwrap(), (settings.clone(), at));
+
+    drop(catalog);
+    let reopened = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+    assert_eq!(reopened.workflow_settings().await.unwrap().0.keyword_matching, edited_keywords());
+
+    let reset = WorkflowSettings { keyword_matching: KeywordMatching::default(), ..settings };
+    let at = reopened.save_workflow_settings(at, &reset).await.unwrap();
+    assert_eq!(
+        reopened.workflow_settings().await.unwrap().0.keyword_matching,
+        KeywordMatching::default()
+    );
+    assert_eq!(at, 2);
+}
+
+#[tokio::test]
+async fn a_row_saved_before_keyword_matching_existed_reads_the_seeded_rules() {
+    let (dir, catalog) = catalog().await;
+    let revision = catalog.save_workflow_settings(0, &changed()).await.unwrap();
+    let mut row = serde_json::to_value(changed()).unwrap();
+    row.as_object_mut().unwrap().remove("keywordMatching").expect("the row names its rules");
+    let mut raw = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(dir.path().join("catalog.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE workflow_settings SET settings = ?1 WHERE id = 1")
+        .bind(row.to_string())
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    assert_eq!(catalog.workflow_settings().await.unwrap(), (changed(), revision));
+}
+
+#[tokio::test]
+async fn a_keyword_that_cannot_match_a_token_is_refused_naming_the_rules() {
+    let (_dir, catalog) = catalog().await;
+    for bad in ["", "has space", "under_score"] {
+        let settings = WorkflowSettings {
+            keyword_matching: KeywordMatching::default().with_keys(MatchField::Gain, &[bad]),
+            ..changed()
+        };
+        let refused = catalog.save_workflow_settings(0, &settings).await.unwrap_err();
+        assert_eq!(refused.code(), LibraryErrorCode::InvalidInput, "{bad:?}: {refused:?}");
+        assert_eq!(refused.field().map(FieldPath::as_str), Some("keywordMatching"), "{bad:?}");
+    }
+    assert_eq!(catalog.workflow_settings().await.unwrap().1, 0, "nothing is recorded");
 }
