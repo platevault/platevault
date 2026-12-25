@@ -278,6 +278,7 @@ macro_rules! library_commands {
             crate::commands::frame_review::pix_compare_regions,
             crate::commands::frame_review::pix_sample_region,
             crate::commands::frame_review::pix_frame_stars,
+            crate::commands::frame_review::pix_frame_tiles,
             crate::commands::frame_review::pix_star_cutouts,
             crate::commands::frame_review::pix_frame_detail,
             crate::commands::frame_review::pix_review_import,
