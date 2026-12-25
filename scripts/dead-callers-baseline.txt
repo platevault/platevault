@@ -253,3 +253,8 @@ deep_classify
 # in bead astro-plan-lfi1y.1 (alias astro_plan-lfi1y.1), so only tests reach it until then.
 normalize_rotation_deg
 
+
+# astro-plan-a3qra (alias astro_plan-a3qra, part 1): group_name_keys is the Library half of the group-name key rule
+# (PRJ-FR-27). Its production caller, the library_group_name_keys IPC command, needs a host
+# that builds desktop_shell and lands in a3qra part 2, so only tests reach it until then.
+group_name_keys
