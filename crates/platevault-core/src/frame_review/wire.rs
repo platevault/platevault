@@ -337,3 +337,36 @@ pub(super) const fn stored_number(stored: px::StoredValue) -> StoredNumber {
         px::StoredValue::Float(value) => StoredNumber::Float(value),
     }
 }
+
+/// Most zones one `frame_tiles` call summarises.
+pub(super) const MAX_TILE_ZONES: usize = 64;
+
+pub(super) fn zone_summary(tile: &subframe_metrics::TileSummary, zone: FrameZone) -> ZoneSummary {
+    let stars = tile
+        .stars
+        .iter()
+        .map(|star| ZoneStar {
+            index: star.index,
+            x: star.x,
+            y: star.y,
+            state: match star.state {
+                measure::StarState::Fitted => StarState::Fitted,
+                measure::StarState::Failed => StarState::Failed,
+                measure::StarState::NotFitted => StarState::NotFitted,
+            },
+            fwhm_px: star.shape.map(|shape| shape.fwhm),
+            eccentricity: star.shape.map(|shape| shape.eccentricity),
+            angle_deg: star.shape.map(|shape| shape.position_angle_deg),
+        })
+        .collect();
+    ZoneSummary {
+        zone,
+        stars,
+        fitted_count: tile.fitted_count,
+        fwhm_px: tile.fwhm_median,
+        eccentricity: tile.eccentricity_median,
+        hfr_px: tile.hfr_median,
+        background: tile.background_median,
+        angle_deg: tile.angle_mean_deg,
+    }
+}

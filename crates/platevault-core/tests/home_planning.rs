@@ -285,8 +285,13 @@ async fn grades_follow_the_three_quarter_rule() {
     let target = ngc7000(&library).await;
     let rig = mono(&library).await;
     project(&library, target, rig, &[Some("Ha"), Some("OIII")]).await;
-    // The default curves, two weeks either side of the full Moon.
-    let avoidance = MoonAvoidance::default();
+    // Wide curves (the narrowband defaults are too narrow to ever grade
+    // Marginal over this month), two weeks either side of the full Moon.
+    let mut values = library.catalog().library_plan_criteria().await.unwrap().criteria;
+    values.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 });
+    values.moon.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 110.0, width_days: 10.0 });
+    save_library(&library, &values).await;
+    let avoidance = values.moon;
     let mut seen = Vec::new();
     for offset in -14..=14 {
         let night = FULL + Duration::days(offset);
@@ -380,7 +385,7 @@ async fn tonight_without_goals_has_no_gradable_goal() {
 /// mono rig, whose goal is ungraded.
 #[tokio::test]
 async fn no_filter_goal_grades_as_rgb_only_on_a_one_shot_colour_rig() {
-    for (color, band) in [(ColorKind::Osc, Some(Band::R)), (ColorKind::Mono, None)] {
+    for (color, band) in [(ColorKind::Osc, Some(Band::B)), (ColorKind::Mono, None)] {
         let temp = tempfile::tempdir().unwrap();
         let library = open(&temp.path().join("library.sqlite")).await;
         home_site(&library).await;

@@ -34,6 +34,16 @@ CREATE TABLE IF NOT EXISTS filters (
     updated_at TEXT NOT NULL
 ) STRICT;
 
+-- The user's own aliases of the built-in filters (F-33 part 2). The built-ins
+-- and their seeded aliases are code; `alias_key` is the lowercase trimmed alias,
+-- so one alias names one filter whatever its case.
+CREATE TABLE IF NOT EXISTS builtin_filter_aliases (
+    alias_key TEXT PRIMARY KEY NOT NULL,
+    alias TEXT NOT NULL CHECK (length(trim(alias)) > 0),
+    filter TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
 -- Ids of deleted rigs (equipment), cameras and telescope, reducer and filter
 -- records. A deleted id is never created again, so a delete, edit or rig list
 -- save read before the delete can never reach a later record under the same
