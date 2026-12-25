@@ -541,12 +541,15 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("PREVIEW_MAX_TILE_SIDE", platevault_core::MAX_TILE_SIDE)
         .constant("PREVIEW_MAX_TILE_LEVEL", platevault_core::MAX_TILE_LEVEL)
         .constant("PREVIEW_THUMBNAIL_SIDE", platevault_core::THUMBNAIL_SIDE)
+        .constant("UPDATE_STATUS_EVENT", crate::updater::UPDATE_STATUS_EVENT)
+        .constant("UPDATE_OFFER_EVENT", crate::updater::UPDATE_OFFER_EVENT)
         .typ::<splash::StartupStage>()
         .typ::<platevault_model::passband::Passband>()
         .typ::<platevault_model::passband::PassbandEdges>()
         .typ::<platevault_model::passband::StandardLine>()
         .typ::<platevault_model::passband::NamedPassband>()
-        .typ::<platevault_model::passband::StandardFilter>();
+        .typ::<platevault_model::passband::StandardFilter>()
+        .typ::<platevault_model::camera_response::BayerChannel>();
     // Registry constants (ADR 0012): the values live in `platevault_model::registry`.
     let builder = platevault_model::registry::exports()
         .into_iter()

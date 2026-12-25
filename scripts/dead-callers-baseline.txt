@@ -257,3 +257,7 @@ normalize_rotation_deg
 # summarises passbands is bead astro-plan-x39a3.4 (alias astro_plan-x39a3.4); only tests reach these until it lands.
 passband_summary
 validate_passbands
+
+# Camera channel combination (platevault-model camera_response.rs, spec 047 FR-033). Its caller is
+# core moon_penalty, bead astro-plan-yjfqg (alias astro_plan-yjfqg); only tests reach it until then.
+camera_multiplier
