@@ -13557,32 +13557,6 @@ export type StandardLine = {
 };
 
 /**
- *  A standard multi-band filter (FR-010b(d)). `aliases` are FITS FILTER
- *  comparison keys (trimmed, NFC, lowercase) that pre-select the constant in
- *  the unknown-filter dialog. They are data for a UI step and never a model
- *  input.
- */
-export type StandardFilter = {
-	id: string,
-	name: string,
-	passbands: Passband[],
-	aliases: string[],
-	/**
-	 *  True only for a width read on the maker's page and a centre at or
-	 *  better than nominal.
-	 */
-	verified: boolean,
-};
-
-/**  A standard emission or airglow line (FR-010b(a)). */
-export type StandardLine = {
-	id: string,
-	/**  Display name: "Ha", "OIII". */
-	name: string,
-	centreNm: number,
-};
-
-/**
  *  Observed, fitted and residual arrays of one star's fit box, row-major.
  *  A failed star returns only the observed array.
  */
