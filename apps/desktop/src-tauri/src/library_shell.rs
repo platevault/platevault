@@ -491,7 +491,7 @@ macro_rules! library_commands {
 #[must_use]
 pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::collect_commands;
-    tauri_specta::Builder::<tauri::Wry>::new()
+    let builder = tauri_specta::Builder::<tauri::Wry>::new()
         // As in the legacy builder: `serde_json::Value` is registered as a
         // named type so its self-referential shape is emitted once rather than
         // inlined forever, and 64-bit integers (sizes, counts, revisions) are
@@ -536,7 +536,16 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
         .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
         .typ::<splash::StartupStage>()
-        .commands(library_commands!(collect_commands))
+        .typ::<platevault_model::passband::Passband>()
+        .typ::<platevault_model::passband::PassbandEdges>()
+        .typ::<platevault_model::passband::StandardLine>()
+        .typ::<platevault_model::passband::NamedPassband>()
+        .typ::<platevault_model::passband::StandardFilter>();
+    // Registry constants (ADR 0012): the values live in `platevault_model::registry`.
+    let builder = platevault_model::registry::exports()
+        .into_iter()
+        .fold(builder, |builder, (name, value)| builder.constant(name, value));
+    builder.commands(library_commands!(collect_commands))
 }
 
 /// Build the shell, open its catalog and run the event loop.
