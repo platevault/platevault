@@ -32,6 +32,8 @@
 //! batch the root's same-session continuity stamp is rechecked; a change ends
 //! the scan as `Failed`, discarding the undelivered batch.
 
+#[cfg(feature = "e2e-volumes")]
+pub(crate) mod e2e_volumes;
 mod identity;
 // Read by the Unix file-ID path and its tests.
 #[cfg(all(test, unix))]
@@ -76,7 +78,7 @@ pub(crate) use identity::file_node;
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
 use identity::Stamp;
-#[cfg(any(test, feature = "test-volumes"))]
+#[cfg(any(test, feature = "test-volumes", feature = "e2e-volumes"))]
 pub(crate) use identity::{HandleVolume, Probed};
 pub(crate) use identity::{OsVolumes, VolumeCache, VolumeProbe};
 
