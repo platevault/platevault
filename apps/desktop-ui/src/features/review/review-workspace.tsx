@@ -30,10 +30,10 @@
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Expand, Filter, Grid3x3, ImageOff, Layers, Lock, Minimize, Rows3, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type MetricId, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
-import { getPreferences, useMessages } from "@/app/preferences"
+import { useMessages } from "@/app/preferences"
 import type { SessionReviewProps } from "@/app/shell-contract"
 import { type HotkeyId, hotkeyLabel } from "@/app/hotkeys"
-import { cancelGoSequence, goSequenceWouldClaim, isTyping } from "@/app/shortcuts"
+import { cancelGoSequence, goSequenceWouldClaim, isTyping, singleKeysOn } from "@/app/hotkeys-runtime"
 import { ActionBar, ActionButton, actionCommand, IconButton, useAction } from "@/components/app/actions"
 import type { Action, MenuItem, PaletteCommand } from "@/components/app/contracts"
 import { DataTable, sortRows, type TableSort } from "@/components/app/data-table"
@@ -586,13 +586,13 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const handlers = useRef(latest)
   handlers.current = latest
 
-  // Review handles V for view cycling; G falls through to the shell's go-to sequence (spec 063 FR-042).
+  // Review handles V for view cycling; a go-to page key falls through to the shell's go-to sequence (spec 063 FR-042).
   // ⌘↩ is Finish review.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || isTyping(event.target) || inToaster(event.target) || popupOpen() || goSequenceWouldClaim(event)) return
       const target = event.target instanceof Element ? event.target : null
-      const key = reviewKey(event, { singleKeys: getPreferences().singleKeyShortcuts, target, zoomedPlate: handlers.current.zoomed })
+      const key = reviewKey(event, { singleKeys: singleKeysOn(), target, zoomedPlate: handlers.current.zoomed })
       if (key && handlers.current.run(key)) {
         cancelGoSequence()
         event.preventDefault()
