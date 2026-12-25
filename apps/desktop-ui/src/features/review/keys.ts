@@ -78,6 +78,8 @@ export function reviewKey(event: KeyEventLike & Pick<KeyboardEvent, "code">, { s
   }
   if (!singleKeys) return null
   if (matches("review.toggle-selected", event)) {
+    // Shift+Space is not a Review key (not in the spec); the registry chord ignores Shift on a non-letter cap.
+    if (event.shiftKey) return null
     // A row's checkbox keeps Space for itself (FR-037): it ticks that row, not the current frame.
     if (target?.closest("[role=checkbox]")) return null
     return target === null || target === target.ownerDocument.body || target.closest(SPACE_TARGETS) ? { id: "toggle-selected" } : null
