@@ -22,6 +22,16 @@ The legacy app used a separate catalogue. Restoring its source does not revert c
 
 The ADR adds a second tag, `legacy-app-before-drop`, cut on main before the switch. It replaces `legacy-ui-before-rebuild` as the recovery point once it exists, because that tag predates the rebuild's work on both trees. The old tag stays. The same recovery rules apply: a tag restores source and does not touch catalogue data.
 
+### Recovering the legacy app from `legacy-app-before-drop`
+
+The annotated tag `legacy-app-before-drop` is on origin. It points to main commit `a06f69c3c4252a9eac4eb486a9149650a1df2269` (tag object `fc9fa67491ce1b58654221343a6fdc6526fbd4c8`), cut on 2026-12-25 before the switch (B7) and the frontend delete (B8). That tree still contains `apps/desktop/src` and `apps/desktop/src-tauri/src`.
+
+- **Check out the source.** `git fetch origin tag legacy-app-before-drop`, then `git switch --detach legacy-app-before-drop`. Use `git worktree add <path> legacy-app-before-drop` to keep your current checkout. Verify with `git rev-parse legacy-app-before-drop^{}`, which prints the commit above.
+- **Restore single paths.** `git restore --source legacy-app-before-drop -- apps/desktop/src` brings back the legacy frontend without moving the branch.
+- **Catalogue data is separate.** A source checkout or revert does not touch the catalogue, and it does not undo catalogue decisions or filesystem moves made since. Never open the rebuilt catalogue with the legacy runtime. Use the recovery journals for data.
+- **Rebuild the legacy app.** In the checked-out tag, run the install and build commands from that tree's `README.md` and `apps/desktop/package.json` (the legacy desktop build, not `apps/desktop-ui`). The tag cut does not record a build result. The owner builds it on the Mac.
+- **Keep the tag valid.** Before B8 starts, re-confirm that the tag still resolves to a commit containing `apps/desktop/src`: `git ls-remote --tags origin 'legacy-app-before-drop*'` and `git ls-tree <commit> apps/desktop/src`. Move the tag only with owner approval. Never force-push it silently.
+
 The map from UI requirements to rebuilt surfaces and validators is [frontend-requirement-map.md](frontend-requirement-map.md).
 
 ## Cutover checklist
