@@ -15,6 +15,8 @@ use crate::passband::{
     PASSBAND_CENTRE_MAX_NM, PASSBAND_CENTRE_MIN_NM, PASSBAND_FWHM_MAX_NM, PASSBAND_FWHM_MIN_NM,
     STANDARD_FILTERS, STANDARD_LINES, STANDARD_WIDTHS_NM,
 };
+use crate::Band;
+use crate::{BuiltinPreset, Catalogue, Darkness, ProjectLifecycle};
 
 fn value<T: Serialize + ?Sized>(constant: &T) -> Value {
     serde_json::to_value(constant).expect("a registry constant serialises")
@@ -42,12 +44,18 @@ pub fn exports() -> Vec<(&'static str, Value)> {
         ),
         ("BAYER_RESPONSE", value(&BAYER_RESPONSE)),
         ("INTEGRATION_STEP_NM", value(&INTEGRATION_STEP_NM)),
+        ("BANDS", value(&Band::ALL)),
+        ("PROJECT_LIFECYCLES", value(&ProjectLifecycle::ALL)),
+        ("DARKNESS_LEVELS", value(&Darkness::ALL)),
+        ("BUILTIN_PRESETS", value(&BuiltinPreset::ALL)),
+        ("PLANNER_CATALOGUES", value(&Catalogue::ALL)),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::exports;
+    use serde_json::json;
 
     #[test]
     fn export_names_are_unique_and_shapes_are_camel_case() {
@@ -62,5 +70,11 @@ mod tests {
         let bayer = &all.iter().find(|(n, _)| *n == "BAYER_RESPONSE").unwrap().1;
         assert_eq!(bayer[1]["pixelShare"], 2.0);
         assert_eq!(bayer[2]["sigmaNm"], 35.0);
+        let find = |name: &str| all.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+        assert_eq!(find("BANDS"), json!(["L", "R", "G", "B", "Ha", "SII", "OIII"]));
+        assert_eq!(find("PROJECT_LIFECYCLES"), json!(["open", "closing", "closed", "archived"]));
+        assert_eq!(find("DARKNESS_LEVELS"), json!(["civil", "nautical", "astronomical"]));
+        assert_eq!(find("PLANNER_CATALOGUES")[0], "messier");
+        assert_eq!(find("BUILTIN_PRESETS")[6], "fits_nicely");
     }
 }

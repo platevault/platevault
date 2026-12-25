@@ -278,6 +278,19 @@ pub enum Darkness {
 }
 
 impl Darkness {
+    /// Every level, brightest sky first.
+    pub const ALL: [Self; 3] = [Self::Civil, Self::Nautical, Self::Astronomical];
+
+    /// The row of [`Self::ALL`] that holds this level; no wildcard arm, so a
+    /// new variant fails to compile until it is placed.
+    const fn index(self) -> usize {
+        match self {
+            Self::Civil => 0,
+            Self::Nautical => 1,
+            Self::Astronomical => 2,
+        }
+    }
+
     /// The Sun's geometric altitude limit in degrees.
     #[must_use]
     pub const fn sun_altitude_deg(self) -> f64 {
@@ -288,6 +301,14 @@ impl Darkness {
         }
     }
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < Darkness::ALL.len() {
+        assert!(Darkness::ALL[i].index() == i);
+        i += 1;
+    }
+};
 
 /// The Moon limit: none, the Moon's center below the geometric horizon, or a
 /// least separation whenever the Moon is up.

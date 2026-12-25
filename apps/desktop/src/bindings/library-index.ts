@@ -3036,11 +3036,17 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const BANDS = ["L","R","G","B","Ha","SII","OIII"] as const;
+
 export const BAYER_RESPONSE = [{"centreNm":610.0,"id":"R","pixelShare":1.0,"sigmaNm":50.0,"verified":false},{"centreNm":535.0,"id":"G","pixelShare":2.0,"sigmaNm":40.0,"verified":false},{"centreNm":465.0,"id":"B","pixelShare":1.0,"sigmaNm":35.0,"verified":false}] as const;
 
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
+export const BUILTIN_PRESETS = ["best_tonight_broadband","narrowband_moon_up","emission_nebulae_ha","galaxies_dark_sky","planetary_nebulae_oiii","mosaic_candidates","fits_nicely"] as const;
+
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
+
+export const DARKNESS_LEVELS = ["civil","nautical","astronomical"] as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
@@ -3057,6 +3063,10 @@ export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
 export const PASSBAND_LIMITS = {"centreMaxNm":1100.0,"centreMinNm":300.0,"fwhmMaxNm":400.0,"fwhmMinNm":0.5,"maxPassbands":8,"modelTunedCentreMaxNm":750.0,"modelTunedCentreMinNm":400.0} as const;
+
+export const PLANNER_CATALOGUES = ["messier","ngc","ic","caldwell","sharpless","lbn","ldn","barnard"] as const;
+
+export const PROJECT_LIFECYCLES = ["open","closing","closed","archived"] as const;
 
 export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 

@@ -3,7 +3,7 @@
  * are out of range. The ranges are the library's, as `MoonAvoidanceCurve`
  * validates them in crates/platevault-model/src/workflow_settings.rs.
  */
-import type { Band, PlanMoonAvoidance, PlanMoonCurve } from "@/api/ipc"
+import { BANDS, type Band, type PlanMoonAvoidance, type PlanMoonCurve } from "@/api/ipc"
 
 /** One band's curve as the table edits it: a cleared cell is `null` until Save checks it. */
 export type MoonAvoidanceCurve = { [K in keyof PlanMoonCurve]: PlanMoonCurve[K] | null }
@@ -11,7 +11,7 @@ export type MoonAvoidanceCurve = { [K in keyof PlanMoonCurve]: PlanMoonCurve[K] 
 export type MoonAvoidance = { [B in keyof PlanMoonAvoidance]: MoonAvoidanceCurve }
 
 /** The bands the library criteria hold a curve for, in `Band` order. */
-export const MOON_BANDS = ["L", "R", "G", "B", "Ha", "SII", "OIII"] as const satisfies readonly (keyof MoonAvoidance & Band)[]
+export const MOON_BANDS = BANDS satisfies readonly (keyof MoonAvoidance & Band)[]
 
 /** Distance in [0, 180] degrees, width in [0.5, 30] days. */
 export const DISTANCE = { min: 0, max: 180 }

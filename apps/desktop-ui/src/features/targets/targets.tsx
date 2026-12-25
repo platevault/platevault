@@ -42,7 +42,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
-import { type ActionResult, library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { type ActionResult, library, PLANNER_CATALOGUES, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -71,7 +71,6 @@ import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
 import {
   bandGrades,
-  CATALOGUES,
   capturedText,
   catalogueName,
   fitText,
@@ -219,7 +218,7 @@ export function TargetsPage() {
   }
 
   const facets: Facet[] = []
-  facets.push({ id: "cat", label: m.targets_catalogues(), kind: "multi", value: state.catalogues, options: CATALOGUES.map((c) => ({ value: c, label: catalogueName(c) })) })
+  facets.push({ id: "cat", label: m.targets_catalogues(), kind: "multi", value: state.catalogues, options: PLANNER_CATALOGUES.map((c) => ({ value: c, label: catalogueName(c) })) })
   // Suitable filters stays in the bar without graded bands; it then has nothing to pick.
   facets.push(suitableFacet(m, data?.bands ?? [], state.suitableBands))
   // The Planned view has no Favourite filter (PLAN-TGT-FR-18).

@@ -13,7 +13,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
-import { type Band, library, type Rig, type RigFilterInput, type RigHiddenFilter } from "@/api/ipc"
+import { type Band, BANDS, library, type Rig, type RigFilterInput, type RigHiddenFilter } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -28,7 +28,6 @@ import { readError } from "./parts"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
-const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
 /** Bands a FILTER value most likely passes, to start "Add {value}". The user confirms them. */
 export function guessBands(value: string): Band[] {
