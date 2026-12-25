@@ -258,3 +258,17 @@ normalize_rotation_deg
 # (PRJ-FR-27). Its production caller, the library_group_name_keys IPC command, needs a host
 # that builds desktop_shell and lands in a3qra part 2, so only tests reach it until then.
 group_name_keys
+
+# astro-plan-eapw0 (PIX-FR-24, PIX-FR-25): the colour tile library API. Its production
+# caller is the tile IPC of astro-plan-cg9iq (PIX-FR-30, PIX-AC-41), a separate bead
+# of epic astro-plan-h69qs, so only tests reach it until then.
+colour_grid
+render_colour_tile
+# Passband registry (platevault-model passband.rs). The filter record that validates and
+# summarises passbands is bead astro-plan-x39a3.4 (alias astro_plan-x39a3.4); only tests reach these until it lands.
+passband_summary
+validate_passbands
+
+# Camera channel combination (platevault-model camera_response.rs, spec 047 FR-033). Its caller is
+# core moon_penalty, bead astro-plan-yjfqg (alias astro_plan-yjfqg); only tests reach it until then.
+camera_multiplier

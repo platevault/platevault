@@ -5,7 +5,7 @@
  * its kinds, states and checks. It holds no matching: which sources fit a
  * session, and why, comes with the data.
  */
-import { type MessageRef, joinRefs, msg } from "@/lib/i18n"
+import { joinRefs, type Messages, type MessageRef, msg, say } from "@/lib/i18n"
 
 /** A master's kind. A session pins one per `PinKind`; dark-flats count as darks for flats. */
 export type CalibrationKind = "dark" | "flat" | "bias" | "dark-flat"
@@ -89,6 +89,12 @@ export const NO_KIND_NAME: Record<PinKind, MessageRef> = {
   flat: msg("calibration_no_flats"),
   bias: msg("calibration_no_bias"),
 }
+
+/** A pinned kind's name: "Dark", "Flat", "Bias". */
+export const calibrationKindText = (m: Messages, kind: PinKind): string => say(m, KIND_NAME[kind])
+
+/** The "no <kind>" choice's name: "No darks". */
+export const noKindText = (m: Messages, kind: PinKind): string => say(m, NO_KIND_NAME[kind])
 
 export const CHOICE_STATE_NAME: Record<CalibrationChoice["state"], MessageRef> = {
   waiting: msg("calibration_choice_waiting"),
