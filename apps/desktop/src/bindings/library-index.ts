@@ -3036,6 +3036,8 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const BAYER_RESPONSE = [{"centreNm":610.0,"id":"R","pixelShare":1.0,"sigmaNm":50.0,"verified":false},{"centreNm":535.0,"id":"G","pixelShare":2.0,"sigmaNm":40.0,"verified":false},{"centreNm":465.0,"id":"B","pixelShare":1.0,"sigmaNm":35.0,"verified":false}] as const;
+
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
@@ -3043,6 +3045,8 @@ export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
+
+export const INTEGRATION_STEP_NM = 5.0 as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
@@ -4565,6 +4569,18 @@ export type BasisSession_Serialize = {
 	targetId: string,
 	captures: BasisCapture_Serialize[],
 	calibration: SettledCalibration_Serialize,
+};
+
+/**  One Bayer channel: a Gaussian response with peak 1 and its pixel share. */
+export type BayerChannel = {
+	/**  "R", "G", "B". */
+	id: string,
+	centreNm: number,
+	sigmaNm: number,
+	/**  Pixels of this channel per RGGB cell (the two greens are one channel). */
+	pixelShare: number,
+	/**  False: Gaussian proxies of the design note, no measured sensor curve. */
+	verified: boolean,
 };
 
 /**  The span of a row's best window. */
