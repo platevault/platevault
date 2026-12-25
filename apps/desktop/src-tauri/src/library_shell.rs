@@ -536,6 +536,8 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("STARTUP_STATUS_EVENT", splash::STARTUP_STATUS_EVENT)
         .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
         .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
+        .constant("UPDATE_STATUS_EVENT", crate::updater::UPDATE_STATUS_EVENT)
+        .constant("UPDATE_OFFER_EVENT", crate::updater::UPDATE_OFFER_EVENT)
         .typ::<splash::StartupStage>()
         .typ::<platevault_model::passband::Passband>()
         .typ::<platevault_model::passband::PassbandEdges>()

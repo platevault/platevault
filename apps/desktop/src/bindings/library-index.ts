@@ -3072,6 +3072,10 @@ export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
 
+export const UPDATE_OFFER_EVENT = "update:offer" as const;
+
+export const UPDATE_STATUS_EVENT = "update:status" as const;
+
 /* Types */
 /**  Who performed a recorded action: the user, or the app on its own. */
 export type ActivityActor = "user" | "system";
