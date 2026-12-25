@@ -11,7 +11,7 @@ import type { Action } from "@/components/app/contracts"
 import { TextAreaField, TextField } from "@/components/app/fields"
 import { toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, isConflict } from "@/components/app/run-result"
 import { type ProjectHeader, projectWrite, useProjectRecord } from "./queries"
 
 export function ProjectDetailsDialog({ header, open, onOpenChange }: { header: ProjectHeader; open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -60,7 +60,7 @@ function DetailsForm({ project, onClose }: { project: Project; onClose: () => vo
     run: async () => {
       const result = await projectWrite(client, () => library.projectUpdate(id, revision, name.trim(), notes.trim() === "" ? null : notes))
       // A stale edit is never sent again on the new revision: the dialog closes on the re-read and says why.
-      if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
+      if (isConflict(result)) {
         toast({ message: failureMessage(m, result.failure) })
         onClose()
       }
