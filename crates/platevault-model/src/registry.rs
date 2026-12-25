@@ -17,10 +17,10 @@ use crate::passband::{
     PASSBAND_CENTRE_MAX_NM, PASSBAND_CENTRE_MIN_NM, PASSBAND_FWHM_MAX_NM, PASSBAND_FWHM_MIN_NM,
     STANDARD_FILTERS, STANDARD_LINES, STANDARD_WIDTHS_NM,
 };
-use crate::Band;
 use crate::registry::moon_avoidance::{
     MOON_AVOIDANCE_DEFAULTS, MOON_AVOIDANCE_RANGES, SYNODIC_DAYS,
 };
+use crate::Band;
 use crate::{BuiltinPreset, Catalogue, Darkness, ProjectLifecycle};
 
 fn value<T: Serialize + ?Sized>(constant: &T) -> Value {

@@ -27,8 +27,6 @@ import { FILTER_NAME_MAX } from "./equipment-sections"
 import { readError } from "./parts"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
-/** Every band, in `Band` order. */
-
 /** Bands a FILTER value most likely passes, to start "Add {value}". The user confirms them. */
 export function guessBands(value: string): Band[] {
   const v = value.toLowerCase()

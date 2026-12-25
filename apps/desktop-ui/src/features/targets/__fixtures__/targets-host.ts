@@ -3,7 +3,7 @@
  * command, every call recorded with its arguments, so a test states what
  * the user sees and what each write sends.
  */
-import type { TargetCandidate, TargetDetail_Serialize, TargetRow_Serialize, TargetsBasis_Serialize, TargetsPage_Serialize } from "@/api/ipc"
+import { BANDS, type TargetCandidate, type TargetDetail_Serialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize } from "@/api/ipc"
 
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
@@ -52,8 +52,6 @@ export function row(target: TargetCandidate, over: Partial<TargetRow_Serialize> 
 
 export const BASIS: TargetsBasis_Serialize = { site: SITE, timeZone: "Europe/Amsterdam", night: NIGHT, nightStartUtc: NIGHT_START, nightEndUtc: NIGHT_END, method: "skymath" }
 
-const BANDS: TargetsPage_Serialize["bands"] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
-
 export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPage_Serialize> = {}): TargetsPage_Serialize {
   return {
     basis: BASIS,
@@ -65,7 +63,7 @@ export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPa
     total: rows.length,
     rows,
     rigs: [],
-    bands: BANDS,
+    bands: [...BANDS],
     bandSeparations: (over.bands ?? BANDS).map((band) => ({ band, requiredSeparationDeg: null })),
     criteria: EFFECTIVE,
     ...over,

@@ -53,8 +53,6 @@ function outputKindText(m: Messages, kind: OutputKind | null): string {
 
 type KindChoice = "none" | OutputKind["kind"]
 
-/** The Channels the dropdown offers: the bands a filter passes (Targets, Settings). */
-
 /** A Channel dropdown value: none, a named Other, or `channel:<name>`. */
 type ChannelChoice = "none" | "other" | `channel:${string}`
 
