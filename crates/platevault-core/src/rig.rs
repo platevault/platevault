@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 use crate::library::Library;
 use crate::{
-    Band, Camera, ColorKind, Equipment, FieldOfView, FilterRecordEdit, FilterRemoval, LibraryError,
-    OpticsSignature, Reducer, Revision, Rig, RigFilter, RigFilterValues, RigFilters,
-    RigHiddenFilter,
+    Band, Camera, ColorKind, Equipment, FieldOfView, FilterAliases, FilterRecord, FilterRecordEdit,
+    FilterRemoval, LibraryError, OpticsSignature, Reducer, Revision, Rig, RigFilter,
+    RigFilterValue, RigFilterValues, RigFilters, RigHiddenFilter,
 };
 
 /// Bands a rig captures: R, G and B without a filter on an OSC camera, plus
@@ -243,15 +243,32 @@ impl Library {
         if let Some(id) = equipment_id {
             self.catalog().equipment(id).await?;
         }
+        let aliases = self.catalog().filter_aliases().await?;
         let mut unknown = Vec::new();
         for mut observed in self.catalog().rig_filter_values(equipment_id).await? {
             let listed = self.catalog().rig_filters(observed.equipment_id).await?.filters;
-            observed.values.retain(|seen| !listed.iter().any(|filter| filter.matches(&seen.value)));
+            observed.values.retain(|seen| {
+                !listed.iter().any(|filter| filter.matches_in(&aliases, &seen.value))
+            });
             if !observed.values.is_empty() {
                 unknown.push(observed);
             }
         }
         Ok(unknown)
+    }
+
+    /// FILTER values seen on confirmed sessions that no configured filter
+    /// claims: not a built-in filter or one of its aliases, and not a filter
+    /// record's name or FILTER value. Each value is listed once, with every
+    /// session that carries it (F-33).
+    ///
+    /// # Errors
+    /// Persistence failures.
+    pub async fn unmapped_filter_values(&self) -> Result<Vec<RigFilterValue>, LibraryError> {
+        let aliases = self.catalog().filter_aliases().await?;
+        let records = self.catalog().filter_records().await?;
+        let observed = self.catalog().rig_filter_values(None).await?;
+        Ok(unmapped_values(&aliases, &records, observed))
     }
 
     /// FILTER values a rig's Not now hid from Settings → Equipment, every rig.
@@ -292,5 +309,68 @@ impl Library {
     ) -> Result<Option<crate::UndoToken>, LibraryError> {
         let undo = self.catalog().set_rig_filters_hidden(equipment_id, values, hidden).await?;
         Ok(self.issue(undo))
+    }
+}
+
+/// The observed FILTER values no built-in filter, alias or record claims, each
+/// value once (by comparison) at its first spelling, with all its sessions.
+fn unmapped_values(
+    aliases: &FilterAliases,
+    records: &[FilterRecord],
+    observed: Vec<RigFilterValues>,
+) -> Vec<RigFilterValue> {
+    let mut unmapped: Vec<RigFilterValue> = Vec::new();
+    for seen in observed.into_iter().flat_map(|rig| rig.values) {
+        if aliases.built_in(&seen.value).is_some()
+            || records.iter().any(|r| r.as_rig_filter().matches_in(aliases, &seen.value))
+            || records.iter().any(|r| aliases.same(&r.name, &seen.value))
+        {
+            continue;
+        }
+        match unmapped.iter_mut().find(|known| aliases.same(&known.value, &seen.value)) {
+            Some(known) => {
+                for id in seen.session_ids {
+                    if !known.session_ids.contains(&id) {
+                        known.session_ids.push(id);
+                    }
+                }
+            }
+            None => unmapped.push(seen),
+        }
+    }
+    unmapped
+}
+
+#[cfg(test)]
+mod unmapped_tests {
+    use super::*;
+
+    fn seen(value: &str) -> RigFilterValues {
+        RigFilterValues {
+            equipment_id: Uuid::new_v4(),
+            rig_name: "Rig".into(),
+            values: vec![RigFilterValue { value: value.into(), session_ids: vec![Uuid::new_v4()] }],
+        }
+    }
+
+    #[test]
+    fn only_values_no_configured_filter_claims_are_unmapped() {
+        let own = FilterRecord {
+            id: Uuid::new_v4(),
+            name: "Hb".into(),
+            match_values: vec!["Hbeta".into()],
+            bands: vec![Band::L],
+            revision: 1,
+        };
+        let aliases = FilterAliases::new([("Lumi 2", "L")]);
+        let observed = ["LUM", "Lumi 2", "Hbeta", "hb", "Dual XYZ", "dual xyz", "Mystery"]
+            .map(seen)
+            .into_iter()
+            .collect();
+        let values: Vec<_> = unmapped_values(&aliases, &[own], observed)
+            .into_iter()
+            .map(|v| (v.value, v.session_ids.len()))
+            .collect();
+        assert_eq!(values, [("Dual XYZ".to_owned(), 2), ("Mystery".to_owned(), 1)]);
     }
 }
