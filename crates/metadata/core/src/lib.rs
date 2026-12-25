@@ -70,6 +70,76 @@ impl FrameType {
     }
 }
 
+/// What one string says about the frame type (see [`FrameType::read`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameReading {
+    /// The string names this frame type.
+    Kind(FrameType),
+    /// The string names both a dark and a flat. PlateVault has no kind for
+    /// that, so the string reads Unknown rather than Dark or Flat (CAL-FR-29).
+    Unknown,
+    /// The string names no frame type.
+    NoKind,
+}
+
+impl FrameType {
+    /// Read one string (an `IMAGETYP` value, a file name, or a single folder
+    /// segment, never a joined path) for a frame type. The one rule every
+    /// caller shares.
+    ///
+    /// Rules (case-insensitive, whole tokens only, after removing "master" and
+    /// "frame"; a plural such as `darks` is no kind):
+    /// - the fused token (`dark` + `flat`), or the adjacent tokens `dark` and
+    ///   `flat` in either order → [`FrameReading::Unknown`]
+    /// - token `dark`                                 → `Dark`
+    /// - token `bias` or `offset`                     → `Bias`
+    /// - token `flat`                                 → `Flat`
+    /// - token `light`, `science` or `object`          → `Light`
+    #[must_use]
+    pub fn read(raw: &str) -> FrameReading {
+        let normalised = raw
+            .to_ascii_lowercase()
+            .replace("master", "")
+            .replace("frame", "")
+            .replace("frames", "");
+        let tokens: Vec<&str> = normalised
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let is_word = |token: &str, word: &str| token.strip_suffix('s').unwrap_or(token) == word;
+        if tokens.iter().any(|t| is_word(t, "darkflat"))
+            || tokens.windows(2).any(|w| {
+                (is_word(w[0], "dark") && is_word(w[1], "flat"))
+                    || (is_word(w[0], "flat") && is_word(w[1], "dark"))
+            })
+        {
+            return FrameReading::Unknown;
+        }
+        for token in &tokens {
+            let kind = match *token {
+                "dark" => Self::Dark,
+                "bias" | "offset" => Self::Bias,
+                "flat" => Self::Flat,
+                "light" | "science" | "object" => Self::Light,
+                _ => continue,
+            };
+            return FrameReading::Kind(kind);
+        }
+        FrameReading::NoKind
+    }
+
+    /// Parse a raw `IMAGETYP` string; `None` when it names no kind or reads
+    /// Unknown (see [`Self::read`]).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match Self::read(raw) {
+            FrameReading::Kind(kind) => Some(kind),
+            FrameReading::Unknown | FrameReading::NoKind => None,
+        }
+    }
+}
+
 impl std::fmt::Display for FrameType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -696,6 +766,59 @@ pub enum MetadataExtractError {
 
 #[cfg(test)]
 mod tests {
+    /// The table every caller of `FrameType::parse` shares.
+    #[test]
+    fn parse_reads_each_kind_and_its_spellings() {
+        for (raw, want) in [
+            ("DARK", FrameType::Dark),
+            ("Dark Frame", FrameType::Dark),
+            ("dark frames", FrameType::Dark),
+            ("Master Dark", FrameType::Dark),
+            ("BIAS", FrameType::Bias),
+            ("Bias Frame", FrameType::Bias),
+            ("OFFSET", FrameType::Bias),
+            ("FLAT", FrameType::Flat),
+            ("Flat Frame", FrameType::Flat),
+            ("Master Flat", FrameType::Flat),
+            ("Light Frame", FrameType::Light),
+            ("LIGHT", FrameType::Light),
+            ("science", FrameType::Light),
+            ("Science Frame", FrameType::Light),
+            ("object", FrameType::Light),
+        ] {
+            assert_eq!(FrameType::parse(raw), Some(want), "{raw:?}");
+        }
+    }
+
+    /// CAL-AC-34: a string that names both a dark and a flat reads Unknown;
+    /// no other pair changes the result.
+    #[test]
+    fn a_dark_flat_in_any_spelling_reads_unknown() {
+        for raw in [
+            "Dark Flat",
+            "Flat Dark",
+            "DarkFlat",
+            "dark_flat",
+            "dark-flat",
+            "Dark Flats",
+            "Master DarkFlat Frame",
+        ] {
+            assert_eq!(FrameType::parse(raw), None, "{raw:?} must read Unknown");
+            assert_eq!(FrameType::read(raw), FrameReading::Unknown, "{raw:?}");
+        }
+        assert_eq!(FrameType::read("Flat"), FrameReading::Kind(FrameType::Flat));
+        assert_eq!(FrameType::read("nothing here"), FrameReading::NoKind);
+    }
+
+    /// Whole-token matching: a frame word embedded in a longer word is not a
+    /// frame type, and an empty or unrelated string names none.
+    #[test]
+    fn an_embedded_frame_word_does_not_classify() {
+        for raw in ["darkroom", "flatfield", "biased", "darks", "", "UNKNOWN"] {
+            assert_eq!(FrameType::parse(raw), None, "{raw:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

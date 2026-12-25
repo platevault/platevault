@@ -97,6 +97,15 @@ export function missingInputs(m: Messages, header: Pick<ProjectHeader, "subjects
   return header.subjects.length === 0 ? m.project_subject_required() : header.rigCount === 0 ? m.project_rig_required() : null
 }
 
+/**
+ * Why Apply cannot start, or null. One check for the header action and the Apply sheet, so every way in (header, URL) gives the same reason.
+ * Sessions come first: a new Project with none needs them before anything else.
+ * shortcut: no sessions blocks Apply even when an earlier Apply left links to clear; upgrade when the inputs read reports applied state.
+ */
+export function applyMissing(m: Messages, header: Pick<ProjectHeader, "subjects" | "rigCount">, sessionCount: number | undefined): string | null {
+  return sessionCount === 0 ? m.project_apply_needs_sessions() : missingInputs(m, header)
+}
+
 /** A Closing, Closed or Archived Project is locked for good: no edit, no Apply, no Wrap up step (PRJ-FR-32). */
 export function isLocked(lifecycle: ProjectSummary["lifecycle"]): boolean {
   return lifecycle !== "open"

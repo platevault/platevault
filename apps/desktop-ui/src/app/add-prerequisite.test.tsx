@@ -11,9 +11,9 @@ import userEvent from "@testing-library/user-event"
 import { useState } from "react"
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest"
 import { createQueryClient } from "@/api/query"
-import { AddPrerequisiteProvider, type AddPrerequisiteKind, useAddPrerequisite } from "@/app/add-prerequisite"
+import { AddPrerequisiteProvider, type AddPrerequisiteKind, useAddFilter, useAddPrerequisite } from "@/app/add-prerequisite"
 import { setLocale } from "@/app/preferences"
-import { AddCameraOverlay, AddLocationOverlay, AddSiteOverlay } from "@/features/settings/add-overlays"
+import { AddCameraOverlay, AddFilterToRigOverlay, AddLocationOverlay, AddSiteOverlay, ReconnectOverlay } from "@/features/settings/add-overlays"
 import { m } from "@/lib/i18n"
 
 const original = globalThis.ResizeObserver
@@ -33,7 +33,7 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
-const CONTROLS = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay }
+const CONTROLS = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay }
 
 /** A caller with a draft: a text box, and the control under test beside it. */
 function Caller({ kind, onSaved }: { kind: AddPrerequisiteKind; onSaved: () => void }) {
@@ -100,5 +100,47 @@ it("does not tell the caller when the overlay is closed without saving", async (
   await user.keyboard("{Escape}")
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(saved).not.toHaveBeenCalled()
+  expect(screen.getByRole("textbox", { name: "Note" })).toHaveValue("half done")
+})
+
+it("adds an unknown filter to its rig in an overlay, keeps the caller's draft, and tells the caller it was saved", async () => {
+  const rig = { equipment: { id: "rig-1", name: "RedCat 51" }, filters: { revision: 2, filters: [] }, bands: [], fieldOfView: null }
+  const sent: unknown[] = []
+  mockIPC((command, args) => {
+    if (command === "library_list_rig_filters") return [rig]
+    if (command === "rig_filters_save") {
+      sent.push(args)
+      return { ok: true, value: null }
+    }
+    return null
+  })
+  const saved = vi.fn()
+  function FilterCaller() {
+    const Add = useAddFilter()
+    const [note, setNote] = useState("")
+    return (
+      <form>
+        <label>
+          Note
+          <input value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {Add ? <Add rigId="rig-1" value="Ha7nm" onSaved={saved} /> : null}
+      </form>
+    )
+  }
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <AddPrerequisiteProvider controls={CONTROLS}>
+        <FilterCaller />
+      </AddPrerequisiteProvider>
+    </QueryClientProvider>,
+  )
+  const user = userEvent.setup()
+  await user.type(screen.getByRole("textbox", { name: "Note" }), "half done")
+  await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.equipment_add_value_to_rig({ value: "Ha7nm", rig: "RedCat 51" })}`) }))
+  const overlay = await screen.findByRole("dialog")
+  await user.click(within(overlay).getByRole("button", { name: m.settings_save() }))
+  await waitFor(() => expect(saved).toHaveBeenCalledTimes(1))
+  expect(sent).toHaveLength(1)
   expect(screen.getByRole("textbox", { name: "Note" })).toHaveValue("half done")
 })
