@@ -7211,7 +7211,7 @@
   "action_failure_conflict": "O registro mudou em outro lugar. Revise a versão atual.",
   "action_failure_identity_conflict": "Outro registro já tem esta identidade.",
   "action_failure_camera_conflict": "Conflito de câmera",
-  "action_failure_no_stable_folder_id": "O sistema de arquivos desta unidade (exFAT ou ReFS) não dá um ID estável às pastas, então o PlateVault não saberia distinguir uma pasta substituída ou uma unidade trocada da original. Ela não pode ser adicionada como pasta da biblioteca.",
+  "action_failure_no_stable_folder_id": "O sistema de arquivos desta unidade (exFAT ou ReFS) não identifica pastas de forma confiável, então ela não pode ser uma pasta da biblioteca. Use Importar desta pasta.",
   "import_instead_of_library_folder": "Importar desta pasta",
   "action_failure_access_denied": "O PlateVault teve o acesso negado a um arquivo ou pasta necessário.",
   "action_failure_source_unavailable": "A origem está indisponível. Reconecte a unidade e tente de novo.",
