@@ -148,6 +148,14 @@ tasks:
     cmds:
       - bash scripts/check-pv-selector-ratchet.sh
 
+  # Copy lint of the en-GB UI catalogue (spec 063 FR-030); needs slopvac on PATH
+  # (CI installs slopvac 3.0.0rc3).
+  catalog-copy:
+    desc: Lint the en-GB UI catalogue copy with slopvac, then self-test the check.
+    cmds:
+      - bash scripts/check-catalog-copy.sh
+      - bash scripts/check-catalog-copy.test.sh
+
   # Periodic hygiene sweeps. NOT CI gates and deliberately so: these surface debt
   # to triage, not per-PR correctness, and a noisy blocking gate gets suppressed.
   # Run them when you want a health read, not on every push.
@@ -291,7 +299,8 @@ tasks:
       - bash scripts/check-generated-drift.sh packages/contracts/src/generated/ apps/desktop/src/styles/tokens.d.ts apps/desktop/src/styles/tokens.scale.ts
 
   # lint, tests, typecheck, generated-artifact drift and the DB / dead-caller /
-  # hot-read / lifecycle-strings / test-targets boundary ratchets, in that order.
+  # hot-read / lifecycle-strings / test-targets / pv-selector boundary ratchets and
+  # the catalogue copy lint, in that order.
   check:
     desc: Full pre-merge gate.
     cmds:
@@ -304,6 +313,8 @@ tasks:
       - task: hot-read
       - task: lifecycle-strings
       - task: test-targets
+      - task: pv-selector-ratchet
+      - task: catalog-copy
 
   fixtures-check:
     desc: Placeholder fixture check hook.
