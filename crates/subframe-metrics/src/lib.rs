@@ -37,6 +37,7 @@ mod psf;
 mod samples;
 mod stars;
 pub mod stats;
+mod tile;
 
 pub use measure::{
     cutouts, measure, scratch_bytes, Cutouts, FrameMeasurement, Method, PlaneUnits, Star,
@@ -45,3 +46,4 @@ pub use measure::{
     REASON_NO_VALID_SAMPLES,
 };
 pub use samples::*;
+pub use tile::{tile_summary, TileSummary, Zone, MIN_ZONE_STARS};

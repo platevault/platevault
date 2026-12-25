@@ -49,7 +49,10 @@ mod equipment_record;
 pub use equipment_record::*;
 mod planning;
 pub use planning::*;
+pub mod camera_response;
+pub mod passband;
 mod plan_criteria;
+pub mod registry;
 pub use plan_criteria::*;
 mod calibration;
 #[cfg(feature = "wire")]

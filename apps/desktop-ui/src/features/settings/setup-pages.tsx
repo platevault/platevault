@@ -5,8 +5,8 @@
  *
  * In order, the page holds:
  * - the language select, with no machine-translation line (D-W172);
- * - the locations, one table per role. Captures is required; Calibration and
- *   Results are optional. Folders come from the native picker
+ * - the locations, one table per role. Captures is required; Calibration is
+ *   optional. Folders come from the native picker
  *   (locations.tsx). On Windows, the Developer Mode row checks the
  *   processing location for symlinks (`library_check_symlinks`) and never
  *   blocks setup; macOS and Linux show no such row;

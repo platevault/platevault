@@ -1,0 +1,66 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The constants TypeScript receives (ADR 0012, section 3). The desktop shell
+//! folds [`exports`] into the specta builder with one `.constant(name, value)`
+//! per entry, so the generated bindings carry each value and no TypeScript
+//! file retypes it. A new registry constant adds one line here.
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::camera_response::{BAYER_RESPONSE, INTEGRATION_STEP_NM};
+use crate::passband::{
+    MAX_PASSBANDS, MODEL_TUNED_CENTRE_MAX_NM, MODEL_TUNED_CENTRE_MIN_NM, NAMED_PASSBANDS,
+    PASSBAND_CENTRE_MAX_NM, PASSBAND_CENTRE_MIN_NM, PASSBAND_FWHM_MAX_NM, PASSBAND_FWHM_MIN_NM,
+    STANDARD_FILTERS, STANDARD_LINES, STANDARD_WIDTHS_NM,
+};
+
+fn value<T: Serialize + ?Sized>(constant: &T) -> Value {
+    serde_json::to_value(constant).expect("a registry constant serialises")
+}
+
+/// Every exported constant as (TypeScript name, JSON value), in a fixed order.
+#[must_use]
+pub fn exports() -> Vec<(&'static str, Value)> {
+    vec![
+        ("STANDARD_LINES", value(&STANDARD_LINES)),
+        ("STANDARD_WIDTHS_NM", value(&STANDARD_WIDTHS_NM)),
+        ("NAMED_PASSBANDS", value(&NAMED_PASSBANDS)),
+        ("STANDARD_FILTERS", value(&STANDARD_FILTERS)),
+        (
+            "PASSBAND_LIMITS",
+            json!({
+                "centreMinNm": PASSBAND_CENTRE_MIN_NM,
+                "centreMaxNm": PASSBAND_CENTRE_MAX_NM,
+                "fwhmMinNm": PASSBAND_FWHM_MIN_NM,
+                "fwhmMaxNm": PASSBAND_FWHM_MAX_NM,
+                "maxPassbands": MAX_PASSBANDS,
+                "modelTunedCentreMinNm": MODEL_TUNED_CENTRE_MIN_NM,
+                "modelTunedCentreMaxNm": MODEL_TUNED_CENTRE_MAX_NM,
+            }),
+        ),
+        ("BAYER_RESPONSE", value(&BAYER_RESPONSE)),
+        ("INTEGRATION_STEP_NM", value(&INTEGRATION_STEP_NM)),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exports;
+
+    #[test]
+    fn export_names_are_unique_and_shapes_are_camel_case() {
+        let all = exports();
+        let mut names: Vec<_> = all.iter().map(|(n, _)| *n).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), all.len());
+        let filters = &all.iter().find(|(n, _)| *n == "STANDARD_FILTERS").unwrap().1;
+        assert_eq!(filters[0]["passbands"][0]["centreNm"], 656.3);
+        assert_eq!(filters[0]["id"], "L_EXTREME");
+        let bayer = &all.iter().find(|(n, _)| *n == "BAYER_RESPONSE").unwrap().1;
+        assert_eq!(bayer[1]["pixelShare"], 2.0);
+        assert_eq!(bayer[2]["sigmaNm"], 35.0);
+    }
+}
