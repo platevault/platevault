@@ -64,8 +64,8 @@ export {
   NEW_CAPTURES_EVENT,
   REMINDER_OPEN_EVENT,
   SCAN_PROGRESS_EVENT,
-  
-  
+  UPDATE_OFFER_EVENT,
+  UPDATE_STATUS_EVENT,
 } from "../../../desktop/src/bindings/library-index"
 
 type Commands = typeof generated.commands

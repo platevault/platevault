@@ -3038,6 +3038,8 @@ export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
 export const ASSUMED_BORTLE_CLASS = 5 as const;
 
+export const BAYER_RESPONSE = [{"centreNm":610.0,"id":"R","pixelShare":1.0,"sigmaNm":50.0,"verified":false},{"centreNm":535.0,"id":"G","pixelShare":2.0,"sigmaNm":40.0,"verified":false},{"centreNm":465.0,"id":"B","pixelShare":1.0,"sigmaNm":35.0,"verified":false}] as const;
+
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const BORTLE_CLASSES = [{"class":1,"hintKey":"bortle.1.hint","labelKey":"bortle.1.label","representativeSqm":21.9,"sqmMax":22.0,"sqmMin":21.75},{"class":2,"hintKey":"bortle.2.hint","labelKey":"bortle.2.label","representativeSqm":21.7,"sqmMax":21.75,"sqmMin":21.6},{"class":3,"hintKey":"bortle.3.hint","labelKey":"bortle.3.label","representativeSqm":21.45,"sqmMax":21.6,"sqmMin":21.3},{"class":4,"hintKey":"bortle.4.hint","labelKey":"bortle.4.label","representativeSqm":20.8,"sqmMax":21.3,"sqmMin":20.3},{"class":5,"hintKey":"bortle.5.hint","labelKey":"bortle.5.label","representativeSqm":20.0,"sqmMax":20.3,"sqmMin":19.25},{"class":6,"hintKey":"bortle.6.hint","labelKey":"bortle.6.label","representativeSqm":18.9,"sqmMax":19.25,"sqmMin":18.5},{"class":7,"hintKey":"bortle.7.hint","labelKey":"bortle.7.label","representativeSqm":18.25,"sqmMax":18.5,"sqmMin":18.0},{"class":8,"hintKey":"bortle.8.hint","labelKey":"bortle.8.label","representativeSqm":17.5,"sqmMax":18.0,"sqmMin":null},{"class":9,"hintKey":"bortle.9.hint","labelKey":"bortle.9.label","representativeSqm":16.5,"sqmMax":18.0,"sqmMin":null}] as const;
@@ -3047,6 +3049,8 @@ export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
+
+export const INTEGRATION_STEP_NM = 5.0 as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
@@ -3073,6 +3077,10 @@ export const STANDARD_WIDTHS_NM = [3.0,4.0,5.0,6.0,7.0,8.5,10.0,12.0,15.0,18.0,2
 export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
+export const UPDATE_OFFER_EVENT = "update:offer" as const;
+
+export const UPDATE_STATUS_EVENT = "update:status" as const;
 
 /* Types */
 /**  Who performed a recorded action: the user, or the app on its own. */
@@ -4571,6 +4579,18 @@ export type BasisSession_Serialize = {
 	targetId: string,
 	captures: BasisCapture_Serialize[],
 	calibration: SettledCalibration_Serialize,
+};
+
+/**  One Bayer channel: a Gaussian response with peak 1 and its pixel share. */
+export type BayerChannel = {
+	/**  "R", "G", "B". */
+	id: string,
+	centreNm: number,
+	sigmaNm: number,
+	/**  Pixels of this channel per RGGB cell (the two greens are one channel). */
+	pixelShare: number,
+	/**  False: Gaussian proxies of the design note, no measured sensor curve. */
+	verified: boolean,
 };
 
 /**  The span of a row's best window. */
