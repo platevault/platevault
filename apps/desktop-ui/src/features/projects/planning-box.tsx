@@ -35,7 +35,7 @@ import { formatHours, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { PlanCriteriaOverrides } from "./plan-criteria-override"
 import { type ProjectPlanningState, useProjectPlanning } from "./planning"
-import { isLocked, type ProjectHeader } from "./queries"
+import { isLocked, type ProjectHeader, progressQuery } from "./queries"
 
 type Search = Record<string, string | undefined>
 
@@ -112,6 +112,8 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
       onManage={manage}
     />
   ) : null
+  const goals = useQuery(progressQuery(header.id)).data?.goals ?? []
+  const goalChannels = goals.flatMap((g) => (g.goal.kind === "integration" && g.goal.channel ? [g.goal.channel] : []))
   const ready = state.state === "ready" ? state : null
   const timeZone = ready ? (ready.planning.timeZone ?? ready.basis.timeZone) : null
   const items = [{ label: m.plan_site(), value: site }]
@@ -122,7 +124,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
   return (
     <>
       <KeyValueList columns={2} items={items} />
-      <PlanCriteriaOverrides projectId={header.id} locked={isLocked(header.lifecycle)} />
+      <PlanCriteriaOverrides projectId={header.id} locked={isLocked(header.lifecycle)} goalChannels={goalChannels} />
       {state.state === "loading" ? (
         <TableSkeleton rows={2} columns={4} label={m.common_loading()} />
       ) : state.state === "failed" ? (

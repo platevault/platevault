@@ -1,13 +1,17 @@
 /**
- * Key-cap legends the catalogue prints on its shortcut specimens: the
- * modifier is ⌘ on a Mac and Ctrl elsewhere, the same in every locale.
- * Catalogue only.
+ * Key-cap legends the catalogue prints on its shortcut specimens, worded by
+ * the hotkey registry (src/app/hotkeys.ts). The modifiers print the same in
+ * every locale, so the bare catalogue `m` is enough. Catalogue only.
  */
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
+import { chordLabel, hotkeyLabel } from "@/app/hotkeys"
+import { m } from "@/lib/i18n"
 
-/** The modifier's key-cap legend. */
-export const MOD_LABEL = isMac ? "⌘" : "Ctrl"
 /** The command palette's chord, as printed on the keys. */
-export const PALETTE_SHORTCUT = `${MOD_LABEL} K`
+export const PALETTE_SHORTCUT = hotkeyLabel("palette", m)
 /** Proceed on the step page on screen, as printed on the keys. */
-export const PROCEED_SHORTCUT = `${MOD_LABEL} ↩`
+export const PROCEED_SHORTCUT = hotkeyLabel("proceed", m)
+
+/** A specimen chord that is no app hotkey, printed as the registry prints one. */
+export function sampleChord(...tokens: string[]): string {
+  return chordLabel(tokens, m)
+}

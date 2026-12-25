@@ -306,6 +306,8 @@ function TargetStep({ session, target, onTarget, change, siblings, unticked, onU
       return saved
     },
   }
+  // "No OBJECT" is only true when no frame names one; with an OBJECT and no match, say which.
+  const frameObject = objectOf(session) === null ? null : (session.detail.assets[0]?.effective.object ?? "").trim()
   const needle = query.trim()
   const results = useQuery({ ...searchTargetsQuery(needle), enabled: needle !== "" })
   const hits = results.data ?? []
@@ -367,7 +369,7 @@ function TargetStep({ session, target, onTarget, change, siblings, unticked, onU
           getRowId={(r) => r.candidate.id}
           rowLabel={(r) => r.candidate.designation}
           primaryRowAction={(r) => (target?.id === r.candidate.id ? null : { id: "use", label: m.import_use_this_target(), run: () => onTarget(chosenFrom(r.candidate)) })}
-          empty={m.session_no_object()}
+          empty={frameObject === null ? m.session_no_object() : m.session_object_is({ object: frameObject })}
         />
       </Section>
     </>
