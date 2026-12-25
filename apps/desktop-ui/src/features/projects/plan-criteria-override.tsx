@@ -63,7 +63,13 @@ function editsOf(base: PlanCriteriaValues, draft: PlanCriteriaValues, field: Sca
   return { ...kept, moon: moon as PlanCriteriaValues["moon"] }
 }
 
-export function PlanCriteriaOverrides({ projectId, locked = false }: { projectId: string; locked?: boolean }) {
+/** The bands to show: those the Project's goals use, plus any with a Project override; every band when no goal names one. */
+export function bandsFor(goalChannels: readonly string[], overridden: (band: Band) => boolean): readonly Band[] {
+  if (goalChannels.length === 0) return MOON_BANDS
+  return MOON_BANDS.filter((band) => goalChannels.includes(band) || overridden(band))
+}
+
+export function PlanCriteriaOverrides({ projectId, locked = false, goalChannels = [] }: { projectId: string; locked?: boolean; goalChannels?: readonly string[] }) {
   const m = useMessages()
   /** Unsaved edits that survive a reset: the reset save re-keys the form, which would otherwise start them over. */
   const carry = useRef<Carry | null>(null)
@@ -71,10 +77,10 @@ export function PlanCriteriaOverrides({ projectId, locked = false }: { projectId
   if (read.error) return <ActionError message={readFailure(m, read.error)} onRetry={() => void read.refetch()} />
   if (!read.data) return null
   // A save or a re-read at another revision starts the draft over from what the library now says.
-  return <CriteriaForm key={`${read.data.revision}:${read.data.effective.libraryRevision}`} read={read.data} locked={locked} carry={carry} />
+  return <CriteriaForm key={`${read.data.revision}:${read.data.effective.libraryRevision}`} read={read.data} locked={locked} carry={carry} goalChannels={goalChannels} />
 }
 
-function CriteriaForm({ read, locked, carry }: { read: ProjectPlanCriteria; locked: boolean; carry: { current: Carry | null } }) {
+function CriteriaForm({ read, locked, carry, goalChannels }: { read: ProjectPlanCriteria; locked: boolean; carry: { current: Carry | null }; goalChannels: readonly string[] }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, sources } = read.effective
@@ -118,7 +124,7 @@ function CriteriaForm({ read, locked, carry }: { read: ProjectPlanCriteria; lock
   const curve = (band: Band, patch: Partial<PlanMoonCurve>) => setDraft({ ...draft, moon: { ...draft.moon, [band]: { ...draft.moon[band], ...patch } } })
   const darkness: Record<Darkness, string> = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }
   const num = (value: number) => (Number.isNaN(value) ? null : value)
-  const rows: Row[] = [{ id: "minAltitudeDeg" }, { id: "darkness" }, { id: "minDurationMinutes" }, ...MOON_BANDS.map((band): Row => ({ id: band }))]
+  const rows: Row[] = [{ id: "minAltitudeDeg" }, { id: "darkness" }, { id: "minDurationMinutes" }, ...bandsFor(goalChannels, (band) => sources.moon[band] === "project").map((band): Row => ({ id: band }))]
   const columns: Column<Row>[] = [
     { id: "criterion", static: true, header: m.plan_criteria(), cell: (r) => (isBand(r.id) ? r.id : nameOf(m, r.id)), rowHeader: true },
     {

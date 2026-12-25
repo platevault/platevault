@@ -427,7 +427,7 @@ jobs:
           # These test the CI scripts and ci.yml's own `if:` expressions, not the
           # app (test-check-gates.sh alone is about 30 s). The drift test for the
           # filter lists is cheap and also guards `force_full_shared` itself, so
-          # it always runs. The other five run when a file they read changed:
+          # it always runs. The other six run when a file they read changed:
           # `Taskfile.yml`, `scripts/**` or ci.yml, which is `force_full_shared`.
           # A clean 'false' is the only value that skips them; an empty or
           # unexpected output runs them.
@@ -438,6 +438,7 @@ jobs:
             bash scripts/ci/test-queue-covered.sh
             bash scripts/ci/test-vitest-related-args.sh
             bash scripts/ci/test-install-tauri-linux-deps.sh
+            bash scripts/ci/test-select-journeys.sh
           fi
           bash scripts/ci/decide-lanes.sh | tee -a "$GITHUB_OUTPUT"
 

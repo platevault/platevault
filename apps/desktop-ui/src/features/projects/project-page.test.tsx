@@ -1290,6 +1290,24 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
   })
 
+  it("disables Apply with no sessions and names why", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [], captures: [] } }) })
+    renderAt(`/projects/${P}`)
+    const apply = await screen.findByRole("button", { name: `${m.project_apply()}…` })
+    await waitFor(() => expect(apply).toHaveAttribute("aria-disabled", "true"))
+    expect(apply).toHaveAccessibleDescription(expect.stringContaining(m.project_apply_needs_sessions()))
+  })
+
+  it("refuses Apply in the sheet opened from the URL when the Project has no sessions", async () => {
+    const { sent } = host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [], captures: [] } }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    const dialog = await screen.findByRole("dialog")
+    const reason = m.project_apply_needs_sessions()
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAccessibleDescription(expect.stringContaining(reason))
+    expect(sent("project_apply")).toHaveLength(0)
+  })
+
   it("sends one add call for a double click and disables Add while it is pending", async () => {
     const { sent } = host({ ...withInputs(), project_add_sessions: () => new Promise(() => {}) })
     renderAt(`/projects/${P}`)

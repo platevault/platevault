@@ -1725,6 +1725,7 @@ dependencies = [
  "persistence_targets",
  "platevault_core",
  "platevault_eject_windows",
+ "platevault_model",
  "platevault_notify_macos",
  "platevault_picker_windows",
  "platevault_pixels",
