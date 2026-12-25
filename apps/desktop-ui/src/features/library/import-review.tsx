@@ -37,6 +37,7 @@ import { SegmentedField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
+import { calibrationKindText, noKindText } from "@/components/domain/calibration-model"
 import { formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
@@ -201,8 +202,6 @@ function sessionName(m: Messages, s: ImportSession_Serialize): string {
   return [s.object ?? m.session_no_object(), s.filter ?? "–", ...(s.exposureSeconds !== null ? [formatExposure(s.exposureSeconds)] : []), ...(s.night ? [formatNight(s.night)] : [])].join(" · ")
 }
 
-const kindName = (m: Messages, k: InputKind) => (k === "dark" ? m.calibration_kind_dark() : k === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias())
-const noKind = (m: Messages, k: InputKind) => (k === "dark" ? m.calibration_no_darks() : k === "flat" ? m.calibration_no_flats() : m.calibration_no_bias())
 
 /** How one kind of a new light session reads (STO-IMP-AC-11): the user's answer first, else what matching found. */
 function kindStateText(m: Messages, r: ImportKindReview_Serialize): string {
@@ -214,7 +213,7 @@ function kindStateText(m: Messages, r: ImportKindReview_Serialize): string {
   return m.calibration_choice_pinned_auto()
 }
 
-const calibrationText = (m: Messages, s: ImportSession_Serialize) => s.calibration.map((r) => `${kindName(m, r.kind)}: ${kindStateText(m, r)}`).join(" · ")
+const calibrationText = (m: Messages, s: ImportSession_Serialize) => s.calibration.map((r) => `${calibrationKindText(m, r.kind)}: ${kindStateText(m, r)}`).join(" · ")
 
 function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()
@@ -244,9 +243,9 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
       const suggested = r.state.state === "suggested" ? r.state.input : null
       if (r.state.state !== "not_found" && !suggested) return []
       return [
-        ...(suggested && r.choice !== "accept" ? [{ id: `accept-${r.kind}`, label: m.import_calibration_use_suggested({ kind: kindName(m, r.kind) }), run: () => choose("accept", suggested) }] : []),
-        { id: `no-${r.kind}`, label: noKind(m, r.kind), run: () => choose("no", null) },
-        { id: `later-${r.kind}`, label: m.import_calibration_later({ kind: kindName(m, r.kind) }), run: () => choose("later", null) },
+        ...(suggested && r.choice !== "accept" ? [{ id: `accept-${r.kind}`, label: m.import_calibration_use_suggested({ kind: calibrationKindText(m, r.kind) }), run: () => choose("accept", suggested) }] : []),
+        { id: `no-${r.kind}`, label: noKindText(m, r.kind), run: () => choose("no", null) },
+        { id: `later-${r.kind}`, label: m.import_calibration_later({ kind: calibrationKindText(m, r.kind) }), run: () => choose("later", null) },
       ]
     })
   const rowActions = (s: ImportSession_Serialize): MenuItem[] => {

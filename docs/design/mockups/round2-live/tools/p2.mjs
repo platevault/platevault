@@ -1,0 +1,10 @@
+import { createRequire } from 'module';
+const require = createRequire('/local/home/sjors/.cache/development/npm/_npx/b49c9934802ea985/node_modules/');
+const { chromium } = require('playwright-core');
+const browser = await chromium.launch({ executablePath: '/home/sjors/.kiro/crew/browser-harness/chromium/154.0.8037.0/chrome-linux-arm64/chrome', args: ['--no-sandbox'] });
+const p = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+p.on('console', (m) => console.log('C', m.type(), m.text().slice(0, 200)));
+p.on('pageerror', (e) => console.log('PE', e.message));
+await p.goto('http://127.0.0.1:5472/#/targets/catalogue'); await p.waitForTimeout(1500);
+console.log(await p.evaluate(() => document.getElementById('stage').innerHTML.slice(0, 200)));
+await browser.close();

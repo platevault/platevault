@@ -20,7 +20,7 @@ import { pathText } from "@/lib/path-text"
 type Frame = ReviewFrame_Serialize
 
 /** The metrics the table shows and the plots draw, in order. */
-export const FRAME_METRICS: readonly MetricId[] = ["fwhm_median", "hfr_median", "eccentricity_median", "star_count", "background_median"]
+export const FRAME_METRICS: readonly MetricId[] = ["fwhm_median", "hfr_median", "eccentricity_median", "star_count", "background_median", "background_noise"]
 
 export function metricLabel(m: Messages, metric: MetricId): string {
   switch (metric) {
@@ -34,8 +34,9 @@ export function metricLabel(m: Messages, metric: MetricId): string {
     case "fitted_star_count":
       return m.review_tab_stars()
     case "background_median":
-    case "background_noise":
       return m.measure_metric_background()
+    case "background_noise":
+      return m.measure_metric_noise()
   }
 }
 

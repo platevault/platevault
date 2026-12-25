@@ -332,6 +332,10 @@ pub struct MoonAvoidanceCurve {
 }
 
 impl MoonAvoidanceCurve {
+    const fn new(distance_deg: f64, width_days: f64) -> Self {
+        Self { distance_deg, width_days }
+    }
+
     /// The least separation from the Moon, `distance / (1 + (age / width)^2)`,
     /// at `moon_age_days` from full Moon; a negative age reads as full.
     #[must_use]
@@ -400,18 +404,21 @@ impl Default for MoonAvoidance {
 }
 
 impl MoonAvoidance {
-    /// Spec 047 D4's curves: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII 110°/10 d.
+    /// Spec 047's default table (data-model "Default table", owner ruling
+    /// 2026-12-23): distance at full Moon in degrees / width in days, R 60/10,
+    /// G and L 100/14, B 160/16, Ha 50/4, SII 55/4, OIII 80/4. Researched
+    /// defaults, tunable, low to medium confidence; sources are
+    /// `docs/research/moon-numbers-broadband.md` and
+    /// `docs/research/moon-numbers-narrowband.md`.
     pub const SPEC_047: Self = {
-        let broadband = MoonAvoidanceCurve { distance_deg: 120.0, width_days: 14.0 };
-        let narrow = MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 };
         Self {
-            l: broadband,
-            r: broadband,
-            g: broadband,
-            b: broadband,
-            ha: narrow,
-            sii: narrow,
-            oiii: MoonAvoidanceCurve { distance_deg: 110.0, width_days: 10.0 },
+            l: MoonAvoidanceCurve::new(100.0, 14.0),
+            r: MoonAvoidanceCurve::new(60.0, 10.0),
+            g: MoonAvoidanceCurve::new(100.0, 14.0),
+            b: MoonAvoidanceCurve::new(160.0, 16.0),
+            ha: MoonAvoidanceCurve::new(50.0, 4.0),
+            sii: MoonAvoidanceCurve::new(55.0, 4.0),
+            oiii: MoonAvoidanceCurve::new(80.0, 4.0),
         }
     };
 
