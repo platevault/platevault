@@ -60,6 +60,13 @@ impl RigFilter {
     pub fn matches(&self, value: &str) -> bool {
         self.match_values.iter().any(|candidate| crate::same_filter(value, candidate))
     }
+
+    /// As [`Self::matches`], also counting the user's own aliases of the
+    /// built-in filters.
+    #[must_use]
+    pub fn matches_in(&self, aliases: &crate::FilterAliases, value: &str) -> bool {
+        self.match_values.iter().any(|candidate| aliases.same(value, candidate))
+    }
 }
 
 /// A rig's durable filter list. `revision` is 0 until the list is first saved.
@@ -239,6 +246,9 @@ mod filter_aliases {
         // A user's own value stays exact: no alias joins it to anything else.
         let own = filter("Ha 3nm", vec![Band::Ha]);
         assert!(own.matches("ha 3nm") && !own.matches("Ha"));
+        let aliases = crate::FilterAliases::new([("Lumi 2", "L")]);
+        assert!(l.matches_in(&aliases, "lumi 2") && !l.matches(" lumi 2"));
+        assert!(!ha.matches_in(&aliases, "Lumi 2"));
     }
 
     /// F-33: a filter name is at most `MAX_FILTER_NAME_CHARS` characters,

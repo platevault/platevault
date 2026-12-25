@@ -26,10 +26,10 @@ import { FormDialog } from "@/components/app/form-dialog"
 import { failureMessage } from "@/components/app/run-result"
 import { ListPage } from "@/components/templates/list-page"
 import type { PageViews } from "@/components/templates/parts"
+import { calibrationKindText } from "@/components/domain/calibration-model"
 import { pathName } from "@/lib/native-path"
 import { nameText, pathText } from "@/lib/path-text"
 import { CHANGED_ELSEWHERE, OwnCopyTrash, ownCopyOperation } from "./calibration-own-copy"
-import { kindLabel } from "./calibration-raw-sets"
 import { readError } from "./parts"
 import { allCandidatesQuery, homeWrite, locationsQuery } from "./queries"
 
@@ -171,7 +171,7 @@ export function CandidatesPage({ views }: { views: PageViews }) {
   const add = (row: Candidate): Action => ({ id: `add-${candidateAssetId(row)}`, label: m.project_output_adopt(), opensDialog: true, run: () => { setNotice(null); setAdding(row) } })
   const columns: Column<Candidate>[] = [
     { id: "candidate", header: m.calibration_master(), rowHeader: true, truncate: true, sortValue: candidateName, cell: candidateName },
-    { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
+    { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => calibrationKindText(m, r.kind) },
     { id: "camera", header: m.calibration_key_camera(), sortValue: (r) => r.group.camera ?? "", cell: (r) => r.group.camera || "–" },
   ]
   return (

@@ -738,21 +738,11 @@ fn read_metadata(abs_path: &Path) -> Option<Arc<RawFileMetadata>> {
     crate::metadata_cache::cached_extract(abs_path).ok()
 }
 
-/// True when the frame's `IMAGETYP` normalizes to a light frame. Calibration
+/// True when the frame's `IMAGETYP` reads as a light frame. Calibration
 /// frames (bias/dark/flat) and unknown/absent IMAGETYP are excluded (US4 scope).
 fn is_light_frame(meta: &RawFileMetadata) -> bool {
-    matches!(
-        meta.image_typ.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(),
-        Some(
-            "light"
-                | "light frame"
-                | "light frames"
-                | "science"
-                | "science frame"
-                | "science frames"
-                | "object"
-        )
-    )
+    meta.image_typ.as_deref().and_then(metadata_core::FrameType::parse)
+        == Some(metadata_core::FrameType::Light)
 }
 
 /// Join a root path and a relative path with a single separator.
