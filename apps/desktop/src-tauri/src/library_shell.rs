@@ -32,8 +32,8 @@
 //!
 //! A development build (no `custom-protocol`) loads its frontend from `devUrl`,
 //! the production frontend in transition: `apps/desktop-ui`, served on
-//! `127.0.0.1:5180`. A bundled build still embeds the legacy `dist` until the
-//! cutover promotes the replacement into `apps/desktop/src`.
+//! `127.0.0.1:5180`. A bundled build embeds `apps/desktop-ui/dist`
+//! (`frontendDist` in `library/tauri.conf.json`).
 //!
 //! In `dev-tools` (debug-only) builds the MCP bridge always starts, bound to IPv4
 //! loopback, so an agent can drive that page:
@@ -278,6 +278,7 @@ macro_rules! library_commands {
             crate::commands::frame_review::pix_compare_regions,
             crate::commands::frame_review::pix_sample_region,
             crate::commands::frame_review::pix_frame_stars,
+            crate::commands::frame_review::pix_frame_tiles,
             crate::commands::frame_review::pix_star_cutouts,
             crate::commands::frame_review::pix_frame_detail,
             crate::commands::frame_review::pix_review_import,
@@ -385,6 +386,11 @@ macro_rules! library_commands {
             crate::commands::rigs::rig_filters_get,
             crate::commands::rigs::rig_filters_save,
             crate::commands::rigs::rig_unknown_filters,
+            crate::commands::filter_aliases::library_list_built_in_filters,
+            crate::commands::filter_aliases::library_add_built_in_alias,
+            crate::commands::filter_aliases::library_remove_built_in_alias,
+            crate::commands::filter_aliases::library_reset_built_in_aliases,
+            crate::commands::filter_aliases::library_unmapped_filter_values,
             crate::commands::rigs::rig_hidden_filters,
             crate::commands::rigs::rig_filter_set_hidden,
             crate::commands::rigs::rig_filters_set_hidden,
@@ -486,7 +492,7 @@ macro_rules! library_commands {
 #[must_use]
 pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::collect_commands;
-    tauri_specta::Builder::<tauri::Wry>::new()
+    let builder = tauri_specta::Builder::<tauri::Wry>::new()
         // As in the legacy builder: `serde_json::Value` is registered as a
         // named type so its self-referential shape is emitted once rather than
         // inlined forever, and 64-bit integers (sizes, counts, revisions) are
@@ -531,7 +537,16 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
         .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
         .typ::<splash::StartupStage>()
-        .commands(library_commands!(collect_commands))
+        .typ::<platevault_model::passband::Passband>()
+        .typ::<platevault_model::passband::PassbandEdges>()
+        .typ::<platevault_model::passband::StandardLine>()
+        .typ::<platevault_model::passband::NamedPassband>()
+        .typ::<platevault_model::passband::StandardFilter>();
+    // Registry constants (ADR 0012): the values live in `platevault_model::registry`.
+    let builder = platevault_model::registry::exports()
+        .into_iter()
+        .fold(builder, |builder, (name, value)| builder.constant(name, value));
+    builder.commands(library_commands!(collect_commands))
 }
 
 /// Build the shell, open its catalog and run the event loop.

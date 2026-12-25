@@ -3,9 +3,11 @@
  * shortcut fires while the user types in a field, single-key shortcuts can
  * be turned off (WCAG 2.1.4), and every action stays reachable without them.
  *
- * - `useGlobalShortcuts`: ⌘K / Ctrl+K opens the palette in every state. With
- *   single-key shortcuts on, `G` then a page's key opens it, `[` toggles the
- *   sidebar, `?` opens the keyboard help and `/` focuses the page's search.
+ * - `useGlobalShortcuts`: what each dispatch entry of the registry does
+ *   (hotkeys.ts); `hotkeys-runtime.ts` owns the listener and the gates. ⌘K /
+ *   Ctrl+K opens the palette in every state. ⌘G / Ctrl+G then a page's key opens
+ *   it. With single-key shortcuts on, `[` toggles the sidebar, `?` opens the
+ *   keyboard help and `/` focuses the page's search.
  *   ⌘↩ runs the Proceed of the step page on screen, and ⌃1–⌃9 open its steps.
  *   None but ⌘K acts while a modal surface (a dialog, the palette) is open.
  *   A go-to key works once its page's route is registered (navigation.ts).
@@ -14,15 +16,16 @@
  * - `SingleKeyShortcutsField`: the WCAG 2.1.4 switch.
  */
 import { useRouter } from "@tanstack/react-router"
-import { useEffect } from "react"
 import type { Column } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { SwitchField } from "@/components/app/fields"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import type { Messages } from "@/lib/i18n"
+import { hotkeyCaps, HOTKEYS } from "./hotkeys"
+import { useHotkey, useHotkeyDispatcher } from "./hotkeys-runtime"
 import { ALL_NAV_ITEMS, isRoutable, type NavItem, useRoutable } from "./navigation"
-import { getPreferences, setSingleKeyShortcuts, useMessages, usePreferences } from "./preferences"
+import { setSingleKeyShortcuts, useMessages, usePreferences } from "./preferences"
 import { closePanel, openPanel, toggleSidebar, useShellUi } from "./ui-state"
 
 /** The OS the webview reports: the one place the app reads it. */
@@ -30,67 +33,9 @@ function platform(): string {
   return typeof navigator !== "undefined" ? navigator.platform : ""
 }
 
-const isMac = /Mac|iPhone|iPad/.test(platform())
-
 /** True on Windows, where symlinks need Developer Mode (setup's Locations step). Read when called, so a test can stub the platform. */
 export function onWindows(): boolean {
   return /^Win/.test(platform())
-}
-/** The modifier's key-cap legend, printed on the key and the same in every shipped locale. */
-export const MOD_LABEL = isMac ? "⌘" : "Ctrl"
-/** The command palette's chord, as printed on the keys. */
-export const PALETTE_SHORTCUT = `${MOD_LABEL} K`
-
-/** How long the `G` of a go-to sequence waits for its second key. */
-const GO_TO_WAIT_MS = 1200
-
-/** Whether a key on `target` is text entry: a field, an editable region, or a text-taking widget role. */
-export function isTyping(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return true
-  return ["combobox", "textbox", "searchbox", "spinbutton"].includes(target.getAttribute("role") ?? "")
-}
-
-/** Widgets that own their letter keys (typeahead, item keys): a key inside one is theirs. */
-const KEY_OWNING_WIDGETS = "[role=menu], [role=menubar], [role=listbox], [role=dialog], [role=alertdialog]"
-
-/** The command palette while its exit animation runs: Base UI marks it `data-closed` and keeps it, and the focus inside it, mounted until it unmounts. */
-const CLOSING_PALETTE = "[data-palette][data-closed]"
-
-/** Whether `el` is inside the closing palette, which no longer holds the keyboard. */
-function inClosingPalette(el: EventTarget | null): boolean {
-  return el instanceof Element && el.closest(CLOSING_PALETTE) !== null
-}
-
-/** Whether a modal surface (a dialog, the palette) holds the keyboard: the page's shortcuts then wait. A closing palette does not. */
-function modalOpen(): boolean {
-  return [...document.querySelectorAll('[aria-modal="true"]')].some((el) => !inClosingPalette(el))
-}
-
-/** Whether an open menu or listbox (a menu, select or combobox popup) is on screen; it owns the keyboard while open. */
-function popupOpen(): boolean {
-  return [...document.querySelectorAll("[role=menu], [role=listbox]")].some((el) => !inClosingPalette(el) && (el.checkVisibility?.() ?? true))
-}
-
-/**
- * The one test for whether the shell may act on an unmodified single key:
- * single keys are on, nothing handled the key, no modifier is held, the key is
- * not text entry, it does not come from inside a menu, listbox or dialog, and
- * no modal surface or menu or listbox popup is open. The shell's dispatch and
- * `goSequenceWouldClaim` both use it.
- */
-function shellMayHandleSingleKey(event: KeyboardEvent): boolean {
-  if (event.metaKey || event.ctrlKey || event.altKey) return false
-  // A focusable-when-disabled button (Forward at the end of history) has its keys prevented by Base UI, which handled nothing.
-  if (event.defaultPrevented && !(event.target instanceof Element && event.target.closest("button[aria-disabled='true']"))) return false
-  // A key that is part of an IME composition is text being composed, never a shortcut.
-  if (event.isComposing || event.keyCode === 229) return false
-  if (!getPreferences().singleKeyShortcuts) return false
-  // Focus left in the closing palette is the page's again: a key pressed then is not text entry in the vanishing palette.
-  const closing = inClosingPalette(event.target)
-  if (!closing && isTyping(event.target)) return false
-  if (!closing && event.target instanceof Element && event.target.closest(KEY_OWNING_WIDGETS)) return false
-  return !modalOpen() && !popupOpen()
 }
 
 /**
@@ -119,143 +64,59 @@ function openStep(n: number): boolean {
   return true
 }
 
-/** The source-list row a `G` sequence's second key opens, if its page is registered. */
+/** The source-list row a go-to sequence's page key opens, if its page is registered. */
 function goToTarget(key: string, routesByPath: Record<string, unknown>): NavItem | undefined {
   return ALL_NAV_ITEMS.find((item) => item.goKey === key.toLowerCase() && isRoutable(routesByPath, item.to))
 }
 
-/** Whether a `G` go-to sequence is waiting for its second key. */
-let goPending = false
-
-let goTimer: number | undefined
-
-/** The element that had focus when `G` started the pending sequence; focus moving elsewhere drops it. */
-let goOrigin: Element | null = null
-
-/** Drops a pending `G` sequence. A screen that handles a key itself calls this, as the shell never sees that key. */
-export function cancelGoSequence() {
-  goPending = false
-  goOrigin = null
-  window.clearTimeout(goTimer)
-}
-
-/** The router's route table, kept for `goSequenceWouldClaim`. */
-let goRoutes: Record<string, unknown> = {}
-
-/** Whether the shell would take this key as the second key of the pending `G` sequence. Screens yield their own keys only then. */
-export function goSequenceWouldClaim(event: KeyboardEvent): boolean {
-  return goPending && shellMayHandleSingleKey(event) && goToTarget(event.key, goRoutes) !== undefined
-}
-
-/** Installs the global shortcuts. Mount once, in the root layout. */
+/** Installs the global shortcuts: what each dispatch id does, and the one listener. Mount once, in the root layout. */
 export function useGlobalShortcuts() {
   const router = useRouter()
-  useEffect(() => {
-    goRoutes = router.routesByPath
-    function onKeyDown(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault()
-        openPanel("palette")
-        return
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-        if (!modalOpen() && runProceed()) event.preventDefault()
-        return
-      }
-      if (event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
-        if (!modalOpen() && openStep(Number(event.key))) event.preventDefault()
-        return
-      }
-      // A field, a menu, a listbox, a dialog or the palette holds the keyboard: the page's single keys wait.
-      if (!shellMayHandleSingleKey(event)) return
-      if (goPending) {
-        cancelGoSequence()
-        const item = goToTarget(event.key, router.routesByPath)
-        if (item) {
-          event.preventDefault()
-          router.history.push(item.to)
-        }
-        return
-      }
-      if (event.key === "g") {
-        goPending = true
-        goOrigin = document.activeElement
-        goTimer = window.setTimeout(cancelGoSequence, GO_TO_WAIT_MS)
-        return
-      }
-      if (event.key === "?") {
-        event.preventDefault()
-        openPanel("shortcuts")
-        return
-      }
-      if (event.key === "[") {
-        event.preventDefault()
-        toggleSidebar()
-        return
-      }
-      if (event.key === "/") {
-        const search = document.querySelector<HTMLElement>("[data-page-search]")
-        if (search) {
-          event.preventDefault()
-          search.focus()
-        }
-      }
-    }
-    // A `G` sequence lives only across two consecutive keys: a click, or focus moving to another element (a popup
-    // opening or closing), drops it, so a later key is never read as its second key.
-    function onPointerDown() {
-      if (goPending) cancelGoSequence()
-    }
-    function onFocusIn(event: FocusEvent) {
-      if (goPending && event.target !== goOrigin) cancelGoSequence()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    window.addEventListener("pointerdown", onPointerDown, true)
-    window.addEventListener("focusin", onFocusIn, true)
-    return () => {
-      window.removeEventListener("keydown", onKeyDown)
-      window.removeEventListener("pointerdown", onPointerDown, true)
-      window.removeEventListener("focusin", onFocusIn, true)
-      cancelGoSequence()
-    }
-  }, [router])
+  useHotkey("palette", () => openPanel("palette"))
+  useHotkey("proceed", () => runProceed())
+  useHotkey("go-to-step", (event) => openStep(Number(event.key)))
+  useHotkey("help", () => openPanel("shortcuts"))
+  useHotkey("toggle-sidebar", () => toggleSidebar())
+  useHotkey("focus-search", () => {
+    const search = document.querySelector<HTMLElement>("[data-page-search]")
+    if (!search) return false
+    search.focus()
+  })
+  useHotkeyDispatcher({
+    has: (key) => goToTarget(key, router.routesByPath) !== undefined,
+    open(key) {
+      const item = goToTarget(key, router.routesByPath)
+      if (item) router.history.push(item.to)
+    },
+  })
 }
 
-/** One shortcut: what it does, and its chords as printed on the caps; a row with two chords takes either. */
-export interface Shortcut {
+/** One row of the table: what a registry entry does, and its chords as printed on the caps; a row with two chords takes either. */
+interface ShortcutRow {
+  id: string
   keys: string[][]
   label: string
 }
 
-/** The app's shortcuts in the chosen language; a go-to key is listed once its page is registered. */
-function appShortcuts(m: Messages, routable: (to: string) => boolean): Shortcut[] {
-  return [
-    { keys: [[MOD_LABEL, "K"]], label: m.shortcuts_search() },
-    { keys: [[MOD_LABEL, "↩"]], label: m.shortcuts_proceed() },
-    { keys: [["⌃", "1-9"]], label: m.shortcuts_go_to_step() },
-    { keys: [["?"]], label: m.shortcuts_show() },
-    { keys: [["/"]], label: m.shortcuts_focus_search() },
-    { keys: [["["]], label: m.shortcuts_toggle_sidebar() },
-    { keys: [["⇧", "F10"]], label: m.shortcuts_context_menu() },
-    ...ALL_NAV_ITEMS.filter((item) => routable(item.to)).map((item) => ({ keys: [["G", item.goKey.toUpperCase()]], label: m.shortcuts_go_to({ name: item.label }) })),
-    { keys: [["↑"], ["↓"]], label: m.shortcuts_move_rows() },
-    { keys: [[m.key_home()], [m.key_end()]], label: m.shortcuts_first_last_row() },
-    { keys: [[m.key_page_up()], [m.key_page_down()]], label: m.shortcuts_page_rows() },
-    { keys: [["↩"]], label: m.shortcuts_open_row() },
-    { keys: [[m.key_space()]], label: m.shortcuts_select_row() },
-    { keys: [[m.key_escape()]], label: m.shortcuts_close() },
-  ]
+/** The registry's entries in the chosen language. The go-to entry is one row per page, once its page is registered. */
+function registryRows(m: Messages, routable: (to: string) => boolean): ShortcutRow[] {
+  return HOTKEYS.flatMap((hotkey): ShortcutRow[] => {
+    const keys = hotkeyCaps(hotkey.id, m)
+    // Every other label is a message with no inputs (hotkeys.test.ts reads each from both catalogues).
+    if (hotkey.id !== "go-to") return [{ id: hotkey.id, keys, label: (m[hotkey.message] as () => string)() }]
+    return ALL_NAV_ITEMS.filter((item) => routable(item.to)).map((item) => ({
+      id: `${hotkey.id}:${item.goKey}`,
+      keys: keys.map((chord) => [...chord, item.goKey.toUpperCase()]),
+      label: m.shortcuts_go_to({ name: item.label }),
+    }))
+  })
 }
 
-interface ShortcutRow extends Shortcut {
-  id: string
-}
-
-/** Every app shortcut in one table. */
+/** Every hotkey in the registry in one table. */
 export function ShortcutsTable() {
   const m = useMessages()
   const routable = useRoutable()
-  const rows: ShortcutRow[] = appShortcuts(m, routable).map((row, index) => ({ ...row, id: `app:${index}` }))
+  const rows = registryRows(m, routable)
   const columns: Column<ShortcutRow>[] = [
     { id: "action", header: m.shortcuts_col_action(), rowHeader: true, sortValue: (row) => row.label, cell: (row) => row.label },
     {
