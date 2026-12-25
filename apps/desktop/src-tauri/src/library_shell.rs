@@ -561,6 +561,12 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     let (data_dir, owner) = claim_startup(&context.config().identifier, |message| {
         probe.refuse(message, native_refusal);
     })?;
+    #[cfg(target_os = "macos")]
+    key_webview_store(
+        context.config_mut(),
+        &data_dir,
+        std::env::var_os(DATA_DIR_ENV).is_some_and(|dir| !dir.is_empty()),
+    )?;
     #[cfg(feature = "e2e")]
     let test_window = test_host::configure(&mut context, std::env::var_os(FRONTEND_URL_ENV))?;
     let builder = shell_builder()?;
@@ -1412,6 +1418,33 @@ pub(crate) fn webview_store_id(data_dir: &std::path::Path) -> std::io::Result<[u
         .into_bytes())
 }
 
+/// Keep the library window's macOS webview data (`localStorage`, so the walk
+/// state, language and appearance) with the catalog it was opened beside, when
+/// [`DATA_DIR_ENV`] names the catalog. WKWebView keeps one default store per
+/// app identifier, so without this a fresh data directory still reads the last
+/// run's UI state (astro_plan-5gykq). With no override, which is every real
+/// user, the default store stays, so saved preferences need no migration.
+/// macOS before 14 has no named stores and keeps using the default one.
+/// The splash shows no stored state and keeps the default.
+///
+/// # Errors
+/// `data_dir` cannot be resolved to a canonical path.
+#[cfg(any(test, target_os = "macos"))]
+fn key_webview_store(
+    config: &mut tauri::utils::config::Config,
+    data_dir: &std::path::Path,
+    overridden: bool,
+) -> std::io::Result<()> {
+    if !overridden {
+        return Ok(());
+    }
+    let store = webview_store_id(data_dir)?;
+    for window in config.app.windows.iter_mut().filter(|w| w.label != splash::SPLASH_WINDOW) {
+        window.data_store_identifier = Some(store);
+    }
+    Ok(())
+}
+
 /// The `e2e` test host's frontend and window.
 #[cfg(feature = "e2e")]
 mod test_host {
@@ -1629,7 +1662,37 @@ mod test_host_inputs {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use super::{data_dir_override, loopback_frontend, webview_store_id};
+    use super::{
+        context, data_dir_override, key_webview_store, loopback_frontend, webview_store_id,
+    };
+    use crate::library_shell::splash::{LIBRARY_WINDOW, SPLASH_WINDOW};
+
+    /// With a data directory named, the library window gets that directory's
+    /// store and the splash keeps the default; with none, nothing changes.
+    #[test]
+    fn a_named_data_directory_keys_the_library_windows_store() {
+        let run = tempfile::tempdir().expect("run directory");
+        let other = tempfile::tempdir().expect("other run directory");
+        let store = |dir: &std::path::Path, overridden| {
+            let mut context = context();
+            key_webview_store(context.config_mut(), dir, overridden).expect("keyed");
+            let ids: Vec<_> = context
+                .config()
+                .app
+                .windows
+                .iter()
+                .map(|window| (window.label.clone(), window.data_store_identifier))
+                .collect();
+            ids
+        };
+        let keyed = store(run.path(), true);
+        let library = keyed.iter().find(|(label, _)| label == LIBRARY_WINDOW).expect("library");
+        assert_eq!(library.1, webview_store_id(run.path()).ok());
+        let splash = keyed.iter().find(|(label, _)| label == SPLASH_WINDOW).expect("splash");
+        assert_eq!(splash.1, None);
+        assert_ne!(store(other.path(), true), keyed, "another directory, another store");
+        assert!(store(run.path(), false).iter().all(|(_, id)| id.is_none()), "no override");
+    }
 
     /// One directory names one store however its path is spelt; another
     /// directory names another, and a missing one names none.
