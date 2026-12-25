@@ -115,21 +115,27 @@ async fn a_repeated_create_is_one_record_and_a_fresh_identical_one_is_two() {
         .unwrap();
     assert_eq!(catalog.reducers().await.unwrap().len(), 2);
 
-    let filter = || FilterRecord {
+    let filter_named = |name: &str| FilterRecord {
         id: Uuid::new_v4(),
-        name: "Ha".into(),
+        name: name.into(),
         match_values: vec!["Ha".into()],
         bands: vec![Band::Ha],
         revision: 0,
     };
     let (f1, f2) = (Uuid::new_v4(), Uuid::new_v4());
     let sub = submit(f1, "library_save_filter", "ha");
-    let first = catalog.save_filter_record_as(&filter(), Some(&sub)).await.unwrap();
-    assert_eq!(catalog.save_filter_record_as(&filter(), Some(&sub)).await.unwrap(), first);
+    let first = catalog.save_filter_record_as(&filter_named("Ha"), Some(&sub)).await.unwrap();
+    assert_eq!(
+        catalog.save_filter_record_as(&filter_named("Ha"), Some(&sub)).await.unwrap(),
+        first
+    );
     assert_eq!(catalog.filter_records().await.unwrap().len(), 1, "a retry is one filter");
-    // Records are told apart by id, never deduplicated by name.
+    // A name is unique (F-33), so the second is a different filter, told apart by its own submission.
     catalog
-        .save_filter_record_as(&filter(), Some(&submit(f2, "library_save_filter", "ha")))
+        .save_filter_record_as(
+            &filter_named("Ha 3nm"),
+            Some(&submit(f2, "library_save_filter", "ha")),
+        )
         .await
         .unwrap();
     assert_eq!(catalog.filter_records().await.unwrap().len(), 2);
