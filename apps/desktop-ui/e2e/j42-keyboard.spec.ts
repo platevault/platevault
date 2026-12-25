@@ -72,13 +72,13 @@ test.describe("J42 keyboard-first", () => {
     await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByText("Go to Calibration", { exact: true })).toBeVisible({ timeout: 1500 })
   })
 
-  test("S2: G then P/S go to pages, [ toggles the sidebar, Back and Forward work from the toolbar by Tab and Enter", async ({ page }) => {
+  test("S2: Ctrl+G then P/S go to pages, [ toggles the sidebar, Back and Forward work from the toolbar by Tab and Enter", async ({ page }) => {
     await launch(page)
-    await page.keyboard.press("g")
+    await page.keyboard.press("Control+g")
     await page.keyboard.press("p")
     await expect(page).toHaveURL(/\/projects(\?|$)/)
     await expect(currentNav(page)).toContainText("Projects")
-    await page.keyboard.press("g")
+    await page.keyboard.press("Control+g")
     await page.keyboard.press("s")
     await expect(page).toHaveURL(/\/sessions(\?|$)/)
     await expect(currentNav(page)).toContainText("Sessions")
@@ -110,7 +110,7 @@ test.describe("J42 keyboard-first", () => {
 
   test("S3: / focuses the search, typing fires no shortcut, Esc clears and keeps focus", async ({ page }) => {
     await launch(page)
-    await page.keyboard.press("g")
+    await page.keyboard.press("Control+g")
     await page.keyboard.press("s")
     await expect(page).toHaveURL(/\/sessions(\?|$)/)
     await page.keyboard.press("/")
@@ -118,7 +118,7 @@ test.describe("J42 keyboard-first", () => {
     await expect(search).toBeFocused()
     await page.keyboard.type("gp")
     await expect(search).toHaveValue("gp")
-    await expect(page).toHaveURL(/\/sessions(\?|$)/) // negative: g then p did not open Projects
+    await expect(page).toHaveURL(/\/sessions(\?|$)/) // negative: Ctrl+G was not pressed, so g then p did not open Projects
     await page.keyboard.press("Escape")
     await expect(search).toHaveValue("")
     await expect(search).toBeFocused()
@@ -134,7 +134,7 @@ test.describe("J42 keyboard-first", () => {
 
   test("S3a: Tab lands on the current row, arrows and Home/End move it, Space selects, Shift+F10 opens the row menu and Esc returns", async ({ page }) => {
     await launch(page, true, 30)
-    await page.keyboard.press("g")
+    await page.keyboard.press("Control+g")
     await page.keyboard.press("s")
     await expect(page).toHaveURL(/\/sessions(\?|$)/)
     const rows = page.getByRole("row")
@@ -173,7 +173,7 @@ test.describe("J42 keyboard-first", () => {
 
   test("S6: Enter on the toolbar's Import opens the sheet, Esc closes it and returns focus to the button", async ({ page }) => {
     await launch(page)
-    await page.keyboard.press("g")
+    await page.keyboard.press("Control+g")
     await page.keyboard.press("s")
     await expect(page).toHaveURL(/\/sessions(\?|$)/)
     const importButton = page.getByRole("button", { name: /^Import/ }).first()
@@ -236,7 +236,7 @@ test.describe("J42 keyboard-first", () => {
     await flip(dialog, "false")
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
-    await page.keyboard.press("g")
+    await page.keyboard.press("Control+g")
     await page.keyboard.press("p")
     await expect(page).toHaveURL(/\/$/)
     // The palette still opens; use it to reach the switch on Settings > Appearance and turn it back on.
@@ -253,7 +253,7 @@ test.describe("J42 keyboard-first", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0)
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused()
     await flip(page.locator("main"), "true")
-    await page.keyboard.press("g")
+    await page.keyboard.press("Control+g")
     await page.keyboard.press("p")
     await expect(page).toHaveURL(/\/projects(\?|$)/)
     expect(await pointerEvents(page)).toEqual([])
