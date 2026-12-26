@@ -8,7 +8,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
-import { DARKNESS_LEVELS, type Darkness, failureOf, library, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
+import { DARKNESS_LEVELS, type Darkness, library, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -17,7 +17,7 @@ import { Box, BoxTable } from "@/components/app/box"
 import type { Column } from "@/components/app/contracts"
 import { ActionError } from "@/components/app/feedback"
 import { NumberField, SelectField } from "@/components/app/fields"
-import { failureMessage } from "@/components/app/run-result"
+import { isConflict, readFailureText } from "@/components/app/run-result"
 import { curveInvalid, DISTANCE, MOON_BANDS, WIDTH } from "@/components/domain/moon-curve"
 import type { Messages } from "@/lib/i18n"
 
@@ -39,11 +39,6 @@ export function overrideOf(read: ProjectPlanCriteria, draft: PlanCriteriaValues)
     if (sources.moon[band] === "project" || !same) moon[band] = draft.moon[band]
   }
   return { minAltitudeDeg: keep("minAltitudeDeg"), darkness: keep("darkness"), moon, minDurationMinutes: keep("minDurationMinutes") }
-}
-
-function readFailure(m: Messages, error: unknown): string {
-  const failure = failureOf(error)
-  return failure ? failureMessage(m, failure) : m.action_failure_unreachable()
 }
 
 /** A reset in flight: the values it started from, the field it clears, and the draft as last edited (edits typed while the new values load count). */
@@ -73,7 +68,7 @@ export function PlanCriteriaOverrides({ projectId, locked = false, goalChannels 
   /** Unsaved edits that survive a reset: the reset save re-keys the form, which would otherwise start them over. */
   const carry = useRef<Carry | null>(null)
   const read = useQuery(libraryQuery("projectPlanCriteria", projectId))
-  if (read.error) return <ActionError message={readFailure(m, read.error)} onRetry={() => void read.refetch()} />
+  if (read.error) return <ActionError message={readFailureText(m, read.error)} onRetry={() => void read.refetch()} />
   if (!read.data) return null
   // A save or a re-read at another revision starts the draft over from what the library now says.
   return <CriteriaForm key={`${read.data.revision}:${read.data.effective.libraryRevision}`} read={read.data} locked={locked} carry={carry} goalChannels={goalChannels} />
@@ -94,7 +89,7 @@ function CriteriaForm({ read, locked, carry, goalChannels }: { read: ProjectPlan
   }, [draft, carry])
   const save = (override: PlanCriteriaOverride) => async () => {
     const result = await library.projectSavePlanCriteria(read.projectId, override, read.revision)
-    if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict"))
+    if (result.ok || isConflict(result))
       await Promise.all(["projectPlanCriteria", "planningProjectWindows", "planningTargetRows"].map((c) => client.invalidateQueries({ queryKey: libraryKey(c as "projectPlanCriteria") })))
     return result
   }

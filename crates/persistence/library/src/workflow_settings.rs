@@ -158,7 +158,11 @@ impl Catalog {
             let stored = stored_workflow_settings(conn).await?;
             let (before, next) = write_workflow_settings(conn, expected, settings).await?;
             let undo = (&before != settings).then(|| Undo {
-                preimage: Preimage::Workflow { settings: before.clone(), stored, archive: false },
+                preimage: Preimage::Workflow {
+                    settings: Box::new(before.clone()),
+                    stored,
+                    archive: false,
+                },
                 after: next,
             });
             let (before, after) = (to_value(&before)?, to_value(settings)?);
@@ -195,7 +199,11 @@ impl Catalog {
                 settings.validate()?;
                 let (_, next) = write_workflow_settings(conn, expected, &settings).await?;
                 (before != settings).then_some(Undo {
-                    preimage: Preimage::Workflow { settings: before, stored, archive: true },
+                    preimage: Preimage::Workflow {
+                        settings: Box::new(before),
+                        stored,
+                        archive: true,
+                    },
                     after: next,
                 })
             }

@@ -28,7 +28,7 @@ import { StatusBadge } from "@/components/app/status"
 import { nameText } from "@/lib/path-text"
 import type { Messages } from "@/lib/i18n"
 import { expectedFrom } from "./correct-metadata"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { homeWrite } from "./queries"
 
 function typeLabel(m: Messages, type: string): string {
@@ -186,7 +186,7 @@ export function FrameTypeSuggestions({ sessionId, assets, readOnly = false, onAp
           rowActions={rowActions}
           primaryRowAction={primaryRowAction}
           loading={result.isPending}
-          error={result.error ? { message: readError(m, result.error), onRetry: () => void result.refetch() } : undefined}
+          error={result.error ? { message: readFailureText(m, result.error), onRetry: () => void result.refetch() } : undefined}
           empty={m.review_empty_none()}
         />
         </ScrollRegion>

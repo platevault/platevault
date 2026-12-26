@@ -23,8 +23,8 @@ import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/for
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
+import { readFailureText } from "@/components/app/run-result"
 import { FILTER_NAME_MAX } from "./equipment-sections"
-import { readError } from "./parts"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Bands a FILTER value most likely passes, to start "Add {value}". The user confirms them. */
@@ -60,7 +60,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   if (failed) {
     return (
       <ActionError
-        message={readError(m, failed.error)}
+        message={readFailureText(m, failed.error)}
         onRetry={() => {
           if (unknown.isError) void unknown.refetch()
           if (hidden.isError) void hidden.refetch()
