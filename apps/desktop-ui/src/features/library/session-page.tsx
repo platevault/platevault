@@ -35,7 +35,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { createProjectLink } from "./create-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { EditSessionDialog } from "./edit-session"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { admissionQuery, holdingProjectsQuery, homeWrite, locationsQuery, rigQuery, sessionQuery } from "./queries"
 import { sessionRevealTarget } from "./session-folders"
 import { INTAKE_STEPS, type IntakeStep, SessionIntake, confirmedTarget, expectedSession } from "./session-intake"
@@ -62,11 +62,11 @@ export function SessionPage({ review, unknownFilters }: SessionIntakeProps) {
   if (!session.data || !admission.data) {
     if (failure?.source === "library" && failure.error.code === "not_found") return <EmptyState icon={Layers} title={m.session_missing_title()} titleAs="h1" action={null} />
     const error = session.error ?? admission.error
-    if (error) return <EmptyState icon={Layers} title={readError(m, error)} titleAs="h1" action={<ActionButton action={{ id: "retry", label: m.verb_retry(), run: retry }} />} />
+    if (error) return <EmptyState icon={Layers} title={readFailureText(m, error)} titleAs="h1" action={<ActionButton action={{ id: "retry", label: m.verb_retry(), run: retry }} />} />
     return <DetailSkeleton label={m.common_loading()} />
   }
   const error = session.error ?? admission.error
-  const refreshError = error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null
+  const refreshError = error ? <ActionError message={readFailureText(m, error)} onRetry={retry} /> : null
   // A replaced session takes no write and its review reads fail as invalid input, so it stays on the detail, whose notice links the successors.
   const replaced = admission.data.intake.superseded || session.data.detail.summary.successors.length > 0
   const step = replaced ? null : stepOf(search.step)

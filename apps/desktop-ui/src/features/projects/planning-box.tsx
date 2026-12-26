@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { Telescope } from "lucide-react"
 import { useEffect } from "react"
-import { failureOf, type GoalGap, type NoWindowReason, type ObservingWindow_Serialize, type SubjectPlanning_Serialize } from "@/api/ipc"
+import { type GoalGap, type NoWindowReason, type ObservingWindow_Serialize, type SubjectPlanning_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -27,7 +27,7 @@ import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
 import { SitePicker } from "@/components/app/pickers"
-import { readFailureMessage } from "@/components/app/run-result"
+import { readFailureText } from "@/components/app/run-result"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
 import { DarkLine, MoonLine, moonOf, siteTimeRange } from "@/components/domain/sky-lines"
 import type { DetailSection } from "@/components/templates/detail-page"
@@ -102,7 +102,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
   const manage = () => void navigate({ to: "/settings/sites" })
   // The site row keeps its place, and the picker its node, through every state, so focus stays on it after a pick.
   const site = sites.error ? (
-    <ActionError message={readFailure(m, sites.error)} onRetry={() => void sites.refetch()} />
+    <ActionError message={readFailureText(m, sites.error)} onRetry={() => void sites.refetch()} />
   ) : sites.data ? (
     <SitePicker
       value={siteId ?? sites.data.defaultSiteId}
@@ -128,7 +128,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
       {state.state === "loading" ? (
         <TableSkeleton rows={2} columns={4} label={m.common_loading()} />
       ) : state.state === "failed" ? (
-        <ActionError message={readFailure(m, state.error)} onRetry={state.retry} />
+        <ActionError message={readFailureText(m, state.error)} onRetry={state.retry} />
       ) : state.state === "unavailable" ? (
         <Unavailable hasSites={(sites.data?.sites.length ?? 0) > 0} />
       ) : ready && timeZone ? (
@@ -136,11 +136,6 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
       ) : null}
     </>
   )
-}
-
-function readFailure(m: Messages, error: unknown): string {
-  const failure = failureOf(error)
-  return failure ? readFailureMessage(m, failure) : m.action_failure_unreachable()
 }
 
 /** What the library could not plan without: a site (picked in the site row, or added from it), then Home's criteria with the way to set them. */
