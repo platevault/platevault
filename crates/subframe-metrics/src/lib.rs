@@ -42,8 +42,8 @@ mod tile;
 pub use measure::{
     cutouts, measure, scratch_bytes, Cutouts, FrameMeasurement, Method, PlaneUnits, Star,
     StarMetrics, StarReason, StarShape, StarState, StarWarning, METHOD, PARAMETERS,
-    REASON_CFA_UNQUALIFIED, REASON_MULTICHANNEL_UNQUALIFIED, REASON_NO_FITTED_STARS,
-    REASON_NO_VALID_SAMPLES,
+    REASON_CFA_UNQUALIFIED, REASON_MULTICHANNEL_UNQUALIFIED, REASON_NOISE_NOT_MEASURABLE,
+    REASON_NO_FITTED_STARS, REASON_NO_VALID_SAMPLES,
 };
 pub use samples::*;
 pub use tile::{tile_summary, TileSummary, Zone, MIN_ZONE_STARS};

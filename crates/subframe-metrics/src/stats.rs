@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: MPL-2.0
 
-//! Order statistics and clipped background estimation (R7).
+//! Order statistics, clipped background and pair-difference noise (R7).
 
 use crate::{Category, MaskCounts, Params, Samples};
 
@@ -39,12 +39,12 @@ pub fn median(values: &[f64]) -> Option<f64> {
     median_in_place(&mut values.to_vec())
 }
 
-/// Clipped background of valid samples: `median` and `noise` (1.4826 MAD).
+/// Background level and noise of a plane, as star detection reads them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Background {
     /// The median of the clipped set.
     pub median: f64,
-    /// The scaled median absolute deviation of the clipped set.
+    /// High-frequency noise, sigma; 0 when the plane is noiseless.
     pub noise: f64,
 }
 
@@ -75,9 +75,9 @@ pub fn mask_counts<S: Samples>(samples: &S) -> MaskCounts {
 }
 
 /// Iterative sigma clipping until the set is stable or after
-/// `clip_max_passes`, then the median and scaled MAD of the clipped set.
+/// `clip_max_passes`, then the median of the clipped set.
 #[must_use]
-pub fn clipped_background(mut values: Vec<f64>, params: &Params) -> Option<Background> {
+pub fn clipped_median(mut values: Vec<f64>, params: &Params) -> Option<f64> {
     for _ in 0..params.clip_max_passes {
         let center = median_in_place(&mut values)?;
         let sigma = params.mad_to_sigma * mad_in_place(&mut values, center)?;
@@ -87,9 +87,98 @@ pub fn clipped_background(mut values: Vec<f64>, params: &Params) -> Option<Backg
             break;
         }
     }
-    let median = median_in_place(&mut values)?;
-    let noise = params.mad_to_sigma * mad_in_place(&mut values, median)?;
-    Some(Background { median, noise })
+    median_in_place(&mut values)
+}
+
+/// Fraction of zero pair differences above which a plane is noiseless at its
+/// lattice resolution and noise reads Not measured (PIX-FR-19).
+const NOISELESS_ZERO_FRACTION: f64 = 0.95;
+/// A difference lies on the lattice when `|d / h - round(d / h)|` is within this.
+const LATTICE_TOLERANCE: f64 = 1e-6;
+
+/// What one direction of pair differences says about noise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spread {
+    /// No valid pair.
+    Empty,
+    /// Over 95% zero differences, or an estimate of 0.
+    Noiseless,
+    /// Median absolute pair difference.
+    Median(f64),
+}
+
+/// The median of the absolute pair differences `diffs` (reordered). On
+/// integer data the differences lie on a lattice of step `h` and the median
+/// is interpolated inside its bin, so it does not step at low noise.
+fn pair_median(diffs: &mut [f64]) -> Spread {
+    let count = diffs.len();
+    if count == 0 {
+        return Spread::Empty;
+    }
+    let zeros = diffs.iter().filter(|diff| **diff == 0.0).count();
+    let step = diffs.iter().copied().filter(|diff| *diff > 0.0).min_by(f64::total_cmp);
+    let Some(step) = step.filter(|_| zeros as f64 <= NOISELESS_ZERO_FRACTION * count as f64) else {
+        return Spread::Noiseless;
+    };
+    let bin = |diff: f64| (diff / step).round();
+    let lattice = diffs.iter().all(|diff| (diff / step - bin(*diff)).abs() <= LATTICE_TOLERANCE);
+    let half = count as f64 / 2.0;
+    let (_, middle, _) = diffs.select_nth_unstable_by(count / 2, f64::total_cmp);
+    let middle = *middle;
+    let estimate = if lattice {
+        let level = bin(middle);
+        let below = diffs.iter().filter(|diff| bin(**diff).total_cmp(&level).is_lt()).count();
+        let equal = diffs.iter().filter(|diff| bin(**diff).total_cmp(&level).is_eq()).count();
+        let (below, equal) = (below as f64, equal as f64);
+        let low = (middle - step / 2.0).max(0.0);
+        let high = middle + step / 2.0;
+        low + (high - low) * (half - below) / equal
+    } else {
+        // No lattice (float data): the plain median.
+        median_in_place(diffs).unwrap_or(0.0)
+    };
+    if estimate > 0.0 {
+        Spread::Median(estimate)
+    } else {
+        Spread::Noiseless
+    }
+}
+
+/// The noise of the plane, `1.4826 * MAD(x[i,j] - x[i,j+1]) / sqrt(2)` on
+/// valid pairs, taken horizontally and vertically (the lower value), or
+/// `None` when the plane is constant, noiseless at its resolution or has no
+/// valid pair (PIX-FR-19). A star or hot pixel touches a few pairs, which the
+/// median ignores, and a gradient adds a constant to every difference.
+#[must_use]
+pub fn pair_noise<S: Samples>(samples: &S, params: &Params) -> Option<f64> {
+    let width = samples.width() as usize;
+    let height = samples.height() as usize;
+    let mut diffs = Vec::new();
+    let mut spreads = [Spread::Empty; 2];
+    for (vertical, spread) in spreads.iter_mut().enumerate() {
+        let (across, down) = if vertical == 1 { (0, 1) } else { (1, 0) };
+        diffs.clear();
+        for y in 0..height.saturating_sub(down) {
+            for x in 0..width.saturating_sub(across) {
+                let index = y * width + x;
+                let next = (y + down) * width + x + across;
+                if let ((a, Category::Valid), (b, Category::Valid)) =
+                    (samples.value_at(index), samples.value_at(next))
+                {
+                    diffs.push((a - b).abs());
+                }
+            }
+        }
+        *spread = pair_median(&mut diffs);
+    }
+    let lowest = match spreads {
+        [Spread::Noiseless, _] | [_, Spread::Noiseless] | [Spread::Empty, Spread::Empty] => {
+            return None
+        }
+        [Spread::Median(a), Spread::Median(b)] => a.min(b),
+        [Spread::Median(value), Spread::Empty] | [Spread::Empty, Spread::Median(value)] => value,
+    };
+    Some(params.mad_to_sigma * lowest / std::f64::consts::SQRT_2)
 }
 
 #[cfg(test)]

@@ -89,7 +89,7 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
     // 100 frames measured through the queue.
     let first = review.start_measurement(&assets[..MEASURED], &[]).await.unwrap();
     assert_eq!(first.state, RunState::Running);
-    assert_eq!(first.method, MeasurementMethod::new("platevault.stars", 1));
+    assert_eq!(first.method, MeasurementMethod::new("platevault.stars", 2));
     let first = finished(review, first.operation_id).await;
     assert_eq!(first.state, RunState::Completed);
     assert_eq!(first.counters, counters(100, 0, 100, 0));
@@ -642,7 +642,7 @@ async fn saturated_and_fitted_stars_disclose_their_basis_and_cutouts_refuse_chan
     assert_eq!(detail.asset.observed.exposure_seconds, Some(300.0));
     let record = detail.record.as_ref().unwrap();
     assert_eq!(record.id, measurement_id);
-    assert_eq!(record.method, MeasurementMethod::new("platevault.stars", 1));
+    assert_eq!(record.method, MeasurementMethod::new("platevault.stars", 2));
     assert_eq!(record.basis.container, ImageFormat::Fits);
     assert_eq!(record.basis.sha256(), Some(sha256.as_str()));
     assert_eq!(sha256, indexed.manifest[&path]);
