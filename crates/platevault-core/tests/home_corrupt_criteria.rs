@@ -23,6 +23,8 @@ async fn corrupt_criteria_leave_home_readable_and_a_save_repairs_them() {
     let library = Library::open(&database, None).await.unwrap();
     let catalog = library.catalog();
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Backyard".into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,
@@ -81,6 +83,8 @@ async fn an_open_project_leaves_home_and_the_repair_path_working_over_a_corrupt_
     let library = Library::open(&database, None).await.unwrap();
     let catalog = library.catalog();
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Backyard".into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,

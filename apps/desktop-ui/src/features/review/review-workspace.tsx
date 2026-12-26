@@ -30,9 +30,10 @@
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Expand, Filter, Grid3x3, ImageOff, Layers, Lock, Minimize, Rows3, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type MetricId, type Quality, type ReviewFilter, type ReviewFrame_Serialize } from "@/api/ipc"
-import { getPreferences, useMessages } from "@/app/preferences"
+import { useMessages } from "@/app/preferences"
 import type { SessionReviewProps } from "@/app/shell-contract"
-import { cancelGoSequence, goSequenceWouldClaim, isTyping, MOD_LABEL } from "@/app/shortcuts"
+import { type HotkeyId, hotkeyLabel } from "@/app/hotkeys"
+import { cancelGoSequence, goSequenceWouldClaim, isTyping, singleKeysOn } from "@/app/hotkeys-runtime"
 import { ActionBar, ActionButton, actionCommand, IconButton, useAction } from "@/components/app/actions"
 import type { Action, MenuItem, PaletteCommand } from "@/components/app/contracts"
 import { DataTable, sortRows, type TableSort } from "@/components/app/data-table"
@@ -52,11 +53,11 @@ import { registerReviewCommands } from "./commands"
 import { FRAME_METRICS, formatMetric, frameColumns, metricLabel, metricOf, QualityLabel, qualityWord, thumbnailReason } from "./columns"
 import { FrameInspector } from "./frame-inspector"
 import { FramePlate } from "./frame-plate"
-import { REVIEW_KEYS, reviewKey } from "./keys"
+import { reviewKey } from "./keys"
 import { admitted, afterHeightKey, bucketOf, countOf, currentAfterMark, currentIn, FILTER_CHOICES, type ListView, listHeightOf, NO_SELECTION, type Selection, selectionAfter, stepFrom, type TableHeight } from "./model"
 import { namePresetLabel, NAME_PRESETS, type NamePreset } from "./name-presets"
 import { setReviewPrefs, useReviewPrefs } from "./prefs"
-import { grayBmpUrl, grayTile } from "./pixels"
+import { displayTile, tileBmpUrl } from "./pixels"
 import { type Restore, useMeasurement, useReviewWrites, useSessionReview, useThumbnails } from "./queries"
 import { ImportMeasurementsDialog } from "./import-measurements"
 import { StarDetails } from "./star-details"
@@ -92,7 +93,7 @@ function heightLabel(m: Messages, height: TableHeight): string {
   return height === "rows" ? m.review_height_rows() : height === "strip" ? m.review_height_strip() : m.review_height_full()
 }
 
-const MARK_KEY: Record<Quality, string> = { usable: REVIEW_KEYS.pick, unusable: REVIEW_KEYS.reject, unreviewed: REVIEW_KEYS.unreviewed }
+const MARK_KEY: Record<Quality, HotkeyId> = { usable: "review.pick", unusable: "review.reject", unreviewed: "review.unreviewed" }
 
 function markCommand(m: Messages, quality: Quality): string {
   return quality === "usable" ? m.review_cmd_usable() : quality === "unusable" ? m.review_cmd_unusable() : m.review_cmd_unreviewed()
@@ -178,7 +179,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     for (const entry of thumbnails.data ?? []) {
       const frame = byId.get(entry.assetId)
       if (!frame) continue
-      thumbs.set(entry.assetId, entry.state === "ready" ? { state: "ready", url: grayBmpUrl(grayTile(entry.thumbnail.image)) } : entry.state === "pending" ? { state: "pending" } : { state: "unreadable", reason: thumbnailReason(m, entry, frame) })
+      thumbs.set(entry.assetId, entry.state === "ready" ? { state: "ready", url: tileBmpUrl(displayTile(entry.thumbnail.image)) } : entry.state === "pending" ? { state: "pending" } : { state: "unreadable", reason: thumbnailReason(m, entry, frame) })
     }
     return thumbs
   }, [thumbnails.data, byId, m])
@@ -244,7 +245,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     return {
       id: `mark-${quality}`,
       label,
-      shortcut: MARK_KEY[quality],
+      shortcut: hotkeyLabel(MARK_KEY[quality], m),
       // Read-only is checked when a mark starts: one already running, or confirmed, when the step locks still lands.
       // No current path locks a mounted Review step (intake only moves forward), so that stays as is.
       unavailable: readOnly
@@ -330,7 +331,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     id: "finish-review",
     label: finishLabel,
     kind: "primary",
-    shortcut: `${MOD_LABEL}↩`,
+    shortcut: hotkeyLabel("proceed", m),
     unavailable: readOnly
       ? { action: finishLabel, reason: readOnly.reason, blockers: [] }
       : finishing
@@ -558,18 +559,18 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         },
       })
       const actions: Action[] = [
-        act("next", m.review_cmd_next(), REVIEW_KEYS.next, { id: "step", delta: 1 }, noFrame),
-        act("previous", m.review_cmd_previous(), REVIEW_KEYS.previous, { id: "step", delta: -1 }, noFrame),
+        act("next", m.review_cmd_next(), hotkeyLabel("review.next", m), { id: "step", delta: 1 }, noFrame),
+        act("previous", m.review_cmd_previous(), hotkeyLabel("review.previous", m), { id: "step", delta: -1 }, noFrame),
         ...marksFor(targets),
         restAction,
-        act("zoom", m.review_cmd_zoom(), REVIEW_KEYS.zoom, { id: "zoom" }, noFrame),
-        act("fullscreen", m.review_cmd_fullscreen(), REVIEW_KEYS.fullscreen, { id: "fullscreen" }, noFrame),
-        act("compare", compare ? m.review_compare_end() : m.review_cmd_compare(), REVIEW_KEYS.compare, { id: "compare" }, noFrame ?? (frames.length < 2 ? m.review_compare_needs_other() : null)),
-        act("view", m.review_cmd_view(), REVIEW_KEYS.view, { id: "view" }),
-        act("height", m.review_cmd_height(), REVIEW_KEYS.height, { id: "height" }),
-        act("corners", m.review_corner_inspector(), `${MOD_LABEL}I`, { id: "corners" }, noFrame),
-        act("inspector", inspectorOpen ? m.review_close_inspector() : m.review_show_inspector(), REVIEW_KEYS.inspector, { id: "inspector" }, noFrame),
-        act("select-all", m.review_cmd_select_all(), `${MOD_LABEL}A`, { id: "select-all" }, orderedIds.length === 0 ? m.review_empty_none() : null),
+        act("zoom", m.review_cmd_zoom(), hotkeyLabel("review.zoom", m), { id: "zoom" }, noFrame),
+        act("fullscreen", m.review_cmd_fullscreen(), hotkeyLabel("review.fullscreen", m), { id: "fullscreen" }, noFrame),
+        act("compare", compare ? m.review_compare_end() : m.review_cmd_compare(), hotkeyLabel("review.compare", m), { id: "compare" }, noFrame ?? (frames.length < 2 ? m.review_compare_needs_other() : null)),
+        act("view", m.review_cmd_view(), hotkeyLabel("review.view", m), { id: "view" }),
+        act("height", m.review_cmd_height(), hotkeyLabel("review.height", m), { id: "height" }),
+        act("corners", m.review_corner_inspector(), hotkeyLabel("review.corners", m), { id: "corners" }, noFrame),
+        act("inspector", inspectorOpen ? m.review_close_inspector() : m.review_show_inspector(), hotkeyLabel("review.inspector", m), { id: "inspector" }, noFrame),
+        act("select-all", m.review_cmd_select_all(), hotkeyLabel("review.select-all", m), { id: "select-all" }, orderedIds.length === 0 ? m.review_empty_none() : null),
         thresholdAction,
         importAction,
         finishAction,
@@ -585,13 +586,13 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
   const handlers = useRef(latest)
   handlers.current = latest
 
-  // Review handles V for view cycling; G falls through to the shell's go-to sequence (spec 063 FR-042).
+  // Review handles V for view cycling; a go-to page key falls through to the shell's go-to sequence (spec 063 FR-042).
   // ⌘↩ is Finish review.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || isTyping(event.target) || inToaster(event.target) || popupOpen() || goSequenceWouldClaim(event)) return
       const target = event.target instanceof Element ? event.target : null
-      const key = reviewKey(event, { singleKeys: getPreferences().singleKeyShortcuts, target, zoomedPlate: handlers.current.zoomed })
+      const key = reviewKey(event, { singleKeys: singleKeysOn(), target, zoomedPlate: handlers.current.zoomed })
       if (key && handlers.current.run(key)) {
         cancelGoSequence()
         event.preventDefault()
@@ -644,7 +645,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
         id: "compare-with",
         label: compareLabel,
         icon: ArrowLeftRight,
-        shortcut: REVIEW_KEYS.compare,
+        shortcut: hotkeyLabel("review.compare", m),
         unavailable: frames.length < 2 || id === currentId ? { action: compareLabel, reason: m.review_compare_needs_other(), blockers: [] } : undefined,
         run: () => startCompare(id),
       },
@@ -774,7 +775,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     },
   }))
 
-  const cornersItem = { id: "corners", label: m.review_corners(), checked: corners, shortcut: `${MOD_LABEL}I` }
+  const cornersItem = { id: "corners", label: m.review_corners(), checked: corners, shortcut: hotkeyLabel("review.corners", m) }
   const displayGroups: DisplayGroup[] = [
     {
       kind: "radio",
@@ -834,7 +835,7 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
     <span role="status">{measureLine}</span>,
     ...(measuring ? [<ActionButton key="prioritize" action={prioritizeAction} runner={measureRunner} />] : []),
     <ActionButton key="measure" action={measuring ? cancelAction : measureAction} runner={measureRunner} />,
-    inspectorOpen || !current ? null : <ActionButton action={{ id: "inspector", label: m.review_show_inspector(), shortcut: REVIEW_KEYS.inspector, run: toggleInspector }} />,
+    inspectorOpen || !current ? null : <ActionButton action={{ id: "inspector", label: m.review_show_inspector(), shortcut: hotkeyLabel("review.inspector", m), run: toggleInspector }} />,
     <ActionButton action={restAction} runner={runner} />,
     <ActionButton action={importAction} runner={runner} />,
     <ActionButton action={finishAction} runner={runner} />,
@@ -866,14 +867,14 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
           ),
           end: (
             <>
-              <IconButton label={m.review_cmd_previous()} icon={ChevronLeft} shortcut={REVIEW_KEYS.previous} disabled={index <= 0} onClick={() => step(-1)} />
-              <IconButton label={m.review_cmd_next()} icon={ChevronRight} shortcut={REVIEW_KEYS.next} disabled={index < 0 || index >= orderedIds.length - 1} onClick={() => step(1)} />
-              <IconButton label={m.review_cmd_view()} icon={Layers} shortcut={REVIEW_KEYS.view} onClick={cycleView} />
-              <IconButton label={m.review_cmd_height()} icon={Rows3} shortcut={REVIEW_KEYS.height} onClick={cycleHeight} />
+              <IconButton label={m.review_cmd_previous()} icon={ChevronLeft} shortcut={hotkeyLabel("review.previous", m)} disabled={index <= 0} onClick={() => step(-1)} />
+              <IconButton label={m.review_cmd_next()} icon={ChevronRight} shortcut={hotkeyLabel("review.next", m)} disabled={index < 0 || index >= orderedIds.length - 1} onClick={() => step(1)} />
+              <IconButton label={m.review_cmd_view()} icon={Layers} shortcut={hotkeyLabel("review.view", m)} onClick={cycleView} />
+              <IconButton label={m.review_cmd_height()} icon={Rows3} shortcut={hotkeyLabel("review.height", m)} onClick={cycleHeight} />
               <IconButton label={m.review_stars_overlay()} icon={Sparkles} aria-pressed={starsOn} disabled={!current} onClick={toggleStars} />
               <ActionButton action={thresholdAction} />
-              <ActionButton action={{ id: "compare", label: compare ? m.review_compare_end() : m.review_compare(), icon: ArrowLeftRight, shortcut: REVIEW_KEYS.compare, run: () => startCompare() }} />
-              <IconButton label={m.review_cmd_fullscreen()} icon={Expand} shortcut={REVIEW_KEYS.fullscreen} disabled={!current} onClick={() => setFullscreen(true)} />
+              <ActionButton action={{ id: "compare", label: compare ? m.review_compare_end() : m.review_compare(), icon: ArrowLeftRight, shortcut: hotkeyLabel("review.compare", m), run: () => startCompare() }} />
+              <IconButton label={m.review_cmd_fullscreen()} icon={Expand} shortcut={hotkeyLabel("review.fullscreen", m)} disabled={!current} onClick={() => setFullscreen(true)} />
               <DisplayMenu label={m.review_display()} groups={displayGroups} />
             </>
           ),
@@ -923,8 +924,8 @@ function ReviewWorkspace({ sessionId, onFinished, readOnly }: SessionReviewProps
                       </Pill>
                     ) : null}
                     <ActionBar actions={marksFor(targets)} runner={runner} />
-                    <IconButton label={m.review_corner_inspector()} icon={Grid3x3} shortcut={`${MOD_LABEL}I`} aria-pressed={corners} onClick={toggleCorners} />
-                    <IconButton label={withKey(m, m.review_leave_fullscreen(), REVIEW_KEYS.fullscreen)} icon={Minimize} onClick={() => setFullscreen(false)} />
+                    <IconButton label={m.review_corner_inspector()} icon={Grid3x3} shortcut={hotkeyLabel("review.corners", m)} aria-pressed={corners} onClick={toggleCorners} />
+                    <IconButton label={withKey(m, m.review_leave_fullscreen(), hotkeyLabel("review.fullscreen", m))} icon={Minimize} onClick={() => setFullscreen(false)} />
                   </>
                 ),
               }

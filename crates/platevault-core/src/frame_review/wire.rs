@@ -186,6 +186,12 @@ pub(super) fn metrics(frame: &FrameMeasurement, method: &MeasurementMethod) -> V
             .map(|(id, units)| MetricValue::unavailable(*id, *units, reason, method))
             .collect(),
     };
+    // The detector keeps its brightest candidates only, so a capped count is a floor, not a count.
+    if frame.truncated {
+        for value in values.iter_mut().filter(|value| value.metric == MetricId::StarCount) {
+            value.reason = Some(reasons::STARS_CAPPED.to_owned());
+        }
+    }
     let units = plane_units(frame.units);
     let reason = frame.background_reason().unwrap_or(measure::REASON_NO_VALID_SAMPLES);
     values.push(metric(MetricId::BackgroundMedian, units, frame.background_median, reason));
@@ -329,5 +335,38 @@ pub(super) const fn stored_number(stored: px::StoredValue) -> StoredNumber {
     match stored {
         px::StoredValue::Int(value) => StoredNumber::Integer(value),
         px::StoredValue::Float(value) => StoredNumber::Float(value),
+    }
+}
+
+/// Most zones one `frame_tiles` call summarises.
+pub(super) const MAX_TILE_ZONES: usize = 64;
+
+pub(super) fn zone_summary(tile: &subframe_metrics::TileSummary, zone: FrameZone) -> ZoneSummary {
+    let stars = tile
+        .stars
+        .iter()
+        .map(|star| ZoneStar {
+            index: star.index,
+            x: star.x,
+            y: star.y,
+            state: match star.state {
+                measure::StarState::Fitted => StarState::Fitted,
+                measure::StarState::Failed => StarState::Failed,
+                measure::StarState::NotFitted => StarState::NotFitted,
+            },
+            fwhm_px: star.shape.map(|shape| shape.fwhm),
+            eccentricity: star.shape.map(|shape| shape.eccentricity),
+            angle_deg: star.shape.map(|shape| shape.position_angle_deg),
+        })
+        .collect();
+    ZoneSummary {
+        zone,
+        stars,
+        fitted_count: tile.fitted_count,
+        fwhm_px: tile.fwhm_median,
+        eccentricity: tile.eccentricity_median,
+        hfr_px: tile.hfr_median,
+        background: tile.background_median,
+        angle_deg: tile.angle_mean_deg,
     }
 }

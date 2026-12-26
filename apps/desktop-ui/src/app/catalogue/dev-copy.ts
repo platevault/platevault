@@ -284,6 +284,7 @@ const TEXT = {
   catalogue_domain_histogram_flagged: "saturated and invalid samples",
   catalogue_domain_night_desc: "One night at one site, in the site's time zone. The sparkline's tooltip and accessible name state the same facts.",
   catalogue_domain_night_window: "with a window",
+  catalogue_domain_night_penalty: "Moon penalty strip, multipliers and legend",
   catalogue_domain_night_low: "no window (stays low)",
   catalogue_domain_night_no_dark: "no darkness (midsummer, 70° N)",
   catalogue_domain_calendar_desc: "Upcoming nights appear one week per row at each site. Rows start Monday in en-GB and Sunday in pt-BR. Each night links to a Preview card. The card opens on hover or keyboard focus. It stays open while hovered and closes with Escape. The card has no controls and takes no focus. The calendar uses one Tab stop. Arrow keys move by night or week. Home and End move to the week’s first or last night. Past nights show only their date.",

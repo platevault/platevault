@@ -20,6 +20,7 @@
  */
 import { X } from "lucide-react"
 import { type CSSProperties, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { matches } from "@/app/hotkeys-runtime"
 import { useMessages } from "@/app/preferences"
 import { ActionBar, IconButton } from "@/components/app/actions"
 import type { Action } from "@/components/app/contracts"
@@ -87,7 +88,7 @@ export function DetailDock({ detail, level = 1, children }: DetailDockProps) {
     const element = root.current
     if (!element || !detail) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (!matches("close", event) || event.defaultPrevented) return
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable='true']")) return
       event.preventDefault()
       close()

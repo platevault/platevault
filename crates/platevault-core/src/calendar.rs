@@ -259,7 +259,7 @@ fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String 
     format!(
         "{} from {} ({:.6}, {:.6}), time zone {}. Local {} to {} ({} minutes). \
          Criteria: altitude at least {} degrees, {darkness}, {moon}, at least {} minutes. \
-         Astronomical suitability only, computed with skymath 0.8.0, geometric, no refraction.",
+         Astronomical suitability only, computed with skymath 0.9.0, geometric, no refraction.",
         snapshot.designation,
         snapshot.site.name,
         snapshot.site.latitude_deg,
@@ -278,7 +278,11 @@ fn moon_text(moon: MoonCriterion) -> String {
         MoonCriterion::None => "no Moon limit".to_owned(),
         MoonCriterion::BelowHorizon => "Moon below the horizon".to_owned(),
         MoonCriterion::MinSeparation { min_separation_deg } => {
-            format!("Moon at least {min_separation_deg} degrees away while up")
+            // One decimal, rounded up so "at least" never understates the limit. The
+            // epsilon absorbs float noise from the multiply ((0.1 + 0.2) * 10.0 is
+            // 3.0000000000000004); `+ 0.0` turns the -0.0 that a 0.0 limit yields into 0.0.
+            let degrees = (min_separation_deg * 10.0 - 1e-9).ceil() / 10.0 + 0.0;
+            format!("Moon at least {degrees:.1} degrees away while up")
         }
     }
 }

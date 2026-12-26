@@ -4,12 +4,11 @@
  * setup's Index step and Settings › Sites edit the same `CriteriaDraft`
  * (plan-criteria.ts) through them; no field starts with a value.
  */
-import type { Darkness } from "@/api/ipc"
+import { DARKNESS_LEVELS, type Darkness } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { NumberField, SelectField } from "@/components/app/fields"
 import type { CriteriaDraft, CriteriaField, MoonKind } from "./plan-criteria"
 
-const DARKNESS: readonly Darkness[] = ["civil", "nautical", "astronomical"]
 const MOON: readonly Exclude<MoonKind, "">[] = ["none", "below_horizon", "min_separation"]
 
 export interface PlanCriteriaFieldsProps {
@@ -39,7 +38,7 @@ export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: 
       <SelectField
         label={m.criteria_darkness()}
         value={values.darkness}
-        options={[choose, ...DARKNESS.map((value) => ({ value, label: darkness[value] }))]}
+        options={[choose, ...DARKNESS_LEVELS.map((value) => ({ value, label: darkness[value] }))]}
         onChange={(next) => set({ darkness: next })}
         {...problem("darkness")}
       />

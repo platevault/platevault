@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { CornerGrid, type RegionStar } from "./corner-grid"
+import { CornerGrid, cornerZones, type RegionStar } from "./corner-grid"
 import type { PlateImage } from "./plate"
 
 // The grid sizes its tiles from the room it measures (1000 x 600 px); jsdom has no ResizeObserver.
@@ -24,8 +24,8 @@ const star = (over: Partial<RegionStar>): RegionStar => ({ id: 1, x: 300, y: 300
 
 /** The centre tile's overlay, with one star in it (the centre tile covers x, y 204..396 of the 600 px image). */
 function overlayOf(s: RegionStar, overlay: { fwhm: boolean; eccentricity: boolean }) {
-  const measure = () => ({ stars: [s], fwhmPx: s.fwhmPx, eccentricity: s.eccentricity })
-  const { container } = render(<CornerGrid image={image} measure={measure} stretch="linear" overlay={overlay} label="Light_0001.fits" />)
+  const stats = cornerZones(image).map(() => ({ stars: [s], fwhmPx: s.fwhmPx, eccentricity: s.eccentricity }))
+  const { container } = render(<CornerGrid image={image} stats={stats} stretch="linear" overlay={overlay} label="Light_0001.fits" />)
   return container.querySelector("[data-corner='middle-centre']")!
 }
 
@@ -50,5 +50,15 @@ describe("CornerGrid overlays", () => {
     // eccentricity e = sqrt(1 - (minor / major)^2), so the elongation is 1 - sqrt(1 - e^2)
     const elongation = (e: number) => 1 - Math.sqrt(1 - e * e)
     expect((high - 3) / (low - 3)).toBeCloseTo(elongation(0.9) / elongation(0.5), 5)
+  })
+})
+
+describe("cornerZones", () => {
+  it("anchors nine zones of a third of the short side at the corners, edge centres and centre", () => {
+    const zones = cornerZones({ width: 900, height: 600 })
+    expect(zones).toHaveLength(9)
+    expect(zones[0]).toEqual({ x0: 0, y0: 0, width: 200, height: 200 })
+    expect(zones[4]).toEqual({ x0: 350, y0: 200, width: 200, height: 200 })
+    expect(zones[8]).toEqual({ x0: 700, y0: 400, width: 200, height: 200 })
   })
 })

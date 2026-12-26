@@ -34,6 +34,10 @@ fn backyard(obstruction_floor_deg: f64) -> ObservingSite {
         elevation_m: Some(5.0),
         time_zone: "Europe/Amsterdam".into(),
         obstruction_floor_deg,
+        bortle_class: None,
+        sqm_override: None,
+        effective_sqm: 20.0,
+        sqm_source: platevault_model::SqmSource::Assumed,
         revision: 1,
         created_at: "2026-10-01T10:00:00Z".into(),
         updated_at: "2026-10-01T10:00:00Z".into(),
@@ -257,6 +261,8 @@ async fn a_visible_target_below_the_minimum_has_no_usable_window_and_keeps_its_r
     let temp = tempfile::tempdir().unwrap();
     let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Backyard".into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,

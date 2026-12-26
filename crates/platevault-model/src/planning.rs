@@ -17,6 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::{Date, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 use uuid::Uuid;
 
+use crate::registry::sky_darkness;
 use crate::{
     EffectivePlanCriteria, LibraryError, NativePath, PlanCriteriaValues, ReminderCriteria, Revision,
 };
@@ -76,6 +77,60 @@ pub struct SiteInput {
     /// floor on an edit and saves 0 for a new site.
     #[serde(default)]
     pub obstruction_floor_deg: Option<f64>,
+    /// Bortle class, an integer 1 to 9 (contract v5). Left out keeps the
+    /// stored class on an edit and saves none on a create; `null` clears it.
+    /// A number, not an integer type, so 5.5 is `InvalidInput` and not a
+    /// transport error.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wire", specta(type = Option<f64>))]
+    pub bortle_class: Option<Option<f64>>,
+    /// Measured SQM overriding the class, within `SQM_OVERRIDE_RANGE`. Left
+    /// out, `null` and a value act as for `bortle_class`.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wire", specta(type = Option<f64>))]
+    pub sqm_override: Option<Option<f64>>,
+}
+
+/// A field that is in the request, `null` included: `Some(None)` for `null`.
+/// A field left out takes `#[serde(default)]`, `None`.
+#[allow(clippy::option_option)] // the three-way field of a save request
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Where a site's effective SQM comes from (contract v5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum SqmSource {
+    /// The site's own measured SQM.
+    Override,
+    /// The representative SQM of the site's Bortle class.
+    Bortle,
+    /// The representative SQM of the library's assumed class.
+    Assumed,
+}
+
+/// The SQM a site reads under (contract v5): its override, else its class's
+/// representative value, else the assumed class's. Rust is the only place this
+/// is derived; the UI never recomputes it.
+#[must_use]
+pub fn effective_sqm(
+    bortle_class: Option<u8>,
+    sqm_override: Option<f64>,
+    assumed_class: u8,
+) -> (f64, SqmSource) {
+    if let Some(sqm) = sqm_override {
+        (sqm, SqmSource::Override)
+    } else if let Some(class) = bortle_class {
+        (sky_darkness::representative_sqm(class), SqmSource::Bortle)
+    } else {
+        (sky_darkness::representative_sqm(assumed_class), SqmSource::Assumed)
+    }
 }
 
 impl SiteInput {
@@ -126,6 +181,27 @@ impl SiteInput {
                 format!("obstructionFloorDeg {floor} is not a finite altitude in [0, 90)"),
             ));
         }
+        // bortleClass is checked first, so both invalid names it (contract v5).
+        if let Some(class) = self.bortle_class.flatten() {
+            if bortle_class_value(class).is_none() {
+                return Err(LibraryError::invalid_field(
+                    "bortleClass",
+                    format!("bortleClass {class} is not a whole number from 1 to 9"),
+                ));
+            }
+        }
+        if let Some(sqm) = self.sqm_override.flatten() {
+            let range = sky_darkness::SQM_OVERRIDE_RANGE;
+            if !(range.min..=range.max).contains(&sqm) {
+                return Err(LibraryError::invalid_field(
+                    "sqmOverride",
+                    format!(
+                        "sqmOverride {sqm} is not a finite SQM from {} to {}",
+                        range.min, range.max
+                    ),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -144,9 +220,25 @@ pub struct ObservingSite {
     /// The site's obstruction floor in degrees, as stored; 0 for a site
     /// saved before the floor existed.
     pub obstruction_floor_deg: f64,
+    /// Bortle class 1 to 9 as stored, or none (contract v5).
+    pub bortle_class: Option<u8>,
+    /// The measured SQM as stored, or none.
+    pub sqm_override: Option<f64>,
+    /// The SQM the site reads under, derived on read by [`effective_sqm`].
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
+    pub effective_sqm: f64,
+    pub sqm_source: SqmSource,
     pub revision: Revision,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// A whole Bortle class 1 to 9 from a request number; `None` for anything else.
+#[must_use]
+pub fn bortle_class_value(class: f64) -> Option<u8> {
+    let whole = class.is_finite() && class.fract() == 0.0 && (1.0..=9.0).contains(&class);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked whole, 1 to 9
+    whole.then_some(class as u8)
 }
 
 impl ObservingSite {
@@ -161,6 +253,10 @@ impl ObservingSite {
             longitude_deg: self.longitude_deg,
             elevation_m: self.elevation_m,
             obstruction_floor_deg: self.obstruction_floor_deg,
+            bortle_class: self.bortle_class,
+            sqm_override: self.sqm_override,
+            effective_sqm: self.effective_sqm,
+            sqm_source: self.sqm_source,
         }
     }
 }
@@ -178,6 +274,13 @@ pub struct SiteBasis {
     pub elevation_m: Option<f64>,
     /// The obstruction floor the basis was computed under.
     pub obstruction_floor_deg: f64,
+    /// The sky darkness the basis was computed under, so a changed assumed
+    /// class changes the basis (contract v5).
+    pub bortle_class: Option<u8>,
+    pub sqm_override: Option<f64>,
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
+    pub effective_sqm: f64,
+    pub sqm_source: SqmSource,
 }
 
 /// The one stored planning setting: the default site, or explicitly none. A
@@ -278,6 +381,19 @@ pub enum Darkness {
 }
 
 impl Darkness {
+    /// Every level, brightest sky first.
+    pub const ALL: [Self; 3] = [Self::Civil, Self::Nautical, Self::Astronomical];
+
+    /// The row of [`Self::ALL`] that holds this level; no wildcard arm, so a
+    /// new variant fails to compile until it is placed.
+    const fn index(self) -> usize {
+        match self {
+            Self::Civil => 0,
+            Self::Nautical => 1,
+            Self::Astronomical => 2,
+        }
+    }
+
     /// The Sun's geometric altitude limit in degrees.
     #[must_use]
     pub const fn sun_altitude_deg(self) -> f64 {
@@ -288,6 +404,14 @@ impl Darkness {
         }
     }
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < Darkness::ALL.len() {
+        assert!(Darkness::ALL[i].index() == i);
+        i += 1;
+    }
+};
 
 /// The Moon limit: none, the Moon's center below the geometric horizon, or a
 /// least separation whenever the Moon is up.
