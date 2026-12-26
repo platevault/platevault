@@ -64,7 +64,7 @@ export function rankResults(results: readonly TargetsSearchResult[], query: stri
     .map(({ r }) => r)
 }
 
-export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onChange: (update: (was: Subject[]) => Subject[]) => void }) {
+export function SubjectsField({ subjects, onChange, field }: { subjects: Subject[]; onChange: (update: (was: Subject[]) => Subject[]) => void; field?: string }) {
   const m = useMessages()
   const [query, setQuery] = useState("")
   const [pickError, setPickError] = useState<string | null>(null)
@@ -117,6 +117,7 @@ export function SubjectsField({ subjects, onChange }: { subjects: Subject[]; onC
     <>
       <TargetPicker
         label={m.project_subjects()}
+        field={field}
         query={query}
         onQueryChange={setQuery}
         groups={groups}

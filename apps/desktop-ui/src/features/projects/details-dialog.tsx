@@ -56,7 +56,6 @@ function DetailsForm({ project, onClose }: { project: Project; onClose: () => vo
     id: "save-project",
     label,
     kind: "primary",
-    unavailable: name.trim() === "" ? { action: m.actions_blocked({ action: label }), reason: m.project_name_required(), blockers: [] } : undefined,
     run: async () => {
       const result = await projectWrite(client, () => library.projectUpdate(id, revision, name.trim(), notes.trim() === "" ? null : notes))
       // A stale edit is never sent again on the new revision: the dialog closes on the re-read and says why.
@@ -68,8 +67,8 @@ function DetailsForm({ project, onClose }: { project: Project; onClose: () => vo
     },
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_edit()} size="md" confirm={confirm}>
-      <TextField label={m.newproject_field_name()} value={name} onChange={setName} autoFocus required />
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_edit()} size="md" confirm={confirm} blockers={name.trim() === "" ? [{ field: "name", label: m.project_name_required() }] : []}>
+      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={setName} autoFocus required />
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
     </FormDialog>
   )
