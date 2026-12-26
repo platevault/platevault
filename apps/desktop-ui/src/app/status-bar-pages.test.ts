@@ -24,7 +24,7 @@ const view = (issues: Issue[], rows = 0): IssueView => {
     if (hit) hit.count += 1
     else pages.push({ severity: i.severity, page: i.page, count: 1, rows })
   }
-  return { issues, dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages }
+  return { issues, dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages, pageRows: [] }
 }
 
 describe("counterPages on the Sessions page", () => {

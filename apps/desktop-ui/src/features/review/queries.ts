@@ -17,6 +17,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
+import { isConflict } from "@/components/app/run-result"
 import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, type FrameZone, library, libraryReads, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { afterUndo } from "@/components/app/reversible"
@@ -329,7 +330,7 @@ export function useReviewWrites(sessionId: string) {
         const groupingRevision = Math.max(shown, ...lists().flatMap(([, list]) => (list ? [list.groupingRevision] : [])))
         const result = await library.pixFinishReview(sessionId, groupingRevision)
         // A conflict means the list or grouping moved: re-read both before the action settles, so a retry names the new revision.
-        if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await refresh()
+        if (result.ok || isConflict(result)) await refresh()
         return result
       },
       /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */

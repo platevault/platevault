@@ -3050,6 +3050,10 @@ export const INTEGRATION_STEP_NM = 5.0 as const;
 
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
 
+export const MOON_AVOIDANCE_DEFAULTS = [{"band":"L","distanceDeg":100.0,"widthDays":14.0},{"band":"R","distanceDeg":60.0,"widthDays":10.0},{"band":"G","distanceDeg":100.0,"widthDays":14.0},{"band":"B","distanceDeg":160.0,"widthDays":16.0},{"band":"Ha","distanceDeg":50.0,"widthDays":4.0},{"band":"SII","distanceDeg":55.0,"widthDays":4.0},{"band":"OIII","distanceDeg":80.0,"widthDays":4.0}] as const;
+
+export const MOON_AVOIDANCE_RANGES = {"distanceDeg":{"max":180.0,"min":0.0},"widthDays":{"max":30.0,"min":0.5}} as const;
+
 export const NAMED_PASSBANDS = [{"broadband":true,"id":"L","name":"L","passband":{"centreNm":550.0,"fwhmNm":300.0},"verified":false},{"broadband":true,"id":"R","name":"R","passband":{"centreNm":645.0,"fwhmNm":110.0},"verified":false},{"broadband":true,"id":"G","name":"G","passband":{"centreNm":545.0,"fwhmNm":90.0},"verified":false},{"broadband":true,"id":"B","name":"B","passband":{"centreNm":450.0,"fwhmNm":100.0},"verified":false},{"broadband":false,"id":"HA","name":"Ha","passband":{"centreNm":656.3,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"SII","name":"SII","passband":{"centreNm":672.4,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"OIII","name":"OIII","passband":{"centreNm":500.7,"fwhmNm":7.0},"verified":false}] as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
@@ -3077,6 +3081,8 @@ export const STANDARD_WIDTHS_NM = [3.0,4.0,5.0,6.0,7.0,8.5,10.0,12.0,15.0,18.0,2
 export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
+export const SYNODIC_DAYS = 29.530589 as const;
 
 export const UPDATE_OFFER_EVENT = "update:offer" as const;
 
@@ -5228,6 +5234,12 @@ export type CaptureMetadata = {
 	 *  merges or splits sessions.
 	 */
 	framingLabel?: string | null,
+	/**
+	 *  Fields read from the file name, not the header (lower confidence): the
+	 *  keyword matching setting filled them. Empty when every value is from
+	 *  the file's own metadata.
+	 */
+	pathSourced?: MatchField[],
 };
 
 /**  A catalogue the Targets page can browse. */
@@ -8484,6 +8496,16 @@ export type IssuePageCount = {
 	rows: number,
 };
 
+/**
+ *  How many rows of one page hold an issue not dismissed, whatever the
+ *  severity: what the source list's badge reads. A session with issues of two
+ *  severities is one row here and one in each severity's counter.
+ */
+export type IssuePageRows = {
+	page: IssuePage,
+	rows: number,
+};
+
 /**  A status-bar counter. */
 export type IssueSeverity = "danger" | "warning" | "info";
 
@@ -8499,6 +8521,12 @@ export type IssueView = {
 	 *  order the issues first name it.
 	 */
 	pages: IssuePageCount[],
+	/**
+	 *  Per page, the rows holding any issue not dismissed, in the order the
+	 *  issues first name the page. The one count the source list's badges
+	 *  read, so they agree with the counters (J38 S1).
+	 */
+	pageRows: IssuePageRows[],
 };
 
 /**  Durable progress of one item. */
@@ -8554,9 +8582,33 @@ export type KeptViewLink = {
 	link: NativePathWire,
 };
 
+/**  The keyword-to-meaning mapping, with seeded defaults. */
+export type KeywordMatching = {
+	/**
+	 *  Let a file-name value replace a header value (WBPP "smart naming
+	 *  override"). Off by default: the header is the better source.
+	 */
+	pathOverridesHeader: boolean,
+	/**
+	 *  Read a bare `<number>C` token (`44C`) as the sensor temperature, the
+	 *  way Dwarf names its raw masters.
+	 */
+	bareCelsiusToken: boolean,
+	rules: KeywordRule[],
+};
+
 export type KeywordNames = {
 	group: GroupKeyword,
 	panel: GroupKeyword,
+};
+
+/**
+ *  Ordered keys that locate one field in a file name. Matching is
+ *  case-insensitive; the last matching token wins, as in WBPP.
+ */
+export type KeywordRule = {
+	field: MatchField,
+	keys: string[],
 };
 
 /**  A language the app's message catalogues cover. */
@@ -9133,6 +9185,25 @@ export type MatchCaution =
 { caution: "unavailable" } | 
 /**  Another input ranks the same: no single top input. */
 { caution: "ranking_tie" };
+
+/**  A capture value that may come from a file-name token. */
+export type MatchField = 
+/**  Frame kind. Keys are words (`dark`), the value is the matched word. */
+"image_type" | 
+/**  Exposure in seconds. */
+"exposure" | 
+/**  Camera gain setting. */
+"gain" | 
+/**  Camera offset. */
+"offset" | 
+/**  Target (set) sensor temperature, Celsius. */
+"set_temp" | 
+/**  Measured sensor temperature, Celsius. */
+"ccd_temp" | 
+/**  Square binning factor. */
+"binning" | 
+/**  Filter name. */
+"filter";
 
 /**  One input offered for a kind: the target a pin or suggestion records. */
 export type MatchOffer = MatchOffer_Serialize | MatchOffer_Deserialize;
@@ -15247,6 +15318,12 @@ export type WorkflowSettings_Deserialize = {
 	storage?: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve?: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching?: KeywordMatching,
 };
 
 /**  The library's F4 workflow settings: one document under one revision. */
@@ -15266,6 +15343,12 @@ export type WorkflowSettings_Serialize = {
 	storage: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching: KeywordMatching,
 };
 
 /**  Why Wrap up doesn't open, or one of its steps can't run now. */

@@ -75,6 +75,8 @@ export function asset(n: number, quality: Quality): Asset_Serialize {
     mechanicalRotationDeg: null,
     focalLengthMm: 530,
     pixelSizeUm: 3.76,
+    // The first frame's gain came from its file name (keyword matching), not its header.
+    pathSourced: n === 1 ? ["gain" as const] : [],
   }
   return {
     id: `asset-${n}`,
