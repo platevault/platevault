@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import { MOON_PENALTY_THRESHOLDS } from "@/api/ipc"
-import { formatMultiplier, type PenaltySample, rampColour, summarise } from "./moon-penalty"
+import { formatMultiplier, type PenaltySample, penaltyOf, rampColour, summarise } from "./moon-penalty"
 import { MoonMultiplier, MoonPenaltyLegend, MoonPenaltyStrip } from "./sky-lines"
 
 const limits = { ...MOON_PENALTY_THRESHOLDS }
@@ -56,5 +56,18 @@ describe("MoonMultiplier and legend", () => {
     expect(container.querySelector("[data-moon-multiplier]")).toHaveTextContent("1.8x")
     expect(container.querySelector("[data-moon-legend]")).toHaveTextContent("3x red")
     expect(container.querySelector("[data-moon-legend]")).toHaveTextContent("above 10x")
+  })
+})
+
+describe("penaltyOf", () => {
+  const wire = { nightStartUtc: "2026-10-14T18:00:00Z", nightEndUtc: "2026-10-15T06:00:00Z", samples: [sample(1), sample(2), sample(3)] }
+  it("spaces the samples evenly from the night's start to its end", () => {
+    const drawn = penaltyOf(wire)!
+    expect(drawn.night.samples.map((s) => s.ms)).toEqual([Date.parse("2026-10-14T18:00:00Z"), Date.parse("2026-10-15T00:00:00Z"), Date.parse("2026-10-15T06:00:00Z")])
+    expect([drawn.night.from, drawn.night.to]).toEqual([0, 2])
+  })
+  it("is null without a series or samples", () => {
+    expect(penaltyOf(null)).toBeNull()
+    expect(penaltyOf({ ...wire, samples: [] })).toBeNull()
   })
 })

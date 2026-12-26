@@ -67,6 +67,7 @@ function goal(over: Partial<GoalGrade_Serialize>): GoalGrade_Serialize {
     moonSeparationDeg: null,
     deadline: null,
     moon: null,
+    moonPenalty: null,
     ...over,
   }
 }

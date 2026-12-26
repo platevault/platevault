@@ -19,7 +19,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ActionError, Notice } from "@/components/app/feedback"
 import { ChoiceListField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
@@ -165,6 +165,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved
   }
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.equipment_add_value({ value })}
@@ -172,12 +173,11 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved
         id: "save-unknown-filter",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => refusing(settingsWrite(client, save).then((r) => (r.ok && onSaved?.(), r)), {}),
       }}
     >
-      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} disabled={unknownOutcome} error={errors.name} />
-      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} error={errors.bands} />
+      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} disabled={unknownOutcome} field="name" error={errors.name} />
+      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} field="bands" error={errors.bands} />
     </FormDialog>
   )
 }

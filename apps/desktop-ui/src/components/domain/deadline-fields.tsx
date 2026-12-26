@@ -70,10 +70,12 @@ interface DeadlineFieldsProps {
   /** A template's rule: its season has no dates of its own, so the mode is on offer and shows no date fields. */
   rule?: boolean
   error?: string
+  /** The field's stable identifier (FR-046): a blocker that names it shows on the mode control. */
+  field?: string
 }
 
 /** None, Finish by or Season, with the dates the chosen mode needs. */
-export function DeadlineFields({ m, draft, onChange, season, rule = false, error }: DeadlineFieldsProps) {
+export function DeadlineFields({ m, draft, onChange, season, rule = false, error, field }: DeadlineFieldsProps) {
   const seasonOffered = rule || Boolean(season) || draft.mode === "season"
   const options: { value: DeadlineMode; label: string }[] = [
     { value: "none", label: m.deadline_mode_none() },
@@ -84,7 +86,7 @@ export function DeadlineFields({ m, draft, onChange, season, rule = false, error
   const pick = (mode: DeadlineMode) => onChange({ ...draft, mode, ...(mode === "season" && season && !draft.from && !draft.to ? season : {}) })
   return (
     <>
-      <SegmentedField label={m.deadline_label()} value={draft.mode} options={options} onChange={pick} error={error} />
+      <SegmentedField label={m.deadline_label()} value={draft.mode} options={options} onChange={pick} error={error} field={field} />
       {draft.mode === "finish_by" ? <DateField label={m.deadline_night()} value={draft.night} onChange={(night) => onChange({ ...draft, night })} /> : null}
       {draft.mode === "season" && !rule ? (
         <>

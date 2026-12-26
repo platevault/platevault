@@ -40,12 +40,12 @@ function LeadTimeDialog({ minutes, revision, open, onOpenChange }: { minutes: nu
     <FormDialog
       open={open}
       onOpenChange={onOpenChange}
+      blockers={lead === null ? [{ field: "amount", label: m.plan_reason_lead_out_of_range() }] : []}
       title={m.plan_reminder_lead()}
       confirm={{
         id: "save-lead-time",
         label,
         kind: "primary",
-        unavailable: lead === null ? { action: m.actions_blocked({ action: label }), reason: m.plan_reason_lead_out_of_range(), blockers: [] } : undefined,
         run: () => (lead === null ? undefined : settingsWrite(client, () => library.planningSaveReminderLeadTime(lead, revision))),
       }}
     >
@@ -57,7 +57,7 @@ function LeadTimeDialog({ minutes, revision, open, onOpenChange }: { minutes: nu
       />
       {custom ? (
         <>
-          <NumberField label={m.plan_lead_amount()} min={1} step={1} value={values.amount} onChange={(amount) => set({ amount })} error={lead === null ? m.plan_reason_lead_out_of_range() : undefined} />
+          <NumberField label={m.plan_lead_amount()} min={1} step={1} value={values.amount} onChange={(amount) => set({ amount })} field="amount" error={lead === null ? m.plan_reason_lead_out_of_range() : undefined} />
           <SelectField
             label={m.plan_lead_unit()}
             value={values.unit}

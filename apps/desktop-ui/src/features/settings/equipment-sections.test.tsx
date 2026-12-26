@@ -29,7 +29,7 @@ const TEST_MS = 30_000
  * `extraRigs` adds rigs after RedCat 51. `before` runs ahead of each call, with
  * the host and the number of earlier calls of that command.
  */
-function serve(opts: { fail?: string; failOnce?: string; failAfterFirst?: string; refuseOnce?: string; loseOnce?: string; hold?: string; fieldOfView?: Rig["fieldOfView"]; extraRigs?: Rig[]; before?: (command: string, n: number, host: ReturnType<typeof settingsHost>) => void } = {}) {
+function serve(opts: { fail?: string; failOnce?: string; failAfterFirst?: string; refuseOnce?: string; loseOnce?: string; hold?: string; fieldOfView?: Rig["fieldOfView"]; extraRigs?: Rig[]; telescopes?: Telescope[]; before?: (command: string, n: number, host: ReturnType<typeof settingsHost>) => void } = {}) {
   const base = catalog()
   const rig = base.rigs[0] as Rig
   base.rigs = [{ ...rig, fieldOfView: opts.fieldOfView ?? null }, ...(opts.extraRigs ?? [])]
@@ -76,6 +76,7 @@ function serve(opts: { fail?: string; failOnce?: string; failAfterFirst?: string
       }
       return version
     }
+    if (command === "library_list_telescopes" && opts.telescopes) return opts.telescopes
     if (command === "library_list_rig_versions") {
       const listed = host.handler(command, args) as RigVersion_Deserialize[]
       return [...listed, ...saved.versions.filter((v) => v.rigId === (args as { rigId: string }).rigId)]
@@ -216,8 +217,9 @@ describe("Settings › Equipment sections", () => {
       await user.keyboard("{Escape}")
       const dialog = await addFromMenu(user, m.equipment_telescope())
       const save = () => within(dialog).getByRole("button", { name: m.settings_save() })
-      expect(save()).toHaveAttribute("aria-disabled", "true")
+      // FR-046: Save stays available; with the name blank it focuses the Name field and writes nothing.
       await user.click(save())
+      expect(within(dialog).getByRole("textbox", { name: m.equipment_name() })).toHaveFocus()
       expect(saved.telescopes).toEqual([])
       await user.type(within(dialog).getByRole("textbox", { name: m.equipment_name() }), "Esprit 120")
       await user.click(save())
@@ -300,9 +302,9 @@ describe("Settings › Equipment sections", () => {
       await user.clear(from)
       await user.type(from, "2026-09-01")
       const save = within(dialog).getByRole("button", { name: m.settings_save() })
-      expect(save).toHaveAttribute("aria-disabled", "true")
       await user.click(save)
       expect(await within(dialog).findByText(m.equipment_error_version_date())).toBeInTheDocument()
+      expect(from).toHaveFocus()
       expect(host.sent("library_save_equipment")).toEqual([])
       expect(saved.versions).toEqual([])
       expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "RedCat 51", focalLengthMm: 250 })
@@ -800,9 +802,33 @@ describe("Settings › Equipment sections", () => {
       await user.type(focal, "5")
       await user.clear(focal)
       const save = within(dialog).getByRole("button", { name: m.settings_save() })
-      expect(save).toHaveAttribute("aria-disabled", "true")
       await user.click(save)
       expect(await within(dialog).findByText(m.equipment_error_mm())).toBeInTheDocument()
+      // Main now also blocks a new rig without a camera, and focus goes to the first invalid field in order.
+      expect(within(dialog).getByRole("combobox", { name: m.equipment_camera() })).toHaveFocus()
+      expect(host.sent("library_save_equipment")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "a new rig with a camera and telescope but no focal length puts the blocker on the untouched focal length field and focuses it",
+    async () => {
+      // A telescope saved without a focal length leaves the field blank and untouched, so only its field blocker can mark it.
+      const { host } = serve({ telescopes: [{ id: "tel-bare", name: "Bare OTA", focalLengthMm: null, revision: 1 }] })
+      const { user } = renderAt("/settings/equipment")
+      await screen.findByRole("rowheader", { name: "RedCat 51" })
+      const dialog = await addFromMenu(user, m.equipment_rig())
+      await user.type(within(dialog).getByRole("textbox", { name: m.equipment_rig_name() }), "Bare")
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_camera() }))
+      await user.click(await screen.findByRole("option", { name: "ASI2600MM" }))
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
+      await user.click(await screen.findByRole("option", { name: "Bare OTA" }))
+      const focal = within(dialog).getByRole("spinbutton", { name: m.equipment_native_focal_length() })
+      expect(focal).toHaveValue(null)
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(await within(dialog).findByText(m.equipment_error_mm())).toBeInTheDocument()
+      expect(focal).toHaveFocus()
       expect(host.sent("library_save_equipment")).toEqual([])
     },
     TEST_MS,

@@ -452,6 +452,14 @@ export function blockedByErrors(m: Messages, label: string, errors: FieldErrors<
   return { action: m.actions_blocked({ action: label }), reason: m.refusal_blockers({ count: messages.length }), blockers: messages.map((message) => ({ label: message })) }
 }
 
+/**
+ * A form's failing checks as field blockers (FR-046): each message belongs to the field named by its key, so the action
+ * stays enabled and focuses the first invalid field. Pass the result as FormDialog's `blockers`.
+ */
+export function fieldBlockers(errors: FieldErrors<string>): Blocker[] {
+  return Object.entries(errors).flatMap(([field, label]) => (label ? [{ field, label }] : []))
+}
+
 /** The errors of the fields the user has changed, so a fresh form opens without messages. */
 function shownErrors<K extends string>(errors: FieldErrors<K>, touched: ReadonlySet<K>): FieldErrors<K> {
   return Object.fromEntries(Object.entries(errors).filter(([key]) => touched.has(key as K))) as FieldErrors<K>

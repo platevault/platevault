@@ -374,6 +374,28 @@ describe("Settings › Observing sites › reminders", () => {
   )
 
   it(
+    "keeps Save available with a custom lead time cleared: it focuses the amount and saves nothing (FR-046)",
+    async () => {
+      const host = serve({ sites: [site("b", "Backyard")], defaultSiteId: "b", reminders: status })
+      const user = renderAt("/settings/sites")
+      expect(await screen.findByText(m.plan_lead_hours({ count: 12 }))).toBeInTheDocument()
+      const reminders = screen.getByRole("heading", { name: m.plan_reminders() }).closest("section") as HTMLElement
+      await user.click(within(reminders).getByRole("button", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      within(dialog).getByRole("combobox", { name: m.plan_reminder_lead() }).focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: m.plan_lead_custom() }))
+      const amount = within(dialog).getByRole("spinbutton", { name: m.plan_lead_amount() })
+      await user.clear(amount)
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(amount).toHaveFocus()
+      expect(amount).toBeInvalid()
+      expect(host.sent("planning_save_reminder_lead_time")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "saves the default lead time from a preset over its own revision, and counts reminders by state",
     async () => {
       const subscription = { targetId: "t", siteId: "b", siteName: "Backyard", siteRevision: 1, settingsRevision: 3, criteria: {} as never, leadMinutes: 720, state: "blocked" as const, blockReason: "permission_denied" as const, actions: [], revision: 1, activatedAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" }

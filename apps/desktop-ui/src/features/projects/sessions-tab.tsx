@@ -814,7 +814,6 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
     label,
     kind: "primary",
     // A split may go unnamed: the library names it "<Rig> · 2".
-    unavailable: blank && dialog.kind !== "split" ? { action: m.actions_blocked({ action: label }), reason: m.project_name_required(), blockers: [] } : undefined,
     run: () => {
       if (dialog.kind === "rename") return ctx.writes.renameGroup(dialog.group.id, name.trim())
       if (dialog.kind === "split") return ctx.writes.splitGroup(dialog.group.id, dialog.sessions, blank ? null : name.trim())
@@ -822,9 +821,9 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
     },
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={title} size="sm" confirm={confirm}>
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={title} size="sm" confirm={confirm} blockers={blank && dialog.kind !== "split" ? [{ field: "name", label: m.project_name_required() }] : []}>
       {dialog.kind === "new-group" && rigsOfSelection.length > 1 ? <SelectField label={m.project_col_rig()} value={rigId} options={rigsOfSelection.map((id) => ({ value: id, label: ctx.rigName(id) }))} onChange={setRigId} /> : null}
-      <TextField label={m.newproject_field_name()} value={name} onChange={setName} autoFocus description={dialog.kind === "split" ? m.project_split_moves({ count: dialog.sessions.length }) : undefined} />
+      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={setName} autoFocus description={dialog.kind === "split" ? m.project_split_moves({ count: dialog.sessions.length }) : undefined} />
     </FormDialog>
   )
 }

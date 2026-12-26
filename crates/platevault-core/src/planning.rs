@@ -966,7 +966,7 @@ fn complement(spans: &[Span], bounds: Span) -> Vec<Span> {
 
 mod penalty;
 mod sky;
-pub use penalty::{moon_penalty, moon_penalty_series, MoonSample};
+pub use penalty::{moon_penalty, moon_penalty_series, moon_penalty_wire_series, MoonSample};
 pub(crate) use penalty::{usable_window, UsableWindow};
 #[allow(clippy::wildcard_imports)]
 use sky::*;

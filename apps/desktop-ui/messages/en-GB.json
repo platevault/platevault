@@ -8039,5 +8039,6 @@
   "moon_penalty_aria": "Moon penalty: worst {worst}, best {best}, median {median}, not possible for {share}% of the dark time",
   "moon_penalty_not_possible": "Not possible",
   "moon_penalty_legend": "Ramp: 1x green, {good}x amber, {failing}x red. Not possible above {notPossible}x or with the Moon within {separation}°",
-  "moon_penalty_costs": "costs {multiplier} tonight"
+  "moon_penalty_costs": "costs {multiplier} tonight",
+  "moon_penalty_label": "Moon penalty"
 }

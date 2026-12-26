@@ -25,7 +25,7 @@ import { type DeadlineRule, type GoalSpec, type GoalTemplate, library } from "@/
 import { useMessages } from "@/app/preferences"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { NumberField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { type DeadlineDraft, DeadlineFields, deadlineError, deadlineText, draftOfDeadline, ruleOfDraft } from "@/components/domain/deadline-fields"
 import { draftOfSpecs, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
@@ -126,6 +126,7 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
   }
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       size="lg"
@@ -134,14 +135,13 @@ function TemplateDialog({ editing, template, taken, open, onOpenChange }: { edit
         id: "save-goal-template",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => settingsWrite(client, () => library.goalTemplateSave(template?.id ?? null, name, specsOf({ values: values.goals, kept: start.kept }), ruleOfDraft(values.deadline), values.band, template?.revision ?? null)),
       }}
     >
-      <TextField label={m.site_name()} value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />
+      <TextField label={m.site_name()} value={values.name} onChange={(next) => set({ name: next })} field="name" error={shown(errors, "name")} autoFocus />
       <GoalValuesEditor values={values.goals} channels={[]} noFilterLabel={m.domain_template_osc_broadband_channel()} onChange={(goals) => set({ goals })} />
-      <DeadlineFields m={m} draft={values.deadline} rule onChange={(deadline: DeadlineDraft) => set({ deadline })} error={shown(errors, "deadline")} />
-      <NumberField label={m.template_band_label()} unit="%" min={0} max={100} step={1} value={values.band} onChange={(band) => set({ band })} error={shown(errors, "band")} />
+      <DeadlineFields m={m} draft={values.deadline} rule onChange={(deadline: DeadlineDraft) => set({ deadline })} field="deadline" error={shown(errors, "deadline")} />
+      <NumberField label={m.template_band_label()} unit="%" min={0} max={100} step={1} value={values.band} onChange={(band) => set({ band })} field="band" error={shown(errors, "band")} />
     </FormDialog>
   )
 }

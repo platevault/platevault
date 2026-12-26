@@ -18,6 +18,8 @@ use crate::{
     TargetRecord,
 };
 
+use crate::registry::moon_penalty::MoonPenaltySeries;
+
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 
 /// Longest saved preset name, in characters.
@@ -445,6 +447,9 @@ pub struct TargetRow {
     /// Geometric altitude at [`ALTITUDE_SAMPLES`] instants evenly spaced from
     /// the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
     pub altitude_samples_deg: Vec<f64>,
+    /// The night's Moon penalty (spec 047 FR-022) at the same instants, for
+    /// the band that gives Img time; absent when `unknownReason` is set.
+    pub moon_penalty: Option<MoonPenaltySeries>,
     pub recommendation: Option<Recommendation>,
     #[cfg_attr(feature = "wire", specta(type = Option<String>), schemars(with = "Option<String>"))]
     #[serde(with = "iso_date::option")]

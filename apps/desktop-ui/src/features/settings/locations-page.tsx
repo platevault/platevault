@@ -25,7 +25,7 @@ import { ActionButton } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
 import { ActionError, type PageNotice, TableSkeleton } from "@/components/app/feedback"
 import { NumberField } from "@/components/app/fields"
-import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
@@ -131,6 +131,7 @@ function LowSpaceDialog({ record, open, onOpenChange }: { record: WorkflowSettin
   const label = m.settings_save()
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.status_low_space()}
@@ -138,7 +139,6 @@ function LowSpaceDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         id: "save-low-space",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => refusing(settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, storage: values }, record.revision)), LOW_SPACE_PATHS),
       }}
     >
@@ -150,7 +150,7 @@ function LowSpaceDialog({ record, open, onOpenChange }: { record: WorkflowSettin
         step={1}
         value={values.lowSpacePercent}
         onChange={(lowSpacePercent) => set({ lowSpacePercent: lowSpacePercent ?? Number.NaN }, ["percent"])}
-        error={shown(errors, "percent")}
+        field="percent" error={shown(errors, "percent")}
       />
     </FormDialog>
   )

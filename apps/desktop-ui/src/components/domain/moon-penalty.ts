@@ -5,7 +5,8 @@
  * name states. The limits come from the bindings' `MOON_PENALTY_THRESHOLDS`
  * and are passed in; nothing here holds a copy.
  */
-import type { MOON_PENALTY_THRESHOLDS } from "@/api/ipc"
+import { MOON_PENALTY_THRESHOLDS, type MoonPenaltySeries } from "@/api/ipc"
+import type { SparkNight } from "./sky-lines"
 
 export type MoonLimits = { -readonly [K in keyof typeof MOON_PENALTY_THRESHOLDS]: number }
 
@@ -50,4 +51,16 @@ export function summarise(samples: readonly PenaltySample[]) {
     median: sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2,
     notPossibleShare: samples.filter((s) => s.hardStop).length / samples.length,
   }
+}
+
+/** The registry's limits as the components take them. */
+export const MOON_LIMITS: MoonLimits = { ...MOON_PENALTY_THRESHOLDS }
+
+/** A wire series as the strip's night grid and samples; null for none, so a row without a position draws nothing. */
+export function penaltyOf(series: MoonPenaltySeries | null): { night: SparkNight; penalties: PenaltySample[] } | null {
+  if (!series || series.samples.length === 0) return null
+  const start = Date.parse(series.nightStartUtc)
+  const count = series.samples.length
+  const step = count > 1 ? (Date.parse(series.nightEndUtc) - start) / (count - 1) : 0
+  return { night: { samples: series.samples.map((_, i) => ({ ms: start + i * step })), from: 0, to: count - 1 }, penalties: series.samples }
 }

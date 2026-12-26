@@ -217,6 +217,26 @@ describe("Settings › Observing sites", () => {
   )
 
   it(
+    "keeps Add available with no name or coordinates: it focuses the Name field first and saves nothing (FR-046)",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      await screen.findByRole("rowheader", { name: "Test Alpha" })
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.tonight_add_site()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const add = within(dialog).getByRole("button", { name: m.tonight_add_site() })
+      expect(add).not.toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      const name = within(dialog).getByRole("textbox", { name: new RegExp(m.site_name()) })
+      expect(name).toHaveFocus()
+      expect(name).toBeInvalid()
+      expect(within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_latitude_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })).toBeInvalid()
+      expect(host.sent("planning_save_site")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "pre-fills a new site's zone from the computer's zone when the longitude is near it, and saves it",
     async () => {
       vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Europe/Amsterdam" } as Intl.ResolvedDateTimeFormatOptions)

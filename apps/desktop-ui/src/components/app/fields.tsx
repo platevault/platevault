@@ -616,7 +616,8 @@ export function ChoiceListField<V extends string>({ value, options, onChange, di
     <Field {...chrome}>
       {(control) =>
         options.length === 0 && empty ? (
-          <p id={control.id} className="text-sm text-muted-foreground">
+          // Focusable by script only, so a blocker on this field (FR-046) can move focus here.
+          <p id={control.id} tabIndex={-1} aria-invalid={control["aria-invalid"]} aria-describedby={control["aria-describedby"]} className="text-sm text-muted-foreground">
             {empty}
           </p>
         ) : (

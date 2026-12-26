@@ -206,6 +206,24 @@ describe("Sessions groups", { timeout: TEST_MS }, () => {
     )
   })
 
+  it("Rename group: an empty name is marked on the Name field, Rename stays enabled, the refusal focuses the field and writes nothing (063 FR-046)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    renderAt(`/projects/${P}`)
+    await user.click(await screen.findByRole("button", { name: m.actions_for({ name: "Rig · Framing 1" }) }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.project_group_rename()}`) }))
+    const dialog = await screen.findByRole("dialog", { name: m.common_rename_title({ name: "Rig · Framing 1" }) })
+    const name = within(dialog).getByRole("textbox", { name: new RegExp(m.newproject_field_name()) })
+    await user.clear(name)
+    const rename = within(dialog).getByRole("button", { name: m.project_group_rename() })
+    expect(rename).not.toHaveAttribute("aria-disabled", "true")
+    await user.click(rename)
+    expect(name).toHaveAttribute("aria-invalid", "true")
+    expect(name).toHaveAccessibleDescription(m.project_name_required())
+    expect(name).toHaveFocus()
+    expect(sent("project_rename_group")).toEqual([])
+  })
+
   /**
    * Marks the group, then clicks Undo, whose unmark `inverse` answers; returns how often the inputs were read before the Undo.
    * The library is stateful: `project_inputs` reads what the writes stored, and `inverse` gets `applyUndo` to commit the unmark before it answers.

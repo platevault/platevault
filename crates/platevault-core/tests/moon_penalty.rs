@@ -6,7 +6,9 @@
 //! hard stop in Moon age and SQM, limits read from the argument and not from a
 //! constant, and the per-sample series against an independent recomputation.
 
-use platevault_core::planning::{moon_penalty, moon_penalty_series, MoonSample, NightContext};
+use platevault_core::planning::{
+    moon_penalty, moon_penalty_series, moon_penalty_wire_series, MoonSample, NightContext,
+};
 use platevault_core::{
     Darkness, MoonCriterion, ObservingSite, PlanCriteria, Provenance, SkyCoordinates,
     TargetCandidate, TargetRecord, ALTITUDE_SAMPLES,
@@ -200,4 +202,30 @@ fn series_reads_the_topocentric_moon_at_each_altitude_sample() {
         assert!(!got.assumed);
     }
     assert!(0 < up && up < ALTITUDE_SAMPLES, "{up} Moon-up samples");
+}
+
+/// The wire series carries each penalty with its instant's separation and
+/// altitude, over the night's span, and agrees with the plain series.
+#[test]
+fn wire_series_matches_the_series_and_spans_the_night() {
+    let site = site(FLOOR);
+    let criteria = PlanCriteria {
+        min_altitude_deg: 30.0,
+        darkness: Darkness::Astronomical,
+        moon: MoonCriterion::None,
+        min_duration_minutes: 30,
+    };
+    let context = NightContext::new(&site, date!(2026 - 12 - 22), &criteria).unwrap();
+    let t = MOON_PENALTY_THRESHOLDS;
+    let plain = moon_penalty_series(&context, &crab(), &site, &HA_7, &t).unwrap().unwrap();
+    let wire = moon_penalty_wire_series(&context, &crab(), &site, &HA_7, &t).unwrap().unwrap();
+    assert_eq!(wire.night_start_utc, context.bounds().start);
+    assert_eq!(wire.night_end_utc, context.bounds().end);
+    assert_eq!(wire.samples.len(), plain.len());
+    for (sample, penalty) in wire.samples.iter().zip(&plain) {
+        assert_eq!(sample.multiplier, penalty.multiplier);
+        assert_eq!(sample.hard_stop, penalty.hard_stop);
+        assert!(sample.separation_deg.is_some_and(|s| (0.0..=180.0).contains(&s)));
+        assert!(sample.altitude_deg.is_some_and(|a| (-90.0..=90.0).contains(&a)));
+    }
 }

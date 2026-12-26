@@ -8557,5 +8557,6 @@
   "moon_penalty_not_possible": "Impossível",
   "moon_penalty_legend": "Rampa: 1x verde, {good}x âmbar, {failing}x vermelho. Impossível acima de {notPossible}x ou com a Lua a menos de {separation}°",
   "moon_penalty_costs": "custa {multiplier} esta noite",
+  "moon_penalty_label": "Penalidade da Lua",
   "location_retired_results_notice_dismiss": "Dispensar"
 }
