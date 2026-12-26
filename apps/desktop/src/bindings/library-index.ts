@@ -9424,20 +9424,6 @@ export type ModeIncompatible = {
  */
 export type MoonCriterion = { kind: "none" } | { kind: "below_horizon" } | { kind: "min_separation"; minSeparationDeg: number | null };
 
-/**  The Moon's phase in eight named sectors of 45 degrees of Sun-Moon elongation. */
-export type MoonPhase = "new" | "waxing_crescent" | "first_quarter" | "waxing_gibbous" | "full" | "waning_gibbous" | "last_quarter" | "waning_crescent";
-
-/**
- *  A night's Moon penalty per sample for one Target and filter: the samples
- *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
- *  instants of the altitude samples. Empty when the Target has no position.
- */
-export type MoonPenaltySeries = {
-	nightStartUtc: string,
-	nightEndUtc: string,
-	samples: MoonPenaltySample[],
-};
-
 /**
  *  One night sample of a Moon penalty series: the penalty with what the
  *  strip's tooltip states about the instant.
@@ -9451,6 +9437,20 @@ export type MoonPenaltySample = {
 	/**  The Target's geometric altitude, degrees. */
 	altitudeDeg: number | null,
 };
+
+/**
+ *  A night's Moon penalty per sample for one Target and filter: the samples
+ *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+ *  instants of the altitude samples. Empty when the Target has no position.
+ */
+export type MoonPenaltySeries = {
+	nightStartUtc: string,
+	nightEndUtc: string,
+	samples: MoonPenaltySample[],
+};
+
+/**  The Moon's phase in eight named sectors of 45 degrees of Sun-Moon elongation. */
+export type MoonPhase = "new" | "waxing_crescent" | "first_quarter" | "waxing_gibbous" | "full" | "waning_gibbous" | "last_quarter" | "waning_crescent";
 
 /**
  *  The Moon numbers of a goal's usable window (spec 047 FR-022, FR-023): the
