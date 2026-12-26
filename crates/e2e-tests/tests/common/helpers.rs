@@ -1322,6 +1322,7 @@ mod window_state_tests {
     /// `library_shell`'s `each_data_directory_names_its_own_webview_store`, so
     /// drift on either side fails a Linux test.
     #[test]
+    #[cfg(unix)] // `/` canonicalizes to a drive-letter path on Windows; the store is macOS-only.
     fn keyed_store_uuid_is_pinned_for_a_fixed_data_dir() {
         let path = keyed_store_path(
             std::path::Path::new("/h"),
