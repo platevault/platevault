@@ -43,6 +43,10 @@ fn site(
         created_at: "2026-10-01T10:00:00Z".into(),
         updated_at: "2026-10-01T10:00:00Z".into(),
         obstruction_floor_deg: 0.0,
+        bortle_class: None,
+        sqm_override: None,
+        effective_sqm: 20.0,
+        sqm_source: platevault_model::SqmSource::Assumed,
     }
 }
 

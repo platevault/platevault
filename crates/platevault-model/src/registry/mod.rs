@@ -7,6 +7,7 @@
 //! file retypes it. A new registry constant adds one line here.
 
 pub mod moon_avoidance;
+pub mod sky_darkness;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -33,6 +34,9 @@ pub fn exports() -> Vec<(&'static str, Value)> {
         ("STANDARD_WIDTHS_NM", value(&STANDARD_WIDTHS_NM)),
         ("NAMED_PASSBANDS", value(&NAMED_PASSBANDS)),
         ("STANDARD_FILTERS", value(&STANDARD_FILTERS)),
+        ("BORTLE_CLASSES", value(&sky_darkness::BORTLE_CLASSES)),
+        ("ASSUMED_BORTLE_CLASS", value(&sky_darkness::ASSUMED_BORTLE_CLASS)),
+        ("SQM_OVERRIDE_RANGE", value(&sky_darkness::SQM_OVERRIDE_RANGE)),
         (
             "PASSBAND_LIMITS",
             json!({

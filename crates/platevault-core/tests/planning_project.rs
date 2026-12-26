@@ -34,6 +34,8 @@ const NIGHT: Date = date!(2026 - 10 - 10);
 
 async fn site(library: &Library, name: &str) -> Uuid {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: name.into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,
