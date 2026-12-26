@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // The sky darkness field: nine registry rows, the assumed state, the outside-class note and the refused SQM.
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { BORTLE_CLASSES, SQM_OVERRIDE_RANGE } from "@/api/ipc"
@@ -46,6 +46,13 @@ describe("SkyDarknessField", () => {
     expect(sqmOverrideError(m, SQM_OVERRIDE_RANGE.max)).toBeUndefined()
     expect(sqmOverrideError(m, SQM_OVERRIDE_RANGE.max + 0.01)).toBeDefined()
     expect(sqmOverrideError(m, null)).toBeUndefined()
+  })
+
+  it("reports a typed SQM measurement", async () => {
+    const onChange = vi.fn()
+    render(<SkyDarknessField {...props} onChange={onChange} />)
+    fireEvent.change(screen.getByRole("spinbutton", { name: m.site_sqm_override_field() }), { target: { value: "21" } })
+    expect(onChange).toHaveBeenLastCalledWith({ sqmOverride: 21 })
   })
 
   it("reports a chosen class and a cleared one", async () => {

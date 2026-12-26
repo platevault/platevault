@@ -303,6 +303,23 @@ describe("Settings › Observing sites", () => {
   )
 
   it(
+    "saves a site's Bortle class and typed SQM measurement through the dialog",
+    async () => {
+      const host = serve([{ ...site("a", "Test Alpha"), bortleClass: 4 }], "a")
+      const user = renderAt("/settings/sites")
+      const row = (await screen.findByRole("rowheader", { name: "Test Alpha" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Test Alpha/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.type(within(dialog).getByRole("spinbutton", { name: m.site_sqm_override_field() }), "21")
+      await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
+      await waitFor(() => expect(host.sent("planning_save_site")).toHaveLength(1))
+      expect((host.sent("planning_save_site")[0] as { site: { bortleClass: number; sqmOverride: number } }).site).toMatchObject({ bortleClass: 4, sqmOverride: 21 })
+    },
+    TEST_MS,
+  )
+
+  it(
     "round-trips a site's zone through an edit",
     async () => {
       const host = serve([site("a", "Test Alpha")], "a")
