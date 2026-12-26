@@ -30,7 +30,7 @@ import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
-import { failureMessage, readFailureMessage } from "@/components/app/run-result"
+import { failureMessage, isConflict, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -330,7 +330,7 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
         library.projectSetViewSettings(projectId, revision, { mode, profileId: profileId === "" ? null : profileId, parent, keywords: current ? { group: group.trim(), panel: panel.trim() } : settings.keywords }),
       )
       // A stale draft is never sent again on the new revision: the dialog closes on the re-read and says why.
-      if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
+      if (isConflict(result)) {
         toast({ message: failureMessage(m, result.failure) })
         onClose()
       }

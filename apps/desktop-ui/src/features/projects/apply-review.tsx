@@ -10,6 +10,7 @@ import type { KeyValueItem } from "@/components/app/data"
 import { Section } from "@/components/app/page"
 import { BoxTable } from "@/components/app/box"
 import type { Column } from "@/components/app/contracts"
+import { calibrationKindText } from "@/components/domain/calibration-model"
 import { formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pathText } from "./words"
@@ -20,9 +21,6 @@ function rootText(m: Messages, root: NonNullable<ApplyPreview_Serialize["project
   return m.apply_review_root_unrelated()
 }
 
-function kindText(m: Messages, kind: CalibrationPlaced_Serialize["kind"]): string {
-  return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
-}
 
 /** The review's key-value rows, in the order the sheet shows them; a fact the read did not carry adds no row. */
 export function reviewItems(m: Messages, preview: ApplyPreview_Serialize): KeyValueItem[] {
@@ -44,7 +42,7 @@ export function CalibrationPlacedSection({ placed }: { placed: readonly Calibrat
   if (placed.length === 0) return null
   const rows = placed.map((p, i) => ({
     id: String(i),
-    text: (p.master ? m.apply_review_cal_master : m.apply_review_cal_files)({ kind: kindText(m, p.kind), night: p.night ? formatNight(p.night) : "–", count: formatCount(p.entries) }),
+    text: (p.master ? m.apply_review_cal_master : m.apply_review_cal_files)({ kind: calibrationKindText(m, p.kind), night: p.night ? formatNight(p.night) : "–", count: formatCount(p.entries) }),
   }))
   const columns: Column<(typeof rows)[number]>[] = [{ id: "text", header: m.apply_review_calibration(), cell: (r) => r.text, sortValue: (r) => r.text, rowHeader: true, truncate: true }]
   return (

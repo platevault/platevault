@@ -46,7 +46,7 @@ import { ReadinessBadge } from "@/components/domain/readiness-badge"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { StepPage } from "@/components/templates/step-page"
 import type { Messages } from "@/lib/i18n"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { nextInQueue, readReviewQueue } from "./review-queue"
 import { admissionReadiness } from "./words"
@@ -197,7 +197,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     label: m.session_confirm_rig(),
     unavailable: chosenRig
       ? undefined
-      : { action: m.actions_blocked({ action: m.session_confirm_rig() }), reason: equipment.error ? readError(m, equipment.error) : equipment.isPending ? m.home_reading() : m.session_choose_a_rig(), blockers: [] },
+      : { action: m.actions_blocked({ action: m.session_confirm_rig() }), reason: equipment.error ? readFailureText(m, equipment.error) : equipment.isPending ? m.home_reading() : m.session_choose_a_rig(), blockers: [] },
     run: () => (chosenRig ? homeWrite(client, () => library.libraryConfirmEquipment([expectedSession(session)], chosenRig.id)) : undefined),
   }
   const stepState = (step: IntakeStep): FlowStep["state"] => {
@@ -263,7 +263,7 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
       step={
         <>
           {refreshError}
-          {finishError ? <ActionError message={readError(m, finishError)} onRetry={onFinished} /> : null}
+          {finishError ? <ActionError message={readFailureText(m, finishError)} onRetry={onFinished} /> : null}
           {body}
         </>
       }
@@ -306,6 +306,8 @@ function TargetStep({ session, target, onTarget, change, siblings, unticked, onU
       return saved
     },
   }
+  // "No OBJECT" is only true when no frame names one; with an OBJECT and no match, say which.
+  const frameObject = objectOf(session) === null ? null : (session.detail.assets[0]?.effective.object ?? "").trim()
   const needle = query.trim()
   const results = useQuery({ ...searchTargetsQuery(needle), enabled: needle !== "" })
   const hits = results.data ?? []
@@ -367,7 +369,7 @@ function TargetStep({ session, target, onTarget, change, siblings, unticked, onU
           getRowId={(r) => r.candidate.id}
           rowLabel={(r) => r.candidate.designation}
           primaryRowAction={(r) => (target?.id === r.candidate.id ? null : { id: "use", label: m.import_use_this_target(), run: () => onTarget(chosenFrom(r.candidate)) })}
-          empty={m.session_no_object()}
+          empty={frameObject === null ? m.session_no_object() : m.session_object_is({ object: frameObject })}
         />
       </Section>
     </>
@@ -430,7 +432,7 @@ function RigStep({ session, equipment, suggested, rigId, onRig, locked, change }
     <>
       <Section title={m.session_rig_status()} actions={change ? <ActionBar actions={[change]} /> : undefined}>
         {equipment.error ? (
-          <ActionError message={readError(m, equipment.error)} onRetry={() => void equipment.refetch()} />
+          <ActionError message={readFailureText(m, equipment.error)} onRetry={() => void equipment.refetch()} />
         ) : equipment.isPending ? (
           field(true, m.common_loading())
         ) : saved.length === 0 ? (
