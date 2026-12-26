@@ -28,6 +28,9 @@ import { settingsWrite } from "./queries"
 import { formatValues, parseValues } from "./rig-filter-text"
 import { rigLink } from "./rig-history"
 
+/** The most characters a filter's name takes: the library refuses a longer one (`MAX_FILTER_NAME_CHARS`). */
+export const FILTER_NAME_MAX = 24
+
 const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
@@ -262,12 +265,18 @@ interface FilterDraft {
 const FILTER_FIELDS = ["name", "matchValues", "bands"] as const satisfies readonly (keyof FilterDraft)[]
 const FILTER_PATHS: FieldPaths<keyof FilterDraft> = { name: "name", matchValues: "matchValues", bands: "bands" }
 
-const filterDraftOf = (f: FilterRecord | null): FilterDraft => ({ createId: f ? null : crypto.randomUUID(), name: f?.name ?? "", matchValues: f ? formatValues(f.matchValues) : "", bands: f ? [...f.bands] : [] })
+/** A new filter may start from a FILTER value the user is mapping: its name and matched value. */
+const filterDraftOf = (f: FilterRecord | null, from?: string): FilterDraft => ({
+  createId: f ? null : crypto.randomUUID(),
+  name: f?.name ?? from?.slice(0, FILTER_NAME_MAX) ?? "",
+  matchValues: f ? formatValues(f.matchValues) : from ? formatValues([from]) : "",
+  bands: f ? [...f.bands] : [],
+})
 
-export function FilterDialog({ record, gone, open, onOpenChange }: DialogProps<FilterRecord>) {
+export function FilterDialog({ record, gone, open, onOpenChange, from }: DialogProps<FilterRecord> & { from?: string }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, shown, refusing } = useDialogForm<FilterDraft>(open, () => filterDraftOf(record))
+  const { values, set, shown, refusing } = useDialogForm<FilterDraft>(open, () => filterDraftOf(record, from))
   const held = useHeldSave<FilterDraft, RecordAt, FilterRecord>(() => ({ draft: values, at: { id: record?.id ?? values.createId, revision: record?.revision ?? null } }))
   const label = m.settings_save()
   const errors = { name: values.name.trim() ? undefined : m.settings_name_required(), bands: values.bands.length > 0 ? undefined : m.equipment_pick_band() }
@@ -300,7 +309,7 @@ export function FilterDialog({ record, gone, open, onOpenChange }: DialogProps<F
       confirm={{ id: "save-filter", label, kind: "primary", run: () => refusing(save(), FILTER_PATHS) }}
     >
       {gone && record ? <DeletedElsewhere name={record.name} /> : null}
-      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} autoFocus />
+      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} field="name" error={shown(errors, "name")} autoFocus />
       <TextField label={m.equipment_matches_filter()} placeholder={m.equipment_matches_example()} value={values.matchValues} onChange={(matchValues) => set({ matchValues })} field="matchValues" error={shown(errors, "matchValues")} />
       <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} onChange={(bands) => set({ bands })} field="bands" error={shown(errors, "bands")} />
     </FormDialog>

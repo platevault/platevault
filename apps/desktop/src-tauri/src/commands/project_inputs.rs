@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use platevault_core::layout::{group_name_keys, GroupNameKeys};
 use platevault_core::library::Library;
 use platevault_core::projects::{ProjectInputs, SessionToAdd};
 use platevault_core::{
@@ -211,6 +212,22 @@ pub async fn project_rename_group(
         .map_err(fail(Some(project_id)))
 }
 
+/// The keys each candidate group name is compared by (PRJ-FR-27), in the
+/// order given: `None` for a name the Library would refuse (blank, a control
+/// character, no folder name left, a Windows device name). A client that offers
+/// a default name skips the `None` ones and the ones whose keys a group already
+/// holds, so it never ports the normaliser.
+///
+/// # Errors
+/// This read has no runtime failure; a refused name is `None`.
+#[tauri::command]
+#[specta::specta]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri decodes the arguments by value
+pub fn project_group_name_keys(names: Vec<String>) -> Vec<Option<GroupNameKeys>> {
+    names.iter().map(|name| group_name_keys(name).ok()).collect()
+}
+
 /// Mark a group a mosaic panel, or not. Marking names it `name`, or by
 /// default "Panel N" from its sessions' capture name; unmarking keeps the
 /// name unless one is given.
@@ -300,4 +317,24 @@ pub async fn project_set_view_settings(
         .set_project_view_settings(project_id, expected_revision, &settings)
         .await
         .map_err(fail(Some(project_id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_group_name_keys;
+
+    #[test]
+    fn group_name_keys_answer_each_name_in_order_and_refuse_the_unusable() {
+        let keys = project_group_name_keys(vec![
+            "Caf\u{e9} \u{b7} Framing 2".to_owned(),
+            "Cafe\u{301} \u{b7} Framing 2".to_owned(),
+            "CON".to_owned(),
+            "   ".to_owned(),
+        ]);
+        assert_eq!(keys.len(), 4);
+        assert_eq!(keys[0], keys[1], "NFC and NFD of one name share keys");
+        assert_eq!(keys[0].as_ref().unwrap().folder_key, "cafe-framing-2");
+        assert!(keys[2].is_none(), "a Windows device name is refused");
+        assert!(keys[3].is_none(), "a blank name is refused");
+    }
 }

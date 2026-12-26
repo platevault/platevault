@@ -18,6 +18,7 @@ path = "src/bin/schema-agreement-test.rs"
 [dependencies]
 calibration_core = { package = "calibration-match", path = "../../calibration/core" }
 domain_core = { path = "../../domain/core" }
+metadata_core = { path = "../../metadata/core", features = ["wire"] }
 # The library-shell request DTOs (`library_requests`) convert into these
 # model types.
 platevault_model = { path = "../../platevault-model" }

@@ -29,7 +29,8 @@ import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { KEYWORD, type Keyword, keywordText } from "@/lib/keywords"
-import { Read, readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { Read } from "./parts"
 import { invalidateSettingsReads, namingQuery, settingsWrite, workflowQuery } from "./queries"
 
 function frameTypeText(m: Messages, type: NamingFrameType): string {
@@ -77,7 +78,7 @@ function templateError(m: Messages, error: unknown): string {
     names_no_folder: m.naming_template_error_names_no_folder(),
   }
   const reason = field?.startsWith("template.") ? reasons[field.slice("template.".length)] : undefined
-  return reason ?? readError(m, error)
+  return reason ?? readFailureText(m, error)
 }
 
 interface KeywordRow {

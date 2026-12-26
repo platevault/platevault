@@ -265,7 +265,7 @@ function profileErrors(m: Messages, values: ProfileDraft, others: readonly Profi
   }
 }
 
-function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile: Profile | null; seed: DetectedApplication | null; others: readonly Profile[]; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ProfileDialog({ profile, seed, others, open, onOpenChange, onSaved }: { profile: Profile | null; seed: DetectedApplication | null; others: readonly Profile[]; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<ProfileDraft, ProfileField>(open, () => ({
@@ -306,7 +306,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
         id: "save-profile",
         label,
         kind: "primary",
-        run: () => refusing(settingsWrite(client, () => (profile ? library.prepareProfileUpdate(profile.id, profile.revision, input()) : library.prepareProfileCreate(input()))), PROFILE_PATHS),
+        run: () => refusing(settingsWrite(client, () => (profile ? library.prepareProfileUpdate(profile.id, profile.revision, input()) : library.prepareProfileCreate(input()))).then((r) => (r.ok && onSaved?.(), r)), PROFILE_PATHS),
       }}
     >
       <TextField label={m.apps_name()} value={values.name} onChange={(name) => set({ name, named: name.trim() !== "" }, ["name"])} field="name" error={shown(errors, "name")} autoFocus />

@@ -51,6 +51,8 @@ mod equipment_inventory;
 
 #[path = "equipment_records.rs"]
 mod equipment_records;
+#[path = "filter_aliases.rs"]
+mod filter_aliases;
 
 #[path = "equipment_submissions.rs"]
 mod equipment_submissions;
@@ -138,6 +140,9 @@ mod settings_activity;
 
 #[path = "settings_audit.rs"]
 mod settings_audit;
+
+#[path = "site_darkness.rs"]
+mod site_darkness;
 
 #[path = "setup_state.rs"]
 mod setup_state;

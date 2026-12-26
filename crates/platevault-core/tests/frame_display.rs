@@ -285,7 +285,8 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
         let image = &thumbnail.image;
         assert_eq!((image.plane, image.level, image.width, image.height), (0, 1, 150, 100));
         assert!(image.width.max(image.height) <= THUMBNAIL_SIDE);
-        assert_eq!(BASE64.decode(&image.gray).unwrap().len(), 150 * 100);
+        assert_eq!(image.channels, 1, "a mono frame stays gray");
+        assert_eq!(BASE64.decode(&image.data).unwrap().len(), 150 * 100);
         assert_eq!(image.applied_stretch.kind, StretchKind::Auto, "a display stretch");
     }
     assert_eq!(shelf.thumbnail_rows().await, 2);
@@ -316,7 +317,7 @@ async fn thumbnail_cached_by_sha_and_redecoded_on_change() {
     let redecoded = ready(settled(shelf.review(), &ids).await);
     assert_eq!(redecoded[0].sha256, digest.sha256);
     assert_ne!(redecoded[0].sha256, cached[0].sha256);
-    assert_ne!(redecoded[0].image.gray, cached[0].image.gray, "decoded from the new bytes");
+    assert_ne!(redecoded[0].image.data, cached[0].image.data, "decoded from the new bytes");
     assert_eq!(redecoded[1], cached[1]);
 
     // An observation change: a rewrite with a new mtime, recorded by a scan.
@@ -355,7 +356,7 @@ async fn thumbnail_renders_the_requested_display_stretch() {
             (StretchKind::Linear, 0.0, 4000.0)
         );
         assert_eq!(thumbnail.sha256, earlier.sha256, "the same bytes");
-        assert_ne!(thumbnail.image.gray, earlier.image.gray, "rendered under the stretch");
+        assert_ne!(thumbnail.image.data, earlier.image.data, "rendered under the stretch");
     }
     assert_eq!(shelf.thumbnail_rows().await, 2, "one cached thumbnail per frame");
     let again = ready(shelf.review().thumbnails(&ids, &linear).await.unwrap());
@@ -370,8 +371,8 @@ async fn thumbnail_renders_the_requested_display_stretch() {
     );
     let back = ready(settled_under(shelf.review(), &ids, &Stretch::Auto).await);
     assert_eq!(
-        back.iter().map(|thumbnail| &thumbnail.image.gray).collect::<Vec<_>>(),
-        auto.iter().map(|thumbnail| &thumbnail.image.gray).collect::<Vec<_>>()
+        back.iter().map(|thumbnail| &thumbnail.image.data).collect::<Vec<_>>(),
+        auto.iter().map(|thumbnail| &thumbnail.image.data).collect::<Vec<_>>()
     );
 
     let refused =
@@ -623,7 +624,7 @@ async fn histogram_bins_linear_plane_independent_of_stretch() {
         Stretch::Mtf { shadows: 0.0, midtones: 0.1, highlights: 1.0 },
         Stretch::Auto,
     ] {
-        grays.push(review.preview_tile(&tile(stretch)).await.unwrap().gray);
+        grays.push(review.preview_tile(&tile(stretch)).await.unwrap().data);
     }
     grays.dedup();
     assert_eq!(grays.len(), 4, "each stretch renders differently");
@@ -712,4 +713,102 @@ async fn repeated_thumbnail_requests_store_one_decode_per_digest() {
     let mut rows = shelf.thumbnail_decodes().await;
     rows.sort();
     assert_eq!(rows, expected, "one row per frame, written by its one decode");
+}
+
+/// The limits the model exports to the bindings are the limits the renderer
+/// enforces (PIX-FR-30).
+#[test]
+fn exported_preview_limits_match_the_renderer() {
+    assert_eq!(MAX_TILE_SIDE, platevault_pixels::display::MAX_TILE_SIDE);
+    assert_eq!(MAX_TILE_LEVEL, platevault_pixels::display::MAX_LEVEL);
+    assert_eq!(THUMBNAIL_SIDE, platevault_pixels::display::THUMBNAIL_SIDE);
+}
+
+/// An unsigned 16-bit RGGB frame whose four sites of cell (cx, cy) all read
+/// `1000 + 10 * cx + 100 * cy`, so a pixel's value names its cell.
+fn write_rggb_frame(path: &Path, width: u32, height: u32) {
+    let values: Vec<f64> = (0..width * height)
+        .map(|i| f64::from(1000 + 10 * ((i % width) / 2) + 100 * ((i / width) / 2)))
+        .collect();
+    let samples = quantize(&values, StoredFormat::I16, BZERO);
+    let mut cards = header(0);
+    cards.push(("BAYERPAT", "'RGGB'".into()));
+    let bytes = write_fits(&FitsImage {
+        width,
+        height,
+        channels: 1,
+        samples: &samples,
+        scaling: BZERO,
+        blank: None,
+        cards: &cards,
+    })
+    .unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// PIX-AC-41: the tile IPC returns 3 channels for an RGGB frame and 1 for a
+/// mono frame, and a gray thumbnail cached by an earlier pipeline is decoded
+/// again once as colour.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn colour_frame_tiles_and_thumbnails_carry_three_channels() {
+    let mut shelf = Shelf::new(|root| {
+        write_rggb_frame(&root.join("Ha_rggb.fits"), 64, 48);
+        fits_u16(&root.join("Ha_mono.fits"), 64, 48, &vec![1500.0; 64 * 48], 1);
+        vec!["Ha_rggb.fits".into(), "Ha_mono.fits".into()]
+    })
+    .await;
+    let ids = shelf.assets();
+    let tile = |asset, sha256: &str, width, height| TileRequest {
+        asset_id: asset,
+        sha256: sha256.into(),
+        plane: 0,
+        level: 0,
+        x: 0,
+        y: 0,
+        width,
+        height,
+        stretch: Stretch::Linear { black: 1000.0, white: 1500.0 },
+    };
+
+    let rggb = shelf.review().open_frame(ids[0]).await.unwrap();
+    let colour = shelf.review().preview_tile(&tile(ids[0], &rggb.sha256, 32, 24)).await.unwrap();
+    assert_eq!((colour.channels, colour.width, colour.height), (3, 32, 24));
+    let data = BASE64.decode(&colour.data).unwrap();
+    assert_eq!(data.len(), 32 * 24 * 3);
+    // Cell (1, 2) holds 1000 + 10 + 200 = 1210: (1210 - 1000) / 500 * 255 = 107.1.
+    let at = (2 * 32 + 1) * 3;
+    assert_eq!(data[at..at + 3], [107, 107, 107]);
+    assert_eq!(colour.masks, None, "no output pixel is masked");
+
+    let mono = shelf.review().open_frame(ids[1]).await.unwrap();
+    let gray = shelf.review().preview_tile(&tile(ids[1], &mono.sha256, 64, 48)).await.unwrap();
+    assert_eq!((gray.channels, gray.width, gray.height), (1, 64, 48));
+    assert_eq!(BASE64.decode(&gray.data).unwrap().len(), 64 * 48);
+
+    // The thumbnail of the RGGB frame is the colour grid, 32 x 24.
+    let first = ready(settled(shelf.review(), &ids).await);
+    let thumbnail = &first[0].image;
+    assert_eq!((thumbnail.channels, thumbnail.width, thumbnail.height), (3, 32, 24));
+    assert_eq!(BASE64.decode(&thumbnail.data).unwrap().len(), 32 * 24 * 3);
+    assert_eq!(first[1].image.channels, 1);
+
+    // A thumbnail an earlier pipeline cached as gray is decoded again once.
+    let url = format!("sqlite://{}", shelf.database.display());
+    let mut conn = sqlx::SqliteConnection::connect(&url).await.unwrap();
+    let aged = sqlx::query(
+        "UPDATE frame_thumbnails SET pipeline = 1, channels = 1, data = zeroblob(16 * 12), \
+         width = 16, height = 12 WHERE asset_id = ?1",
+    )
+    .bind(ids[0].to_string())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(aged.rows_affected(), 1);
+    conn.close().await.unwrap();
+    shelf.reopen().await;
+    let again = shelf.review().thumbnails(&ids[..1], &Stretch::Auto).await.unwrap();
+    assert_eq!(again[0].state, ThumbnailState::Pending, "an old gray thumbnail is not served");
+    let rebuilt = ready(settled(shelf.review(), &ids[..1]).await);
+    assert_eq!((rebuilt[0].image.channels, rebuilt[0].image.width), (3, 32));
+    assert_eq!(shelf.thumbnail_rows().await, 2, "replaced, not added");
 }

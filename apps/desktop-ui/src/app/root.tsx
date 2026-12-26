@@ -8,7 +8,7 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider } from "@tanstack/react-router"
 import { AddRigProvider } from "./add-rig"
 import { AddPrerequisiteProvider } from "./add-prerequisite"
-import { AddCameraOverlay, AddLocationOverlay, AddSiteOverlay } from "@/features/settings/add-overlays"
+import { AddCameraOverlay, AddFilterToRigOverlay, AddLocationOverlay, AddSiteOverlay, LocateApplicationOverlay, ReconnectOverlay } from "@/features/settings/add-overlays"
 import { AddRigOverlay } from "@/features/settings/add-rig-overlay"
 import { AddToLibraryDialog } from "@/features/library/calibration-adopt"
 import { useRefreshOnLibraryChange } from "@/api/changes"
@@ -17,7 +17,7 @@ import { AdoptOfferDialogProvider, type AdoptOfferDialogProps } from "./adopt-of
 
 const AdoptOffer = ({ offer, onClose, onSettled }: AdoptOfferDialogProps) => <AddToLibraryDialog target={{ offer }} onClose={onClose} onSettled={onSettled} />
 
-const PREREQUISITES = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay }
+const PREREQUISITES = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay, application: LocateApplicationOverlay }
 
 function LibraryChanges() {
   useRefreshOnLibraryChange()

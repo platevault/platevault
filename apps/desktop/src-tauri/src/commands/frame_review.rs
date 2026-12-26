@@ -20,9 +20,9 @@ use platevault_core::frame_review::SessionReviewList;
 use platevault_core::library::Library;
 use platevault_core::{
     ConfirmedImport, CutoutRequest, DisplayName, FrameDetail, FramePreview, FrameStars, FrameState,
-    ImportReview, MeasurementRun, NameTemplate, NativePath, PreviewTile, RegionsRequest,
-    ReviewContext, ReviewFilter, ReviewList, ReviewMark, ReviewMarked, ReviewSort, Revision,
-    RowResolution, SampleRequest, SampleValue, SessionAdmission, StarCutouts, Stretch,
+    FrameTiles, FrameZone, ImportReview, MeasurementRun, NameTemplate, NativePath, PreviewTile,
+    RegionsRequest, ReviewContext, ReviewFilter, ReviewList, ReviewMark, ReviewMarked, ReviewSort,
+    Revision, RowResolution, SampleRequest, SampleValue, SessionAdmission, StarCutouts, Stretch,
     ThumbnailEntry, TileRequest,
 };
 use serde::Serialize;
@@ -220,6 +220,23 @@ pub async fn pix_frame_stars(
     asset_id: Uuid,
 ) -> Reply<FrameStars> {
     library.frame_review().frame_stars(asset_id).await.map_err(fail(Some(asset_id)))
+}
+
+/// Per-zone summaries of the valid record's stars: count, median FWHM,
+/// eccentricity, HFR and background, and mean angle, null below three fitted
+/// stars.
+///
+/// # Errors
+/// `NotFound` for an unknown asset; `InvalidInput` for too many zones or a
+/// zone that is not finite or has no area.
+#[tauri::command]
+#[specta::specta]
+pub async fn pix_frame_tiles(
+    library: State<'_, Arc<Library>>,
+    asset_id: Uuid,
+    zones: Vec<FrameZone>,
+) -> Reply<FrameTiles> {
+    library.frame_review().frame_tiles(asset_id, &zones).await.map_err(fail(Some(asset_id)))
 }
 
 /// Observed, fitted and residual arrays of one recorded star.

@@ -19,6 +19,7 @@ import { KeyValueList } from "@/components/app/data"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { toast } from "@/components/app/feedback"
+import { isRefusal } from "@/components/app/run-result"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { homeWrite } from "./queries"
@@ -92,7 +93,7 @@ export function CorrectMetadataDialog({ session, open, onOpenChange }: { session
             const result = await homeWrite(client, () => library.libraryConfirmMetadata(preview.id, expected))
             if (!result.ok) {
               // A refused plan is stale: preview the same value again against the frames as they are now.
-              if (result.failure.source === "library" && (result.failure.error.code === "conflict" || result.failure.error.code === "invalid_input")) setPreview(null)
+              if (isRefusal(result, "conflict", "invalid_input")) setPreview(null)
               return result
             }
             const successor = result.data.sessions[0]

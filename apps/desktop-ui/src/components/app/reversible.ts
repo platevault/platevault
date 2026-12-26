@@ -15,10 +15,10 @@
  * left, or refuses it as stale and changes nothing. This module never reads,
  * computes or supplies a before-image.
  */
-import type { ActionResult, ErrorResponse, UndoToken } from "@/api/ipc"
+import type { ActionResult, UndoToken } from "@/api/ipc"
 import { library } from "@/api/ipc"
 import type { Action } from "./contracts"
-import type { RunOutcome } from "./run-result"
+import { conflictError, type RunOutcome } from "./run-result"
 
 /** What Undo shows and runs: the outcome the notice names, and the inverse of the write. */
 export interface Reverse<T> {
@@ -92,16 +92,14 @@ export function reversible<T>(action: Omit<Action, "run" | "confirm" | "quick">,
   }
 }
 
-/** What the library holds is unknown after a lost reply: "changed elsewhere, review it", never "Retry" (the Undo notice is gone). */
-const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
-
 /**
  * An Undo's write answer for the notice. A lost reply (the library was unreachable) may still have committed, so the
- * affected state is read again first and the notice says the record may have changed instead of offering a Retry.
+ * affected state is read again first and the notice says the record may have changed instead of offering a Retry:
+ * what the library holds is unknown, so the answer is "changed elsewhere, review it", never "Retry" (the Undo notice is gone).
  */
 export async function afterUndo<T>(result: ActionResult<T>, reread: () => Promise<unknown>): Promise<ActionResult<T>> {
   if (result.ok) return result
   // The notice does not wait for the re-read, and a failed re-read does not hide the Undo's own answer.
   void Promise.resolve(reread()).catch((error: unknown) => console.warn("Undo re-read failed", error))
-  return result.failure.source === "ipc" ? { ok: false, failure: { source: "library", command: result.failure.command, error: CHANGED_ELSEWHERE } } : result
+  return result.failure.source === "ipc" ? { ok: false, failure: { source: "library", command: result.failure.command, error: conflictError({ retry: "review" }) } } : result
 }
