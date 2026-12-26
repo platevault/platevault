@@ -110,6 +110,31 @@ pub fn folder_token(name: &GroupName) -> Result<String, LibraryError> {
     token("group", name.as_str(), COMPONENT_LIMIT)
 }
 
+/// What two group names of one Project are compared by: the name itself and
+/// the folder it becomes.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type))]
+pub struct GroupNameKeys {
+    /// [`GroupName::key`], the key the Library refuses a duplicate name by.
+    pub name_key: String,
+    /// The lowercased [`folder_token`], the key two folders on a
+    /// case-insensitive volume clash by.
+    pub folder_key: String,
+}
+
+/// The keys a candidate group name is compared by, so a client offering a
+/// default name asks the Library instead of porting the rule (PRJ-FR-27).
+///
+/// # Errors
+/// `InvalidInput` for a blank name or a control character (as
+/// [`GroupName::new`]), and as [`folder_token`] when no folder name remains,
+/// the name is a Windows device name, or it is too long for one component.
+pub fn group_name_keys(candidate: &str) -> Result<GroupNameKeys, LibraryError> {
+    let name = GroupName::new(candidate)?;
+    Ok(GroupNameKeys { name_key: name.key(), folder_key: name_key(&folder_token(&name)?) })
+}
+
 /// A group's folder, `GROUP_<token>` or, for a mosaic panel, `PANEL_<token>`
 /// with the Project's keyword names (PREP-FR-16). The View has group folders
 /// only when the Project has several groups.
@@ -280,6 +305,26 @@ pub fn inside(path: &Path, folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_name_keys_fold_case_unicode_and_punctuation() {
+        let keys = |name: &str| group_name_keys(name).unwrap();
+        // NFC and NFD of the same name share both keys.
+        assert_eq!(keys("Caf\u{e9} \u{b7} Framing 2"), keys("Cafe\u{301} \u{b7} Framing 2"));
+        assert_eq!(keys("Rig A: Framing_2").folder_key, "rig-a-framing-2");
+        assert_eq!(keys("RIG A").name_key, "rig a");
+        // The folder key drops what WBPP does not accept; the name key keeps it.
+        assert_ne!(keys("Rig +").name_key, keys("Rig").name_key);
+        assert_eq!(keys("Rig +").folder_key, keys("Rig").folder_key);
+    }
+
+    #[test]
+    fn a_group_name_without_a_usable_folder_is_refused() {
+        for name in ["", "   ", "+++", "CON", "a\u{7}b"] {
+            assert!(group_name_keys(name).is_err(), "{name:?}");
+        }
+        assert!(group_name_keys(&"x".repeat(400)).is_ok(), "a long token is capped, not refused");
+    }
 
     #[test]
     fn a_kept_name_is_numbered_before_its_extension_from_two_on() {

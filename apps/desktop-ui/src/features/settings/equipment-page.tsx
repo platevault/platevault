@@ -37,7 +37,8 @@ import { deleteItem, FilterDialog, filterColumns, RecordSection, type RecordAt, 
 import { UnknownFilters } from "./equipment-unknown-filters"
 import { BuiltInFilters, UnmappedFilterValues } from "./filter-config"
 import { useHeldSave } from "./held-save"
-import { DeletedElsewhere, readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { DeletedElsewhere } from "./parts"
 import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
 import { RigDialog } from "./rig-dialog"
 import { RigFilterPicker } from "./rig-filter-picker"
@@ -118,7 +119,7 @@ const byId = (a: { id: string }, b: { id: string }) => a.id === b.id
  */
 function notReady(m: Messages, label: string, reads: readonly (UseQueryResult<unknown> | undefined)[]): Action["unavailable"] {
   const failed = reads.find((read) => read?.isError)
-  if (failed) return { action: m.actions_blocked({ action: label }), reason: readError(m, failed.error), blockers: [] }
+  if (failed) return { action: m.actions_blocked({ action: label }), reason: readFailureText(m, failed.error), blockers: [] }
   if (reads.some((read) => read?.data === undefined)) return { action: m.actions_blocked({ action: label }), reason: m.common_loading(), blockers: [] }
   return undefined
 }

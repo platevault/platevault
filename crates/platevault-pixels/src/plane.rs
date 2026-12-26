@@ -208,7 +208,56 @@ pub struct CfaEvidence {
     pub source: CfaSource,
 }
 
-/// What a plane holds. A CFA mosaic is shown as stored and never debayered.
+/// The colour of one CFA site.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CfaChannel {
+    Red,
+    Green,
+    Blue,
+}
+
+/// Where the 2x2 cells of a mosaic start and which colour each site has, in
+/// stored coordinates. Display-only (PIX-FR-24): measurement reads the mosaic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CfaPhase {
+    /// Column of the first whole cell, 0 or 1.
+    pub origin_x: u32,
+    /// Row of the first whole cell, 0 or 1.
+    pub origin_y: u32,
+    /// Top-left, top-right, bottom-left and bottom-right site of a cell.
+    pub sites: [CfaChannel; 4],
+}
+
+impl CfaEvidence {
+    /// The cell phase of a recorded RGGB, BGGR, GRBG or GBRG pattern, shifted
+    /// by XBAYROFF and YBAYROFF; a bottom-up ROWORDER flips the row phase.
+    /// `None` for any other or absent pattern. Offsets are reduced modulo 2,
+    /// so a hostile header value cannot overflow or index out of range.
+    #[must_use]
+    pub fn phase(&self) -> Option<CfaPhase> {
+        use CfaChannel::{Blue as B, Green as G, Red as R};
+        let sites = match self.pattern.as_deref()?.trim().to_ascii_uppercase().as_str() {
+            "RGGB" => [R, G, G, B],
+            "BGGR" => [B, G, G, R],
+            "GRBG" => [G, R, B, G],
+            "GBRG" => [G, B, R, G],
+            _ => return None,
+        };
+        let bottom_up = self
+            .row_order
+            .as_deref()
+            .is_some_and(|order| order.trim().eq_ignore_ascii_case("BOTTOM-UP"));
+        let parity = |offset: Option<i64>| u32::from(offset.unwrap_or(0).rem_euclid(2) == 1);
+        Some(CfaPhase {
+            origin_x: parity(self.x_offset),
+            origin_y: parity(self.y_offset) ^ u32::from(bottom_up),
+            sites,
+        })
+    }
+}
+
+/// What a plane holds. A CFA mosaic is measured as stored and never debayered;
+/// only the display-only colour tile reads its [`CfaEvidence::phase`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlaneKind {
     Mono,

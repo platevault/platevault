@@ -70,6 +70,12 @@ path = "tests/it.rs"
 name = "targets"
 path = "tests/targets.rs"
 
+# Its own binary: the keyword matching rules it saves are process-wide, and
+# every other test that saves workflow settings would reset them mid-test.
+[[test]]
+name = "keyword_matching"
+path = "tests/keyword_matching.rs"
+
 [features]
 # IPC type derives on the types that cross the library-shell boundary. Off by
 # default; only contracts_core and desktop_shell enable it.
@@ -89,6 +95,13 @@ test-pacing = []
 # is enabled only on `[dev-dependencies]` edges; `scripts/check-dev-surface-absent.sh`
 # fails a release feature graph that carries it.
 test-volumes = ["fs_file_handle_linux/test-volumes"]
+# The e2e test host's volume table (`inventory::e2e_volumes`): when
+# `PV_E2E_VOLUMES` names a JSON file, the paths it lists read as named volumes
+# and Import lists the removable ones, so the harness can eject and mount them
+# on a host with one disk. Unset, the host's own probes run. Reached only
+# through `desktop_shell/e2e`, which is on no release edge; the check in
+# `scripts/check-dev-surface-absent.sh` fails a release graph that carries it.
+e2e-volumes = []
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"

@@ -88,6 +88,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     id: "fields",
     components: [
       "Field",
+      "FieldBlockersProvider",
       "TextField",
       "TextAreaField",
       "FieldGroup",
