@@ -3,12 +3,12 @@
  * corners, the four edge centres and the centre, so tilt, coma and field
  * curvature show side by side. Each tile can overlay its stars' FWHM
  * (circles) and eccentricity (whiskers along the long axis), with the
- * medians of its zone (a quarter of the short side, anchored like the tile,
- * so a small tile still has enough stars); a tile softer than the centre by
+ * medians of its zone (a third of the short side, anchored like the tile, so
+ * the zone always covers the tile); a tile softer than the centre by
  * `SOFT_RATIO` reads as a warning, with its ratio. Display stretch applies to
- * the tiles; the values come from the linear star fits the host's `measure`
- * returns for each zone. The host swaps it in for a plate, so it also works
- * in fullscreen and Compare.
+ * the tiles; the values are the per-zone summaries the host passes in `stats`
+ * for `cornerZones(image)`, computed by the measurement crate. The host swaps
+ * it in for a plate, so it also works in fullscreen and Compare.
  */
 import { useEffect, useMemo, useRef } from "react"
 import { useMessages } from "@/app/preferences"
@@ -92,15 +92,22 @@ function tileName(m: Messages, id: TileId): string {
   }
 }
 
-/** The nine tiles of `size` source pixels, row by row from the top left, each measured over its zone. */
-function cornerTiles(image: Pick<PlateImage, "width" | "height">, measure: (zone: RegionRect) => RegionStats, size: number): Tile[] {
-  const zone = Math.max(size, Math.floor(Math.min(image.width, image.height) / 4))
+/** The nine zones the grid reads its values from, row by row from the top left: a third of the short side, anchored like the tiles. */
+export function cornerZones(image: Pick<PlateImage, "width" | "height">): RegionRect[] {
+  const zone = Math.floor(Math.min(image.width, image.height) / 3)
+  const at = (extent: number) => [0, Math.floor((extent - zone) / 2), extent - zone]
+  return ROWS.flatMap((_, j) => COLS.map((_, i) => ({ x0: at(image.width)[i]!, y0: at(image.height)[j]!, width: zone, height: zone })))
+}
+
+const NO_STARS: RegionStats = { stars: [], fwhmPx: null, eccentricity: null }
+
+/** The nine tiles of `size` source pixels, row by row from the top left, each with the stats of its zone. */
+function cornerTiles(image: Pick<PlateImage, "width" | "height">, stats: readonly RegionStats[], size: number): Tile[] {
   const at = (span: number, extent: number) => [0, Math.floor((extent - span) / 2), extent - span]
   return ROWS.flatMap((row, j) =>
     COLS.map((col, i) => {
       const rect = { x0: at(size, image.width)[i]!, y0: at(size, image.height)[j]!, width: size, height: size }
-      const area = { x0: at(zone, image.width)[i]!, y0: at(zone, image.height)[j]!, width: zone, height: zone }
-      return { id: `${row}-${col}` as const, rect, stats: measure(area) }
+      return { id: `${row}-${col}` as const, rect, stats: stats[j * COLS.length + i] ?? NO_STARS }
     }),
   )
 }
@@ -111,8 +118,8 @@ const eccText = (v: number | null) => (v === null ? "–" : formatDecimal(v, 2))
 export interface CornerGridProps {
   /** The frame's pixels; the tiles draw their windows at 1:1. */
   image: PlateImage
-  /** The star fits of one zone; keep it stable (memoise it on the frame), the tiles re-measure when it changes. */
-  measure: (zone: RegionRect) => RegionStats
+  /** The summaries of `cornerZones(image)`, in that order; null while they load (the tiles show "–"). Keep it stable. */
+  stats: readonly RegionStats[] | null
   stretch: Stretch
   overlay: CornerOverlay
   /** Names the frame: "Light_0001.fits". */
@@ -120,12 +127,12 @@ export interface CornerGridProps {
 }
 
 /** The nine tiles, centred in the space the host gives; nothing shows until a tile fits at its minimum size. */
-export function CornerGrid({ image, measure, stretch, overlay, label }: CornerGridProps) {
+export function CornerGrid({ image, stats, stretch, overlay, label }: CornerGridProps) {
   const m = useMessages()
   const [ref, size] = useSize<HTMLDivElement>()
   const fit = Math.floor((Math.min(size.width, size.height) - PAD * 2 - GAP * 2) / 3)
   const tile = Math.min(MAX_TILE, fit, Math.floor(Math.min(image.width, image.height) / 3))
-  const tiles = useMemo(() => (tile >= MIN_TILE ? cornerTiles(image, measure, tile) : []), [image, measure, tile])
+  const tiles = useMemo(() => (tile >= MIN_TILE ? cornerTiles(image, stats ?? [], tile) : []), [image, stats, tile])
   const centre = tiles[4]?.stats.fwhmPx ?? null
   return (
     <div ref={ref} className="relative min-h-0 min-w-0 flex-1 rounded-[3px] bg-mount shadow-[inset_0_0_0_1px_var(--border),0_1px_2px_oklch(0_0_0/0.22)]" data-plate-mount>

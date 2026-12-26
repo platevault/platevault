@@ -32,7 +32,7 @@ tempfile = { workspace = true }
 # `lifecycle.transition.apply`'s requestId is a real `Uuid` (contracts_core::
 # lifecycle::TransitionRequest), unlike most other request ids (plain
 # String) — a hand-crafted non-hex placeholder fails IPC deserialization.
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
 # Pre-warm the resolve cache once per shard to eliminate the 13k-row seed
 # load from every individual E2E app boot (bead astro-plan-v84u).
 targeting_resolver = { path = "../targeting/resolver" }

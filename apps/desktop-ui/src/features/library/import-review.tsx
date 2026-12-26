@@ -24,8 +24,8 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { FolderPlus } from "lucide-react"
 import { useState } from "react"
-import { type ActionResult, type ImportCalibrationInput_Serialize, type ImportCameraOption, type ImportDestination, type ImportItem, type ImportKindReview_Serialize, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, type InputKind, library, type NamingFrameType } from "@/api/ipc"
-import { useAddPrerequisite } from "@/app/add-prerequisite"
+import { type ActionResult, type ImportCalibrationInput_Serialize, type ImportCameraOption, type ImportDestination, type ImportItem, type ImportKindReview_Serialize, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
+import { useAddFilter, useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionBar, ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
@@ -37,6 +37,7 @@ import { SegmentedField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { failureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
+import { calibrationKindText, noKindText } from "@/components/domain/calibration-model"
 import { formatBytes, formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { importWrite } from "./queries"
@@ -201,8 +202,6 @@ function sessionName(m: Messages, s: ImportSession_Serialize): string {
   return [s.object ?? m.session_no_object(), s.filter ?? "–", ...(s.exposureSeconds !== null ? [formatExposure(s.exposureSeconds)] : []), ...(s.night ? [formatNight(s.night)] : [])].join(" · ")
 }
 
-const kindName = (m: Messages, k: InputKind) => (k === "dark" ? m.calibration_kind_dark() : k === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias())
-const noKind = (m: Messages, k: InputKind) => (k === "dark" ? m.calibration_no_darks() : k === "flat" ? m.calibration_no_flats() : m.calibration_no_bias())
 
 /** How one kind of a new light session reads (STO-IMP-AC-11): the user's answer first, else what matching found. */
 function kindStateText(m: Messages, r: ImportKindReview_Serialize): string {
@@ -214,11 +213,13 @@ function kindStateText(m: Messages, r: ImportKindReview_Serialize): string {
   return m.calibration_choice_pinned_auto()
 }
 
-const calibrationText = (m: Messages, s: ImportSession_Serialize) => s.calibration.map((r) => `${kindName(m, r.kind)}: ${kindStateText(m, r)}`).join(" · ")
+const calibrationText = (m: Messages, s: ImportSession_Serialize) => s.calibration.map((r) => `${calibrationKindText(m, r.kind)}: ${kindStateText(m, r)}`).join(" · ")
 
 function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()
   const navigate = useNavigate()
+  const AddFilter = useAddFilter()
+  const recheck = () => write(() => library.importRecheck(op.id, op.revision))
   const [selected, setSelected] = useState<string[]>([])
   const split = useSplitDraft(op)
   // A preview's sessions are not the import's: no session choice applies to them until the limits are applied.
@@ -242,9 +243,9 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
       const suggested = r.state.state === "suggested" ? r.state.input : null
       if (r.state.state !== "not_found" && !suggested) return []
       return [
-        ...(suggested && r.choice !== "accept" ? [{ id: `accept-${r.kind}`, label: m.import_calibration_use_suggested({ kind: kindName(m, r.kind) }), run: () => choose("accept", suggested) }] : []),
-        { id: `no-${r.kind}`, label: noKind(m, r.kind), run: () => choose("no", null) },
-        { id: `later-${r.kind}`, label: m.import_calibration_later({ kind: kindName(m, r.kind) }), run: () => choose("later", null) },
+        ...(suggested && r.choice !== "accept" ? [{ id: `accept-${r.kind}`, label: m.import_calibration_use_suggested({ kind: calibrationKindText(m, r.kind) }), run: () => choose("accept", suggested) }] : []),
+        { id: `no-${r.kind}`, label: noKindText(m, r.kind), run: () => choose("no", null) },
+        { id: `later-${r.kind}`, label: m.import_calibration_later({ kind: calibrationKindText(m, r.kind) }), run: () => choose("later", null) },
       ]
     })
   const rowActions = (s: ImportSession_Serialize): MenuItem[] => {
@@ -266,7 +267,7 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
           key={`${u.equipmentId}:${u.value}`}
           tone="warning"
           title={m.session_unknown_filter({ value: u.value })}
-          actions={<ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: u.value, rig: u.rigName }), run: () => void navigate({ to: "/settings/equipment" }) }} />}
+          actions={AddFilter ? <AddFilter rigId={u.equipmentId} value={u.value} onSaved={() => void recheck()} /> : <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: u.value, rig: u.rigName }), run: () => void navigate({ to: "/settings/equipment" }) }} />}
         />
       ))}
       <DataTable

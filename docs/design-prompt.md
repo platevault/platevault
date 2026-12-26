@@ -156,7 +156,7 @@ preserved alongside normalized values. Key extracted fields include:
 
 - Date/time (DATE-OBS, TIME-OBS)
 - Exposure duration (EXPTIME)
-- Frame type (IMAGETYP: light, dark, flat, bias, dark flat)
+- Frame type (IMAGETYP: light, dark, flat, bias)
 - Filter name (FILTER)
 - Camera/instrument (INSTRUME)
 - Telescope (TELESCOP)
@@ -174,7 +174,7 @@ high-confidence values.
 ### Classification
 
 Each file record receives a classification: raw light, calibration dark,
-calibration bias, calibration flat, calibration dark flat, calibration master,
+calibration bias, calibration flat, calibration master,
 project-like material, app-managed project, final output, processing artifact,
 source view, manifest, note, or unknown. Classifications carry confidence levels
 (`unknown`, `low`, `medium`, `high`, `confirmed`, `rejected`) with evidence
@@ -220,7 +220,7 @@ When extraction fails for required fields, the session auto-transitions to
 
 ### Calibration Sessions
 
-Independent groupings of calibration frames (darks, flats, biases, dark flats)
+Independent groupings of calibration frames (darks, flats, biases)
 sharing equipment and exposure metadata. Same lifecycle as acquisition sessions.
 Calibration sessions are independent from targets, object folders, and
 acquisition sessions — they can serve multiple sessions or projects when matching
@@ -229,7 +229,7 @@ criteria support reuse.
 ### Calibration Masters
 
 Reusable master calibration artifacts (master dark, master flat, master bias,
-master dark flat, bad pixel map) with provenance tracking back to their source
+bad pixel map) with provenance tracking back to their source
 calibration session. The app tracks masters but does NOT produce them — that's
 PixInsight's job. Masters have a compatibility fingerprint for matching against
 acquisition sessions.
@@ -872,7 +872,7 @@ total size, confidence, review state, linked targets, linked projects, metadata
 summary, observer location with provenance.
 
 **When viewing a calibration session:** same as acquisition plus calibration kind
-(dark/flat/bias/dark flat), temperature, gain, offset, binning, filter, exposure.
+(dark/flat/bias), temperature, gain, offset, binning, filter, exposure.
 
 **When viewing a calibration match candidate:** acquisition session, calibration
 source, score, confidence, hard mismatches (blocking), soft mismatches (reducing),

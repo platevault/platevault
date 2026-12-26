@@ -148,6 +148,25 @@ describe("Settings › Equipment unknown filters", () => {
   )
 
   it(
+    "keeps Save available with no band ticked: it focuses the bands field, says why and saves nothing (FR-046)",
+    async () => {
+      const host = serve()
+      const user = renderAt("/settings/equipment")
+      await user.click(within(await notice()).getByRole("button", { name: new RegExp(`^${m.equipment_add_value_to_rig({ value: "Halpha", rig: "RedCat 51" })}…?$`) }))
+      const dialog = await screen.findByRole("dialog", { name: m.equipment_add_value({ value: "Halpha" }) })
+      const bands = within(dialog).getByRole("group", { name: m.equipment_bands() })
+      await user.click(within(bands).getByRole("checkbox", { name: "Ha" }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      // A group is no tab stop: focus goes to its first checkbox.
+      expect(within(bands).getAllByRole("checkbox")[0]).toHaveFocus()
+      expect(bands).toBeInvalid()
+      expect(bands).toHaveAccessibleDescription(m.equipment_pick_band())
+      expect(host.sent("rig_filters_save")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "Add filter fixes the name, preselects Ha and appends Halpha to the rig's list",
     async () => {
       const host = serve()
@@ -156,7 +175,7 @@ describe("Settings › Equipment unknown filters", () => {
       const dialog = await screen.findByRole("dialog", { name: m.equipment_add_value({ value: "Halpha" }) })
       const name = within(dialog).getByRole("textbox", { name: m.equipment_name() })
       expect(name).toHaveValue("Halpha")
-      expect(name).toHaveAttribute("readonly")
+      expect(name).toHaveAttribute("maxlength", "24")
       const bands = within(dialog).getByRole("group", { name: m.equipment_bands() })
       expect(within(bands).getByRole("checkbox", { name: "Ha" })).toBeChecked()
       expect(within(bands).getByRole("checkbox", { name: "OIII" })).not.toBeChecked()

@@ -11,6 +11,7 @@ CodSpeed runs a small set of benchmarks and reports the change of a pull request
 | `crates/sessions/benches/clustering.rs` | `cluster_unframed_sessions`, `cluster_against_existing_framings` | Grouping sessions into framings, with and without existing framings (each seeded with half of its members, so the rest join by tolerance matching) |
 | `crates/platevault-core/benches/import_planning.rs` | `plan_answers_of_an_import` | `import::plan` over 1,000 fixed session kinds, with no catalog. Setup checks that the steps include `Wait` and `Write` |
 | `crates/persistence/core/benches/catalog_queries.rs` | `list_sessions_first_page`, `search_targets_by_alias` | Two query-layer reads on an in-memory SQLite database. Also run as walltime, see below |
+| `crates/platevault-pixels/benches/preview.rs` | `colour_preview_statistics_debayer_bin_stretch` | Statistics, then the fused super-pixel debayer, bin and stretch of a seeded 2048 x 1365 u16 RGGB frame to its level 1 tile (PIX-FR-29). Instruction counts only, no time asserted |
 | `apps/desktop/src/lib/grouping.bench.ts` | `group 5,000 frames by target, filter and night` | The list-page grouping tree |
 | `apps/desktop/src/lib/datetime.bench.ts` | `compare 60,000 timestamp pairs newest first` | The newest-first date comparator, over prebuilt pairs |
 | `apps/desktop/src/lib/format.bench.ts` | `format the cells of 2,000 frame rows` | The per-row cell formatters |
@@ -28,7 +29,7 @@ The Rust benchmarks use `codspeed-divan-compat` (the workspace dependency `divan
 ## Run them locally
 
 ```sh
-cargo bench -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
+cargo bench -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core -p platevault_pixels
 pnpm --filter @astro-plan/desktop bench
 ```
 
@@ -41,7 +42,7 @@ cargo install cargo-codspeed --locked --version 6.2.0
 Then build and run:
 
 ```sh
-cargo codspeed build -m simulation -m memory -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
+cargo codspeed build -m simulation -m memory -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core -p platevault_pixels
 cargo codspeed run
 ```
 
@@ -57,7 +58,7 @@ cargo codspeed run
 
 It has no `merge_group` trigger, because the CodSpeed runner rejects that event.
 
-On a pull request, the shared `affected.yml` block first selects the workspace packages the change modifies and everything that depends on them. The Rust set runs when the selection names `metadata_fits`, `metadata_xisf`, `sessions`, `platevault_core` or `persistence_core`. The UI set runs when it names `@astro-plan/desktop`. A set the change cannot affect does not start, and CodSpeed fills its benchmarks from the last result on main.
+On a pull request, the shared `affected.yml` block first selects the workspace packages the change modifies and everything that depends on them. The Rust set runs when the selection names `metadata_fits`, `metadata_xisf`, `sessions`, `platevault_core`, `persistence_core` or `platevault_pixels`. The UI set runs when it names `@astro-plan/desktop`. A set the change cannot affect does not start, and CodSpeed fills its benchmarks from the last result on main.
 
 Both sets run when the change touches one of these:
 

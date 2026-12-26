@@ -29,7 +29,8 @@ import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxG
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { formatNight } from "@/lib/format"
+import { atNoon, dateFormat, formatNight } from "@/lib/format"
+import { NOMINATIM_SEARCH_URL, PLACE_INTERVAL_MS } from "@/lib/external"
 import { getLocale } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { dayInWeek, shiftNight, startOfWeek, WEEK_START, type WeekStart } from "@/lib/week"
@@ -65,12 +66,6 @@ function monthWeeks(month: string, weekStart: WeekStart): string[][] {
   } while (monthOf(night) === month)
   return weeks
 }
-
-function dateFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat(getLocale(), { ...options, timeZone: "UTC" })
-}
-
-const atNoon = (night: string) => new Date(`${night}T12:00:00Z`)
 
 export interface NightPickerProps {
   /** The chosen night, `YYYY-MM-DD`. */
@@ -305,9 +300,6 @@ export interface SiteLocationFieldProps {
   className?: string
 }
 
-/** Nominatim's usage policy: at most one request per second per application, so the limit is shared by every field. */
-const PLACE_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
-const PLACE_INTERVAL_MS = 1000
 const PLACE_MIN_QUERY = 3
 let lastPlaceSearchAt = 0
 
@@ -343,9 +335,9 @@ export function SiteLocationField({ value, onChange, errors = {}, disabled = fal
   return (
     <div className={cn("grid gap-3", className)} data-site-location>
       <div className="grid grid-cols-3 gap-3">
-        <NumberField label={m.site_latitude_field()} value={value.latitude} onChange={set("latitude")} min={-90} max={90} step={0.00001} error={errors.latitude} disabled={disabled} />
-        <NumberField label={m.site_longitude_field()} value={value.longitude} onChange={set("longitude")} min={-180} max={180} step={0.00001} error={errors.longitude} disabled={disabled} />
-        <NumberField label={m.site_elevation_field()} value={value.elevation} onChange={set("elevation")} step={1} error={errors.elevation} disabled={disabled} />
+        <NumberField label={m.site_latitude_field()} value={value.latitude} onChange={set("latitude")} min={-90} max={90} step={0.00001} field="latitudeDeg" error={errors.latitude} disabled={disabled} />
+        <NumberField label={m.site_longitude_field()} value={value.longitude} onChange={set("longitude")} min={-180} max={180} step={0.00001} field="longitudeDeg" error={errors.longitude} disabled={disabled} />
+        <NumberField label={m.site_elevation_field()} value={value.elevation} onChange={set("elevation")} step={1} field="elevationM" error={errors.elevation} disabled={disabled} />
       </div>
       {map ? (
         <div className="grid gap-2">
@@ -448,7 +440,7 @@ function PlaceSearch({ disabled, onPlace, onUnavailable }: { disabled: boolean; 
     const wait = Math.max(0, lastPlaceSearchAt + PLACE_INTERVAL_MS - Date.now())
     const timer = window.setTimeout(() => {
       lastPlaceSearchAt = Date.now()
-      const url = `${PLACE_SEARCH_URL}?${new URLSearchParams({ q: text, format: "jsonv2", limit: "6", "accept-language": getLocale() })}`
+      const url = `${NOMINATIM_SEARCH_URL}?${new URLSearchParams({ q: text, format: "jsonv2", limit: "6", "accept-language": getLocale() })}`
       fetch(url, { signal: controller.signal, headers: { Accept: "application/json" } })
         .then((response) => {
           if (!response.ok) throw new Error(String(response.status))

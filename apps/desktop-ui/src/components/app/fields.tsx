@@ -200,11 +200,13 @@ export interface TextFieldProps extends FieldChrome {
   autoFocus?: boolean
   readOnly?: boolean
   disabled?: boolean
+  /** Characters the input takes at most, so a long value cannot break the layout around it. */
+  maxLength?: number
   /** A control that acts on this field (e.g. a submit button), laid out beside the input so their edges align. */
   action?: ReactNode
 }
 
-export function TextField({ value, onChange, placeholder, inputMode, mono, autoFocus, readOnly, disabled, action, ...chrome }: TextFieldProps) {
+export function TextField({ value, onChange, placeholder, inputMode, mono, autoFocus, readOnly, disabled, maxLength, action, ...chrome }: TextFieldProps) {
   return (
     <Field {...chrome}>
       {(control) => {
@@ -220,6 +222,7 @@ export function TextField({ value, onChange, placeholder, inputMode, mono, autoF
             autoFocus={autoFocus}
             readOnly={readOnly}
             disabled={disabled}
+            maxLength={maxLength}
             className={cn(mono && "font-mono text-xs md:text-xs", inputMode && inputMode !== "text" && "tabular-nums")}
           />
         )

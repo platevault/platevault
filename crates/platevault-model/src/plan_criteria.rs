@@ -54,7 +54,7 @@ impl PlanCriteriaValues {
     pub const SEED: Self = Self {
         min_altitude_deg: 30.0,
         darkness: Darkness::Astronomical,
-        moon: MoonAvoidance::SPEC_047,
+        moon: MoonAvoidance::DEFAULT,
         min_duration_minutes: 60,
     };
 
