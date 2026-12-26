@@ -139,8 +139,9 @@ function tile(level: number, x: number, y: number, width: number, height: number
     width,
     height,
     appliedStretch: { kind: "auto", black: 0, white: 65535, shadows: 0.02, midtones: 0.2, highlights: 1 },
-    gray,
-    mask: null,
+    channels: 1,
+    data: gray,
+    masks: null,
   }
 }
 
