@@ -20,6 +20,7 @@ import { readFailureMessage } from "@/components/app/run-result"
 import { type CutoutKind, StarCutouts } from "@/components/domain/star-cutouts"
 import { EMPTY, formatDecimal, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { isUndersampledFwhm } from "./columns"
 import { useFrameStars, useOpenFrame, useStarCutouts } from "./queries"
 import { cutoutImage } from "./stars"
 
@@ -60,7 +61,7 @@ function warningWord(m: Messages, warning: StarWarning): string {
 }
 
 /** The label/value rows of one star; a star without a fit has no width, radius or model rows. */
-function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
+export function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
   const px = (label: string) => m.fields_label_unit({ label, unit: "px" })
   const items: KeyValueItem[] = [
     { label: m.frame_location(), value: star.x !== null && star.y !== null ? m.frame_star_location({ x: formatDecimal(star.x, 1), y: formatDecimal(star.y, 1) }) : EMPTY },
@@ -72,7 +73,7 @@ function starItems(m: Messages, star: StarRecord): KeyValueItem[] {
       if (value !== null) items.push({ label, value: text ? text(formatDecimal(value, digits)) : formatDecimal(value, digits) })
     }
     items.push({ label: m.frame_psf_model(), value: star.model === "elliptical_gaussian" ? m.frame_psf_elliptical_gaussian() : EMPTY })
-    add(px(m.measure_metric_fwhm()), star.fwhmPx, 2)
+    add(px(m.measure_metric_fwhm()), star.fwhmPx, 2, (v) => (isUndersampledFwhm(star.fwhmPx!) ? m.review_fwhm_undersampled({ value: v }) : v))
     add(px(m.frame_fwhm_major()), star.fwhmMajorPx, 2)
     add(px(m.frame_fwhm_minor()), star.fwhmMinorPx, 2)
     add(px(m.measure_metric_hfr()), star.hfrPx, 2)

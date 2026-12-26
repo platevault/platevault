@@ -50,7 +50,7 @@ persistence_targets = { path = "../../persistence/targets" }
 simbad-resolver = "0.5.1"
 # IAU constellation-from-coordinates, for `canonical_target.constellation`
 # enrichment at the in-use write (spec 052 P1 D8).
-skymath = "0.8.0"
+skymath = "0.9.0"
 
 [dev-dependencies]
 # `test_support::setup_db`: a migrated database copied from a shared template.

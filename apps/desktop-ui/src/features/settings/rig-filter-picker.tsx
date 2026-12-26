@@ -14,7 +14,7 @@ import { useRef, useState } from "react"
 import { type FilterRecord, library, type Rig, type RigFilter } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ChoiceListField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { formatList } from "@/lib/format"
 import { conflictOf, useHeldSave } from "./held-save"
 import { DeletedElsewhere } from "./parts"
@@ -97,10 +97,11 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
   }
   return (
     <FormDialog
+      blockers={fieldBlockers({ filters: error })}
       open={open}
       onOpenChange={onOpenChange}
       title={m.equipment_filters_title({ name: rig.equipment.name })}
-      confirm={{ id: "save-rig-filters", label, kind: "primary", unavailable: blockedByErrors(m, label, { filters: error }), run: () => refusing(save(), {}) }}
+      confirm={{ id: "save-rig-filters", label, kind: "primary", run: () => refusing(save(), {}) }}
     >
       {gone ? <DeletedElsewhere name={rig.equipment.name} /> : null}
       <ChoiceListField<string>
@@ -108,6 +109,7 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
         value={ids.filter((id) => values[id])}
         options={ids.map((id) => ({ value: id, label: names.current.get(id) ?? id }))}
         empty={m.tonight_no_filters()}
+        field="filters"
         error={error}
         onChange={(picked) => set(Object.fromEntries(ids.map((id) => [id, picked.includes(id)])))}
       />

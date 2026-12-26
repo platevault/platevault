@@ -18,7 +18,7 @@ import { catalog, settingsHost } from "./__fixtures__/settings-host"
 const TEST_MS = 30_000
 
 function site(id: string, name: string): ObservingSite {
-  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 }
 
 /** The settings host, plus `planning_remove_site` as the library answers it: `sites` are in the library's name order, and the default moves to the first remaining one. */
@@ -211,6 +211,26 @@ describe("Settings › Observing sites", () => {
       await user.type(within(dialog).getByRole("textbox", { name: new RegExp(m.site_name()) }), "Test Alpha")
       await user.click(within(dialog).getByRole("button", { name: m.tonight_add_site() }))
       expect(await within(dialog).findByText(m.site_error_name_taken({ name: "Test Alpha" }))).toBeInTheDocument()
+      expect(host.sent("planning_save_site")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps Add available with no name or coordinates: it focuses the Name field first and saves nothing (FR-046)",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      await screen.findByRole("rowheader", { name: "Test Alpha" })
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.tonight_add_site()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const add = within(dialog).getByRole("button", { name: m.tonight_add_site() })
+      expect(add).not.toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      const name = within(dialog).getByRole("textbox", { name: new RegExp(m.site_name()) })
+      expect(name).toHaveFocus()
+      expect(name).toBeInvalid()
+      expect(within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_latitude_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })).toBeInvalid()
       expect(host.sent("planning_save_site")).toEqual([])
     },
     TEST_MS,

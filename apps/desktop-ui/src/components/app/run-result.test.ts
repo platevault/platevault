@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { LibraryFailure } from "@/api/ipc"
+import { type ActionResult, LibraryError, type LibraryFailure } from "@/api/ipc"
 import { libraryFailure } from "@/app/catalogue/fixtures/results"
 import { m } from "@/lib/i18n"
-import { failureMessage, readFailureMessage, recordFailure, type RunFailure } from "./run-result"
+import { conflictError, failureMessage, isConflict, isRefusal, readFailureMessage, readFailureText, recordFailure, type RunFailure } from "./run-result"
 
 const failureWith = (code: string): LibraryFailure =>
   ({
@@ -84,5 +84,41 @@ describe("recordFailure", () => {
 
   it("words a numeric code with the generic message", () => {
     expect(failureMessage(m, failureWith(42 as unknown as string))).toBe(m.action_failure_unknown())
+  })
+})
+
+describe("isRefusal and isConflict", () => {
+  const ipcFailure: ActionResult<never> = { ok: false, failure: { source: "ipc", command: "libraryUpdateLocation", detail: "down" } }
+
+  it("name the library's own answer by code", () => {
+    expect(isConflict(libraryFailure("conflict", "review"))).toBe(true)
+    expect(isConflict(libraryFailure("not_found", "review"))).toBe(false)
+    expect(isRefusal(libraryFailure("invalid_input", "retry"), "conflict", "invalid_input")).toBe(true)
+  })
+
+  it("never take a success or a transport failure for a refusal", () => {
+    expect(isConflict({ ok: true, data: 1 })).toBe(false)
+    expect(isConflict(ipcFailure)).toBe(false)
+  })
+})
+
+describe("conflictError", () => {
+  it("is a retry conflict with nothing else set, and takes overrides", () => {
+    expect(conflictError()).toEqual({ code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] })
+    expect(conflictError({ retry: "review", currentRevision: 4 })).toMatchObject({ code: "conflict", retry: "review", currentRevision: 4 })
+  })
+})
+
+describe("readFailureText", () => {
+  it("words a library failure from the catalogue", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const result = libraryFailure("persistence_failure", "retry")
+    if (result.ok) throw new Error("fixture must fail")
+    expect(readFailureText(m, new LibraryError(result.failure))).toBe(m.action_failure_read_persistence_failure())
+  })
+
+  it("falls back for any other error: the read message, or the one given", () => {
+    expect(readFailureText(m, new Error("boom"))).toBe(m.home_read_failed())
+    expect(readFailureText(m, "boom", m.action_failure_unreachable())).toBe(m.action_failure_unreachable())
   })
 })

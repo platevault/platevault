@@ -19,6 +19,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
+metadata_core = { path = "../../metadata/core" }
 # The integration tests build a migrated database through `test_support`.
 persistence_core = { path = ".", features = ["test-fixture"] }
 sea-query.workspace = true

@@ -20,8 +20,8 @@
   - FR-006: inbox list shows masters individually with type + filter.
   - FR-007: on confirm, masters register into the calibration masters store.
 - Calibration page (spec 043 §4 redesign): full-width sortable MastersTable;
-  only kinds dark/flat/bias are shown (v1 FR-001 of the page — `dark_flat` /
-  `bad_pixel_map` never appear); columns Master · Camera · Filter · Gain ·
+  only kinds dark/flat/bias are shown (v1 FR-001 of the page — `bad_pixel_map`
+  never appears); columns Master · Camera · Filter · Gain ·
   Exposure · Temp · Binning · Usage · Date. Filter column only meaningful
   for FLATS, Exposure only for DARKS — others render `—` BY DESIGN.
 - IPC: `calibration_masters_list` () → `CalibrationMaster[]` (kind,

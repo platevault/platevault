@@ -7,7 +7,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -78,10 +78,14 @@ fn download_to(
     progress: Progress<'_>,
     cancel: &AtomicBool,
 ) -> Result<(), CatalogError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let io = |e: std::io::Error| CatalogError::Download(e.to_string());
     let dir = target.parent().ok_or_else(|| CatalogError::Download("no data directory".into()))?;
     std::fs::create_dir_all(dir).map_err(io)?;
-    let partial = target.with_extension("bin.part");
+    // One file per download: a cancelled download that ends late must not delete
+    // or overwrite the partial file of the retry that replaced it.
+    let partial =
+        target.with_extension(format!("bin.{}.part", NEXT.fetch_add(1, Ordering::Relaxed)));
     let result = fetch_verified(url, sha256, &partial, progress, cancel);
     match result {
         Ok(()) => std::fs::rename(&partial, target).map_err(io),
@@ -203,6 +207,12 @@ mod tests {
         assert_eq!(seen.last(), Some(&(3, Some(3))));
     }
 
+    fn no_partials(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .expect("read dir")
+            .all(|e| e.expect("entry").path().extension().is_none_or(|x| x != "part"))
+    }
+
     #[test]
     fn cancel_stops_the_download_and_leaves_no_file() {
         let (url, server) = serve_abc();
@@ -212,7 +222,7 @@ mod tests {
         server.join().expect("server");
         assert!(matches!(err, Err(CatalogError::Cancelled)), "{err:?}");
         assert!(!target.exists());
-        assert!(!target.with_extension("bin.part").exists());
+        assert!(no_partials(target.parent().expect("dir")));
     }
 
     /// Network test: `cargo test -p platevault_solver_seiza -- --ignored`.
@@ -245,6 +255,6 @@ mod tests {
         );
         assert!(matches!(err, Err(CatalogError::Download(_))));
         assert!(!target.exists());
-        assert!(!target.with_extension("bin.part").exists());
+        assert!(no_partials(target.parent().expect("dir")));
     }
 }

@@ -75,7 +75,6 @@ Matcher rules under test:
 
 - **dark / bias** HARD = `gain` + `offset` exact; **dark** SOFT = exposure, temperature.
 - **flat** HARD = `filter` + `binning` + `optic_train` + `gain`; SOFT = rotation, night.
-- **darkflat** never matched (v1).
 
 For R1 (gain 100, offset 50, bin 1) each calibration type emits a **raw sub-set**
 (full headers, extensions woven `.fits`/`.fit`/`.fts`) and masters in every
@@ -105,7 +104,6 @@ variants use one flavor (`MASTER-IMAGETYP-FITS`).
 | Flat | R, G, B | matching filter | `match` (vs R/G/B session) |
 | Flat | Flat_rot | ROTATANG 92 (Δ 2 > 0.5) | `soft:rotation` |
 | Flat | Flat_wrongfilter | filter Ha for an L session | `excluded:filter` |
-| DarkFlat | one master | — | never suggested/matched (`expected_matches: []`) |
 
 ## Directory layout
 
@@ -132,7 +130,7 @@ Array of objects, one per file:
 | `profile` | `"nina"` \| `"dwarflab"` \| `"pixinsight"` \| `"stripped"` |
 | `master_flavor` | flavor name, or `null` |
 | `fields` | all emitted metadata (domain field → string/number) |
-| `expected_frame_type` | `Light`/`Dark`/`Flat`/`Bias`/`DarkFlat`, or `null` (unclassified) |
+| `expected_frame_type` | `Light`/`Dark`/`Flat`/`Bias`, or `null` (unclassified) |
 | `expected_is_master` | bool |
 | `expected_session_group` | `"object|filter|binning|gain|night"` for lights, else `null` |
 | `expected_matches` | `[{session, verdict}]` for masters, else `[]` |
@@ -154,8 +152,8 @@ All checks must pass or the run exits non-zero.
 
 ## Deviations / caveats (recorded honestly)
 
-- **Directory plurals** use readable English (`Darks`, `Biases`, `Flats`,
-  `DarkFlats`) rather than a literal `{Type}s` (`Biass`). Consumers read manifest
+- **Directory plurals** use readable English (`Darks`, `Biases`, `Flats`)
+  rather than a literal `{Type}s` (`Biass`). Consumers read manifest
   paths, so spelling is cosmetic.
 - **Stripped masters carry no `offset`** (real internal masters encode only
   gain/exposure/temperature/binning/stack in the filename). Their manifest

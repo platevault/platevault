@@ -5,7 +5,9 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import defaultKeywordMatching from "../keyword-matching-defaults.json"
+import { BANDS } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -68,7 +70,7 @@ const RIG_VERSIONS: Record<string, RigVersion_Serialize[]> = {
   "rig-1": [{ id: "ver-1", rigId: "rig-1", validFrom: "2026-09-01", optics: { cameraId: "cam-1", telescopeId: "tel-redcat", focalLengthMm: "250", reducerId: null }, rotator: "absent" }],
 }
 
-const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+const SITE: ObservingSite = { id: "site-1", name: "Backyard", latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const, timeZone: "Europe/Amsterdam", revision: 2, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 
 const CURVE = { distanceDeg: 120, widthDays: 7 }
 
@@ -83,6 +85,7 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
     storage: { lowSpacePercent: 10, defaultArchive: null },
     plateSolve: { auto: true },
+    keywordMatching: defaultKeywordMatching as KeywordMatching,
   },
 }
 
@@ -140,6 +143,10 @@ export interface Catalog {
   workflow: WorkflowSettingsRecord_Serialize
   libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
+  /** The user's own aliases of built-in filters, by filter name; absent for none. */
+  userAliases?: Record<string, string[]>
+  /** FILTER values no configured filter claims; absent for none. */
+  unmapped?: { value: string; sessionIds: string[] }[]
   cameras: Camera[]
   sites: ObservingSite[]
   defaultSiteId: string | null
@@ -369,6 +376,23 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "rig_unknown_filters":
       case "rig_hidden_filters":
         return []
+      case "library_unmapped_filter_values":
+        return state.unmapped ?? []
+      case "library_list_built_in_filters":
+        return BANDS.map((name) => ({ name, seededAliases: name === "L" ? ["l", "lum", "luminance", "clear"] : [name.toLowerCase()], userAliases: state.userAliases?.[name] ?? [] }))
+      case "library_add_built_in_alias": {
+        const own = (state.userAliases ??= {})
+        own[a.filter as string] = [...(own[a.filter as string] ?? []), (a.alias as string).trim()]
+        return null
+      }
+      case "library_remove_built_in_alias": {
+        const own = (state.userAliases ??= {})
+        own[a.filter as string] = (own[a.filter as string] ?? []).filter((alias) => alias.toLowerCase() !== (a.alias as string).trim().toLowerCase())
+        return null
+      }
+      case "library_reset_built_in_aliases":
+        ;(state.userAliases ??= {})[a.filter as string] = []
+        return null
       case "library_list_equipment":
         return state.rigs.map((r) => r.equipment)
       case "library_save_equipment": {
@@ -429,7 +453,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
           if (!record) throw refusal("conflict", "review", 0)
           return record
         })
-        const bandsOf = (list: RigFilter[]) => (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => list.some((f) => f.bands.includes(band)))
+        const bandsOf = (list: RigFilter[]) => BANDS.filter((band) => list.some((f) => f.bands.includes(band)))
         const rigs = state.rigs.map((r) =>
           r === old
             ? { ...old, filters: { equipmentId: old.equipment.id, revision: old.filters.revision + 1, filters }, bands: bandsOf(filters) }
@@ -517,6 +541,13 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.templates
       case "prepare_profiles":
         return state.profiles
+      case "prepare_profile_update": {
+        const old = state.profiles.find((p) => p.id === a.profileId)
+        if (!old || old.revision !== a.expectedRevision) throw refusal("conflict", "review", old?.revision)
+        const saved: Profile = { ...old, ...(a.input as Partial<Profile>), revision: old.revision + 1 }
+        state.profiles = state.profiles.map((p) => (p === old ? saved : p))
+        return saved
+      }
       case "prepare_profile_detect":
         return []
       case "pix_list_measurement_runs":

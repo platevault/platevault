@@ -50,9 +50,10 @@ import { useMediaQuery } from "@/lib/use-media-query"
 import { CommandPalette, useAppActions } from "./command-palette"
 import { SHELLS } from "./contributions"
 import { HistoryControl } from "./history"
+import { hotkeyLabel } from "./hotkeys"
 import { NAV_GROUPS, type NavItem, PRIMARY_ITEMS, UTILITY_ITEMS, useRoutable } from "./navigation"
 import { useMessages } from "./preferences"
-import { PALETTE_SHORTCUT, ShortcutsDialog, useGlobalShortcuts } from "./shortcuts"
+import { ShortcutsDialog, useGlobalShortcuts } from "./shortcuts"
 import { ISSUES_QUERY, issueBadgeCounts, StatusBar, useStatusRefresh } from "./status-bar"
 import { openPanel, toggleSidebar, useShellUi } from "./ui-state"
 import { UpdateOfferNotice } from "@/features/settings/software-update-page"
@@ -247,7 +248,7 @@ function AppWindow({ children }: { children: ReactNode }) {
       }}
       toolbar={{
         leading: <HistoryControl />,
-        center: <PaletteTrigger label={m.shell_search_or_jump_ellipsis()} shortcut={PALETTE_SHORTCUT} compact={!wideSearch} onOpen={() => openPanel("palette")} />,
+        center: <PaletteTrigger label={m.shell_search_or_jump_ellipsis()} shortcut={hotkeyLabel("palette", m)} compact={!wideSearch} onOpen={() => openPanel("palette")} />,
         trailing: (
           <>
             <ToolbarImport />
