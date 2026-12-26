@@ -6,8 +6,8 @@
 //! per entry, so the generated bindings carry each value and no TypeScript
 //! file retypes it. A new registry constant adds one line here.
 
-pub mod sky_darkness;
 pub mod moon_avoidance;
+pub mod sky_darkness;
 
 use serde::Serialize;
 use serde_json::{json, Value};
