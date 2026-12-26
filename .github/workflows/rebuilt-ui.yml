@@ -1,0 +1,104 @@
+# Real-UI journeys for the rebuilt frontend, apps/desktop-ui (astro-plan-sq6d7).
+#
+# The legacy lanes (e2e.yml, ci.yml, nextest profiles default/e2e/ci) exclude the
+# `library_rebuild_journeys` binary until the cutover (.config/nextest.toml), and
+# they build the legacy `apps/desktop` frontend. Nothing else runs the rebuilt
+# frontend in the real `platevault-library` app on a pull request, so this
+# workflow does.
+#
+# Additive by design: it publishes no required context and is not part of
+# `ci-gate / verdict`, so it cannot block or satisfy a merge, and it edits no
+# legacy gate. It runs on a pull request only when a path below changed
+# (the path filter is the lane decision; merge_group is not triggered, to keep
+# queue load unchanged). `workflow_dispatch` runs it on any ref.
+#
+# The selection is explicit (`--ignore-default-filter -E binary(...)`) and fails
+# when empty (`--no-tests=fail`). The Linux leg only; Windows and the real-webview
+# axe scan are follow-ups recorded on the bead.
+name: Rebuilt UI journeys
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop-ui/**'
+      - 'apps/desktop/src-tauri/**'
+      - 'crates/e2e-tests/**'
+      - 'crates/platevault-core/**'
+      - 'crates/persistence/**'
+      - '.config/nextest.toml'
+      - '.github/workflows/rebuilt-ui.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rebuilt-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  journeys:
+    name: Rebuilt UI journeys (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+      PV_E2E_WINDOW_LABEL: library
+      PV_E2E_APP_BIN: ${{ github.workspace }}/target/debug/platevault-library
+      PV_DEV_URL: "http://127.0.0.1:5180"
+      PV_LIBRARY_FRONTEND_URL: "http://127.0.0.1:5180"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: rebuilt-ui-v1
+          system-deps: 'true'
+          xvfb: 'true'
+          tools: nextest,cargo-binstall
+
+      - name: Install tauri-webdriver CLI
+        run: cargo binstall tauri-webdriver --locked --no-confirm
+
+      - uses: ./.github/actions/js-setup
+
+      # VITE_PV_E2E=1 exposes the real-IPC bridge the journeys use
+      # (apps/desktop-ui/src/e2e-bridge). A production build never sets it.
+      - name: Build the rebuilt frontend
+        env:
+          VITE_PV_E2E: "1"
+        run: pnpm --filter @platevault/desktop-ui build
+
+      # tauri-build wants the other configured frontendDist to exist.
+      - name: Stub the legacy frontend dist for tauri-build
+        run: mkdir -p apps/desktop/dist && touch apps/desktop/dist/index.html
+
+      - name: Build platevault-library with the e2e feature
+        run: cargo build -p desktop_shell --features e2e --bin platevault-library
+
+      - name: Serve the rebuilt frontend
+        run: |
+          set -euo pipefail
+          pnpm --filter @platevault/desktop-ui preview > "$RUNNER_TEMP/preview.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS "$PV_LIBRARY_FRONTEND_URL" > /dev/null && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/preview.log"
+          echo "::error::the frontend did not answer on $PV_LIBRARY_FRONTEND_URL"
+          exit 1
+
+      - name: Run library_rebuild_journeys (xvfb)
+        run: >-
+          xvfb-run -s "-screen 0 1600x1200x24" -a
+          cargo nextest run -p e2e_tests --profile e2e
+          --run-ignored all --ignore-default-filter --no-tests=fail
+          -E 'binary(library_rebuild_journeys)'
