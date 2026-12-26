@@ -3049,13 +3049,19 @@ export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
 export const ASSUMED_BORTLE_CLASS = 5 as const;
 
+export const BANDS = ["L","R","G","B","Ha","SII","OIII"] as const;
+
 export const BAYER_RESPONSE = [{"centreNm":610.0,"id":"R","pixelShare":1.0,"sigmaNm":50.0,"verified":false},{"centreNm":535.0,"id":"G","pixelShare":2.0,"sigmaNm":40.0,"verified":false},{"centreNm":465.0,"id":"B","pixelShare":1.0,"sigmaNm":35.0,"verified":false}] as const;
 
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
 export const BORTLE_CLASSES = [{"class":1,"hintKey":"bortle.1.hint","labelKey":"bortle.1.label","representativeSqm":21.9,"sqmMax":22.0,"sqmMin":21.75},{"class":2,"hintKey":"bortle.2.hint","labelKey":"bortle.2.label","representativeSqm":21.7,"sqmMax":21.75,"sqmMin":21.6},{"class":3,"hintKey":"bortle.3.hint","labelKey":"bortle.3.label","representativeSqm":21.45,"sqmMax":21.6,"sqmMin":21.3},{"class":4,"hintKey":"bortle.4.hint","labelKey":"bortle.4.label","representativeSqm":20.8,"sqmMax":21.3,"sqmMin":20.3},{"class":5,"hintKey":"bortle.5.hint","labelKey":"bortle.5.label","representativeSqm":20.0,"sqmMax":20.3,"sqmMin":19.25},{"class":6,"hintKey":"bortle.6.hint","labelKey":"bortle.6.label","representativeSqm":18.9,"sqmMax":19.25,"sqmMin":18.5},{"class":7,"hintKey":"bortle.7.hint","labelKey":"bortle.7.label","representativeSqm":18.25,"sqmMax":18.5,"sqmMin":18.0},{"class":8,"hintKey":"bortle.8.hint","labelKey":"bortle.8.label","representativeSqm":17.5,"sqmMax":18.0,"sqmMin":null},{"class":9,"hintKey":"bortle.9.hint","labelKey":"bortle.9.label","representativeSqm":16.5,"sqmMax":18.0,"sqmMin":null}] as const;
 
+export const BUILTIN_PRESETS = ["best_tonight_broadband","narrowband_moon_up","emission_nebulae_ha","galaxies_dark_sky","planetary_nebulae_oiii","mosaic_candidates","fits_nicely"] as const;
+
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
+
+export const DARKNESS_LEVELS = ["civil","nautical","astronomical"] as const;
 
 export const DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN = 5.0 as const;
 
@@ -3090,6 +3096,16 @@ export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
 export const PASSBAND_LIMITS = {"centreMaxNm":1100.0,"centreMinNm":300.0,"fwhmMaxNm":400.0,"fwhmMinNm":0.5,"maxPassbands":8,"modelTunedCentreMaxNm":750.0,"modelTunedCentreMinNm":400.0} as const;
+
+export const PLANNER_CATALOGUES = ["messier","ngc","ic","caldwell","sharpless","lbn","ldn","barnard"] as const;
+
+export const PREVIEW_MAX_TILE_LEVEL = 8 as const;
+
+export const PREVIEW_MAX_TILE_SIDE = 1024 as const;
+
+export const PREVIEW_THUMBNAIL_SIDE = 256 as const;
+
+export const PROJECT_LIFECYCLES = ["open","closing","closed","archived"] as const;
 
 export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 
@@ -10780,9 +10796,14 @@ export type PresetFilters = {
 export type PresetRef = { kind: "builtin"; preset: BuiltinPreset } | { kind: "saved"; id: string };
 
 /**
- *  A rendered display tile: base64 8-bit gray values and, when any sample is
- *  masked, base64 category codes (0 valid, 1 NaN, 2 +Inf, 3 -Inf, 4 BLANK,
- *  5 saturated). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
+ *  A rendered display tile (PIX-FR-30): base64 8-bit `data` and, when any
+ *  output pixel is masked, base64 category codes `masks` (0 valid, 1 NaN,
+ *  2 +Inf, 3 -Inf, 4 BLANK, 5 saturated), one per output pixel, not per
+ *  channel. `channels` is 1 for a gray tile and 3 for the display-only colour
+ *  tile of a CFA frame, whose `data` is interleaved R, G, B, so `data` holds
+ *  `width * height * channels` bytes. For a colour tile `level`, `x`, `y`,
+ *  `width` and `height` are in the colour grid (half the plane size per axis
+ *  before binning). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
  *  image is cached.
  */
 export type PreviewTile = {
@@ -10793,8 +10814,9 @@ export type PreviewTile = {
 	width: number,
 	height: number,
 	appliedStretch: AppliedStretch,
-	gray: string,
-	mask: string | null,
+	channels: number,
+	data: string,
+	masks: string | null,
 };
 
 /**

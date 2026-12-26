@@ -537,6 +537,11 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("STARTUP_STATUS_EVENT", splash::STARTUP_STATUS_EVENT)
         .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
         .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
+        // PIX-FR-30: the preview limits the tile IPC enforces, so the webview
+        // asks for nothing outside them.
+        .constant("PREVIEW_MAX_TILE_SIDE", platevault_core::MAX_TILE_SIDE)
+        .constant("PREVIEW_MAX_TILE_LEVEL", platevault_core::MAX_TILE_LEVEL)
+        .constant("PREVIEW_THUMBNAIL_SIDE", platevault_core::THUMBNAIL_SIDE)
         .constant("UPDATE_STATUS_EVENT", crate::updater::UPDATE_STATUS_EVENT)
         .constant("UPDATE_OFFER_EVENT", crate::updater::UPDATE_OFFER_EVENT)
         .constant("MIN_LEAD_MINUTES", platevault_core::MIN_LEAD_MINUTES)
@@ -1769,6 +1774,15 @@ mod test_host_inputs {
         assert_eq!(webview_store_id(&run.path().join("webview").join("..")).ok(), Some(store));
         assert_ne!(webview_store_id(other.path()).ok(), Some(store));
         assert!(webview_store_id(&run.path().join("missing")).is_err());
+    }
+
+    /// Pins the namespace and derivation. The e2e harness asserts the same
+    /// literal (`keyed_store_uuid_is_pinned_for_a_fixed_data_dir`).
+    #[test]
+    #[cfg(unix)] // `/` canonicalizes to a drive-letter path on Windows; the store is macOS-only.
+    fn webview_store_id_is_pinned_for_a_fixed_data_dir() {
+        let id = webview_store_id(std::path::Path::new("/")).expect("root store");
+        assert_eq!(uuid::Uuid::from_bytes(id).to_string(), "ce90c542-9e57-57e9-802d-0b8b1c6b3536");
     }
 
     /// A named directory is used verbatim. Without one an `e2e` build refuses

@@ -39,6 +39,40 @@ pub enum Band {
     Oiii,
 }
 
+impl Band {
+    /// Every band, in the order the Filters strip lists them.
+    pub const ALL: [Self; 7] =
+        [Self::L, Self::R, Self::G, Self::B, Self::Ha, Self::Sii, Self::Oiii];
+
+    /// The row of [`Self::ALL`] that holds this band. No wildcard arm: a new
+    /// variant fails to compile here until it is placed.
+    const fn index(self) -> usize {
+        match self {
+            Self::L => 0,
+            Self::R => 1,
+            Self::G => 2,
+            Self::B => 3,
+            Self::Ha => 4,
+            Self::Sii => 5,
+            Self::Oiii => 6,
+        }
+    }
+
+    /// Whether the band is a narrowband line (Ha, SII or OIII).
+    #[must_use]
+    pub const fn is_narrowband(self) -> bool {
+        matches!(self, Self::Ha | Self::Sii | Self::Oiii)
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < Band::ALL.len() {
+        assert!(Band::ALL[i].index() == i);
+        i += 1;
+    }
+};
+
 /// One filter on a rig's list.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -101,13 +101,7 @@ async fn library_seeds_flats_and_drifted_frame() -> Result<()> {
         return Ok(());
     }
     let app = E2eApp::launch().await?;
-    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
-        Ok(base) => {
-            std::fs::create_dir_all(&base)?;
-            tempfile::tempdir_in(base)?
-        }
-        Err(_) => tempfile::tempdir()?,
-    };
+    let dir = common::library::fixture_dir(&app)?;
     let captures = dir.path().join("Astro-T7 captures");
     for (i, night) in ["2026-08-01", "2026-08-02", "2026-08-03"].iter().enumerate() {
         write_light(&captures, &format!("l{i}.fits"), Some("NGC 7000"), "Ha", night, 22)?;
@@ -168,13 +162,7 @@ async fn library_seeds_failed_apply_and_master_offer() -> Result<()> {
         return Ok(());
     }
     let app = E2eApp::launch().await?;
-    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
-        Ok(base) => {
-            std::fs::create_dir_all(&base)?;
-            tempfile::tempdir_in(base)?
-        }
-        Err(_) => tempfile::tempdir()?,
-    };
+    let dir = common::library::fixture_dir(&app)?;
     let captures = dir.path().join("Astro-T7 captures");
     for (i, night) in ["2026-08-01", "2026-08-02", "2026-08-03"].iter().enumerate() {
         write_light(&captures, &format!("l{i}.fits"), Some("NGC 7000"), "Ha", night, 22)?;
@@ -215,15 +203,7 @@ async fn library_seeds_ngc7000_project() -> Result<()> {
         return Ok(());
     }
     let app = E2eApp::launch().await?;
-    // A tempdir on a container overlay cannot register (README, "Volume
-    // identity"): PV_E2E_FIXTURE_DIR names a directory on a bind mount.
-    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
-        Ok(base) => {
-            std::fs::create_dir_all(&base)?;
-            tempfile::tempdir_in(base)?
-        }
-        Err(_) => tempfile::tempdir()?,
-    };
+    let dir = common::library::fixture_dir(&app)?;
     let captures = dir.path().join("Astro-T7 captures");
     for (i, night) in ["2026-08-01", "2026-08-02", "2026-08-03"].iter().enumerate() {
         write_light(&captures, &format!("l{i}.fits"), Some("NGC 7000"), "Ha", night, 22)?;
@@ -254,13 +234,7 @@ async fn library_second_volume_ejects_and_mounts() -> Result<()> {
         return Ok(());
     }
     let app = E2eApp::launch().await?;
-    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
-        Ok(base) => {
-            std::fs::create_dir_all(&base)?;
-            tempfile::tempdir_in(base)?
-        }
-        Err(_) => tempfile::tempdir()?,
-    };
+    let dir = common::library::fixture_dir(&app)?;
     let mut volumes = VolumeTable::of(&app);
     let cold = volumes.add(&dir.path().join("Cold-1"), "E2E-COLD-1", true, false)?;
     let card = volumes.add(&dir.path().join("Card-2"), "E2E-CARD-2", true, true)?;

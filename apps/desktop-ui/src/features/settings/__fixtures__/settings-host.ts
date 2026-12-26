@@ -5,8 +5,9 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import defaultKeywordMatching from "../keyword-matching-defaults.json"
+import { BANDS } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -378,7 +379,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "library_unmapped_filter_values":
         return state.unmapped ?? []
       case "library_list_built_in_filters":
-        return ["L", "R", "G", "B", "Ha", "SII", "OIII"].map((name) => ({ name, seededAliases: name === "L" ? ["l", "lum", "luminance", "clear"] : [name.toLowerCase()], userAliases: state.userAliases?.[name] ?? [] }))
+        return BANDS.map((name) => ({ name, seededAliases: name === "L" ? ["l", "lum", "luminance", "clear"] : [name.toLowerCase()], userAliases: state.userAliases?.[name] ?? [] }))
       case "library_add_built_in_alias": {
         const own = (state.userAliases ??= {})
         own[a.filter as string] = [...(own[a.filter as string] ?? []), (a.alias as string).trim()]
@@ -452,7 +453,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
           if (!record) throw refusal("conflict", "review", 0)
           return record
         })
-        const bandsOf = (list: RigFilter[]) => (["L", "R", "G", "B", "Ha", "SII", "OIII"] as Band[]).filter((band) => list.some((f) => f.bands.includes(band)))
+        const bandsOf = (list: RigFilter[]) => BANDS.filter((band) => list.some((f) => f.bands.includes(band)))
         const rigs = state.rigs.map((r) =>
           r === old
             ? { ...old, filters: { equipmentId: old.equipment.id, revision: old.filters.revision + 1, filters }, bands: bandsOf(filters) }
@@ -540,6 +541,13 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return state.templates
       case "prepare_profiles":
         return state.profiles
+      case "prepare_profile_update": {
+        const old = state.profiles.find((p) => p.id === a.profileId)
+        if (!old || old.revision !== a.expectedRevision) throw refusal("conflict", "review", old?.revision)
+        const saved: Profile = { ...old, ...(a.input as Partial<Profile>), revision: old.revision + 1 }
+        state.profiles = state.profiles.map((p) => (p === old ? saved : p))
+        return saved
+      }
       case "prepare_profile_detect":
         return []
       case "pix_list_measurement_runs":

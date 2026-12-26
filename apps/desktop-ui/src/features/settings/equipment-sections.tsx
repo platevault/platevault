@@ -10,7 +10,7 @@
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query"
 import { Inbox } from "lucide-react"
 import { useId } from "react"
-import { type ActionResult, type Band, type FilterRecord, library, type Reducer, type Rig, type Telescope } from "@/api/ipc"
+import { type ActionResult, type Band, BANDS, type FilterRecord, library, type Reducer, type Rig, type Telescope } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
@@ -31,7 +31,6 @@ import { rigLink } from "./rig-history"
 /** The most characters a filter's name takes: the library refuses a longer one (`MAX_FILTER_NAME_CHARS`). */
 export const FILTER_NAME_MAX = 24
 
-const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
 

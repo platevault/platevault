@@ -8,7 +8,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, RefreshCw, Tags } from "lucide-react"
 import { useState } from "react"
-import { failureOf, library, type NativePathWire, type OutputKind, type OutputObservation_Serialize } from "@/api/ipc"
+import { BANDS, failureOf, library, type NativePathWire, type OutputKind, type OutputObservation_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -27,6 +27,9 @@ import { inputsQuery, isLocked, projectWrite } from "./queries"
 import { kindText, pathText } from "./words"
 import { nameText } from "@/lib/path-text"
 import { pathKey, pathName, textWire } from "@/lib/native-path"
+
+/** The band names the channel list offers; a stored channel outside them is listed too. */
+const KNOWN_CHANNELS: readonly string[] = BANDS
 
 function outputKindText(m: Messages, kind: OutputKind | null): string {
   if (!kind) return "–"
@@ -49,9 +52,6 @@ function outputKindText(m: Messages, kind: OutputKind | null): string {
 }
 
 type KindChoice = "none" | OutputKind["kind"]
-
-/** The Channels the dropdown offers: the bands a filter passes (Targets, Settings). */
-const BANDS: readonly string[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
 /** A Channel dropdown value: none, a named Other, or `channel:<name>`. */
 type ChannelChoice = "none" | "other" | `channel:${string}`
@@ -169,7 +169,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     const name = pathText(file.path)
     const pending = saving.get(pathKey(file.path))
     const shown = pending ? pending.channel : file.channel
-    const known = shown !== null && !BANDS.includes(shown) ? [shown] : []
+    const known = shown !== null && !KNOWN_CHANNELS.includes(shown) ? [shown] : []
     const options: { value: ChannelChoice; label: string }[] = [
       { value: "none", label: m.status_not_set() },
       ...[...BANDS, ...known].map((band) => ({ value: `channel:${band}` as const, label: band })),
@@ -254,7 +254,7 @@ function KindChannelDialog({ file, current, busy, start, onClose, run }: { file:
     ...(file.kind?.kind === "calibration_master" ? [{ value: "calibration_master" as const, label: outputKindText(m, file.kind) }] : []),
     { value: "other", label: m.domain_result_other() },
   ]
-  const known = file.channel !== null && !BANDS.includes(file.channel) ? [file.channel] : []
+  const known = file.channel !== null && !KNOWN_CHANNELS.includes(file.channel) ? [file.channel] : []
   const channelOptions: { value: ChannelChoice; label: string }[] = [
     { value: "none", label: m.status_not_set() },
     ...[...BANDS, ...known].map((band) => ({ value: `channel:${band}` as const, label: band })),
