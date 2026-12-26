@@ -22,7 +22,7 @@ import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
 import { type TemplateToken, TextField, TokenTable } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { blockedByErrors, fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { SettingsSection } from "@/components/app/settings"
@@ -227,6 +227,7 @@ function KeywordDialog({ keyword, record, open, onOpenChange }: { keyword: Keywo
   }
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.settings_edit_title({ name: kind })}
@@ -234,11 +235,10 @@ function KeywordDialog({ keyword, record, open, onOpenChange }: { keyword: Keywo
         id: "save-keywords",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, keywords: { ...record.settings.keywords, [keyword]: name } }, record.revision)),
       }}
     >
-      <TextField label={kind} mono value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />
+      <TextField label={kind} mono value={values.name} onChange={(next) => set({ name: next })} field="name" error={shown(errors, "name")} autoFocus />
     </FormDialog>
   )
 }

@@ -335,9 +335,9 @@ export function SiteLocationField({ value, onChange, errors = {}, disabled = fal
   return (
     <div className={cn("grid gap-3", className)} data-site-location>
       <div className="grid grid-cols-3 gap-3">
-        <NumberField label={m.site_latitude_field()} value={value.latitude} onChange={set("latitude")} min={-90} max={90} step={0.00001} error={errors.latitude} disabled={disabled} />
-        <NumberField label={m.site_longitude_field()} value={value.longitude} onChange={set("longitude")} min={-180} max={180} step={0.00001} error={errors.longitude} disabled={disabled} />
-        <NumberField label={m.site_elevation_field()} value={value.elevation} onChange={set("elevation")} step={1} error={errors.elevation} disabled={disabled} />
+        <NumberField label={m.site_latitude_field()} value={value.latitude} onChange={set("latitude")} min={-90} max={90} step={0.00001} field="latitudeDeg" error={errors.latitude} disabled={disabled} />
+        <NumberField label={m.site_longitude_field()} value={value.longitude} onChange={set("longitude")} min={-180} max={180} step={0.00001} field="longitudeDeg" error={errors.longitude} disabled={disabled} />
+        <NumberField label={m.site_elevation_field()} value={value.elevation} onChange={set("elevation")} step={1} field="elevationM" error={errors.elevation} disabled={disabled} />
       </div>
       {map ? (
         <div className="grid gap-2">

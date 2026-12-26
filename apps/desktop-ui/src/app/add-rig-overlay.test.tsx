@@ -95,9 +95,12 @@ it("adds a rig in an overlay over New Project, keeps the draft, and ticks the ne
   expect(overlay).toBeDefined()
   await user.type(within(overlay).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit 100")
   await user.type(within(overlay).getByRole("spinbutton", { name: m.equipment_native_focal_length() }), "550")
-  // F-20: a rig is made of saved parts, so Save waits until a camera and a telescope record are picked.
-  expect(within(overlay).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
-  await user.click(within(overlay).getByRole("combobox", { name: m.equipment_camera() }))
+  // F-20 + FR-046: a rig is made of saved parts. Save stays available, but with no camera picked it only focuses that field.
+  const camera = within(overlay).getByRole("combobox", { name: m.equipment_camera() })
+  await user.click(within(overlay).getByRole("button", { name: m.settings_save() }))
+  expect(camera).toBeInvalid()
+  expect(screen.queryByRole("checkbox", { name: `Esprit 100 · ${m.equipment_mono()}` })).not.toBeInTheDocument()
+  await user.click(camera)
   await user.click(await screen.findByRole("option", { name: "ASI2600MM" }))
   await user.click(within(overlay).getByRole("combobox", { name: m.equipment_telescope() }))
   await user.click(await screen.findByRole("option", { name: "Esprit 100" }))

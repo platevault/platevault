@@ -104,13 +104,19 @@ describe("Settings", () => {
       // Cancel in the native picker: nothing is chosen and Register stays unavailable.
       await user.click(within(dialog).getByRole("button", { name: m.import_choose_a_folder() }))
       await waitFor(() => expect(host.sent("library_pick_folder")).toHaveLength(1))
-      expect(within(dialog).getByText(m.status_not_set())).toBeInTheDocument()
+      expect(within(dialog).getByPlaceholderText(m.status_not_set())).toBeInTheDocument()
       const register = within(dialog).getByRole("button", { name: m.storage_add_location() })
-      expect(register).toHaveAttribute("aria-disabled", "true")
+      // FR-046: Register stays available; with no folder chosen it focuses the folder field, says why and registers nothing.
+      await user.click(register)
+      const folder = within(dialog).getByRole("textbox", { name: m.location_folder() })
+      expect(folder).toHaveFocus()
+      expect(folder).toBeInvalid()
+      expect(folder).toHaveAccessibleDescription(m.import_choose_a_folder())
+      expect(host.sent("library_register_location")).toEqual([])
 
       host.state.picked = nativePath("/Volumes/Astro/Lights")
       await user.click(within(dialog).getByRole("button", { name: m.import_choose_a_folder() }))
-      expect(await within(dialog).findByText("/Volumes/Astro/Lights")).toBeInTheDocument()
+      expect(await within(dialog).findByDisplayValue("/Volumes/Astro/Lights")).toBeInTheDocument()
       expect(within(dialog).getByRole("textbox", { name: m.location_display_name() })).toHaveValue("Lights")
       await user.click(within(dialog).getByRole("button", { name: m.storage_add_location() }))
       await waitFor(() => expect(host.sent("library_register_location")).toEqual([{ path: nativePath("/Volumes/Astro/Lights"), displayName: "Lights", role: "captures" }]))
@@ -176,37 +182,46 @@ describe("Settings", () => {
   it(
     "requires dark and bias window days to be whole numbers",
     async () => {
-      serve()
+      const host = serve()
       const { user } = renderAt("/settings/matching")
       await user.click(await screen.findByRole("button", { name: named(m.settings_edit()) }))
       const dialog = await screen.findByRole("dialog", { name: m.settings_label_matching() })
       const days = within(dialog).getByLabelText(label(m.equipment_matching_window_days(), m.calibration_unit_days()))
       await user.clear(days)
       expect(await within(dialog).findByText(m.common_enter_number())).toBeInTheDocument()
-      expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
+      // FR-046: Save stays available; it focuses the invalid field and writes nothing.
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(days).toHaveFocus()
+      expect(days).toBeInvalid()
 
       await user.clear(days)
       await user.type(days, "1.5")
       expect(within(dialog).getByText(m.common_enter_number())).toBeInTheDocument()
-      expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(days).toHaveFocus()
+      expect(host.sent("workflow_settings_save")).toEqual([])
     },
     TEST_MS,
   )
   it(
     "requires the flat window nights to be a whole number",
     async () => {
-      serve()
+      const host = serve()
       const { user } = renderAt("/settings/matching")
       await user.click(await screen.findByRole("button", { name: named(m.settings_edit()) }))
       const dialog = await screen.findByRole("dialog", { name: m.settings_label_matching() })
       const nights = within(dialog).getByLabelText(label(m.equipment_matching_window_nights(), m.equipment_unit_nights()))
       await user.clear(nights)
       expect(await within(dialog).findByText(m.common_enter_number())).toBeInTheDocument()
-      expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(nights).toHaveFocus()
+      expect(nights).toBeInvalid()
 
       await user.type(nights, "1.5")
       expect(within(dialog).getByText(m.common_enter_number())).toBeInTheDocument()
-      expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(nights).toHaveFocus()
+      expect(host.sent("workflow_settings_save")).toEqual([])
     },
     TEST_MS,
   )
@@ -512,8 +527,11 @@ describe("Settings", () => {
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
       const save = within(dialog).getByRole("button", { name: retryOrSave() })
-      await waitFor(() => expect(save).toHaveAttribute("aria-disabled", "true"))
+      // FR-046: the gone filter is a field blocker on the filters group; Save stays available and, pressed, writes nothing.
+      const sent = host.sent("rig_filters_save").length
+      await user.click(save)
       expect(within(dialog).getByText(m.equipment_error_filter_gone({ names: "OIII 3nm" }))).toBeInTheDocument()
+      expect(host.sent("rig_filters_save")).toHaveLength(sent)
       expect(pick(dialog, "OIII 3nm")).toBeChecked()
       await user.click(pick(dialog, "OIII 3nm"))
       expect(within(dialog).getByRole("button", { name: retryOrSave() })).not.toHaveAttribute("aria-disabled", "true")
@@ -538,6 +556,24 @@ describe("Settings", () => {
     return host
   }
 
+  it(
+    "keeps a camera's Save available with the model cleared: it focuses the field and saves nothing (FR-046)",
+    async () => {
+      const host = serve()
+      const { user } = renderAt("/settings/equipment")
+      const row = await screen.findByRole("rowheader", { name: "ASI2600MM" })
+      await user.click(within(row.closest("tr") as HTMLElement).getByRole("button", { name: new RegExp("ASI2600MM") }))
+      await user.click(await screen.findByRole("menuitem", { name: named(m.settings_edit()) }))
+      const dialog = await screen.findByRole("dialog")
+      const model = within(dialog).getByRole("textbox", { name: m.equipment_camera() })
+      await user.clear(model)
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(model).toHaveFocus()
+      expect(model).toBeInvalid()
+      expect(host.sent("library_save_camera")).toEqual([])
+    },
+    TEST_MS,
+  )
   it(
     "a Retry of a camera edit after a lost reply resends the held save and keeps a rename saved elsewhere, even after the page reads again",
     async () => {
@@ -814,7 +850,8 @@ describe("Settings", () => {
       await user.clear(share)
       await user.type(share, "51")
       expect(await within(dialog).findByText(m.settings_low_space_range())).toBeInTheDocument()
-      expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(share).toHaveFocus()
       expect(host.sent("workflow_settings_save")).toEqual([])
 
       await user.clear(share)
@@ -1611,10 +1648,12 @@ describe("First-run setup", () => {
       const dialog = await screen.findByRole("dialog")
       await user.click(within(dialog).getByRole("button", { name: m.import_choose_a_folder() }))
       await waitFor(() => expect(host.sent("library_pick_folder")).toHaveLength(1))
-      expect(within(dialog).getByRole("button", { name: m.storage_add_location() })).toHaveAttribute("aria-disabled", "true")
+      await user.click(within(dialog).getByRole("button", { name: m.storage_add_location() }))
+      expect(within(dialog).getByRole("textbox", { name: m.location_folder() })).toHaveFocus()
+      expect(host.sent("library_register_location")).toEqual([])
       host.state.picked = nativePath("/Volumes/Astro/Lights")
       await user.click(within(dialog).getByRole("button", { name: m.import_choose_a_folder() }))
-      expect(await within(dialog).findByText("/Volumes/Astro/Lights")).toBeInTheDocument()
+      expect(await within(dialog).findByDisplayValue("/Volumes/Astro/Lights")).toBeInTheDocument()
       await user.click(within(dialog).getByRole("button", { name: m.storage_add_location() }))
       await waitFor(() => expect(host.sent("library_register_location")).toEqual([{ path: nativePath("/Volumes/Astro/Lights"), displayName: "Lights", role: "captures" }]))
       await waitFor(() => expect(screen.getByRole("button", { name: m.setup_start_scan() })).not.toBeDisabled())
