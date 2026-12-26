@@ -17,15 +17,15 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
-import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, library, libraryReads, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { isConflict } from "@/components/app/run-result"
+import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, type FrameZone, library, libraryReads, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { afterUndo } from "@/components/app/reversible"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { bucketOf, countsOf, labelAfterMark } from "./model"
 import { nameTemplate } from "./name-presets"
 import { useReviewPrefs } from "./prefs"
-import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, type TileRect, tiledImage, wireStretch } from "./pixels"
+import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, regionStatsOf, type TileRect, tiledImage, wireStretch } from "./pixels"
 
 /** How often a list with pending thumbnails asks again. */
 const THUMBNAIL_POLL_MS = 1500
@@ -355,6 +355,20 @@ export function useFrameStars(frame: ReviewFrame_Serialize | null, enabled: bool
     queryFn: () => data(libraryReads.pixFrameStars(assetId)),
     enabled: enabled && frame !== null,
   })
+}
+
+/**
+ * The summaries of `zones` of the frame's recorded stars, computed by the library (`pix_frame_tiles`): the corner inspector's medians and overlays.
+ * Keyed by the frame's current record too, so a new measurement reads new summaries. Null while loading or when `enabled` is off.
+ */
+export function useFrameTiles(frame: ReviewFrame_Serialize | null, zones: readonly FrameZone[], enabled: boolean) {
+  const assetId = frame?.asset.id ?? ""
+  const query = useQuery({
+    queryKey: [...libraryKey("pixFrameTiles", assetId), frame?.state.state ?? null, frame?.state.measurementId ?? null, frame?.state.measuredAt ?? null, zones],
+    queryFn: () => data(libraryReads.pixFrameTiles(assetId, [...zones])),
+    enabled: enabled && frame !== null && zones.length > 0,
+  })
+  return useMemo(() => query.data?.tiles.map(regionStatsOf) ?? null, [query.data])
 }
 
 /** One star's observed, fitted and residual arrays, read for the record and the frame bytes it measured (PIX-FR-05). */

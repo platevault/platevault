@@ -18,8 +18,9 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { type ActionResult, type Availability, failureOf, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
+import { type ActionResult, type Availability, failureOf, type InputKind, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useReconnect } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
 import { FilterChips, KeyValueList } from "@/components/app/data"
@@ -31,7 +32,7 @@ import { CurrentLink, useFollowLink } from "@/components/app/links"
 import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { sessionLabel } from "@/components/domain/session-label"
-import { formatCount, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
+import { formatCount, formatList, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
@@ -54,14 +55,18 @@ export interface SessionPickerProps {
   onClose: () => void
 }
 
+/** Every unsettled kind at once ("Choose its bias and flats first"), so one read names all the answers still owed. */
+export function chooseFirst(m: Messages, kinds: readonly InputKind[]): string {
+  const names = kinds.flatMap((k) => (k === "bias" ? [m.domain_join_kind_bias()] : k === "dark" ? [m.domain_join_kind_darks()] : k === "flat" ? [m.domain_join_kind_flats()] : []))
+  return names.length === 0 ? m.domain_join_choose_flats() : m.domain_join_choose_kinds({ kinds: formatList(names) })
+}
+
 function blockerText(m: Messages, row: Pick<ReadRow, "blockers">): string | null {
   const blocker = row.blockers[0]
   if (!blocker) return null
   switch (blocker.blocker) {
-    case "calibration_unsettled": {
-      const kind = blocker.kinds[0]
-      return kind === "dark" ? m.domain_join_choose_darks() : kind === "bias" ? m.domain_join_choose_bias() : m.domain_join_choose_flats()
-    }
+    case "calibration_unsettled":
+      return chooseFirst(m, blocker.kinds)
     case "project_locked":
       return m.project_closed()
     case "superseded":
@@ -235,11 +240,13 @@ export function SessionPicker(props: SessionPickerProps) {
   }
 
   const follow = useFollowLink()
+  const Reconnect = useReconnect()
+  const [reconnecting, setReconnecting] = useState<{ locationId: string; n: number } | null>(null)
   // VSEL-FR-09: an input without a live copy offers reconnect (not when retired), locate a copy, or removing it explicitly.
   const rowActions = (r: PickerRow): MenuItem[] => {
     if (r.availability === "available") return []
     const locate: Action = { id: "locate", label: m.project_add_locate(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) }
-    const reconnect: Action = { id: "reconnect", label: m.project_add_reconnect(), run: () => follow({ to: "/settings/locations", search: r.locationIds[0] ? { locationId: r.locationIds[0] } : {} }) }
+    const reconnect: Action = { id: "reconnect", label: m.project_add_reconnect(), run: () => (Reconnect && r.locationIds[0] ? setReconnecting((c) => ({ locationId: r.locationIds[0]!, n: (c?.n ?? 0) + 1 })) : follow({ to: "/settings/locations", search: r.locationIds[0] ? { locationId: r.locationIds[0] } : {} })) }
     const remove: Action = { id: "remove", label: m.project_remove(), run: () => setSelected(selected.filter((id) => id !== r.sessionId)) }
     return [...(r.availability === "retired" ? [] : [reconnect]), locate, ...(selected.includes(r.sessionId) ? [remove] : [])]
   }
@@ -304,6 +311,7 @@ export function SessionPicker(props: SessionPickerProps) {
         empty={ordered.length === 0 ? <NoneReady /> : m.project_add_no_match()}
       />
       <PickerSummaryList summary={summary} outside={outside} rigName={rigName} />
+      {Reconnect && reconnecting ? <Reconnect key={reconnecting.n} locationId={reconnecting.locationId} /> : null}
     </FormDialog>
   )
 }

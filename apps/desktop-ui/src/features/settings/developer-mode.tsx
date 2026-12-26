@@ -1,8 +1,7 @@
 /**
  * Windows Developer Mode (J18 S1 and S7a, PREP-FR-15, PREP-AC-08): whether
  * PlateVault can make the symlinks a Symlinks View needs, checked on the
- * registered processing location (`library_check_symlinks`): the Results
- * location, else the Captures one. Setup's Locations step and Settings ›
+ * first Captures location (`library_check_symlinks`). Setup's Locations step and Settings ›
  * Applications show the same row, on Windows only. Copies always work, so
  * nothing waits for it. When Off, Open Windows settings starts the OS settings page.
  *

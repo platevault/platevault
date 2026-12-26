@@ -30,6 +30,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { atNoon, dateFormat, formatNight } from "@/lib/format"
+import { NOMINATIM_SEARCH_URL, PLACE_INTERVAL_MS } from "@/lib/external"
 import { getLocale } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { dayInWeek, shiftNight, startOfWeek, WEEK_START, type WeekStart } from "@/lib/week"
@@ -299,9 +300,6 @@ export interface SiteLocationFieldProps {
   className?: string
 }
 
-/** Nominatim's usage policy: at most one request per second per application, so the limit is shared by every field. */
-const PLACE_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
-const PLACE_INTERVAL_MS = 1000
 const PLACE_MIN_QUERY = 3
 let lastPlaceSearchAt = 0
 
@@ -442,7 +440,7 @@ function PlaceSearch({ disabled, onPlace, onUnavailable }: { disabled: boolean; 
     const wait = Math.max(0, lastPlaceSearchAt + PLACE_INTERVAL_MS - Date.now())
     const timer = window.setTimeout(() => {
       lastPlaceSearchAt = Date.now()
-      const url = `${PLACE_SEARCH_URL}?${new URLSearchParams({ q: text, format: "jsonv2", limit: "6", "accept-language": getLocale() })}`
+      const url = `${NOMINATIM_SEARCH_URL}?${new URLSearchParams({ q: text, format: "jsonv2", limit: "6", "accept-language": getLocale() })}`
       fetch(url, { signal: controller.signal, headers: { Accept: "application/json" } })
         .then((response) => {
           if (!response.ok) throw new Error(String(response.status))

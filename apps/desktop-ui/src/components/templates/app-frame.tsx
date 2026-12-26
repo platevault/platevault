@@ -28,6 +28,7 @@
 import type { LucideIcon } from "lucide-react"
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
+import { hotkeyLabel } from "@/app/hotkeys"
 import { useMessages } from "@/app/preferences"
 import { IconButton } from "@/components/app/actions"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
@@ -207,7 +208,7 @@ export function AppFrame({ brand, sidebar, collapsed, onToggleCollapsed, toolbar
             {narrow ? (
               <SidebarDrawer brand={brand} sidebar={sidebar} />
             ) : (
-              <IconButton label={collapsed ? m.shell_sidebar_show() : m.shell_sidebar_hide()} icon={collapsed ? PanelLeftOpen : PanelLeftClose} shortcut="[" onClick={onToggleCollapsed} data-sidebar-toggle="" />
+              <IconButton label={collapsed ? m.shell_sidebar_show() : m.shell_sidebar_hide()} icon={collapsed ? PanelLeftOpen : PanelLeftClose} shortcut={hotkeyLabel("toggle-sidebar", m)} onClick={onToggleCollapsed} data-sidebar-toggle="" />
             )}
             {toolbar.leading}
             <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5" data-toolbar-center="">

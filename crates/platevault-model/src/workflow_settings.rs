@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 use skymath::{moon_avoidance_lorentzian_at_age, Angle};
 
+use crate::registry::moon_avoidance::{self, MOON_AVOIDANCE_RANGES};
 use crate::{Band, GroupKeywords, LibraryError, Revision, ViewMode};
 
 fn require_percent(field: &str, value: f64) -> Result<(), LibraryError> {
@@ -332,6 +333,10 @@ pub struct MoonAvoidanceCurve {
 }
 
 impl MoonAvoidanceCurve {
+    const fn new(distance_deg: f64, width_days: f64) -> Self {
+        Self { distance_deg, width_days }
+    }
+
     /// The least separation from the Moon, `distance / (1 + (age / width)^2)`,
     /// at `moon_age_days` from full Moon; a negative age reads as full.
     #[must_use]
@@ -352,14 +357,14 @@ impl MoonAvoidanceCurve {
     /// `InvalidInput` naming `<band>.distanceDeg` or `<band>.widthDays`.
     pub fn validate_band(&self, band: &str) -> Result<(), LibraryError> {
         let Self { distance_deg, width_days } = *self;
-        if !(0.0..=180.0).contains(&distance_deg) {
+        if !MOON_AVOIDANCE_RANGES.distance_deg.contains(distance_deg) {
             return Err(LibraryError::invalid_field(
                 "distanceDeg",
                 format!("{band} Moon distance {distance_deg} must be in [0, 180] degrees"),
             )
             .within_field(band));
         }
-        if !(0.5..=30.0).contains(&width_days) {
+        if !MOON_AVOIDANCE_RANGES.width_days.contains(width_days) {
             return Err(LibraryError::invalid_field(
                 "widthDays",
                 format!("{band} Moon width {width_days} must be in [0.5, 30] days"),
@@ -372,8 +377,7 @@ impl MoonAvoidanceCurve {
 
 /// The Moon-avoidance curve of every band the Filters strip grades
 /// (PLAN-FR-02, PLAN-TGT-FR-06), keyed by the band's wire name. The
-/// defaults are spec 047 D4's: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII
-/// 110°/10 d.
+/// defaults are the registry's table (`registry::moon_avoidance`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct MoonAvoidance {
@@ -395,23 +399,25 @@ pub struct MoonAvoidance {
 
 impl Default for MoonAvoidance {
     fn default() -> Self {
-        Self::SPEC_047
+        Self::DEFAULT
     }
 }
 
 impl MoonAvoidance {
-    /// Spec 047 D4's curves: LRGB 120°/14 d, Ha and SII 60°/7 d, OIII 110°/10 d.
-    pub const SPEC_047: Self = {
-        let broadband = MoonAvoidanceCurve { distance_deg: 120.0, width_days: 14.0 };
-        let narrow = MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 };
+    /// The registry's default table (`registry::moon_avoidance`).
+    pub const DEFAULT: Self = {
+        const fn curve(band: Band) -> MoonAvoidanceCurve {
+            let d = moon_avoidance::default_for(band);
+            MoonAvoidanceCurve::new(d.distance_deg, d.width_days)
+        }
         Self {
-            l: broadband,
-            r: broadband,
-            g: broadband,
-            b: broadband,
-            ha: narrow,
-            sii: narrow,
-            oiii: MoonAvoidanceCurve { distance_deg: 110.0, width_days: 10.0 },
+            l: curve(Band::L),
+            r: curve(Band::R),
+            g: curve(Band::G),
+            b: curve(Band::B),
+            ha: curve(Band::Ha),
+            sii: curve(Band::Sii),
+            oiii: curve(Band::Oiii),
         }
     };
 
@@ -475,6 +481,11 @@ pub struct WorkflowSettings {
     /// A catalog row saved before plate solving existed reads the defaults.
     #[serde(default)]
     pub plate_solve: PlateSolveSettings,
+    /// Which file-name tokens fill capture values a header omits, the way
+    /// WBPP reads names. A catalog row saved before it existed
+    /// reads the seeded rules.
+    #[serde(default)]
+    pub keyword_matching: metadata_core::KeywordMatching,
 }
 
 impl WorkflowSettings {
@@ -486,7 +497,10 @@ impl WorkflowSettings {
         self.dark_bias.validate().map_err(|error| error.within_field("darkBias"))?;
         self.keywords.check_recorded().map_err(|error| error.within_field("keywords"))?;
         self.calibration.validate().map_err(|error| error.within_field("calibration"))?;
-        self.storage.validate().map_err(|error| error.within_field("storage"))
+        self.storage.validate().map_err(|error| error.within_field("storage"))?;
+        self.keyword_matching
+            .validate()
+            .map_err(|message| LibraryError::invalid_field("keywordMatching", message))
     }
 }
 

@@ -30,7 +30,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { EyeOff, SlidersHorizontal } from "lucide-react"
-import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, failureOf, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, failureOf, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, FileRow, MenuItem } from "@/components/app/contracts"
@@ -49,6 +49,7 @@ import { formatCount } from "@/lib/format"
 import { nameText, pathText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { ActionButton } from "@/components/app/actions"
+import { calibrationKindText, noKindText } from "@/components/domain/calibration-model"
 import { ImportMastersDialog, type VersionTarget } from "./calibration-import-masters"
 import { RawSetsPage } from "./calibration-raw-sets"
 import { MasterVersions } from "./master-versions"
@@ -95,9 +96,6 @@ function cameraText(master: Master): string {
   return master.cameraConflict.length ? master.cameraConflict.map((choice) => choice.name).join(" / ") : (master.group.camera ?? "")
 }
 
-function kindLabel(m: Messages, kind: InputKind): string {
-  return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
-}
 
 function availabilityValue(a: Master["state"]["availability"]) {
   return a === "available" ? "online" : a === "retired" ? "retired" : a === "missing" ? "absent" : a === "offline" ? "offline" : "unreadable"
@@ -237,7 +235,7 @@ export function CalibrationPage() {
   const addVersion = (master: Master): Action => ({ id: "add-version", label: m.calibration_add_version(), opensDialog: true, run: () => { setImportNotice(null); setVersionOf({ id: masterId(master), name: masterName(master) }) } })
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
-    { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
+    { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => calibrationKindText(m, r.kind) },
     { id: "camera", header: m.calibration_key_camera(), sortValue: cameraText, cell: (r) => (r.cameraConflict.length ? <TipText text={cameraText(r)} tip={m.calibration_camera_conflict_hint()} /> : cameraText(r) || "–") },
     { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => r.master?.stackCount ?? 0, cell: (r) => (r.master?.stackCount != null ? formatCount(r.master.stackCount) : "–") },
     { id: "age", header: m.calibration_age(), sortValue: (r) => r.ageDays ?? -1, cell: (r) => (r.old && r.ageDays != null ? <MasterAgeBadge ageDays={r.ageDays} /> : "–") },
@@ -294,9 +292,6 @@ interface SessionRow {
   readError: unknown
 }
 
-function noKind(m: Messages, kind: InputKind): string {
-  return kind === "dark" ? m.calibration_no_darks() : kind === "flat" ? m.calibration_no_flats() : m.calibration_no_bias()
-}
 
 /** The light sessions with their admissions, and the ones pinned to `master`; read only while a master is open. */
 function useMasterUsage(master: Master | undefined) {
@@ -334,7 +329,7 @@ function MasterDetail({ master, addVersion, names, usage }: { master: Master; ad
       case "suggested":
         return m.calibration_choices_offer_suggested({ source: source(pin.target.input) })
       case "declined":
-        return noKind(m, master.kind)
+        return noKindText(m, master.kind)
       case "unresolved":
         return row.admission?.calibration.matchingPending ? m.calibration_choice_waiting() : m.calibration_none_assigned()
     }
@@ -386,7 +381,7 @@ function MasterDetail({ master, addVersion, names, usage }: { master: Master; ad
     <>
       <KeyValueList
         items={[
-          { label: m.calibration_column_kind(), value: kindLabel(m, master.kind) },
+          { label: m.calibration_column_kind(), value: calibrationKindText(m, master.kind) },
           { label: m.calibration_key_camera(), value: master.group.camera ?? "–" },
           { label: m.calibration_frames(), value: master.master?.stackCount != null ? formatCount(master.master.stackCount) : "–" },
           { label: m.calibration_used_by(), value: usedBy.length ? usedBy.map((row) => row.label).join(", ") : "–" },
@@ -412,7 +407,7 @@ function MasterDetail({ master, addVersion, names, usage }: { master: Master; ad
         empty={m.sessions_empty_all()}
       />
       </Section>
-      <ReviewPick reviewing={reviewing} rows={reviewRows} name={(r) => kindLabel(m, r.kind)} onReview={setReviewing} onClose={() => setReviewing(null)} onPick={pickReviewed} table={table} />
+      <ReviewPick reviewing={reviewing} rows={reviewRows} name={(r) => calibrationKindText(m, r.kind)} onReview={setReviewing} onClose={() => setReviewing(null)} onPick={pickReviewed} table={table} />
     </>
   )
 }

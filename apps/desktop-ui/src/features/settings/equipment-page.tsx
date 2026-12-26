@@ -35,6 +35,7 @@ import type { Messages } from "@/lib/i18n"
 import { filterRecordsQuery, reducersQuery, rigVersionsQuery, telescopesQuery } from "./equipment-queries"
 import { deleteItem, FilterDialog, filterColumns, RecordSection, type RecordAt, ReducerDialog, reducerColumns, sameValue, TelescopeDialog, telescopeColumns, UsedBy } from "./equipment-sections"
 import { UnknownFilters } from "./equipment-unknown-filters"
+import { BuiltInFilters, UnmappedFilterValues } from "./filter-config"
 import { useHeldSave } from "./held-save"
 import { readFailureText } from "@/components/app/run-result"
 import { DeletedElsewhere } from "./parts"
@@ -207,6 +208,8 @@ export function EquipmentPage() {
       <RecordSection query={telescopes} title={m.equipment_telescopes()} add={add.telescope} empty={m.equipment_no_telescopes()} columns={telescopeColumns(m, users)} getRowId={(t) => t.id} rowLabel={(t) => t.name} rowActions={telescopeActions} />
       <RecordSection query={reducers} title={m.equipment_reducers()} add={add.reducer} empty={m.equipment_no_reducers()} columns={reducerColumns(m, users)} getRowId={(r) => r.id} rowLabel={(r) => r.name} rowActions={reducerActions} />
       <RecordSection query={filters} title={m.equipment_filters()} add={add.filter} empty={m.tonight_no_filters()} columns={filterColumns(m, users)} getRowId={(f) => f.id} rowLabel={(f) => f.name} rowActions={filterActions} />
+      <BuiltInFilters />
+      <UnmappedFilterValues />
       {camera.open ? <CameraDialog camera={camera.record} gone={camera.gone} open onOpenChange={close(setEditingCamera)} /> : null}
       {telescope.open ? <TelescopeDialog record={telescope.record} gone={telescope.gone} open onOpenChange={close(setEditingTelescope)} /> : null}
       {reducer.open ? <ReducerDialog record={reducer.record} gone={reducer.gone} open onOpenChange={close(setEditingReducer)} /> : null}

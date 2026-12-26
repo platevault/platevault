@@ -9,9 +9,18 @@ path = "src/lib.rs"
 
 [dependencies]
 serde = { workspace = true }
+specta = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
 skymath = "0.8.0"
 thiserror = { workspace = true }
 toml = "0.9.5"
+
+[features]
+# IPC type derives for the keyword-matching settings document.
+wire = ["dep:specta", "dep:schemars"]
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
