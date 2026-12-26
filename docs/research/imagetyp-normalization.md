@@ -156,9 +156,9 @@ The canonical mapping is implemented in `crates/metadata/core/src/lib.rs` as `v1
 | `dusk flat` | `Flat` |
 | `twilight flat` | `Flat` |
 
-## DarkFlat (Reserved — v1)
+## Unknown values
 
-Values like `"dark flat"`, `"darkflat"`, `"flat dark"` are intentionally absent from the v1 table. Files with these IMAGETYP values land as `unclassified` and must be manually reclassified via `inbox.reclassify`. User-configurable extensions to the mapping are deferred to v1.x (spec 018 follow-up). (Ref: R-DarkFlat-Reserved)
+Values such as `"dark flat"`, `"darkflat"` and `"flat dark"` are not in the table, because dark flats are not a frame kind. Files with these IMAGETYP values land as `unclassified` and must be manually reclassified via `inbox.reclassify`. User-configurable extensions to the mapping are deferred to v1.x (spec 018 follow-up).
 
 ## Decisions
 

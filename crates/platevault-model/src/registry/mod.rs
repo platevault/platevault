@@ -7,6 +7,7 @@
 //! file retypes it. A new registry constant adds one line here.
 
 pub mod moon_avoidance;
+pub mod moon_penalty;
 pub mod sky_darkness;
 
 use serde::Serialize;
@@ -51,6 +52,9 @@ pub fn exports() -> Vec<(&'static str, Value)> {
                 "modelTunedCentreMaxNm": MODEL_TUNED_CENTRE_MAX_NM,
             }),
         ),
+        ("MOON_PENALTY_THRESHOLDS", value(&moon_penalty::MOON_PENALTY_THRESHOLDS)),
+        ("MOON_MODEL_DEFAULT", value(&moon_penalty::MOON_MODEL_DEFAULT)),
+        ("MOON_SAMPLE_INTERVAL_MIN", value(&moon_penalty::MOON_SAMPLE_INTERVAL_MIN)),
         ("BAYER_RESPONSE", value(&BAYER_RESPONSE)),
         ("INTEGRATION_STEP_NM", value(&INTEGRATION_STEP_NM)),
         ("BANDS", value(&Band::ALL)),
@@ -82,6 +86,9 @@ mod tests {
         let bayer = &all.iter().find(|(n, _)| *n == "BAYER_RESPONSE").unwrap().1;
         assert_eq!(bayer[1]["pixelShare"], 2.0);
         assert_eq!(bayer[2]["sigmaNm"], 35.0);
+        let limits = &all.iter().find(|(n, _)| *n == "MOON_PENALTY_THRESHOLDS").unwrap().1;
+        assert_eq!(limits["notPossibleSeparationDeg"], 5.0);
+        assert_eq!(limits["failing"], 3.0);
         let find = |name: &str| all.iter().find(|(n, _)| *n == name).unwrap().1.clone();
         assert_eq!(find("BANDS"), json!(["L", "R", "G", "B", "Ha", "SII", "OIII"]));
         assert_eq!(find("PROJECT_LIFECYCLES"), json!(["open", "closing", "closed", "archived"]));

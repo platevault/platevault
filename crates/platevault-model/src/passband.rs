@@ -263,6 +263,21 @@ pub const HA: Passband = pb(656.3, 7.0);
 pub const SII: Passband = pb(672.4, 7.0);
 pub const OIII: Passband = pb(500.7, 7.0);
 
+/// The named passband of `band`. No wildcard arm: a new `Band` fails to
+/// compile here until it has one.
+#[must_use]
+pub const fn band_passband(band: crate::Band) -> Passband {
+    match band {
+        crate::Band::L => L,
+        crate::Band::R => R,
+        crate::Band::G => G,
+        crate::Band::B => B,
+        crate::Band::Ha => HA,
+        crate::Band::Sii => SII,
+        crate::Band::Oiii => OIII,
+    }
+}
+
 /// The seven named passbands (spec 047 data-model, "Named passbands").
 pub const NAMED_PASSBANDS: [NamedPassband; 7] = [
     named("L", "L", L, true),

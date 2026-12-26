@@ -80,7 +80,7 @@ describe("New Project from a session", () => {
     expect(writes).toEqual([])
   })
 
-  it("keeps Create blocked on a rig that is not saved until a saved rig is picked, and sends only that one", async () => {
+  it("refuses Create on a rig that is not saved, naming it on the Rigs field, until a saved rig is picked, and sends only that one", async () => {
     const created: Record<string, unknown>[] = []
     mockIPC((command, args) => {
       if (command === "plugin:event|listen") return (args as Record<string, unknown>).handler
@@ -98,11 +98,12 @@ describe("New Project from a session", () => {
     await user.type(await within(dialog).findByRole("textbox", { name: m.newproject_field_name() }), "Cygnus")
     await waitFor(() => expect(within(dialog).getByRole("checkbox", { name: "RedCat 51" })).not.toBeChecked())
     const create = within(dialog).getByRole("button", { name: m.newproject_create() })
-    expect(create).toHaveAttribute("aria-disabled", "true")
+    // FR-046: Create stays enabled; choosing it marks the Rigs field and creates nothing.
+    expect(create).not.toHaveAttribute("aria-disabled", "true")
     await user.click(create)
     expect(created).toEqual([])
+    expect(within(dialog).getByRole("group", { name: m.project_rigs() })).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
     await user.click(within(dialog).getByRole("checkbox", { name: "RedCat 51" }))
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.newproject_create() })).not.toHaveAttribute("aria-disabled", "true"))
     await user.click(within(dialog).getByRole("button", { name: m.newproject_create() }))
     await waitFor(() => expect(created).toHaveLength(1))
     expect(created[0]).toMatchObject({ rigIds: ["rig-redcat"] })

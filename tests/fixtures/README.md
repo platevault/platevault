@@ -30,6 +30,6 @@ Required fixture families:
   Published, SharpCap Captures, Manual, and PixInsight processes.
 - FITS/XISF metadata samples with complete, incomplete, conflicting, and
   vendor-specific keys.
-- Calibration reuse cases for darks, biases, dark flats, flats, and masters.
+- Calibration reuse cases for darks, biases, flats, and masters.
 - App-owned project envelope examples.
 - PixInsight/WBPP and planetary/lunar processing artifact examples.

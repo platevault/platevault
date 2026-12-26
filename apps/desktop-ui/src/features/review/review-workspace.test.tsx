@@ -10,6 +10,7 @@ import { setLocale, setSingleKeyShortcuts } from "@/app/preferences"
 import { plateWindow, ZOOM_LABEL } from "@/components/domain/plate"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { commandsSent, FRAME_HEIGHT, FRAME_WIDTH, type ReviewHost, refusalOf, reviewHost, SATURATED_STAR, SESSION_ID, STARS } from "./__fixtures__/review-host"
+import { decodeBase64 } from "./pixels"
 import { sessionReviewQuery } from "./queries"
 import { type ReviewCommands, useReviewCommands } from "./commands"
 import { reloadReviewPrefs, ROWS_DEFAULT_PX, setReviewPrefs } from "./prefs"
@@ -1247,7 +1248,34 @@ describe("Review keys stay quiet where they do not belong", () => {
   })
 })
 
+describe("Review colour (astro_plan-i5cka)", () => {
+  it("asks for the overview of an RGGB frame in the half-size colour grid, not in plane coordinates", async () => {
+    await renderReview({ prepare: (h) => (h.colour = true) })
+    await waitFor(() => expect(commandsSent(host, "pix_preview_tile").length).toBeGreaterThan(0))
+    expect(commandsSent(host, "pix_preview_tile")[0]!.args).toMatchObject({ level: 0, x: 0, y: 0, width: FRAME_WIDTH / 2, height: FRAME_HEIGHT / 2 })
+  })
+
+  it("shows a colour thumbnail for an RGGB frame and a gray one for a mono frame", async () => {
+    await renderReview({ prepare: (h) => (h.colour = true) })
+    press("v")
+    const bits = (img: Element) => {
+      const bytes = decodeBase64((img as HTMLImageElement).src.slice("data:image/bmp;base64,".length))
+      return new DataView(bytes.buffer).getUint16(28, true)
+    }
+    await waitFor(() => expect(document.querySelectorAll("[data-frame-item] img")).toHaveLength(6))
+    expect(bits(document.querySelector("[data-frame-item] img")!)).toBe(24)
+  })
+})
+
 describe("Review thumbnails", () => {
+  it("shows a mono frame's thumbnail as 8-bit gray, as before", async () => {
+    await renderReview()
+    press("v")
+    await waitFor(() => expect(document.querySelectorAll("[data-frame-item] img")).toHaveLength(6))
+    const bytes = decodeBase64((document.querySelector("[data-frame-item] img") as HTMLImageElement).src.slice("data:image/bmp;base64,".length))
+    expect(new DataView(bytes.buffer).getUint16(28, true)).toBe(8)
+  })
+
   it("keeps the thumbnails already read when the filter or sort changes", async () => {
     await renderReview({ marked: 2 })
     press("v")

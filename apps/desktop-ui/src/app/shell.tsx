@@ -44,7 +44,7 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { type IssueView, library } from "@/api/ipc"
+import { library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { CommandPalette, useAppActions } from "./command-palette"
@@ -54,7 +54,7 @@ import { hotkeyLabel } from "./hotkeys"
 import { NAV_GROUPS, type NavItem, PRIMARY_ITEMS, UTILITY_ITEMS, useRoutable } from "./navigation"
 import { useMessages } from "./preferences"
 import { ShortcutsDialog, useGlobalShortcuts } from "./shortcuts"
-import { ISSUES_QUERY, StatusBar, useStatusRefresh } from "./status-bar"
+import { ISSUES_QUERY, issueBadgeCounts, StatusBar, useStatusRefresh } from "./status-bar"
 import { openPanel, toggleSidebar, useShellUi } from "./ui-state"
 import { UpdateOfferNotice } from "@/features/settings/software-update-page"
 
@@ -84,13 +84,6 @@ interface SourceList {
   main: NavListGroup[]
   utilities: NavListGroup[]
   current: string | null
-}
-
-/** How many rows hold an issue on the Sessions page and on Projects' pages, every severity together: the rows the status-bar counters count, each once. */
-function issueBadgeCounts(view: IssueView | undefined): { sessions: number; projects: number } {
-  const pages = view?.pageRows ?? []
-  const sum = (kind: "sessions" | "project") => pages.filter((entry) => entry.page.kind === kind).reduce((total, entry) => total + entry.rows, 0)
-  return { sessions: sum("sessions"), projects: sum("project") }
 }
 
 /** The source list's registered rows and which one is the page: the deepest that holds the path. */

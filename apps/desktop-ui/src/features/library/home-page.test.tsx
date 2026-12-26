@@ -100,7 +100,11 @@ afterEach(() => {
 describe("Home overflow (J18 S6)", () => {
   it("links Pending work past five rows to every session", async () => {
     const needsTarget = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ session: summary(id), actions: [] }))
-    host((command) => (command === "home_dashboard" ? dashboard({ topLine: { needsTarget: 7, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget, notInProject: [], unreviewed: [], readyToAdd: [] } }) : undefined))
+    host((command) => {
+      if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 7, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget, notInProject: [], unreviewed: [], readyToAdd: [] } })
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 7, info: 0 }, pages: [], pageRows: [{ page: { kind: "sessions" }, rows: 7 }] }
+      return undefined
+    })
     const { router, user } = renderHome()
     await user.click(await screen.findByRole("button", { name: m.home_all({ count: "7" }) }))
     await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
@@ -143,42 +147,27 @@ describe("Home unread pending work (J18 S7)", () => {
   })
 })
 
-describe("Home links open the list Home counted (review of 840110f7)", () => {
-  it("opens Pending work as exactly its sessions, mixed kinds, not an unrelated one", async () => {
-    const needsTarget = ["a", "b", "c", "d", "e", "f"].map((id) => ({ session: summary(id), actions: [] }))
-    const notInProject = [{ session: summary("g"), actions: [] }]
+describe("Home Pending work reads the status bar's count (F-35)", () => {
+  it("counts the Sessions holding an issue, each once, and links All to that list", async () => {
+    // Ten dashboard rows over two kinds, but only seven Sessions hold an issue: the status bar and the source list say 7.
+    const needsTarget = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ session: summary(id), actions: [] }))
+    const notInProject = ["a", "b", "c"].map((id) => ({ session: summary(id), actions: [] }))
     host((command) => {
-      if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 6, notInAnyProject: 1, needsCalibration: 0 }, newSessions: { needsTarget, notInProject, unreviewed: [], readyToAdd: [] } })
-      if (command === "library_list_sessions") return [...["a", "b", "c", "d", "e", "f", "g"].map(summary), summary("unrelated")]
+      if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 7, notInAnyProject: 3, needsCalibration: 0 }, newSessions: { needsTarget, notInProject, unreviewed: [], readyToAdd: [] } })
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 7, info: 0 }, pages: [], pageRows: [{ page: { kind: "sessions" }, rows: 7 }] }
       return undefined
     })
     const { router, user } = renderHome()
-    await user.click(await screen.findByRole("button", { name: m.home_all({ count: "7" }) }))
+    const pending = (await screen.findByRole("heading", { name: m.home_pending_work() })).closest("section") as HTMLElement
+    expect(await within(pending).findByText("7")).toBeInTheDocument()
+    expect(within(pending).queryByText("10")).toBeNull()
+    await user.click(screen.getByRole("button", { name: m.home_all({ count: "7" }) }))
     await waitFor(() => expect(router.state.location.pathname).toBe("/sessions"))
-    expect(router.state.location.search).toMatchObject({ pending: "1" })
-    const table = await screen.findByRole("table", { name: m.sessions_table_label({ filter: m.sessions_filter_all() }) })
-    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => within(r).queryAllByRole("columnheader").length === 0)).toHaveLength(7))
+    expect(router.state.location.search).toMatchObject({ issues: "with-issues", library: "1" })
   })
+})
 
-  it("opens a pending session that sits beyond the first 500 sessions", async () => {
-    const needsTarget = ["a", "b", "c", "d", "e", "f"].map((id) => ({ session: summary(id), actions: [] }))
-    const deep = summary("deep")
-    const everySession = [...Array.from({ length: 600 }, (_, i) => summary(`other-${i}`)), ...needsTarget.map((n) => n.session), deep]
-    host((command, payload) => {
-      if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 7, notInAnyProject: 0, needsCalibration: 0 }, newSessions: { needsTarget: [...needsTarget, { session: deep, actions: [] }], notInProject: [], unreviewed: [], readyToAdd: [] } })
-      if (command === "library_list_sessions") {
-        const { offset, limit } = payload as { offset: number; limit: number }
-        return everySession.slice(offset, offset + limit)
-      }
-      return undefined
-    })
-    const { user } = renderHome()
-    await user.click(await screen.findByRole("button", { name: m.home_all({ count: "7" }) }))
-    const table = await screen.findByRole("table", { name: m.sessions_table_label({ filter: m.sessions_filter_all() }) })
-    await waitFor(() => expect(within(table).getAllByRole("row").filter((r) => within(r).queryAllByRole("columnheader").length === 0)).toHaveLength(7))
-  })
-
-  // Calibration sessions fill page 1 (500) and then page 2 is refused: a failed later page is an error with Retry, never an empty list.
+describe("Home unread pending list", () => {
   const failingSecondPage = (command: string, payload: unknown) => {
     if (command === "home_dashboard") return dashboard({ topLine: { needsTarget: 0, notInAnyProject: 0, needsCalibration: 600 } })
     if (command === "library_list_sessions") {
@@ -189,14 +178,6 @@ describe("Home links open the list Home counted (review of 840110f7)", () => {
     }
     return undefined
   }
-
-  it("shows an error with Retry, not No light sessions, when a later calibration page fails on Sessions", async () => {
-    host(failingSecondPage)
-    const { user } = renderHome()
-    await user.click(await screen.findByRole("button", { name: m.home_all({ count: "600" }) }))
-    expect(await screen.findByRole("button", { name: m.verb_retry() })).toBeInTheDocument()
-    expect(screen.queryByText(m.sessions_empty_all())).toBeNull()
-  })
 
   it("shows an error with Retry on Home Pending work when a later calibration page fails", async () => {
     host(failingSecondPage)

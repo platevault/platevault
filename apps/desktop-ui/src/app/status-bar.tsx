@@ -124,6 +124,13 @@ function pageName(m: Messages, page: IssuePage, issues: readonly LibraryIssue[])
   }
 }
 
+/** How many rows hold an issue on the Sessions page and on Projects' pages, every severity together: the rows the status-bar counters count, each once. */
+export function issueBadgeCounts(view: IssueView | undefined): { sessions: number; projects: number } {
+  const pages = view?.pageRows ?? []
+  const sum = (kind: "sessions" | "project") => pages.filter((entry) => entry.page.kind === kind).reduce((total, entry) => total + entry.rows, 0)
+  return { sessions: sum("sessions"), projects: sum("project") }
+}
+
 /** A counter's words: "2 errors", "1 warning", "3 info". */
 function counterLabel(m: Messages, severity: IssueSeverity, count: number): string {
   if (severity === "danger") return m.status_bar_errors({ count })
@@ -138,10 +145,12 @@ export function issuesWords(m: Messages, counts: IssueView["counts"]): string {
 }
 
 /** The Sessions filter a library count opens; the other issues on Sessions are per-session rows, opened by the Issues facet. */
-const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-target" | "not-in-project" | "needs-calibration"; label: (m: Messages) => string }>> = {
+const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-target" | "not-in-project" | "needs-calibration" | "duplicates"; label: (m: Messages) => string }>> = {
   "needs-target": { filter: "needs-target", label: (m) => m.sessions_filter_needs_target() },
   "not-in-project": { filter: "not-in-project", label: (m) => m.sessions_filter_not_in_project() },
   "needs-calibration": { filter: "needs-calibration", label: (m) => m.sessions_filter_needs_calibration() },
+  // The Duplicates issue is the library's, on no session: it opens the Sessions that hold extra copies, not an issues list that would be empty.
+  duplicates: { filter: "duplicates", label: (m) => m.sessions_filter_duplicates() },
 }
 
 /** One severity's Sessions issues, one entry per filter its library counts name, the rest under the Issues facet (J37 S1, J38 S2). */

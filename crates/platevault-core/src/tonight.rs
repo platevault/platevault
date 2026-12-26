@@ -17,6 +17,7 @@
 //! Target's position. Targets without a window tonight are left out.
 //! Read-only.
 
+use crate::goal_grades::PLANNED_MODEL;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -26,8 +27,8 @@ use uuid::Uuid;
 use persistence_library::ReadSnapshot;
 
 use crate::goal_grades::{
-    grade_night, next_good_night, open_project_goals, unfinished_goals, GoalGrade,
-    HomePlanningUnavailable, NextGoodNight, UnfinishedGoal,
+    attach_penalty_series, grade_night, next_good_night, open_project_goals, unfinished_goals,
+    GoalGrade, HomePlanningUnavailable, NextGoodNight, UnfinishedGoal,
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
@@ -219,14 +220,16 @@ async fn tonight_from(
         let sky = planning::night_sky(&site, night, flat.darkness)?;
         let best = best_windows(records, &site, night, &criteria, &curves)?;
         let context = NightContext::new(&site, night, &flat)?;
-        let graded: Vec<GoalGrade> = grade_night(&goals, &site, &context, &avoidance)?
-            .into_iter()
-            .map(|graded| graded.grade)
-            .collect();
+        let mut graded: Vec<GoalGrade> =
+            grade_night(&goals, &site, &context, &avoidance, PLANNED_MODEL)?
+                .into_iter()
+                .map(|graded| graded.grade)
+                .collect();
+        attach_penalty_series(&goals, &mut graded, &site, &context)?;
         let next = if graded.iter().any(GoalGrade::suits) {
             NextGoodNight::Tonight
         } else {
-            next_good_night(&goals, &site, night, &flat, &avoidance)?
+            next_good_night(&goals, &site, night, &flat, &avoidance, PLANNED_MODEL)?
         };
         Ok((night, sky, best, graded, next, planning::night_moon_limits(&context, &curves)))
     })

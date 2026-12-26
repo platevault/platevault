@@ -46,6 +46,12 @@ describe("counterPages on the Sessions page", () => {
     expect(pages[1]?.label).toBe(m.status_bar_issue_page({ page: m.status_bar_page_in({ area: m.nav_sessions(), page: m.sessions_filter_needs_target() }), count: "2" }))
   })
 
+  it("opens the Duplicates filter for the library's Duplicates issue, not an issues list no session is on (F-35)", () => {
+    const v = view([library("duplicates", "warning", 3)])
+    const pages = counterPages(m, v, "warning", () => true)
+    expect(pages.map((p) => p.link)).toEqual([{ to: "/sessions", search: { filter: "duplicates" } }])
+  })
+
   it("offers the combined entry and per-severity fallback links when library and session issues share Sessions (J38 S2)", () => {
     const sessionOwned = (kind: Issue["kind"], severity: Issue["severity"]): Issue => ({ ...library(kind, severity, 1), id: `${kind}-${severity}`, owner: { kind: "session", id: "s1" } })
     // One session needs calibration and has drifted: three sessions, not four issues (J38 S2, "Sessions · 3").

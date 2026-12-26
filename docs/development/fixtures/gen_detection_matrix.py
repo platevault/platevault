@@ -10,7 +10,7 @@ naming (target / date / filter trees; capture-, WBPP-, Siril-style names), and
 MULTIPLE files per cell so multi-file / multi-sub session detection is exercised.
 
 Axes:
-  * frame type      : light, dark, flat, bias, darkflat
+  * frame type      : light, dark, flat, bias
   * master-ness     : raw, master
   * detection mode  : header-based, file/path-based, negative (unclassifiable)
   * signal variants : IMAGETYP primary + synonyms; STACKCNT vs NCOMBINE;
@@ -52,9 +52,8 @@ TYPES = {
     "Dark":     {"primary": "DARK",     "synonyms": ["Dark Frame"],             "pi": "Master Dark",     "exp": "300.00s"},
     "Flat":     {"primary": "FLAT",     "synonyms": ["Flat Field"],             "pi": "Master Flat",     "exp": "2.50s"},
     "Bias":     {"primary": "BIAS",     "synonyms": ["OFFSET", "Bias Frame"],   "pi": "Master Bias",     "exp": "0.00s"},
-    "DarkFlat": {"primary": "DARKFLAT", "synonyms": ["Dark Flat"],              "pi": "Master DarkFlat", "exp": "2.50s"},
 }
-FILTERS = {"Light": "LUM", "Flat": "LUM", "DarkFlat": "LUM"}
+FILTERS = {"Light": "LUM", "Flat": "LUM"}
 _ext_cycle = itertools.cycle([".fits", ".fit", ".fts", ".xisf"])
 
 

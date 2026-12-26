@@ -290,7 +290,7 @@ Use sparingly; no emoji elsewhere.
 6 steps. End-to-end, no detours:
 1. **Name & profile** — user types project name (no template). Picks workflow profile (PI/Siril/planetary).
 2. **Sources (lights)** — pick acquisition sessions. Multi-select. Can also create a new session candidate from inbox.
-3. **Calibration** — **flats per filter** (each light filter gets its own master flat selection). Shared darks/bias/dark-flats below. Auto-recommendations with score + reason.
+3. **Calibration** — **flats per filter** (each light filter gets its own master flat selection). Shared darks/bias below. Auto-recommendations with score + reason.
 4. **Source views** — strategy from settings (junction default). Per-view name, conflict policy.
 5. **Naming & layout** — review the project skeleton (`.alm/`, `sources/`, `processing/`, `outputs/`, `notes/`). User can rename the project folder but the skeleton is fixed.
 6. **Review plan & create** — full filesystem plan in table form. No mutations until the user clicks Approve.
@@ -334,7 +334,7 @@ Sidebar of categories. Currently specified panes:
 - **Pattern used when files are confirmed from Inbox to Inventory.** This is a folder-organization pattern; it does NOT rename source files in place.
 - **Token + separator builder**. Tokens (`{target}`, `{filter}`, `{date}`, `{frame_type}`, etc.) are blue draggable chips. Separators are static text (`/`, `_`, `-`) the user can edit inline.
 - **Live preview** below the builder, using recent FITS metadata.
-- **Per-frame-type overrides** with toggles (Light / Dark / Flat / Bias / Dark flat). When off, the global pattern applies; when on, that frame type's row is editable.
+- **Per-frame-type overrides** with toggles (Light / Dark / Flat / Bias). When off, the global pattern applies; when on, that frame type's row is editable.
 - **No project-name template** — projects are user-named.
 
 #### Source view strategy
@@ -451,7 +451,7 @@ type AcquisitionSession = {
 
 type CalibrationMaster = {
   id: string;
-  kind: 'dark' | 'flat' | 'bias' | 'dark_flat' | 'bad_pixel_map';
+  kind: 'dark' | 'flat' | 'bias' | 'bad_pixel_map';
   fingerprint: { camera: string; sensor_mode: string; exposure_s: number | null; temp_c: number; gain: number; binning: string; filter?: string };
   source_calibration_session_id: string;
   created_at: ISODate;
