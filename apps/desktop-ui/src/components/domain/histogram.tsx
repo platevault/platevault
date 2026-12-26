@@ -17,6 +17,7 @@
  *   vertical line, so a pixel reads at a glance as sky, star or clipped.
  */
 import { type KeyboardEvent, type PointerEvent, useState } from "react"
+import { matches } from "@/app/hotkeys-runtime"
 import { useMessages } from "@/app/preferences"
 import { NoteMarker } from "@/components/app/tips"
 import { formatCount, formatDecimal } from "@/lib/format"
@@ -100,7 +101,7 @@ export function Histogram({ data, readout = null }: HistogramProps) {
       setBin(event.key === "Home" ? 0 : count - 1)
       return
     }
-    if (event.key === "Escape" && shown !== null) {
+    if (matches("close", event) && shown !== null) {
       event.stopPropagation()
       setBin(null)
       return

@@ -20,6 +20,7 @@ import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { type ActionResult, type Availability, failureOf, type InputKind, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useReconnect } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
 import { FilterChips, KeyValueList } from "@/components/app/data"
@@ -239,11 +240,13 @@ export function SessionPicker(props: SessionPickerProps) {
   }
 
   const follow = useFollowLink()
+  const Reconnect = useReconnect()
+  const [reconnecting, setReconnecting] = useState<{ locationId: string; n: number } | null>(null)
   // VSEL-FR-09: an input without a live copy offers reconnect (not when retired), locate a copy, or removing it explicitly.
   const rowActions = (r: PickerRow): MenuItem[] => {
     if (r.availability === "available") return []
     const locate: Action = { id: "locate", label: m.project_add_locate(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) }
-    const reconnect: Action = { id: "reconnect", label: m.project_add_reconnect(), run: () => follow({ to: "/settings/locations", search: r.locationIds[0] ? { locationId: r.locationIds[0] } : {} }) }
+    const reconnect: Action = { id: "reconnect", label: m.project_add_reconnect(), run: () => (Reconnect && r.locationIds[0] ? setReconnecting((c) => ({ locationId: r.locationIds[0]!, n: (c?.n ?? 0) + 1 })) : follow({ to: "/settings/locations", search: r.locationIds[0] ? { locationId: r.locationIds[0] } : {} })) }
     const remove: Action = { id: "remove", label: m.project_remove(), run: () => setSelected(selected.filter((id) => id !== r.sessionId)) }
     return [...(r.availability === "retired" ? [] : [reconnect]), locate, ...(selected.includes(r.sessionId) ? [remove] : [])]
   }
@@ -308,6 +311,7 @@ export function SessionPicker(props: SessionPickerProps) {
         empty={ordered.length === 0 ? <NoneReady /> : m.project_add_no_match()}
       />
       <PickerSummaryList summary={summary} outside={outside} rigName={rigName} />
+      {Reconnect && reconnecting ? <Reconnect key={reconnecting.n} locationId={reconnecting.locationId} /> : null}
     </FormDialog>
   )
 }

@@ -104,7 +104,7 @@ fn the_library_criteria_read_save_and_reset_with_revisions() {
     assert_eq!(read["criteria"]["minAltitudeDeg"], json!(30.0));
     assert_eq!(read["criteria"]["darkness"], json!("astronomical"));
     assert_eq!(read["criteria"]["minDurationMinutes"], json!(60));
-    assert_eq!(read["criteria"]["moon"]["OIII"]["distanceDeg"], json!(110.0));
+    assert_eq!(read["criteria"]["moon"]["OIII"]["distanceDeg"], json!(80.0));
 
     let mut changed = read["criteria"].clone();
     changed["minAltitudeDeg"] = json!(40.0);

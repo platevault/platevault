@@ -58,6 +58,17 @@ describe("Goal templates deadline and band", { timeout: 30_000 }, () => {
     expect(within(row).getByText(m.domain_balance_setting({ pct: "15" }))).toBeInTheDocument()
   })
 
+  it("keeps Save available with the name cleared: it focuses the Name field, shows why and saves nothing (FR-046)", async () => {
+    const { host, user, dialog } = await openEditor(MINE)
+    const name = within(dialog).getByRole("textbox", { name: m.site_name() })
+    await user.clear(name)
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    expect(name).toHaveFocus()
+    expect(name).toBeInvalid()
+    expect(name).toHaveAccessibleDescription(m.settings_name_required())
+    expect(host.sent("goal_template_save")).toEqual([])
+  })
+
   it("saves a season rule and a new band with the template", async () => {
     const { host, user, dialog } = await openEditor(MINE)
     await user.click(within(dialog).getByRole("button", { name: m.domain_window_rule_season() }))

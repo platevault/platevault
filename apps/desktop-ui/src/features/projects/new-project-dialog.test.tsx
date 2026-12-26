@@ -214,6 +214,18 @@ describe("New Project", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p-new"))
   })
 
+  it("clicking a rig's name, not only its box, ticks it (F-30)", async () => {
+    host()
+    const { user } = renderDialog()
+    const box = await screen.findByRole("checkbox", { name: "RedCat 51" })
+    expect(box).not.toBeChecked()
+    // The label's own text node: the pointer lands on the text, never on the box.
+    await user.click(screen.getByText("RedCat 51", { selector: "label *, label" }))
+    expect(box).toBeChecked()
+    await user.click(screen.getByText("RedCat 51", { selector: "label *, label" }))
+    expect(box).not.toBeChecked()
+  })
+
   it("asks before dropping a typed draft on Escape, and keeps it on Cancel", async () => {
     host()
     const closed: boolean[] = []
@@ -241,26 +253,46 @@ describe("New Project", () => {
     expect(screen.queryByText("Discard this New Project draft?")).not.toBeInTheDocument()
   })
 
-  it("keeps Create unavailable until a subject is picked", async () => {
+  // FR-046: Create stays enabled; choosing it marks each missing field, focuses the first and creates nothing.
+  it("marks the Subjects field and focuses it when Create is chosen with no subject picked", async () => {
     const created = host()
     const { user } = renderDialog()
     await nameIt(user)
     await user.click(await screen.findByRole("checkbox", { name: "RedCat 51" }))
-    expect(createButton()).toHaveAttribute("aria-disabled", "true")
-    expect(createButton()).toHaveAccessibleDescription(expect.stringContaining(m.project_subject_required()))
+    expect(createButton()).not.toHaveAttribute("aria-disabled", "true")
+    const subjects = screen.getByRole("combobox", { name: m.project_subjects() })
+    expect(subjects).not.toHaveAttribute("aria-invalid")
     await user.click(createButton())
+    expect(subjects).toHaveAttribute("aria-invalid", "true")
+    expect(subjects).toHaveAccessibleDescription(expect.stringContaining(m.project_subject_required()))
+    expect(subjects).toHaveFocus()
     expect(created).toEqual([])
   })
 
-  it("keeps Create unavailable while no rig is ticked", async () => {
+  it("marks the Rigs field when Create is chosen while no rig is ticked", async () => {
     const created = host()
     const { user } = renderDialog()
     await nameIt(user)
     await pickSubject(user)
     expect(await screen.findByRole("checkbox", { name: "RedCat 51" })).not.toBeChecked()
-    expect(createButton()).toHaveAttribute("aria-disabled", "true")
-    expect(createButton()).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
     await user.click(createButton())
+    const group = screen.getByRole("group", { name: m.project_rigs() })
+    expect(group).toHaveAttribute("aria-invalid", "true")
+    expect(group).toHaveAccessibleDescription(expect.stringContaining(m.project_rig_required()))
+    expect(created).toEqual([])
+  })
+
+  it("marks both fields, focuses the first in reading order and fixing it leaves the other marked", async () => {
+    const created = host()
+    const { user } = renderDialog()
+    await nameIt(user)
+    await user.click(createButton())
+    const subjects = screen.getByRole("combobox", { name: m.project_subjects() })
+    expect(subjects).toHaveFocus()
+    expect(screen.getByRole("group", { name: m.project_rigs() })).toHaveAttribute("aria-invalid", "true")
+    await pickSubject(user)
+    expect(subjects).not.toHaveAttribute("aria-invalid")
+    expect(screen.getByRole("group", { name: m.project_rigs() })).toHaveAttribute("aria-invalid", "true")
     expect(created).toEqual([])
   })
 
@@ -271,57 +303,31 @@ describe("New Project", () => {
     expect(screen.queryByRole("checkbox")).toBeNull()
     await nameIt(user)
     await pickSubject(user)
-    expect(createButton()).toHaveAttribute("aria-disabled", "true")
-    expect(screen.getByRole("status")).toHaveTextContent(m.project_rig_required())
-    expect(within(screen.getByRole("status")).queryByRole("link")).toBeNull()
     await user.click(createButton())
+    expect(screen.getByText(m.project_rig_required())).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: m.rigs_add_one() })).toBeNull()
     expect(created).toEqual([])
   })
 
-  it("puts the rig form overlay trigger in the reason when no rig exists, and the status region holds it", async () => {
+  it("puts the rig form overlay trigger on the Rigs field when no rig exists", async () => {
     host(() => [])
-    const { user } = renderDialog({ withAddRig: true, withEquipmentSettings: true })
-    await nameIt(user)
-    await pickSubject(user)
-    const note = screen.getByRole("status")
-    expect(note).toHaveTextContent(m.project_rig_required())
-    expect(within(note).getByRole("button", { name: "Add a rig (stub)" })).toBeInTheDocument()
-    expect(within(note).queryByRole("link")).toBeNull()
+    renderDialog({ withAddRig: true, withEquipmentSettings: true })
+    expect(await screen.findByRole("button", { name: "Add a rig (stub)" })).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: m.rigs_add_one() })).toBeNull()
   })
 
-  it("falls back to a link to Settings › Equipment in the reason when the shell supplies no overlay and the route is registered", async () => {
+  it("falls back to a link to Settings › Equipment on the Rigs field when the shell supplies no overlay and the route is registered", async () => {
     host(() => [])
-    const { user } = renderDialog({ withEquipmentSettings: true })
-    await nameIt(user)
-    await pickSubject(user)
-    const note = screen.getByRole("status")
-    expect(note).toHaveTextContent(m.project_rig_required())
-    expect(within(note).getByRole("link", { name: m.rigs_add_one() })).toHaveAttribute("href", "/settings/equipment")
+    renderDialog({ withEquipmentSettings: true })
+    expect(await screen.findByRole("link", { name: m.rigs_add_one() })).toHaveAttribute("href", "/settings/equipment")
   })
 
-  it("offers no add-a-rig control in the reason when a rig exists", async () => {
+  it("offers no add-a-rig control when a rig exists", async () => {
     host()
-    const { user } = renderDialog({ withAddRig: true, withEquipmentSettings: true })
-    await nameIt(user)
-    await pickSubject(user)
-    const note = screen.getByRole("status")
-    expect(note).toHaveTextContent(m.project_rig_required())
-    expect(within(note).queryByRole("button")).toBeNull()
-    expect(within(note).queryByRole("link")).toBeNull()
-  })
-
-  it("announces the reason politely from a region that exists before the reason does, and clears it once a rig is ticked", async () => {
-    host()
-    const { user } = renderDialog()
-    const note = await screen.findByTestId("create-blocked-reason")
-    expect(note).toHaveAttribute("role", "status")
-    expect(note).toBeEmptyDOMElement()
-    await nameIt(user)
-    await pickSubject(user)
-    expect(screen.getByTestId("create-blocked-reason")).toBe(note)
-    expect(note).toHaveTextContent(m.project_rig_required())
-    await user.click(await screen.findByRole("checkbox", { name: "RedCat 51" }))
-    expect(note).toBeEmptyDOMElement()
+    renderDialog({ withAddRig: true, withEquipmentSettings: true })
+    await screen.findByRole("checkbox", { name: "RedCat 51" })
+    expect(screen.queryByRole("button", { name: "Add a rig (stub)" })).toBeNull()
+    expect(screen.queryByRole("link", { name: m.rigs_add_one() })).toBeNull()
   })
 
   it("words a failed rig read with Retry, and offers the rigs once a retry reads them", async () => {

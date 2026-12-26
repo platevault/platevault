@@ -20,7 +20,7 @@ import { catalog, scan, settingsHost } from "./__fixtures__/settings-host"
 const TEST_MS = 30_000
 
 function site(id: string, name: string): ObservingSite {
-  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 }
 
 function operation(over: Partial<ActivityOperation>): ActivityOperation {
@@ -369,6 +369,28 @@ describe("Settings › Observing sites › reminders", () => {
       expect(host.sent("planning_set_default_site")).toEqual([])
       const pill = screen.getByText(m.status_default_site())
       expect(pill.closest("tr")?.querySelector("th")?.textContent).toBe("Backyard")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "keeps Save available with a custom lead time cleared: it focuses the amount and saves nothing (FR-046)",
+    async () => {
+      const host = serve({ sites: [site("b", "Backyard")], defaultSiteId: "b", reminders: status })
+      const user = renderAt("/settings/sites")
+      expect(await screen.findByText(m.plan_lead_hours({ count: 12 }))).toBeInTheDocument()
+      const reminders = screen.getByRole("heading", { name: m.plan_reminders() }).closest("section") as HTMLElement
+      await user.click(within(reminders).getByRole("button", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      within(dialog).getByRole("combobox", { name: m.plan_reminder_lead() }).focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: m.plan_lead_custom() }))
+      const amount = within(dialog).getByRole("spinbutton", { name: m.plan_lead_amount() })
+      await user.clear(amount)
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(amount).toHaveFocus()
+      expect(amount).toBeInvalid()
+      expect(host.sent("planning_save_reminder_lead_time")).toEqual([])
     },
     TEST_MS,
   )

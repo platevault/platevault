@@ -36,7 +36,7 @@ import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
 import { Section } from "@/components/app/page"
 import { ArgumentsField, SegmentedField, SelectField, TextField } from "@/components/app/fields"
-import { blockedByErrors, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
@@ -265,7 +265,7 @@ function profileErrors(m: Messages, values: ProfileDraft, others: readonly Profi
   }
 }
 
-function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile: Profile | null; seed: DetectedApplication | null; others: readonly Profile[]; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ProfileDialog({ profile, seed, others, open, onOpenChange, onSaved }: { profile: Profile | null; seed: DetectedApplication | null; others: readonly Profile[]; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<ProfileDraft, ProfileField>(open, () => ({
@@ -298,6 +298,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
   const pathError = shown(errors, "executable")
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={profile ? m.settings_edit_title({ name: profile.name }) : m.apps_add()}
@@ -305,11 +306,10 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
         id: "save-profile",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
-        run: () => refusing(settingsWrite(client, () => (profile ? library.prepareProfileUpdate(profile.id, profile.revision, input()) : library.prepareProfileCreate(input()))), PROFILE_PATHS),
+        run: () => refusing(settingsWrite(client, () => (profile ? library.prepareProfileUpdate(profile.id, profile.revision, input()) : library.prepareProfileCreate(input()))).then((r) => (r.ok && onSaved?.(), r)), PROFILE_PATHS),
       }}
     >
-      <TextField label={m.apps_name()} value={values.name} onChange={(name) => set({ name, named: name.trim() !== "" }, ["name"])} error={shown(errors, "name")} autoFocus />
+      <TextField label={m.apps_name()} value={values.name} onChange={(name) => set({ name, named: name.trim() !== "" }, ["name"])} field="name" error={shown(errors, "name")} autoFocus />
       <SelectField<ProfileKind> label={m.apps_col_application()} value={values.kind} options={KINDS.map((value) => ({ value, label: kindText(m, value) }))} onChange={(kind) => set({ kind }, [])} />
       <TextField
         label={m.apps_col_path()}
@@ -318,6 +318,7 @@ function ProfileDialog({ profile, seed, others, open, onOpenChange }: { profile:
         placeholder={m.apps_not_located()}
         readOnly
         mono
+        field="executable"
         error={pathError}
         action={<ActionButton action={locate} />}
       />

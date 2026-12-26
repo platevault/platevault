@@ -269,6 +269,14 @@ impl E2eApp {
         super::helpers::app_data_dir(&self.env.vars).expect("PV_DATA_DIR is always set")
     }
 
+    /// The file the e2e build reads its volume table from (`PV_E2E_VOLUMES`).
+    #[must_use]
+    pub fn volume_table_path(&self) -> PathBuf {
+        super::helpers::lookup(&self.env.vars, "PV_E2E_VOLUMES")
+            .map(PathBuf::from)
+            .expect("PV_E2E_VOLUMES is always set")
+    }
+
     /// This app's isolated SQLite file (`PV_DB_URL`).
     #[must_use]
     pub fn db_path(&self) -> &std::path::Path {

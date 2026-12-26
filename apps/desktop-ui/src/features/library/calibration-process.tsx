@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { type ActionResult, type CalibrationProcess, library, type NativePathWire, type ProcessReason, type ProcessStep, type StepState } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useLocateApplication } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Blocker } from "@/components/app/contracts"
@@ -117,6 +118,7 @@ export function StackDialog({ process, kind, onClose }: { process: CalibrationPr
   const [pickFailed, setPickFailed] = useState<string | null>(null)
   const check = useQuery({ ...libraryQuery("prepareProfileCheck", profileId), enabled: profileId !== "" })
   const tool = profiles.data?.find((p) => p.id === profileId)
+  const Locate = useLocateApplication()
   const blockers: Blocker[] = []
   if (profileId === "") blockers.push({ label: m.calibration_stack_no_tool() })
   else if (check.isPending) blockers.push({ label: m.common_loading() })
@@ -145,6 +147,7 @@ export function StackDialog({ process, kind, onClose }: { process: CalibrationPr
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.calibration_stack_title({ kind })} size="md" confirm={confirm}>
       <SelectField label={m.calibration_tool()} value={profileId} options={[{ value: "", label: m.calibration_stack_no_tool() }, ...(profiles.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} onChange={setProfileId} />
       <Field label={m.run_layout_output_folder()}>{() => <>{folder ? <PathText path={pathText(folder)} /> : null}<ActionButton action={choose} size="default" /></>}</Field>
+      {profileId !== "" && tool && check.data && check.data.executable !== "ready" && Locate ? <Locate profileId={profileId} name={tool.name} onSaved={() => void check.refetch()} /> : null}
       {pickFailed ? <p role="alert">{pickFailed}</p> : null}
     </FormDialog>
   )

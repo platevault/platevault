@@ -50,16 +50,16 @@ import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import type { DataTableExpand } from "@/components/app/data-table"
 import { DateText, KeyValueList, PathText } from "@/components/app/data"
 import { ActionError, announce, Notice, UnknownValue } from "@/components/app/feedback"
-import { FieldGroup, SelectField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { SelectField, TextField } from "@/components/app/fields"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { StatusBadge } from "@/components/app/status"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
-import { readError } from "./parts"
-import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
+import { isConflict, readFailureText } from "@/components/app/run-result"
+import { footprintsQuery, invalidateSettingsReads, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
 import { nameText, pathText } from "@/lib/path-text"
 import { pathKey } from "@/lib/native-path"
 
@@ -476,6 +476,7 @@ export function AddLocationDialog({ role, open, onOpenChange, onSaved }: { role:
   }
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={role ? roleTitle(m, role).add : label}
@@ -483,7 +484,6 @@ export function AddLocationDialog({ role, open, onOpenChange, onSaved }: { role:
         id: "register-location",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => {
           const path = values.path
           if (!path) return
@@ -492,10 +492,8 @@ export function AddLocationDialog({ role, open, onOpenChange, onSaved }: { role:
       }}
     >
       {role ? null : <SelectField<LocationRole> label={m.location_role()} value={values.role} options={ROLES.map((value) => ({ value, label: roleTitle(m, value).title }))} onChange={(next) => set({ role: next })} />}
-      <FieldGroup label={m.location_folder()} action={<ActionButton action={choose} />}>
-        {values.path ? <PathText path={pathText(values.path)} /> : m.status_not_set()}
-      </FieldGroup>
-      <TextField label={m.location_display_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} />
+      <TextField label={m.location_folder()} value={values.path ? pathText(values.path) : ""} onChange={() => {}} placeholder={m.status_not_set()} readOnly mono field="path" error={errors.path} action={<ActionButton action={choose} />} />
+      <TextField label={m.location_display_name()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} />
     </FormDialog>
   )
 }
@@ -509,6 +507,7 @@ function RenameLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
   const errors = { name: values.name.trim() ? undefined : m.location_error_name_empty() }
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.settings_edit_title({ name: location.name })}
@@ -516,11 +515,10 @@ function RenameLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
         id: "rename-location",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => settingsWrite(client, () => library.libraryUpdateLocation(location.id, values.name.trim(), location.decisionRevision)),
       }}
     >
-      <TextField label={m.location_display_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
+      <TextField label={m.location_display_name()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} autoFocus />
     </FormDialog>
   )
 }
@@ -627,7 +625,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
       }}
     >
       {refusedId !== null || changed ? <Notice tone="warning" title={m.location_retire_stale({ name: location.name })} /> : null}
-      {review.isError && !review.isFetching ? <ActionError message={readError(m, review.error)} onRetry={() => void review.refetch()} /> : null}
+      {review.isError && !review.isFetching ? <ActionError message={readFailureText(m, review.error)} onRetry={() => void review.refetch()} /> : null}
       <KeyValueList
         items={[
           { label: m.location_path(), value: <PathText path={pathText(reviewed?.root ?? location.path)} /> },

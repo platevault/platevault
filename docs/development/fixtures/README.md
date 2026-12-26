@@ -25,7 +25,7 @@ Generator: `gen_detection_matrix.py` → writes the tree + `manifest.json`
 Every cell has **multiple files** (real multi-sub sessions) so multi-file
 detection/grouping is exercised, not just single files. Formats
 (`.fits/.fit/.fts/.xisf`) are woven across cells. Per type
-{Light, Dark, Flat, Bias, DarkFlat}:
+{Light, Dark, Flat, Bias}:
 
 | Cell | Files/type | What it proves |
 |------|:---:|----------------|
@@ -70,7 +70,7 @@ library:**
 4. Confirm the **path fallback** masters (no header) are detected as masters.
 5. Re-check the scan preview against #513 — counts should reconcile with detected
    types once masters/unclassified are surfaced; the root row should be named.
-6. Feed the gaps in #514 (bias raw, bias-master-STACKCNT, darkflat, path-based,
+6. Feed the gaps in #514 (bias raw, bias-master-STACKCNT, path-based,
    conflict, master lights) into real unit/integration tests using these headers.
 
 Do NOT commit the generated FITS (binary, ~110 KB each × 19); commit only the
