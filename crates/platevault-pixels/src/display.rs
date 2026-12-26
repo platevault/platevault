@@ -16,7 +16,27 @@
 //! }
 //! ```
 //!
-//! A [`ColourTile`] (the display-only debayer of a CFA mosaic) has none either:
+//! The preview pipeline is described in `docs/development/preview-pipeline.md`
+//! and specified by PIX-FR-24 to PIX-FR-31 of spec 067. In short:
+//!
+//! - Colour: a CFA mosaic with a recorded pattern renders as a 2x2 super-pixel
+//!   debayer, R and B from their sites and G the mean of the two greens. It is
+//!   display-only; measurement reads the recorded mosaic.
+//! - Masks: a colour output pixel with an invalid member averages its valid
+//!   members and carries one code for the worst category, in the order NaN,
+//!   infinity, saturated, blank.
+//! - Stretch: shadows clip at the median minus 2.8 sigma (MAD times 1.4826) and
+//!   the median maps to 0.25. A colour tile uses one shared stretch from the
+//!   statistics of the whole mosaic.
+//! - Statistics: exact for 16-bit samples. f32 planes of [`STATS_EXACT_BELOW`]
+//!   samples or more take the median and MAD from a strided sample, bounded at
+//!   0.01 MAD for the median and 2 % for the MAD.
+//! - Budget: about 75 ms for u16 and about 130 ms for f32 on the 6248 x 4176
+//!   reference frame, with 250 ms the line the benchmark guard flags. These
+//!   are targets, not measurements.
+//!
+//! A [`ColourTile`] (the display-only debayer of a CFA mosaic) has no
+//! conversion to a [`Plane`] either:
 //!
 //! ```compile_fail
 //! use std::sync::atomic::AtomicBool;
