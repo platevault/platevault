@@ -20,6 +20,7 @@ import { useEffect, useReducer, useRef, useState } from "react"
 import type { ApplyPreview_Serialize, CorrectedValue_Serialize, ForeignFile_Serialize, LocationState, NativePathWire, ProjectInputs_Serialize, SymlinkCapability, ViewPlanEntry } from "@/api/ipc"
 import { data, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useReconnect } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { labelOf, nightOf, useSessionSummaries } from "@/components/domain/session-label"
 import { ActionButton } from "@/components/app/actions"
@@ -39,7 +40,7 @@ import type { Messages } from "@/lib/i18n"
 import { beginApply } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { CAPABILITY, sheetBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
-import { applyPreviewQuery, inputsQuery, missingInputs, type ProjectHeader, projectWrite } from "./queries"
+import { applyMissing, applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
 import { CalibrationPlacedSection, reviewItems } from "./apply-review"
 import { PreviousTable } from "./previous-panel"
 import { footprintText, modeText, pathText } from "./words"
@@ -157,7 +158,9 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   // VSEL-FR-09: a held input the build can't place holds Apply until it is reconnected, located or removed.
   const unresolved = shown?.unresolved ?? []
   const blocked = (reason: string) => ({ action: m.actions_blocked({ action: label }), reason, blockers: [] })
-  const missing = missingInputs(m, header)
+  // The same check as the header action: the sheet also opens from the URL. The page already reads this; the sheet adds no read of its own.
+  const sessionInputs = useQuery({ ...inputsQuery(header.id), refetchOnMount: false })
+  const missing = applyMissing(m, header, sessionInputs.data?.desired.sessions.length)
   const apply: Action = {
     id: "apply",
     label,
@@ -522,9 +525,17 @@ function UnresolvedSection({ header, preview }: { header: ProjectHeader; preview
   const follow = useFollowLink()
   const rows = (preview.unresolved ?? []).map((u, i) => ({ ...u, id: String(i) }))
   const sessions = useSessionSummaries(rows.map((r) => r.sessionId))
+  const Reconnect = useReconnect()
+  const [reconnecting, setReconnecting] = useState<{ locationId: string; n: number } | null>(null)
+  // shortcut: a session on several locations reconnects its first; the row names the file, not the location. Upgrade when the preview carries the location id.
+  const reconnect = (sessionId: string) => {
+    const locationId = sessions.get(sessionId)?.locationIds[0]
+    if (Reconnect && locationId) setReconnecting((c) => ({ locationId, n: (c?.n ?? 0) + 1 }))
+    else follow({ to: "/settings/locations", search: locationId ? { locationId } : {} })
+  }
   if (rows.length === 0) return null
   const actions = (r: (typeof rows)[number]): MenuItem[] => [
-    ...(r.reason === "retired" ? [] : [{ id: "reconnect", label: m.project_add_reconnect(), run: () => follow({ to: "/settings/locations" }) }]),
+    ...(r.reason === "retired" ? [] : [{ id: "reconnect", label: m.project_add_reconnect(), run: () => reconnect(r.sessionId) }]),
     { id: "locate", label: m.project_add_locate(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) },
     { id: "remove", label: m.project_remove(), run: () => projectWrite(client, () => library.projectRemoveSessions(header.id, preview.desiredRevision, [r.sessionId])) },
   ]
@@ -536,6 +547,7 @@ function UnresolvedSection({ header, preview }: { header: ProjectHeader; preview
   return (
     <Section title={m.project_add_unresolved()}>
       <BoxTable label={m.project_add_unresolved()} rows={rows} columns={columns} getRowId={(r) => r.id} rowLabel={(r) => labelOf(m, sessions, r.sessionId)} rowActions={actions} />
+      {Reconnect && reconnecting ? <Reconnect key={reconnecting.n} locationId={reconnecting.locationId} /> : null}
     </Section>
   )
 }

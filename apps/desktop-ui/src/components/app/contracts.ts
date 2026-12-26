@@ -109,6 +109,12 @@ export interface PaletteCommand {
 
 /** What stops an action or a step, and where it can be resolved. */
 export interface Blocker {
+  /**
+   * The stable identifier of the field this blocker comes from (the one the
+   * Library's `InvalidInput` names, FR-045). Present: the form shows it on that
+   * field. Absent: a standing blocker, shown in the refusal line (FR-046).
+   */
+  field?: string
   label: string
   link?: StepLink
   /** The place that holds it ("Cygnus HOO 2026"): the text `link` shows in a blocker table's second column. */

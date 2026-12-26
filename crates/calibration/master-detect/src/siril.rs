@@ -17,9 +17,7 @@
 //! The `IMAGETYP` must still be present and parseable; if it is absent the
 //! detector returns `None` and the next detector in the registry is tried.
 
-use crate::{
-    parse_frame_type, path_looks_like_master, DetectInput, MasterDetection, MasterDetector,
-};
+use crate::{path_looks_like_master, DetectInput, MasterDetection, MasterDetector};
 
 /// Detector for Siril-created calibration masters.
 pub struct SirilDetector;
@@ -33,7 +31,7 @@ impl MasterDetector for SirilDetector {
         // Siril always keeps the plain base IMAGETYP; without it we cannot
         // determine the frame type.
         let imagetyp = input.imagetyp?;
-        let frame_type = parse_frame_type(imagetyp)?;
+        let frame_type = metadata_core::FrameType::parse(imagetyp)?;
 
         // Master detection: a present STACKCNT/NCOMBINE is authoritative and
         // decides is_master on its own (>1 = stacked, <=1 = not) — the naming

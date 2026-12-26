@@ -28,7 +28,7 @@
     "FrameType": {
       "type": "string",
       "enum": ["light", "dark", "flat", "bias", "mixed"],
-      "description": "dark_flat is reserved in the FrameType domain enum but is never returned in v1. mixed is a server-derived sentinel for post-promotion regressions."
+      "description": "mixed is a server-derived sentinel for post-promotion regressions."
     },
     "ReviewFilter": {
       "type": "string",

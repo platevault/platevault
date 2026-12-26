@@ -4,13 +4,15 @@
  * Home, Targets and a Target page can show the same night: the times read in the site's time zone, and every value names its
  * basis through the zone abbreviation.
  */
-import { Moon } from "lucide-react"
+import { Ban, Moon } from "lucide-react"
+import { useId, useState } from "react"
 import type { MoonPhase, NightMoon_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatTime, zoneAbbreviation } from "@/lib/format"
 import { type MessageRef, type Messages, msg, say } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
+import { formatMultiplier, type MoonLimits, type PenaltySample, rampColour, summarise } from "./moon-penalty"
 
 /** The Moon on one night at one site. */
 export interface MoonTonight {
@@ -161,5 +163,104 @@ export function AltitudeSpark({ night, sky, darkness, minAltitudeDeg, timeZone }
       </TooltipTrigger>
       <TooltipContent>{facts}</TooltipContent>
     </Tooltip>
+  )
+}
+
+/** "2.2x" in its ramp colour; a hard stop reads "Not possible 18x" with an icon, so colour is never the only cue. */
+export function MoonMultiplier({ penalty, limits, className }: { penalty: Pick<PenaltySample, "multiplier" | "hardStop">; limits: MoonLimits; className?: string }) {
+  const m = useMessages()
+  const text = formatMultiplier(penalty.multiplier)
+  if (penalty.hardStop)
+    return (
+      <span data-moon-multiplier data-hard-stop className={cn("inline-flex items-center gap-1 text-xs tabular-nums", className)}>
+        <Ban role="img" aria-label={m.moon_penalty_not_possible()} className="size-3 shrink-0" />
+        <span aria-hidden="true">{m.moon_penalty_not_possible()}</span> {text}
+      </span>
+    )
+  return (
+    <span data-moon-multiplier className={cn("text-xs font-medium tabular-nums", className)} style={{ color: rampColour(penalty.multiplier, limits) }}>
+      {text}
+    </span>
+  )
+}
+
+/** The ramp and the hard stop's limits, in words from the registry's values. */
+export function MoonPenaltyLegend({ limits, className }: { limits: MoonLimits; className?: string }) {
+  const m = useMessages()
+  return (
+    <span data-moon-legend className={cn("text-[0.75rem] text-muted-foreground tabular-nums", className)}>
+      {m.moon_penalty_legend({ good: limits.good, failing: limits.failing, notPossible: limits.notPossible, separation: limits.notPossibleSeparationDeg })}
+    </span>
+  )
+}
+
+const STRIP_H = 6
+
+function cellTip(m: Messages, c: PenaltySample, ms: number, timeZone: string): string {
+  const facts = { time: formatTime(new Date(ms).toISOString(), timeZone), multiplier: formatMultiplier(c.multiplier), separation: c.separationDeg === null ? "–" : degrees(c.separationDeg), altitude: c.altitudeDeg === null ? "–" : degrees(c.altitudeDeg) }
+  const tip = c.hardStop ? m.moon_penalty_tip_hard_stop(facts) : m.moon_penalty_tip(facts)
+  return c.assumed ? m.moon_penalty_tip_assumed({ tip }) : tip
+}
+
+/**
+ * The Moon penalty strip: one cell per night sample on the altitude graph's x
+ * scale, 6 px high, each filled from the colour ramp; a not-possible cell is
+ * cross-hatched on a neutral fill. The worst `M` stands beside it as text. The
+ * tooltip follows the pointer cell; the accessible name gives worst, best,
+ * median and the share of dark time that is not possible.
+ */
+export function MoonPenaltyStrip({ night, penalties, darkness, limits, timeZone }: { night: SparkNight; penalties: readonly PenaltySample[]; darkness: Darkness; limits: MoonLimits; timeZone: string }) {
+  const m = useMessages()
+  const patternId = useId()
+  const [hover, setHover] = useState<number | null>(null)
+  const span = night.to - night.from + 1
+  const cells = penalties.slice(night.from, night.to + 1)
+  const inDark = (i: number) => {
+    if (!darkness) return true
+    const ms = night.samples[night.from + i]?.ms ?? 0
+    return ms >= Date.parse(darkness.start) && ms <= Date.parse(darkness.end)
+  }
+  const dark = cells.filter((_, i) => inDark(i))
+  const summary = summarise(dark)
+  if (!summary) return null
+  const label = m.moon_penalty_aria({ worst: formatMultiplier(summary.worst), best: formatMultiplier(summary.best), median: formatMultiplier(summary.median), share: Math.round(summary.notPossibleShare * 100) })
+  const at = hover === null ? undefined : cells[hover]
+  const tip = at && hover !== null ? cellTip(m, at, night.samples[night.from + hover]?.ms ?? 0, timeZone) : label
+  const worst = dark.reduce((a, b) => (b.multiplier > a.multiplier ? b : a))
+  return (
+    <span className="inline-flex items-center gap-1 align-middle" data-moon-penalty-strip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span
+              role="img"
+              aria-label={label}
+              className="inline-flex"
+              onPointerMove={(e) => {
+                const box = e.currentTarget.getBoundingClientRect()
+                setHover(Math.max(0, Math.min(span - 1, Math.floor(((e.clientX - box.left) / (box.width || 1)) * span))))
+              }}
+              onPointerLeave={() => setHover(null)}
+            />
+          }
+        >
+          <svg aria-hidden="true" viewBox={`0 0 ${span} ${STRIP_H}`} preserveAspectRatio="none" className="h-1.5 w-[4.5rem] shrink-0 rounded-[1px]">
+            <defs>
+              <pattern id={patternId} width={1} height={STRIP_H} patternUnits="userSpaceOnUse">
+                <path d="M0 0L1 6M1 0L0 6" stroke="var(--foreground)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+              </pattern>
+            </defs>
+            {cells.map((c, i) => (
+              <g key={night.samples[night.from + i]?.ms ?? i}>
+                <rect x={i} width={1} height={STRIP_H} fill={c.hardStop ? "var(--moon-impossible)" : rampColour(c.multiplier, limits)} />
+                {c.hardStop ? <rect x={i} width={1} height={STRIP_H} fill={`url(#${patternId})`} data-cross-hatch /> : null}
+              </g>
+            ))}
+          </svg>
+        </TooltipTrigger>
+        <TooltipContent>{tip}</TooltipContent>
+      </Tooltip>
+      <MoonMultiplier penalty={worst} limits={limits} />
+    </span>
   )
 }

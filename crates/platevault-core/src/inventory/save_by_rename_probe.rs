@@ -22,7 +22,7 @@ fn a_file_saved_over_after_the_open_does_not_change_which_file_is_described() {
             fs::rename(&saved, &path).unwrap();
         }));
     });
-    let probed = probe_readable_fingerprint(&original, None).unwrap();
+    let probed = probe_readable_fingerprint_in(&original, None, &VolumeMemo::default()).unwrap();
 
     assert_eq!(probed.size_bytes, before.size_bytes, "the file opened, not the one saved over");
     assert_eq!(probed.modified_ns, before.modified_ns);

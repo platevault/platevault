@@ -22,6 +22,11 @@ platevault_pixels = { path = ".", features = ["fixtures"] }
 sha2.workspace = true
 hex.workspace = true
 tempfile.workspace = true
+divan.workspace = true
+
+[[bench]]
+name = "preview"
+harness = false
 
 [lints]
 workspace = true
