@@ -1,10 +1,10 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: MPL-2.0
 
-//! Method `platevault.stars` version 1 (R7-R11).
+//! Method `platevault.stars` version 2 (R7-R11).
 //!
-//! One mono plane, single-threaded and deterministic: clipped background and
-//! noise, 3×3 local-maximum detection, an elliptical Gaussian fit per star
+//! One mono plane, single-threaded and deterministic: clipped background,
+//! high-frequency noise from pair differences, 3×3 local-maximum detection, an elliptical Gaussian fit per star
 //! and a measured half-flux radius. A CFA mosaic records background, noise
 //! and masks only. Every constant is listed in [`PARAMETERS`]; any change
 //! increments the version.
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::psf::{Gaussian, Shape};
 use crate::stars::{detect, measure_star};
 use crate::stats::mask_counts;
-use crate::stats::{clipped_background, median, valid_values};
+use crate::stats::{clipped_median, median, pair_noise, valid_values, Background};
 use crate::{
     Canceled, Category, Layout, MaskCounts, Params, Samples, BOX_RADIUS_MAX_PX, BOX_RADIUS_MIN_PX,
     BOX_SIGMA_MULTIPLE, CLIP_MAX_PASSES, CLIP_SIGMA, CONVERGED_RELATIVE_CHANGE, DAMPING_STEP,
@@ -34,7 +34,7 @@ pub struct Method {
 }
 
 /// The method this crate implements.
-pub const METHOD: Method = Method { name: "platevault.stars", version: 1 };
+pub const METHOD: Method = Method { name: "platevault.stars", version: 2 };
 
 /// Every constant of the method, by name, in [`Params::entries`] order.
 pub const PARAMETERS: &[(&str, f64)] = &[
@@ -71,6 +71,9 @@ pub const REASON_CFA_UNQUALIFIED: &str = "cfa_star_metrics_unqualified";
 pub const REASON_MULTICHANNEL_UNQUALIFIED: &str = "multichannel_unqualified";
 /// Reason code `no_valid_samples`.
 pub const REASON_NO_VALID_SAMPLES: &str = "no_valid_samples";
+/// Reason code `noise_not_measurable`: the plane is constant or noiseless at
+/// its resolution, so there is no noise to estimate (PIX-FR-19).
+pub const REASON_NOISE_NOT_MEASURABLE: &str = "noise_not_measurable";
 
 pub fn check_canceled(canceled: &AtomicBool) -> Result<(), Canceled> {
     if canceled.load(Ordering::Acquire) {
@@ -220,7 +223,8 @@ pub struct FrameMeasurement {
     pub units: PlaneUnits,
     /// Clipped background median.
     pub background_median: Option<f64>,
-    /// Clipped background noise, sigma.
+    /// High-frequency noise, sigma, from neighbour differences (PIX-FR-19);
+    /// `None` for a constant, noiseless or fully masked plane.
     pub background_noise: Option<f64>,
     /// Counts of masked samples.
     pub masks: MaskCounts,
@@ -251,6 +255,18 @@ impl FrameMeasurement {
             None
         }
     }
+
+    /// Why noise is null: no valid samples, or a plane without noise.
+    #[must_use]
+    pub const fn noise_reason(&self) -> Option<&'static str> {
+        if self.background_noise.is_some() {
+            None
+        } else if self.background_median.is_none() {
+            Some(REASON_NO_VALID_SAMPLES)
+        } else {
+            Some(REASON_NOISE_NOT_MEASURABLE)
+        }
+    }
 }
 
 /// Measures one grid of samples with `params`. Checks `canceled` between
@@ -268,13 +284,17 @@ pub fn measure<S: Samples>(
     check_canceled(canceled)?;
     let masks = mask_counts(plane);
     check_canceled(canceled)?;
-    let background = clipped_background(valid_values(plane), params);
+    let level = clipped_median(valid_values(plane), params);
     check_canceled(canceled)?;
+    let noise = level.and_then(|_| pair_noise(plane, params));
+    check_canceled(canceled)?;
+    // Detection treats a plane without a noise estimate as noiseless.
+    let background = level.map(|median| Background { median, noise: noise.unwrap_or(0.0) });
     let mut measurement = FrameMeasurement {
         plane: 0,
         units: PlaneUnits::DataUnit,
         background_median: background.map(|background| background.median),
-        background_noise: background.map(|background| background.noise),
+        background_noise: noise,
         masks,
         star_metrics: StarMetrics::Unavailable { reason: REASON_NO_VALID_SAMPLES },
         stars: Vec::new(),

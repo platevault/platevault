@@ -195,7 +195,8 @@ pub(super) fn metrics(frame: &FrameMeasurement, method: &MeasurementMethod) -> V
     let units = plane_units(frame.units);
     let reason = frame.background_reason().unwrap_or(measure::REASON_NO_VALID_SAMPLES);
     values.push(metric(MetricId::BackgroundMedian, units, frame.background_median, reason));
-    values.push(metric(MetricId::BackgroundNoise, units, frame.background_noise, reason));
+    let noise_reason = frame.noise_reason().unwrap_or(reason);
+    values.push(metric(MetricId::BackgroundNoise, units, frame.background_noise, noise_reason));
     values
 }
 

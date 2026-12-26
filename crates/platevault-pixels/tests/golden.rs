@@ -1,8 +1,8 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Golden record of method `platevault.stars` version 1 on seeded fixture
-//! frames (ADR 0011). Each block of `tests/golden/measure-v1.txt` is a frame
+//! Golden record of method `platevault.stars` version 2 on seeded fixture
+//! frames (ADR 0011). Each block of `tests/golden/measure-v2.txt` is a frame
 //! name and the `{:?}` text of its `FrameMeasurement`; `f64` Debug text
 //! round-trips, so equality is exact. Only a change of numeric output, with a
 //! method version rise, may regenerate the file (`UPDATE_GOLDEN=1`).
@@ -20,7 +20,7 @@ use platevault_pixels::{
     Saturation, SaturationSource, Scaling, StructureEvidence,
 };
 
-const GOLDEN: &str = "tests/golden/measure-v1.txt";
+const GOLDEN: &str = "tests/golden/measure-v2.txt";
 
 fn plane(frame: &SyntheticFrame, format: SampleFormat, saturation: Saturation) -> Plane {
     Plane {
