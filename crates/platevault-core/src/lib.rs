@@ -65,3 +65,12 @@ mod undo;
 pub mod workflow_settings;
 pub mod wrap_up;
 pub use model::*;
+
+// The model validates preview and sample requests against these limits and the
+// pixel crate enforces them; neither crate depends on the other, so core, which
+// sees both, fails the build when they drift apart.
+const _: () = {
+    assert!(platevault_pixels::display::MAX_TILE_SIDE == platevault_model::MAX_TILE_SIDE);
+    assert!(platevault_pixels::display::MAX_LEVEL == platevault_model::MAX_TILE_LEVEL);
+    assert!(platevault_pixels::display::MAX_SAMPLE_SIDE == platevault_model::MAX_SAMPLE_SIDE);
+};

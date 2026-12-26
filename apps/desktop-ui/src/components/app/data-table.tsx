@@ -109,7 +109,9 @@ import {
   useState,
 } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { getPreferences, useMessages } from "@/app/preferences"
+import type { HotkeyId } from "@/app/hotkeys"
+import { matches, singleKeysOn } from "@/app/hotkeys-runtime"
+import { useMessages } from "@/app/preferences"
 import { useStatusSelection } from "./status-selection"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -131,6 +133,9 @@ import { type FilterBarProps, FilterControls, TOOLBAR_ROW, useFacetChips } from 
 import { type MenuRow, menuRowAt, openMenuFromKeyboard, RowActions } from "./row-actions"
 
 /** Controls inside a row that keep their own click; a click on them never runs `onRowClick`. */
+/** The registry entries that move focus between rows. */
+const TABLE_MOVES: readonly HotkeyId[] = ["table.move", "table.first-last", "table.page"]
+
 const ROW_CONTROLS = "a[href], button, input, select, textarea, label, summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=combobox], [role=menuitem], [role=option], [contenteditable=true]"
 
 /** What takes focus in a row or its detail: the controls a column renders and the table's own (checkbox, disclosure, inline action, ⋯). */
@@ -828,7 +833,7 @@ export function DataTable<T>({
       if (event.shiftKey) return
       const page = event.key === "PageDown" || event.key === "PageUp" ? rowsPerPage(row) : 0
       const moves: Record<string, number> = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: shownIds.length - 1, PageDown: at + page, PageUp: at - page }
-      const to: number | undefined = moves[event.key]
+      const to: number | undefined = TABLE_MOVES.some((id) => matches(id, event)) ? moves[event.key] : undefined
       if (to === undefined) return
       event.preventDefault()
       if (event.key === "ArrowUp" && at === 0 && focusHeaderFrom(target)) return
@@ -896,11 +901,11 @@ export function DataTable<T>({
   const rowKey = (row: T, id: string, primary: Action | null, canSelect: boolean, isSelected: boolean) => (event: KeyboardEvent<HTMLTableRowElement>) => {
     if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const element = event.currentTarget
-    if (event.key === "Enter" && (onRowClick || primary)) {
+    if (matches("table.open", event) && (onRowClick || primary)) {
       event.preventDefault()
       if (onRowClick) onRowClick(row)
       else if (primary) rowRunner(id, () => element).run(primary, element)
-    } else if (event.key === " " && selection && getPreferences().singleKeyShortcuts) {
+    } else if (matches("table.select", event) && selection && singleKeysOn()) {
       // A single-key shortcut (WCAG 2.1.4): the switch turns it off with the app's others.
       event.preventDefault()
       if (canSelect) toggleRow(id, !isSelected)

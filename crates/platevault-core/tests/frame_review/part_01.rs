@@ -522,7 +522,7 @@ async fn stretched_tiles_and_regions_change_no_record_and_remeasuring_is_bit_ide
             .preview_tile(&tile_request(stars, &preview.sha256, (0, 0, 128, 128), 0, stretch))
             .await
             .unwrap();
-        assert_eq!(BASE64.decode(&tile.gray).unwrap().len(), 128 * 128);
+        assert_eq!(BASE64.decode(&tile.data).unwrap().len(), 128 * 128);
         if let Stretch::Linear { black, white } = stretch {
             assert_eq!((tile.applied_stretch.black, tile.applied_stretch.white), (black, white));
         }
@@ -751,7 +751,7 @@ async fn defect_and_cfa_frames_keep_masked_samples_and_mosaic_evidence() {
         ))
         .await
         .unwrap();
-    let mask = BASE64.decode(tile.mask.expect("masked samples carry a mask")).unwrap();
+    let mask = BASE64.decode(tile.masks.expect("masked samples carry a mask")).unwrap();
     let codes: Vec<(usize, u8)> = mask
         .iter()
         .enumerate()
@@ -759,7 +759,7 @@ async fn defect_and_cfa_frames_keep_masked_samples_and_mosaic_evidence() {
         .map(|(at, code)| (at, *code))
         .collect();
     assert_eq!(codes, [(18, 1), (19, 2), (20, 3)]);
-    let gray = BASE64.decode(&tile.gray).unwrap();
+    let gray = BASE64.decode(&tile.data).unwrap();
     assert_eq!((gray[18], gray[19], gray[20]), (0, 0, 0));
 
     // Integer frame: the BLANK sample keeps its stored value.
@@ -831,9 +831,18 @@ async fn defect_and_cfa_frames_keep_masked_samples_and_mosaic_evidence() {
             ))
             .await
             .unwrap();
-        let gray = BASE64.decode(&tile.gray).unwrap();
-        let expected: Vec<f64> =
-            CFA_GAINS.iter().map(|gain| 1000.0 * gain * 255.0 / 2000.0).collect();
+        // The CFA frame shows as the display-only colour tile (PIX-FR-24): each
+        // pixel is R, the mean of the two greens and B of one 2x2 cell.
+        assert_eq!(tile.channels, 3, "{name}");
+        let gray = BASE64.decode(&tile.data).unwrap();
+        let [red, green_a, green_b, blue] = CFA_GAINS;
+        let expected: Vec<f64> = [red, f64::midpoint(green_a, green_b), blue]
+            .iter()
+            .cycle()
+            .take(gray.len())
+            .map(|gain| 1000.0 * gain * 255.0 / 2000.0)
+            .collect();
+        assert_eq!(gray.len(), 2 * 2 * 3, "{name}");
         for (shown, expected) in gray.iter().zip(&expected) {
             assert!(
                 (f64::from(*shown) - expected).abs() <= 1.5,
@@ -1045,4 +1054,30 @@ async fn every_review_open_observes_its_frames_again() {
     assert_eq!(states[0].state, FrameStateKind::NotMeasured, "the second open sees the change");
     let run = review.start_measurement(&assets, &[]).await.unwrap();
     assert_eq!(finished(review, run.operation_id).await.counters, counters(1, 0, 1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn frame_tiles_summarise_the_recorded_stars_per_zone_and_refuse_bad_zones() {
+    let indexed = Indexed::new(write_pixel_frames).await;
+    let review = indexed.review();
+    indexed.measure_all().await;
+    let id = indexed.id("stars.fits");
+    let stars = review.frame_stars(id).await.unwrap();
+    let whole = FrameZone { x0: 0.0, y0: 0.0, width: 1.0e6, height: 1.0e6 };
+    let nowhere = FrameZone { x0: -10.0, y0: -10.0, width: 5.0, height: 5.0 };
+
+    let tiles = review.frame_tiles(id, &[whole, nowhere]).await.unwrap();
+    assert_eq!(tiles.measurement_id, stars.measurement_id);
+    assert_eq!(tiles.tiles.len(), 2);
+    // The fixture has one fitted and one failed star: both are listed, but one
+    // fitted star is below the three a median needs.
+    assert_eq!(tiles.tiles[0].stars.len(), 2);
+    assert_eq!(tiles.tiles[0].fitted_count, 1);
+    assert_eq!(tiles.tiles[0].fwhm_px, None);
+    assert_eq!(tiles.tiles[1].stars, []);
+
+    let empty = FrameZone { width: 0.0, ..whole };
+    assert!(review.frame_tiles(id, &[empty]).await.is_err());
+    let nan = FrameZone { x0: f64::NAN, ..whole };
+    assert!(review.frame_tiles(id, &[nan]).await.is_err());
 }

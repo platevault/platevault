@@ -1,15 +1,20 @@
 import "@/test/jsdom-render"
 import { describe, expect, it } from "vitest"
-import type { PreviewTile, StarRecord } from "@/api/ipc"
-import { cornerRegions, decodeBase64, detailBlocks, type GrayTile, grayBmpUrl, grayTile, overviewLevel, tiledImage, wireStretch, zoneStats } from "./pixels"
+import type { PreviewTile } from "@/api/ipc"
+import { cornerRegions, decodeBase64, detailBlocks, type GrayTile, grayBmpUrl, grayTile, overviewLevel, regionStatsOf, tiledImage, wireStretch } from "./pixels"
 
 const APPLIED = { kind: "auto" as const, black: 0, white: 1, shadows: 0.02, midtones: 0.2, highlights: 1 }
 const gray = (level: number, x: number, y: number, width: number, height: number, value: number): GrayTile => ({ level, x, y, width, height, gray: new Uint8Array(width * height).fill(value), applied: APPLIED })
 
 describe("tiles", () => {
   it("decodes a library tile's base64 gray", () => {
-    const tile: PreviewTile = { plane: 0, level: 2, x: 1, y: 0, width: 2, height: 1, appliedStretch: APPLIED, gray: btoa("\u0001\u00ff"), mask: null }
+    const tile: PreviewTile = { plane: 0, level: 2, x: 1, y: 0, width: 2, height: 1, appliedStretch: APPLIED, channels: 1, data: btoa("\u0001\u00ff"), masks: null }
     expect(grayTile(tile)).toMatchObject({ level: 2, x: 1, width: 2, height: 1, gray: new Uint8Array([1, 255]) })
+  })
+
+  it("draws a colour tile as its channel mean", () => {
+    const tile: PreviewTile = { plane: 0, level: 0, x: 0, y: 0, width: 2, height: 1, appliedStretch: APPLIED, channels: 3, data: btoa("\u0003\u0006\u0009\u0000\u0000\u00ff"), masks: null }
+    expect(grayTile(tile).gray).toEqual(new Uint8Array([6, 85]))
   })
 
   it("picks the coarsest overview level that fits one 1024 px tile", () => {
@@ -68,35 +73,13 @@ describe("stretch", () => {
   })
 })
 
-describe("zoneStats", () => {
-  const star = (index: number, x: number, y: number, fwhmPx: number | null, state: StarRecord["state"] = "fitted"): StarRecord => ({
-    index,
-    x,
-    y,
-    state,
-    reasons: [],
-    warnings: [],
-    peak: null,
-    flux: null,
-    localBackground: null,
-    boxRadius: 8,
-    model: null,
-    fwhmMajorPx: null,
-    fwhmMinorPx: null,
-    fwhmPx,
-    eccentricity: fwhmPx === null ? null : 0.3,
-    positionAngleDeg: 10,
-    hfrPx: null,
-  })
-
-  it("takes the medians over the zone's fitted stars and keeps failed fits for the overlay", () => {
-    const stats = zoneStats([star(0, 1, 1, 2), star(1, 2, 2, 4), star(2, 3, 3, 3), star(3, 4, 4, null, "failed"), star(4, 50, 50, 9), star(5, 5, 5, null, "not_fitted")], { x0: 0, y0: 0, width: 10, height: 10 })
-    expect(stats.fwhmPx).toBe(3)
-    expect(stats.eccentricity).toBe(0.3)
-    expect(stats.stars.map((s) => s.state)).toEqual(["fitted", "fitted", "fitted", "failed"])
-  })
-
-  it("reads no median with fewer than three fitted stars", () => {
-    expect(zoneStats([star(0, 1, 1, 2), star(1, 2, 2, 4)], { x0: 0, y0: 0, width: 10, height: 10 }).fwhmPx).toBeNull()
+describe("regionStatsOf", () => {
+  it("carries the library's zone summary to CornerGrid's stats, one star per listed star", () => {
+    const zone = { x0: 0, y0: 0, width: 10, height: 10 }
+    const star = (index: number, state: "fitted" | "failed") => ({ index, x: index, y: index, state, fwhmPx: state === "fitted" ? 3 : null, eccentricity: state === "fitted" ? 0.3 : null, angleDeg: state === "fitted" ? 10 : null })
+    const stats = regionStatsOf({ zone, stars: [star(0, "fitted"), star(1, "failed")], fittedCount: 1, fwhmPx: null, eccentricity: null, hfrPx: null, background: null, angleDeg: null })
+    expect(stats.stars.map((s) => [s.id, s.state, s.fwhmPx])).toEqual([[0, "fitted", 3], [1, "failed", null]])
+    expect(stats.fwhmPx).toBeNull()
+    expect(regionStatsOf({ zone, stars: [], fittedCount: 3, fwhmPx: 3, eccentricity: 0.3, hfrPx: 1.5, background: 1, angleDeg: 20 })).toEqual({ stars: [], fwhmPx: 3, eccentricity: 0.3 })
   })
 })

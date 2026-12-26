@@ -95,9 +95,7 @@ impl BuiltinPreset {
         if self.needs_rig() {
             return rig_selected;
         }
-        !(rig_selected
-            && self.needs_narrowband()
-            && !bands.iter().any(|band| matches!(band, Band::Ha | Band::Sii | Band::Oiii)))
+        !(rig_selected && self.needs_narrowband() && !bands.iter().any(|band| band.is_narrowband()))
     }
 
     /// The English name for error text and the reserved saved-preset names;

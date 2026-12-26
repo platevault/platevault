@@ -10,26 +10,30 @@
  * `view` (planned), `mode` (browse), `cat`, `preset`, `saved`, `fav`, `good`,
  * `rig`, `project`, `sort`, `night`, `site` and `q`.
  */
-import type {
-  Band,
-  BandState,
-  BuiltinPreset,
-  Catalogue,
-  ChannelIntegration,
-  Fit,
-  PlanningUnknownReason,
-  PresetFilters,
-  Recommendation,
-  RigSelection,
-  TargetRow_Serialize,
-  TargetsColumn,
-  TargetsQuery_Deserialize,
-  TargetsShow,
-  TargetsSort,
+import {
+  BANDS,
+  BUILTIN_PRESETS,
+  PLANNER_CATALOGUES,
+  type Band,
+  type BandState,
+  type BuiltinPreset,
+  type Catalogue,
+  type ChannelIntegration,
+  type Fit,
+  type PlanningUnknownReason,
+  type PresetFilters,
+  type Recommendation,
+  type RigSelection,
+  type TargetRow_Serialize,
+  type TargetsColumn,
+  type TargetsQuery_Deserialize,
+  type TargetsShow,
+  type TargetsSort,
 } from "@/api/ipc"
 import type { FilterGrade, GradeBadge } from "@/components/domain/grade-badges"
 import { formatCount, formatHours, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { TARGETS_COLUMNS } from "@/lib/route-contract"
 import { TARGET_PAGE } from "./queries"
 
 export type SearchParams = Record<string, string | undefined>
@@ -37,18 +41,6 @@ export type SearchParams = Record<string, string | undefined>
 /** The page's three views: My targets (the default), Browse catalogues and the night's plan. */
 export type TargetsView = "my" | "browse" | "planned"
 
-export const CATALOGUES: readonly Catalogue[] = ["messier", "ngc", "ic", "caldwell", "sharpless", "lbn", "ldn", "barnard"]
-export const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
-export const BUILTIN_PRESETS: readonly BuiltinPreset[] = [
-  "best_tonight_broadband",
-  "narrowband_moon_up",
-  "emission_nebulae_ha",
-  "galaxies_dark_sky",
-  "planetary_nebulae_oiii",
-  "mosaic_candidates",
-  "fits_nicely",
-]
-const COLUMNS: readonly TargetsColumn[] = ["designation", "favourite", "type", "altitude", "max_alt", "lunar", "img_time", "filters", "fit", "projects", "opposition", "sessions", "captured"]
 
 /** The Favourite filter (PLAN-TGT-FR-17): All, Yes or No; `?fav=`. */
 type FavouriteFilter = "" | "yes" | "no"
@@ -71,7 +63,7 @@ function listOf<T extends string>(values: readonly T[], value: string | undefine
   return values.filter((v) => picked.has(v))
 }
 
-const parseCatalogues = (value: string | undefined) => listOf(CATALOGUES, value)
+const parseCatalogues = (value: string | undefined) => listOf(PLANNER_CATALOGUES, value)
 const parseBands = (value: string | undefined) => listOf(BANDS, value)
 const parsePreset = (value: string | undefined) => oneOf(BUILTIN_PRESETS, value)
 
@@ -106,7 +98,7 @@ function favouriteParam(favourite: boolean | null | undefined): FavouriteFilter 
 export function parseSort(value: string | undefined): TargetsSort | null {
   if (!value) return null
   const descending = value.startsWith("-")
-  const column = oneOf(COLUMNS, descending ? value.slice(1) : value)
+  const column = oneOf(TARGETS_COLUMNS, descending ? value.slice(1) : value)
   return column ? { column, descending } : null
 }
 
@@ -118,7 +110,7 @@ export function sortParam(sort: TargetsSort | null): string | undefined {
 /** The sortable columns: the table's column ids are the library's column names. */
 export function sortColumn(id: string): TargetsColumn | null {
   // Every rig's Fit column sorts by the one best fit, so each asks for the same sort.
-  return oneOf(COLUMNS, id.startsWith("fit:") ? "fit" : id)
+  return oneOf(TARGETS_COLUMNS, id.startsWith("fit:") ? "fit" : id)
 }
 
 /**
