@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+use subframe_metrics::{Category, MaskCounts};
+
 /// The container a frame was decoded from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Container {
@@ -206,68 +208,61 @@ pub struct CfaEvidence {
     pub source: CfaSource,
 }
 
-/// What a plane holds. A CFA mosaic is shown as stored and never debayered.
+/// The colour of one CFA site.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CfaChannel {
+    Red,
+    Green,
+    Blue,
+}
+
+/// Where the 2x2 cells of a mosaic start and which colour each site has, in
+/// stored coordinates. Display-only (PIX-FR-24): measurement reads the mosaic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CfaPhase {
+    /// Column of the first whole cell, 0 or 1.
+    pub origin_x: u32,
+    /// Row of the first whole cell, 0 or 1.
+    pub origin_y: u32,
+    /// Top-left, top-right, bottom-left and bottom-right site of a cell.
+    pub sites: [CfaChannel; 4],
+}
+
+impl CfaEvidence {
+    /// The cell phase of a recorded RGGB, BGGR, GRBG or GBRG pattern, shifted
+    /// by XBAYROFF and YBAYROFF; a bottom-up ROWORDER flips the row phase.
+    /// `None` for any other or absent pattern. Offsets are reduced modulo 2,
+    /// so a hostile header value cannot overflow or index out of range.
+    #[must_use]
+    pub fn phase(&self) -> Option<CfaPhase> {
+        use CfaChannel::{Blue as B, Green as G, Red as R};
+        let sites = match self.pattern.as_deref()?.trim().to_ascii_uppercase().as_str() {
+            "RGGB" => [R, G, G, B],
+            "BGGR" => [B, G, G, R],
+            "GRBG" => [G, R, B, G],
+            "GBRG" => [G, B, R, G],
+            _ => return None,
+        };
+        let bottom_up = self
+            .row_order
+            .as_deref()
+            .is_some_and(|order| order.trim().eq_ignore_ascii_case("BOTTOM-UP"));
+        let parity = |offset: Option<i64>| u32::from(offset.unwrap_or(0).rem_euclid(2) == 1);
+        Some(CfaPhase {
+            origin_x: parity(self.x_offset),
+            origin_y: parity(self.y_offset) ^ u32::from(bottom_up),
+            sites,
+        })
+    }
+}
+
+/// What a plane holds. A CFA mosaic is measured as stored and never debayered;
+/// only the display-only colour tile reads its [`CfaEvidence::phase`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlaneKind {
     Mono,
     CfaMosaic(CfaEvidence),
     Channel { index: u32, count: u32, color_space: Option<String> },
-}
-
-/// The validity category of one sample (R6). Masked samples are never
-/// replaced; statistics and fits read `Valid` samples only.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum Category {
-    Valid,
-    Nan,
-    PosInf,
-    NegInf,
-    Blank,
-    Saturated,
-}
-
-impl Category {
-    /// The display mask code: 0 for a valid sample, 1 to 5 for the masked
-    /// categories in declaration order.
-    #[must_use]
-    pub const fn code(self) -> u8 {
-        match self {
-            Self::Valid => 0,
-            Self::Nan => 1,
-            Self::PosInf => 2,
-            Self::NegInf => 3,
-            Self::Blank => 4,
-            Self::Saturated => 5,
-        }
-    }
-}
-
-/// Counts of masked samples per category.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct MaskCounts {
-    pub nan: u64,
-    pub pos_inf: u64,
-    pub neg_inf: u64,
-    pub blank: u64,
-    pub saturated: u64,
-}
-
-impl MaskCounts {
-    pub fn add(&mut self, category: Category) {
-        match category {
-            Category::Valid => {}
-            Category::Nan => self.nan += 1,
-            Category::PosInf => self.pos_inf += 1,
-            Category::NegInf => self.neg_inf += 1,
-            Category::Blank => self.blank += 1,
-            Category::Saturated => self.saturated += 1,
-        }
-    }
-
-    #[must_use]
-    pub const fn total(&self) -> u64 {
-        self.nan + self.pos_inf + self.neg_inf + self.blank + self.saturated
-    }
 }
 
 /// One sample read back: the stored value, the scaled value and its category.
@@ -336,7 +331,7 @@ impl Plane {
         self.classify(self.samples.stored(index))
     }
 
-    fn classify(&self, stored: StoredValue) -> (f64, Category) {
+    pub(crate) fn classify(&self, stored: StoredValue) -> (f64, Category) {
         let value = self.scaling.apply(stored.as_f64());
         let category = match stored {
             StoredValue::Float(raw) if raw.is_nan() => Category::Nan,

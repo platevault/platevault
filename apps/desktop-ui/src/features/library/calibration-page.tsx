@@ -30,7 +30,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { EyeOff, SlidersHorizontal } from "lucide-react"
-import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, failureOf, type InputKind, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type ErrorResponse, failureOf, type InputRef, library, type MatchOffer_Serialize, type SessionAdmission_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, FileRow, MenuItem } from "@/components/app/contracts"
@@ -49,18 +49,17 @@ import { formatCount } from "@/lib/format"
 import { nameText, pathText } from "@/lib/path-text"
 import { type Messages, msg, verbatim } from "@/lib/i18n"
 import { ActionButton } from "@/components/app/actions"
+import { calibrationKindText, noKindText } from "@/components/domain/calibration-model"
 import { ImportMastersDialog, type VersionTarget } from "./calibration-import-masters"
 import { RawSetsPage } from "./calibration-raw-sets"
 import { MasterVersions } from "./master-versions"
 import { CandidatesPage } from "./calibration-adopt"
-import { readError } from "./parts"
+import { conflictError, readFailureText } from "@/components/app/run-result"
 import { admissionQuery, allHiddenMastersQuery, allMastersQuery, allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
 import { goneOffer, inputKey, offerChoices } from "./session-calibration"
 
 type Master = CalibrationInputSummary_Serialize
 
-/** What the Hide dialog's fresh read found that it had not shown: reviewed in the dialog, then confirmed again. */
-const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
 
 /** The sessions pinned on, and the Projects using, a master across its versions, by key for comparison and by name for the dialog. */
 function holdersOf(use: { sessions: string[]; projects: { projectId: string; name: string }[] }, labels: Map<string, string>): Map<string, string> {
@@ -97,9 +96,6 @@ function cameraText(master: Master): string {
   return master.cameraConflict.length ? master.cameraConflict.map((choice) => choice.name).join(" / ") : (master.group.camera ?? "")
 }
 
-function kindLabel(m: Messages, kind: InputKind): string {
-  return kind === "dark" ? m.calibration_kind_dark() : kind === "flat" ? m.calibration_kind_flat() : m.calibration_kind_bias()
-}
 
 function availabilityValue(a: Master["state"]["availability"]) {
   return a === "available" ? "online" : a === "retired" ? "retired" : a === "missing" ? "absent" : a === "offline" ? "offline" : "unreadable"
@@ -145,7 +141,7 @@ export function CalibrationPage() {
       id: "hide-master",
       label: m.calibration_hide_master(),
       // Hide waits for the backend's usage of every version, so the confirmation names every session it releases.
-      unavailable: usage.ready ? undefined : { action: m.calibration_hide_master(), reason: usage.error ? readError(m, usage.error) : m.common_loading(), blockers: [] },
+      unavailable: usage.ready ? undefined : { action: m.calibration_hide_master(), reason: usage.error ? readFailureText(m, usage.error) : m.common_loading(), blockers: [] },
       confirm: { title: m.calibration_hide_master_title({ name: masterName(master) }), summary: () => (shown.current.size ? [...shown.current.values()].join(", ") : undefined), confirm: { label: m.calibration_hide_master() } },
       run: async () => {
         // The dialog keeps this action from when it opened, so Confirm and Retry read the usage again. A failed read rejects and writes nothing. A holder the dialog did not show is added to the dialog and nothing is written until the next Confirm.
@@ -153,7 +149,7 @@ export function CalibrationPage() {
         const held = holdersOf(fresh, new Map(sessions.map((s) => [s.session.id, sessionLabel(m, s.session)])))
         const unseen = [...held.keys()].some((key) => !shown.current.has(key))
         shown.current = held
-        if (unseen) return { ok: false, failure: { source: "library", command: "calibrationMasterUse", error: CHANGED_ELSEWHERE } }
+        if (unseen) return { ok: false, failure: { source: "library", command: "calibrationMasterUse", error: conflictError() } }
         const result = await settle(() => library.calibrationHideMaster(masterId(master)))
         setRefusal(refusalNotice(m, result))
         return result
@@ -166,8 +162,8 @@ export function CalibrationPage() {
     const review = trashReview.data
     if (!review) {
       const failure = failureOf(trashReview.error)
-      const reason = (failure?.source === "library" ? masterRefusalText(m, failure.error.masterRefusal) : null) ?? (trashReview.error ? readError(m, trashReview.error) : m.common_loading())
-      return { id: "trash-master", label, run: async () => ({ ok: false, failure: { source: "library", command: "calibrationTrashMasterReview", error: CHANGED_ELSEWHERE } }), unavailable: { action: label, reason, blockers: [] } }
+      const reason = (failure?.source === "library" ? masterRefusalText(m, failure.error.masterRefusal) : null) ?? (trashReview.error ? readFailureText(m, trashReview.error) : m.common_loading())
+      return { id: "trash-master", label, run: async () => ({ ok: false, failure: { source: "library", command: "calibrationTrashMasterReview", error: conflictError() } }), unavailable: { action: label, reason, blockers: [] } }
     }
     // CAL-FR-17: each file with its identity and SHA-256; a file the OS Trash cannot take is flagged and holds the confirmation (OS Trash only, no other route).
     const unsupported = review.files.filter((file) => file.support.support === "unsupported")
@@ -189,7 +185,7 @@ export function CalibrationPage() {
         const fresh = await client.fetchQuery({ ...libraryQuery("calibrationTrashMasterReview", masterId(master)), staleTime: 0 })
         if (fresh.digest !== review.digest) {
           await invalidateLibraryReads(client)
-          return { ok: false, failure: { source: "library", command: "calibrationTrashMasterReview", error: CHANGED_ELSEWHERE } }
+          return { ok: false, failure: { source: "library", command: "calibrationTrashMasterReview", error: conflictError() } }
         }
         const result = await settle(() => library.calibrationTrashMaster(masterId(master), review.digest))
         setRefusal(refusalNotice(m, result) ?? (result.ok && result.data.remaining.length ? m.calibration_trash_master_partial({ moved: formatCount(result.data.moved.length), left: formatCount(result.data.remaining.length) }) : null))
@@ -234,12 +230,12 @@ export function CalibrationPage() {
   }
   if (view === "raws") return <RawSetsPage views={views} toStackOnly={search.filter === "to-stack"} />
   if (view === "candidates") return <CandidatesPage views={views} />
-  const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readError(m, usage.error) } : importNotice ? { tone: "info", title: importNotice } : null
+  const notice: PageNotice | null = refusal ? { tone: "warning", title: refusal } : usage.error ? { tone: "warning", title: readFailureText(m, usage.error) } : importNotice ? { tone: "info", title: importNotice } : null
   const importMasters: Action = { id: "import-masters", label: m.calibration_import_masters(), opensDialog: true, run: () => { setImportNotice(null); setImporting(true) } }
   const addVersion = (master: Master): Action => ({ id: "add-version", label: m.calibration_add_version(), opensDialog: true, run: () => { setImportNotice(null); setVersionOf({ id: masterId(master), name: masterName(master) }) } })
   const columns: Column<Master>[] = [
     { id: "master", header: m.calibration_master(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: masterName, cell: masterName },
-    { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => kindLabel(m, r.kind) },
+    { id: "kind", header: m.calibration_column_kind(), sortValue: (r) => r.kind, cell: (r) => calibrationKindText(m, r.kind) },
     { id: "camera", header: m.calibration_key_camera(), sortValue: cameraText, cell: (r) => (r.cameraConflict.length ? <TipText text={cameraText(r)} tip={m.calibration_camera_conflict_hint()} /> : cameraText(r) || "–") },
     { id: "frames", header: m.calibration_frames(), align: "right", sortValue: (r) => r.master?.stackCount ?? 0, cell: (r) => (r.master?.stackCount != null ? formatCount(r.master.stackCount) : "–") },
     { id: "age", header: m.calibration_age(), sortValue: (r) => r.ageDays ?? -1, cell: (r) => (r.old && r.ageDays != null ? <MasterAgeBadge ageDays={r.ageDays} /> : "–") },
@@ -267,7 +263,7 @@ export function CalibrationPage() {
         primaryRowAction: showingHidden ? restore : undefined,
         rowActions: showingHidden ? undefined : resolve,
         loading: list.isPending,
-        error: list.error ? { message: readError(m, list.error), onRetry: () => void list.refetch() } : undefined,
+        error: list.error ? { message: readFailureText(m, list.error), onRetry: () => void list.refetch() } : undefined,
         toolbar: { search: { label: m.calibration_filter_label(), placeholder: m.calibration_filter_placeholder(), value: query, onChange: setQuery }, matchCount: rows.length },
         empty: showingHidden ? <EmptyState icon={EyeOff} title={m.calibration_nothing_hidden()} action={null} /> : <EmptyState icon={SlidersHorizontal} title={m.calibration_no_masters()} action={null} />,
       }}
@@ -296,9 +292,6 @@ interface SessionRow {
   readError: unknown
 }
 
-function noKind(m: Messages, kind: InputKind): string {
-  return kind === "dark" ? m.calibration_no_darks() : kind === "flat" ? m.calibration_no_flats() : m.calibration_no_bias()
-}
 
 /** The light sessions with their admissions, and the ones pinned to `master`; read only while a master is open. */
 function useMasterUsage(master: Master | undefined) {
@@ -327,7 +320,7 @@ function MasterDetail({ master, addVersion, names, usage }: { master: Master; ad
   const { sessions, rows, pinOf, usesThis, usedBy } = usage
   const source = (input: { form: string; masterId?: string }) => (input.form === "master" ? (names.get(input.masterId ?? "") ?? m.calibration_master()) : m.calibration_raw_set())
   const current = (row: SessionRow): string => {
-    if (row.readError) return readError(m, row.readError)
+    if (row.readError) return readFailureText(m, row.readError)
     const pin = pinOf(row)
     if (!pin) return "–"
     switch (pin.state) {
@@ -336,7 +329,7 @@ function MasterDetail({ master, addVersion, names, usage }: { master: Master; ad
       case "suggested":
         return m.calibration_choices_offer_suggested({ source: source(pin.target.input) })
       case "declined":
-        return noKind(m, master.kind)
+        return noKindText(m, master.kind)
       case "unresolved":
         return row.admission?.calibration.matchingPending ? m.calibration_choice_waiting() : m.calibration_none_assigned()
     }
@@ -388,7 +381,7 @@ function MasterDetail({ master, addVersion, names, usage }: { master: Master; ad
     <>
       <KeyValueList
         items={[
-          { label: m.calibration_column_kind(), value: kindLabel(m, master.kind) },
+          { label: m.calibration_column_kind(), value: calibrationKindText(m, master.kind) },
           { label: m.calibration_key_camera(), value: master.group.camera ?? "–" },
           { label: m.calibration_frames(), value: master.master?.stackCount != null ? formatCount(master.master.stackCount) : "–" },
           { label: m.calibration_used_by(), value: usedBy.length ? usedBy.map((row) => row.label).join(", ") : "–" },
@@ -410,11 +403,11 @@ function MasterDetail({ master, addVersion, names, usage }: { master: Master; ad
         rowLabel={(row) => row.label}
         primaryRowAction={assign}
         loading={sessions.isPending}
-        error={sessions.error ? { message: readError(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined}
+        error={sessions.error ? { message: readFailureText(m, sessions.error), onRetry: () => void sessions.refetch() } : undefined}
         empty={m.sessions_empty_all()}
       />
       </Section>
-      <ReviewPick reviewing={reviewing} rows={reviewRows} name={(r) => kindLabel(m, r.kind)} onReview={setReviewing} onClose={() => setReviewing(null)} onPick={pickReviewed} table={table} />
+      <ReviewPick reviewing={reviewing} rows={reviewRows} name={(r) => calibrationKindText(m, r.kind)} onReview={setReviewing} onClose={() => setReviewing(null)} onPick={pickReviewed} table={table} />
     </>
   )
 }

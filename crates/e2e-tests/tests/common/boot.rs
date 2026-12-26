@@ -183,6 +183,9 @@ impl InstanceEnv {
         vars.extend([
             ("PV_LIBRARY_DATA_DIR", root.path().join("library").display().to_string()),
             ("PV_MCP_BRIDGE_PORT", "auto".to_owned()),
+            // The e2e build's volume table (`VolumeTable`). The file does not
+            // exist until a journey names a volume.
+            ("PV_E2E_VOLUMES", root.path().join("volumes.json").display().to_string()),
         ]);
         vars.extend(if cfg!(target_os = "windows") {
             vec![

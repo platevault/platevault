@@ -518,7 +518,7 @@ impl Library {
                 left.push(record);
                 continue;
             };
-            let key = grouping::capture_key(&recorded_metadata(&record.item, metadata)).0;
+            let key = grouping::capture_key(&recorded_metadata(&record.item, metadata), None).0;
             let held: BTreeSet<Uuid> = self
                 .catalog()
                 .linked_cameras_of_key(&key)

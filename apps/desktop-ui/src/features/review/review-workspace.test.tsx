@@ -965,6 +965,9 @@ describe("Review frame inspector (PIX-FR-02, PIX-FR-16, J22 S2, S5b)", () => {
     expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(1)}`)
     expect(inspector.textContent).toContain("ASI2600MM")
     expect(inspector.textContent).toContain(m.session_filter())
+    // Only the gain of frame 1 came from its file name, and it says so.
+    expect(inspector.textContent?.split(m.review_from_file_name())).toHaveLength(2)
+    expect(inspector.textContent).toContain(`100 (${m.review_from_file_name()})`)
     press("j")
     await waitFor(() => expect(inspector.textContent).toContain(`/Volumes/Captures/2026-10-12/${nameOf(2)}`))
     press("i")

@@ -18,8 +18,9 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { type ActionResult, type Availability, failureOf, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
+import { type ActionResult, type Availability, failureOf, type InputKind, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useReconnect } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
 import { FilterChips, KeyValueList } from "@/components/app/data"
@@ -27,11 +28,11 @@ import { DataTable } from "@/components/app/data-table"
 import { SwitchField } from "@/components/app/fields"
 import { FilterControls, useFacetChips } from "@/components/app/filter-bar"
 import { FormDialog } from "@/components/app/form-dialog"
-import { useFollowLink } from "@/components/app/links"
+import { CurrentLink, useFollowLink } from "@/components/app/links"
 import { readFailureMessage } from "@/components/app/run-result"
 import { StatusBadge } from "@/components/app/status"
 import { sessionLabel } from "@/components/domain/session-label"
-import { formatCount, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
+import { formatCount, formatList, formatDegrees, formatDuration, formatExposure, formatNight, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
@@ -54,14 +55,18 @@ export interface SessionPickerProps {
   onClose: () => void
 }
 
+/** Every unsettled kind at once ("Choose its bias and flats first"), so one read names all the answers still owed. */
+export function chooseFirst(m: Messages, kinds: readonly InputKind[]): string {
+  const names = kinds.flatMap((k) => (k === "bias" ? [m.domain_join_kind_bias()] : k === "dark" ? [m.domain_join_kind_darks()] : k === "flat" ? [m.domain_join_kind_flats()] : []))
+  return names.length === 0 ? m.domain_join_choose_flats() : m.domain_join_choose_kinds({ kinds: formatList(names) })
+}
+
 function blockerText(m: Messages, row: Pick<ReadRow, "blockers">): string | null {
   const blocker = row.blockers[0]
   if (!blocker) return null
   switch (blocker.blocker) {
-    case "calibration_unsettled": {
-      const kind = blocker.kinds[0]
-      return kind === "dark" ? m.domain_join_choose_darks() : kind === "bias" ? m.domain_join_choose_bias() : m.domain_join_choose_flats()
-    }
+    case "calibration_unsettled":
+      return chooseFirst(m, blocker.kinds)
     case "project_locked":
       return m.project_closed()
     case "superseded":
@@ -154,8 +159,10 @@ export function SessionPicker(props: SessionPickerProps) {
     temperature: facet("temperature", m.domain_criterion_temperature(), values((r) => (r.temperatureC === null ? null : String(r.temperatureC)))),
     rig: facet("rig", m.project_col_rig(), values((r) => r.rigId, rigName)),
   }
-  // The dialog is narrower than one toolbar row of every facet, so the facets take rows of their own.
-  const rowsOfFacets = [main.slice(0, 3), main.slice(3, 7), main.slice(7), ...(more ? [EXPANDED_FACETS.map((id) => expanded[id])] : [])]
+  // A compact bar: search and the three key facets; "More filters" reveals the rest (ranges, calibration, location, availability, OBJECT, the expanded set).
+  const keyFacets = main.filter((f) => ["night", "channel", "quality"].includes(f.id))
+  const moreFacets = [...main.filter((f) => !["night", "channel", "quality"].includes(f.id)), ...EXPANDED_FACETS.map((id) => expanded[id])]
+  const rowsOfFacets = [keyFacets, ...(more ? [moreFacets.slice(0, 7), moreFacets.slice(7)] : [])]
   const onFacets = (patch: PickerFilters) => setFilters((f) => ({ ...f, ...patch }))
   const searchControl = { label: m.project_col_session(), value: search, onChange: setSearch }
   const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: matching.length })
@@ -233,11 +240,13 @@ export function SessionPicker(props: SessionPickerProps) {
   }
 
   const follow = useFollowLink()
+  const Reconnect = useReconnect()
+  const [reconnecting, setReconnecting] = useState<{ locationId: string; n: number } | null>(null)
   // VSEL-FR-09: an input without a live copy offers reconnect (not when retired), locate a copy, or removing it explicitly.
   const rowActions = (r: PickerRow): MenuItem[] => {
     if (r.availability === "available") return []
     const locate: Action = { id: "locate", label: m.project_add_locate(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) }
-    const reconnect: Action = { id: "reconnect", label: m.project_add_reconnect(), run: () => follow({ to: "/settings/locations", search: r.locationIds[0] ? { locationId: r.locationIds[0] } : {} }) }
+    const reconnect: Action = { id: "reconnect", label: m.project_add_reconnect(), run: () => (Reconnect && r.locationIds[0] ? setReconnecting((c) => ({ locationId: r.locationIds[0]!, n: (c?.n ?? 0) + 1 })) : follow({ to: "/settings/locations", search: r.locationIds[0] ? { locationId: r.locationIds[0] } : {} })) }
     const remove: Action = { id: "remove", label: m.project_remove(), run: () => setSelected(selected.filter((id) => id !== r.sessionId)) }
     return [...(r.availability === "retired" ? [] : [reconnect]), locate, ...(selected.includes(r.sessionId) ? [remove] : [])]
   }
@@ -263,7 +272,7 @@ export function SessionPicker(props: SessionPickerProps) {
   const centre = at && at.raDeg !== null && at.decDeg !== null ? { ra: at.raDeg, dec: at.decDeg } : null
 
   return (
-    <FormDialog open onOpenChange={(next) => !next && props.onClose()} title={m.project_add_sessions_title({ name: props.projectName })} size="lg" confirm={confirm}>
+    <FormDialog open onOpenChange={(next) => !next && props.onClose()} title={m.project_add_sessions_title({ name: props.projectName })} size="xl" confirm={confirm}>
       <SwitchField label={m.project_add_sky()} checked={sky} onChange={setSky} />
       <SwitchField label={m.project_add_more_filters()} checked={more} onChange={setMore} />
       {rowsOfFacets.map((items, i) => (
@@ -299,10 +308,23 @@ export function SessionPicker(props: SessionPickerProps) {
         toolbar={{
           actions: [selectMatchingAction, ...(selected.length > 0 ? [{ id: "clear-selection", label: m.selection_clear(), run: () => setSelected([]) }] : [])],
         }}
-        empty={ordered.length === 0 ? m.project_add_none() : m.project_add_no_match()}
+        empty={ordered.length === 0 ? <NoneReady /> : m.project_add_no_match()}
       />
       <PickerSummaryList summary={summary} outside={outside} rigName={rigName} />
+      {Reconnect && reconnecting ? <Reconnect key={reconnecting.n} locationId={reconnecting.locationId} /> : null}
     </FormDialog>
+  )
+}
+
+/** F-26: say what Ready means and where to get a session there, instead of a bare "none". */
+function NoneReady() {
+  const m = useMessages()
+  return (
+    <>
+      <p>{m.project_add_none()}</p>
+      <p>{m.project_add_none_hint()}</p>
+      <CurrentLink to="/sessions">{m.project_add_none_link()}</CurrentLink>
+    </>
   )
 }
 
@@ -314,7 +336,6 @@ function joinsText(m: Messages, r: PickerRow): string {
 function PickerSummaryList({ summary, outside, rigName }: { summary: ReturnType<typeof pickerSummary>; outside: number; rigName: (rigId: string) => string }) {
   const m = useMessages()
   const items = [
-    { label: m.project_add_selection(), value: m.project_sessions_selected({ count: summary.sessions }) },
     ...summary.byChannel.map((c) => ({ label: c.channel ?? "–", value: totalsText(c.totals) })),
     ...summary.byRig.map((g) => ({ label: rigName(g.rigId), value: totalsText(g.totals) })),
     { label: m.project_add_total(), value: totalsText(summary.total) },

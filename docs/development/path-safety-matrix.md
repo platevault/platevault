@@ -143,6 +143,9 @@ matrix row the item proves.
 - [ ] **WIN-7 (V9)** Register a root on an NTFS USB disk, an exFAT USB disk and
   a ReFS volume if one exists. Expect NTFS accepted; exFAT and ReFS refused with
   "no remount-stable folder ID".
+  In Import's Add existing library folder, the refusal arrives as
+  `identity_conflict` with the typed reason `no_stable_folder_id`; the dialog
+  explains it and offers Import from that folder instead (STO-IMP-FR-01).
 - [ ] **WIN-8 (P2, P3)** Register a folder on a mapped drive (`Z:\Astro`):
   expect volume kind Network. Register `\\server\share\Astro`: expect the
   network-address refusal before any file access.

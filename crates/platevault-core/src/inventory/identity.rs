@@ -141,6 +141,10 @@ impl VolumeProbe for OsVolumes {
         }
         #[cfg(not(feature = "test-volumes"))]
         {
+            #[cfg(feature = "e2e-volumes")]
+            if let Some(named) = super::e2e_volumes::probe(path) {
+                return named;
+            }
             RealVolumes.probe(path, meta)
         }
     }
@@ -152,6 +156,12 @@ impl VolumeProbe for OsVolumes {
         }
         #[cfg(not(feature = "test-volumes"))]
         {
+            // A volume the e2e table names has no native id to key a cache on:
+            // the harness ejects it by renaming its folder, so every lookup probes.
+            #[cfg(feature = "e2e-volumes")]
+            if super::e2e_volumes::probe(path).is_some() {
+                return None;
+            }
             RealVolumes.handle_volume(path, meta)
         }
     }
@@ -167,6 +177,10 @@ impl VolumeProbe for OsVolumes {
         }
         #[cfg(not(feature = "test-volumes"))]
         {
+            #[cfg(feature = "e2e-volumes")]
+            if let Some(named) = super::e2e_volumes::probe(path) {
+                return named.map(|probed| (probed, None));
+            }
             RealVolumes.probe_keyed(path, meta)
         }
     }
@@ -196,6 +210,10 @@ pub(super) fn held_volume(
     #[cfg(not(feature = "test-volumes"))]
     {
         use std::os::unix::fs::MetadataExt;
+        #[cfg(feature = "e2e-volumes")]
+        if let Some(named) = super::e2e_volumes::probe(path) {
+            return named.map(|probed| probed.volume).map_err(|error| error.to_string());
+        }
         let _ = path;
         held_linux_volume(meta.dev(), magic)
     }
@@ -616,11 +634,13 @@ pub(super) fn observe(
         .map_err(|error| unqualified(root, &format!("root folder ID {error}")))?;
     if file_id.is_none() {
         return Err(scoped(
-            LibraryError::IdentityConflict(format!(
-                "the {} filesystem has no remount-stable folder ID; a replacement folder \
-                 at this path could not be told apart, so it cannot be a location root",
-                volume.filesystem
-            )),
+            LibraryError::NoStableFolderId {
+                detail: format!(
+                    "the {} filesystem has no remount-stable folder ID; a replacement folder \
+                     at this path could not be told apart, so it cannot be a location root",
+                    volume.filesystem
+                ),
+            },
             root,
         ));
     }

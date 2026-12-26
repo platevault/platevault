@@ -58,8 +58,8 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
-import { readError } from "./parts"
-import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
+import { isConflict, readFailureText } from "@/components/app/run-result"
+import { footprintsQuery, invalidateSettingsReads, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
 import { nameText, pathText } from "@/lib/path-text"
 import { pathKey } from "@/lib/native-path"
 
@@ -462,7 +462,7 @@ interface AddDraft {
 }
 
 /** Add location…: the role (fixed when `role` is given), a folder from the native picker and its display name. */
-export function AddLocationDialog({ role, open, onOpenChange }: { role: LocationRole | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddLocationDialog({ role, open, onOpenChange, onSaved }: { role: LocationRole | null; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown } = useDialogForm<AddDraft>(open, () => ({ role: role ?? "captures", path: null, name: "" }))
@@ -487,7 +487,7 @@ export function AddLocationDialog({ role, open, onOpenChange }: { role: Location
         run: () => {
           const path = values.path
           if (!path) return
-          return settingsWrite(client, () => library.libraryRegisterLocation(path, values.name.trim(), values.role))
+          return settingsWrite(client, () => library.libraryRegisterLocation(path, values.name.trim(), values.role)).then((r) => (r.ok && onSaved?.(), r))
         },
       }}
     >
@@ -627,7 +627,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
       }}
     >
       {refusedId !== null || changed ? <Notice tone="warning" title={m.location_retire_stale({ name: location.name })} /> : null}
-      {review.isError && !review.isFetching ? <ActionError message={readError(m, review.error)} onRetry={() => void review.refetch()} /> : null}
+      {review.isError && !review.isFetching ? <ActionError message={readFailureText(m, review.error)} onRetry={() => void review.refetch()} /> : null}
       <KeyValueList
         items={[
           { label: m.location_path(), value: <PathText path={pathText(reviewed?.root ?? location.path)} /> },

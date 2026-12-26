@@ -7,8 +7,11 @@
 //! receives the date-effective local timestamp after that resolution, or a
 //! local timestamp whose fallback use has already been reviewed.
 
+use std::sync::LazyLock;
 use thiserror::Error;
-use time::{Date, OffsetDateTime, PrimitiveDateTime};
+
+use jiff::tz::TimeZoneDatabase;
+use time::{Date, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
 /// Evidence path used to derive an observing night.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -95,6 +98,55 @@ pub enum ObservingNightError {
     MissingTimezoneName,
     #[error("pre-noon observing-night derivation falls before the supported date range")]
     DateUnderflow,
+    #[error("the site time zone is not an IANA name in the bundled database")]
+    UnknownTimeZone,
+    #[error("the capture instant is outside the range the time-zone database supports")]
+    InstantOutOfRange,
+}
+
+/// The bundled database only, never the host's zoneinfo (spec 072 R3).
+static ZONES: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
+
+/// THE observing-night definition: the site-local evening date of the night
+/// that holds `instant`. A night runs from local civil noon to the next local
+/// noon in the site's own IANA zone, DST included, and is named by the date it
+/// starts on. Every crate (planner, session keys, inbox grouping, import
+/// grouping) calls this; none may re-derive the rule.
+///
+/// shortcut: the zone offset is resolved here. When skymath ships
+/// `observing_night` (skymath PR #73, caller-supplied offset), delegate the
+/// final step of [`observing_night_at_offset`] to it; callers do not change.
+///
+/// # Errors
+/// [`ObservingNightError::UnknownTimeZone`] for a name the bundled database
+/// lacks, [`ObservingNightError::InstantOutOfRange`] beyond the database range,
+/// [`ObservingNightError::DateUnderflow`] before [`Date::MIN`].
+pub fn observing_night_in_zone(
+    instant: OffsetDateTime,
+    time_zone: &str,
+) -> Result<Date, ObservingNightError> {
+    let zone = ZONES.get(time_zone).map_err(|_| ObservingNightError::UnknownTimeZone)?;
+    if zone.is_unknown() {
+        return Err(ObservingNightError::UnknownTimeZone);
+    }
+    let stamp = jiff::Timestamp::from_second(instant.unix_timestamp())
+        .map_err(|_| ObservingNightError::InstantOutOfRange)?;
+    let offset = UtcOffset::from_whole_seconds(zone.to_offset(stamp).seconds())
+        .map_err(|_| ObservingNightError::InstantOutOfRange)?;
+    observing_night_at_offset(instant, offset)
+}
+
+/// The same rule for a caller that already knows the offset in force at
+/// `instant` (the shape of skymath's `observing_night`).
+///
+/// # Errors
+/// [`ObservingNightError::DateUnderflow`] before [`Date::MIN`].
+pub fn observing_night_at_offset(
+    instant: OffsetDateTime,
+    offset: UtcOffset,
+) -> Result<Date, ObservingNightError> {
+    let local = instant.to_offset(offset);
+    noon_bounded_date(local.date(), local.hour())
 }
 
 /// The single noon-bounded observing-night date derivation in this crate.

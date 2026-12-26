@@ -18,7 +18,8 @@
  */
 import { useRef } from "react"
 import type { ActionResult, LibraryCommand } from "@/api/ipc"
-import { isConflict, mayHaveCommitted } from "./queries"
+import { conflictError, isConflict } from "@/components/app/run-result"
+import { mayHaveCommitted } from "./queries"
 
 /** The library's `conflict` answer, for a conflict the dialog finds itself after a settled write. */
 export function conflictOf<T>(command: LibraryCommand, identity: string | null, currentRevision: number | null): ActionResult<T> {
@@ -27,7 +28,7 @@ export function conflictOf<T>(command: LibraryCommand, identity: string | null, 
     failure: {
       source: "library",
       command,
-      error: { code: "conflict", identity, scope: null, retry: "review", currentRevision, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] },
+      error: conflictError({ identity, retry: "review", currentRevision }),
     },
   }
 }

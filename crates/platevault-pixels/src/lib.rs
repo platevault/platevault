@@ -23,14 +23,10 @@ pub mod decode;
 pub mod display;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
-mod hfr;
 pub mod level;
 pub mod measure;
 pub mod plane;
-mod psf;
-mod samples;
-mod stars;
-mod stats;
 
 pub use plane::*;
-pub use samples::{Canceled, Layout, Params, Samples};
+use subframe_metrics::stats;
+pub use subframe_metrics::{Canceled, Category, Layout, MaskCounts, Params, Samples};

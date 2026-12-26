@@ -1243,6 +1243,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "targeting_resolver",
  "time",
 ]
 
@@ -1725,6 +1726,7 @@ dependencies = [
  "persistence_targets",
  "platevault_core",
  "platevault_eject_windows",
+ "platevault_model",
  "platevault_notify_macos",
  "platevault_picker_windows",
  "platevault_pixels",
@@ -4037,8 +4039,11 @@ dependencies = [
 name = "metadata_core"
 version = "0.1.0"
 dependencies = [
+ "schemars 1.2.1",
  "serde",
+ "serde_json",
  "skymath 0.8.0",
+ "specta",
  "thiserror 2.0.19",
  "toml 0.9.12+spec-1.1.0",
 ]
@@ -5002,6 +5007,7 @@ checksum = "17359afc20d7ab31fdb42bb844c8b3bb1dabd7dcf7e68428492da7f16966fcef"
 name = "patterns"
 version = "0.1.0"
 dependencies = [
+ "metadata_core",
  "proptest",
  "safe-filename",
  "serde",
@@ -5068,6 +5074,7 @@ dependencies = [
  "audit_types",
  "codspeed-divan-compat",
  "domain_core",
+ "metadata_core",
  "persistence_core",
  "sea-query",
  "serde_json",
@@ -5312,6 +5319,7 @@ dependencies = [
  "skymath 0.8.0",
  "specta",
  "sqlx",
+ "subframe-metrics",
  "target-match",
  "targeting",
  "tempfile",
@@ -5383,6 +5391,7 @@ dependencies = [
  "platevault_pixels",
  "quick-xml 0.41.0",
  "sha2 0.10.9",
+ "subframe-metrics",
  "tempfile",
  "xisf-header",
 ]
@@ -6724,6 +6733,7 @@ version = "0.1.0"
 dependencies = [
  "codspeed-divan-compat",
  "domain_core",
+ "jiff",
  "skymath 0.8.0",
  "thiserror 2.0.19",
  "time",
@@ -7333,6 +7343,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "subframe-metrics"
+version = "0.1.0"
+dependencies = [
+ "subframe-metrics",
 ]
 
 [[package]]

@@ -213,7 +213,7 @@ function host() {
     calls.push({ command, args: fields })
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "library_list_operations":
       case "project_previous_items":
@@ -398,7 +398,7 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(within(dialog).getByText(m.project_add_selected_outside({ n: "1" }))).toBeInTheDocument()
     await user.click(within(dialog).getByRole("button", { name: m.project_add_select_matching() }))
     // The blocked 20 Sep session stays out.
-    expect(within(dialog).getByText(m.project_sessions_selected({ count: 2 }), { selector: "dd *, dd" })).toBeInTheDocument()
+    expect(within(dialog).getByText(m.project_sessions_selected({ count: 2 }))).toBeInTheDocument()
     // Add sends what the count names: the session the filter hides and the one it shows.
     await user.click(within(dialog).getByRole("button", { name: m.project_add_confirm({ count: 2, n: "2" }) }))
     await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
@@ -564,6 +564,28 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     expect(sent("project_add_sessions")[0]!.args).toMatchObject({
       sessions: [{ sessionId: "s-22-m31", expected: { groupingRevision: 1, calibrationGeneration: 2 }, targetId: "t-m31" }],
     })
+  })
+
+  it("opens with a compact filter bar and reveals the other filters behind More filters (F-27)", async () => {
+    host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    expect(within(dialog).getByRole("button", { name: new RegExp(m.run_col_night()) })).toBeInTheDocument()
+    expect(within(dialog).queryByRole("button", { name: new RegExp(m.home_column_location()) })).toBeNull()
+    expect(within(dialog).queryByText(m.project_add_selection())).toBeNull()
+    await user.click(within(dialog).getByRole("switch", { name: m.project_add_more_filters() }))
+    expect(within(dialog).getByRole("button", { name: new RegExp(m.home_column_location()) })).toBeInTheDocument()
+  })
+
+  it("explains what Ready means and links to Sessions when nothing is ready (F-26)", async () => {
+    host()
+    withdrawn = library().map((f) => f.id)
+    renderSessions()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: `${m.project_add_sessions()}…` }))
+    const dialog = await screen.findByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })
+    expect(await within(dialog).findByText(m.project_add_none_hint())).toBeInTheDocument()
+    expect(within(dialog).getByRole("link", { name: m.project_add_none_link() })).toHaveAttribute("href", "/sessions")
   })
 
   it("shows a failed picker read as an error with Retry, not as an empty list, and recovers on Retry", async () => {

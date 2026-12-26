@@ -366,6 +366,25 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
     expect(calls.filter((c) => c === "library_register_location")).toHaveLength(1)
   })
 
+  it("explains an exFAT refusal of Add library folder and offers Import from that folder instead (astro_plan-lly9a)", async () => {
+    const NO_FOLDER_ID = { ...conflict, code: "identity_conflict", retry: "review", currentRevision: null, identityReason: "no_stable_folder_id" }
+    mockHost((command) => {
+      if (command === "import_devices_list") return []
+      if (command === "import_sources_list") return []
+      if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
+      if (command === "library_register_location") throw NO_FOLDER_ID
+      return null
+    })
+    const { user } = renderAt("/import")
+    const section = (await screen.findByRole("heading", { name: "Add existing library folder" })).closest("section")!
+    await user.click(within(section).getByRole("button", { name: "Choose library folder…" }))
+    await user.click(await within(section).findByRole("button", { name: "Add and index" }))
+    expect(await screen.findByText(m.action_failure_no_stable_folder_id())).toBeInTheDocument()
+    await user.click(await within(section).findByRole("button", { name: m.import_instead_of_library_folder() }))
+    const chooseFolder = screen.getByRole("heading", { name: m.import_choose_folder_title() }).closest("section")!
+    expect(await within(chooseFolder).findByText(m.import_chosen_folder())).toBeInTheDocument()
+  })
+
   it("reads a saved source on a pulled card as Offline and blocks Preview, then Online again once it is back (STO-IMP-AC-15)", async () => {
     let mounted = true
     const saved = () => [{ id: "src-1", name: "Card-1 source", path: encode("/Volumes/Card-1"), lastImportedAt: null, createdAt: "2026-10-01T00:00:00Z", availability: mounted ? "available" : "offline" }]
@@ -834,7 +853,7 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
       Element.prototype.scrollIntoView = scrollIntoView
     })
     /** What the shell's status bar reads around the page: no locations, no issues. */
-    const shellReads = (command: string): unknown => (command === "library_list_locations" ? [] : command === "library_issues" ? { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] } : command === "plugin:event|listen" ? 0 : null)
+    const shellReads = (command: string): unknown => (command === "library_list_locations" ? [] : command === "library_issues" ? { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] } : command === "plugin:event|listen" ? 0 : null)
     function renderStrict(url: string) {
       const router = createAppRouter(createMemoryHistory({ initialEntries: [url] }))
       render(<AppRoot router={router} client={createQueryClient()} />)
@@ -1091,6 +1110,19 @@ describe("Session intake", () => {
     renderAt(`/sessions/${SESSION_ID}?step=target`)
     expect(await screen.findByText(m.session_custom_target_none())).toBeInTheDocument()
     expect(screen.getByRole("button", { name: m.session_custom_target() })).toBeInTheDocument()
+  })
+
+  it("names the OBJECT in the empty Target table instead of saying No OBJECT when the frames have one", async () => {
+    const read = librarySession()
+    const named = { ...read, targetAssessments: [], detail: { ...read.detail, assets: [{ id: "a-1", effective: { raw: {}, object: "NGC 6334" } }] } } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return named
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_object_is({ object: "NGC 6334" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.session_no_object())).toBeNull()
   })
 
   it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
@@ -1407,7 +1439,7 @@ function emptyHome(command: string): unknown {
   if (command === "library_list_locations") return []
   if (command === "library_new_captures") return { locations: [] }
   if (command === "library_list_operations") return []
-  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
   if (command === "library_list_sessions") return []
   if (command === "import_list") return []
   return null
@@ -2349,7 +2381,7 @@ describe("Sessions › ?issues=with-issues&severity= (J38 S2)", () => {
         sent.push(query)
         return browseReply(answerFor(query))
       }
-      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       return []
     })
     return sent
@@ -2402,14 +2434,14 @@ describe("Sessions › Add to Project reads each session's current Target", () =
     return added
   }
 
-  async function openAdd() {
+  async function openAdd(count = 2) {
     const { user } = renderAt("/sessions")
     const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
     expect(rows).toHaveLength(2)
     for (const row of rows) await user.click(within(row).getByRole("checkbox"))
     await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.session_add_to_project()}`) }))
     const dialog = await screen.findByRole("dialog")
-    return { user, add: await within(dialog).findByRole("button", { name: m.sessions_add_count({ count: 2 }) }) }
+    return { user, add: await within(dialog).findByRole("button", { name: m.sessions_add_count({ count }) }) }
   }
 
   it("adds a session whose Target only the pointing resolves, on that Target", async () => {
@@ -2462,12 +2494,13 @@ describe("Sessions › Add to Project reads each session's current Target", () =
     expect(added[0]).toMatchObject({ session: { sessionId: S4, decisionRevision: 8 } })
   })
 
-  it("keeps Add unavailable while a selected session has no Target at all", async () => {
+  it("adds the selected session that has a Target and leaves out the one with no Target at all (F-28)", async () => {
     const added = host({ [S4]: null, [S5]: T_CONFIRMED })
-    const { user, add } = await openAdd()
-    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    const { user, add } = await openAdd(1)
+    await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
     await user.click(add)
-    expect(added).toHaveLength(0)
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect((added[0] as { sessions: unknown[] }).sessions).toEqual([expect.objectContaining({ sessionId: S5, targetId: T_CONFIRMED })])
   })
 })
 

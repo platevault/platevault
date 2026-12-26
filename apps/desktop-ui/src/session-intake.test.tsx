@@ -83,7 +83,7 @@ function install(initiallyReady: boolean, { queued = false }: { queued?: boolean
       return { rows, total: rows.length, groups: [], facets: { status: { all: 0, needsTarget: 0, needsReview: 0, notInAnyProject: 0, needsCalibration: 0, trashed: 0, duplicates: 0 }, rig: [], withIssues: 0 }, next: null }
     }
     if (command === "pix_session_intake") return sessionId === NEXT_ID ? admission(false, NEXT_ID) : admission(ready)
-    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
     if (command === "library_list_locations" || command === "library_list_sessions") return []
     if (command === "rig_filters_get") return null
     if (command === "pix_reopen_review") {
@@ -185,7 +185,7 @@ describe("Reopen review on a Ready session", () => {
       if (command === "plugin:event|unlisten") return null
       if (command === "library_session") return base
       if (command === "pix_session_intake") return admission(true, SESSION_ID, true)
-      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       if (command === "library_list_locations" || command === "library_list_sessions") return []
       if (command === "rig_filters_get") return null
       return null

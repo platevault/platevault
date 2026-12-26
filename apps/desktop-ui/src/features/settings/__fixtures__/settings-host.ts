@@ -5,7 +5,8 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import defaultKeywordMatching from "../keyword-matching-defaults.json"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -83,6 +84,7 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
     storage: { lowSpacePercent: 10, defaultArchive: null },
     plateSolve: { auto: true },
+    keywordMatching: defaultKeywordMatching as KeywordMatching,
   },
 }
 
@@ -140,6 +142,10 @@ export interface Catalog {
   workflow: WorkflowSettingsRecord_Serialize
   libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
+  /** The user's own aliases of built-in filters, by filter name; absent for none. */
+  userAliases?: Record<string, string[]>
+  /** FILTER values no configured filter claims; absent for none. */
+  unmapped?: { value: string; sessionIds: string[] }[]
   cameras: Camera[]
   sites: ObservingSite[]
   defaultSiteId: string | null
@@ -196,7 +202,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
 
 /** The library's structured refusal, as the generated client receives it. */
 export function refusal(code: ErrorResponse["code"], retry: ErrorResponse["retry"] = "retry", currentRevision: number | null = null, field: ErrorResponse["field"] = null): ErrorResponse {
-  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, masterRefusal: null, refused: [] }
+  return { code, identity: null, scope: null, retry, currentRevision, successors: [], window: null, correction: null, field, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 }
 
 /** An Undo token as the library answers an undoable write with one. */
@@ -253,7 +259,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
   const answer = (command: string, a: Record<string, unknown>): unknown => {
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
         return state.locations
       case "library_list_operations": {
@@ -369,6 +375,23 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "rig_unknown_filters":
       case "rig_hidden_filters":
         return []
+      case "library_unmapped_filter_values":
+        return state.unmapped ?? []
+      case "library_list_built_in_filters":
+        return ["L", "R", "G", "B", "Ha", "SII", "OIII"].map((name) => ({ name, seededAliases: name === "L" ? ["l", "lum", "luminance", "clear"] : [name.toLowerCase()], userAliases: state.userAliases?.[name] ?? [] }))
+      case "library_add_built_in_alias": {
+        const own = (state.userAliases ??= {})
+        own[a.filter as string] = [...(own[a.filter as string] ?? []), (a.alias as string).trim()]
+        return null
+      }
+      case "library_remove_built_in_alias": {
+        const own = (state.userAliases ??= {})
+        own[a.filter as string] = (own[a.filter as string] ?? []).filter((alias) => alias.toLowerCase() !== (a.alias as string).trim().toLowerCase())
+        return null
+      }
+      case "library_reset_built_in_aliases":
+        ;(state.userAliases ??= {})[a.filter as string] = []
+        return null
       case "library_list_equipment":
         return state.rigs.map((r) => r.equipment)
       case "library_save_equipment": {

@@ -20,6 +20,24 @@ fn pointed(ra: f64, dec: f64, sky: Option<f64>) -> Evidence<'static> {
     }
 }
 
+/// Frames of one pointing that record no rotation at all (no sky angle, no
+/// rotator) stay one session on a rig field at the default 90 % coverage:
+/// a rotation without evidence never splits (astro_plan-wn8h1).
+#[test]
+fn identical_pointing_without_rotation_evidence_is_one_session() {
+    let field = FieldOfView { width_deg: 2.0, height_deg: 1.5 };
+    let metadata = crate::CaptureMetadata::default();
+    let evidence: Vec<Evidence<'static>> = (0..4).map(|_| pointed(314.75, 44.33, None)).collect();
+    let frames: Vec<Frame<'_>> = (1..=4_u128)
+        .map(|index| Frame { id: Uuid::from_u128(index), name: "", metadata: &metadata })
+        .collect();
+    let pool: Vec<usize> = (0..4).collect();
+    assert_eq!(
+        certified_sessions(&pool, &frames, &evidence, field, 90.0, None),
+        vec![vec![0, 1, 2, 3]]
+    );
+}
+
 /// Pruning by declination only drops pairs that would be Rejected, and
 /// the memo only returns verdicts it measured, so both return the
 /// sessions the exhaustive pairing returns, at the equator, across the RA

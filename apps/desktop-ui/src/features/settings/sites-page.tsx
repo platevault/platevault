@@ -195,7 +195,7 @@ const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
 }
 
 
-function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite | null; sites: ObservingSite[]; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site: ObservingSite | null; sites: ObservingSite[]; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown, refusing } = useDialogForm<SiteDraft>(open, () => ({
@@ -233,7 +233,7 @@ function SiteDialog({ site, sites, open, onOpenChange }: { site: ObservingSite |
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => (input === null ? undefined : refusing(settingsWrite(client, () => library.planningSaveSite(site?.id ?? null, site?.revision ?? null, input)), SITE_PATHS)),
+        run: () => (input === null ? undefined : refusing(settingsWrite(client, () => library.planningSaveSite(site?.id ?? null, site?.revision ?? null, input)).then((r) => (r.ok && onSaved?.(), r)), SITE_PATHS)),
       }}
     >
       <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />

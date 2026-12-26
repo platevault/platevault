@@ -74,7 +74,7 @@ function host(answers: Record<string, Answer>) {
     if (answer) return answer(fields)
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "library_list_operations":
       case "prepare_profiles":
@@ -338,13 +338,17 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     expect(sent("project_close")).toHaveLength(0)
   })
 
-  it("shows the empty archive location state and links to add one", async () => {
+  it("shows the empty archive location state and adds one in an overlay that keeps the Archive dialog", async () => {
     host({ archive_destinations: () => [] })
-    renderAt(`/projects/${P}`)
+    const { history } = renderAt(`/projects/${P}`)
     const dialog = await openArchive()
-    expect(await within(dialog).findByRole("link", { name: "Add a location" })).toHaveAttribute("href", "/settings/locations")
+    const add = await within(dialog).findByRole("button", { name: new RegExp(`^${m.storage_add_location()}`) })
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toBeDisabled()
     expect(within(dialog).getByText(m.wrapup_no_archive_location())).toBeInTheDocument()
+    await userEvent.setup().click(add)
+    expect(await screen.findByRole("dialog", { name: m.storage_add_location() })).toBeInTheDocument()
+    expect(dialog).toBeInTheDocument()
+    expect(history.location.pathname).toBe(`/projects/${P}`)
   })
 
   it("hides the volume rows while the destination is offline and unchecked", async () => {

@@ -32,6 +32,8 @@
 //! batch the root's same-session continuity stamp is rechecked; a change ends
 //! the scan as `Failed`, discarding the undelivered batch.
 
+#[cfg(feature = "e2e-volumes")]
+pub(crate) mod e2e_volumes;
 mod identity;
 // Read by the Unix file-ID path and its tests.
 #[cfg(all(test, unix))]
@@ -47,7 +49,7 @@ use walk::{Halt, Walk};
 
 #[path = "inventory/held.rs"]
 mod held;
-pub(crate) use held::HeldFile;
+pub(crate) use held::{HeldFile, VolumeMemo};
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -76,7 +78,7 @@ pub(crate) use identity::file_node;
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
 use identity::Stamp;
-#[cfg(any(test, feature = "test-volumes"))]
+#[cfg(any(test, feature = "test-volumes", feature = "e2e-volumes"))]
 pub(crate) use identity::{HandleVolume, Probed};
 pub(crate) use identity::{OsVolumes, VolumeCache, VolumeProbe};
 
@@ -254,26 +256,29 @@ pub(crate) fn probe_fingerprint_in(
 /// the user can read it: the fingerprint and the readability are those of the
 /// one file held. Apply's copy step re-verifies the file against the same
 /// recorded fingerprint (`apply::files::snapshot`). `recorded` is the volume
-/// the file was recorded on, as [`HeldFile::volume`] takes it.
+/// the file was recorded on, as [`HeldFile::volume`] takes it. The volume is
+/// read through `memo`, so a run over many files asks the operating system
+/// once per volume.
 ///
 /// # Errors
 /// The open's or read's I/O error (`NotFound` when it is absent), as
 /// [`probe_fingerprint`] for what the handle holds.
-pub fn probe_readable_fingerprint(
+pub(crate) fn probe_readable_fingerprint_in(
     path: &Path,
     recorded: Option<&VolumeIdentity>,
+    memo: &VolumeMemo,
 ) -> Result<ObservationFingerprint, LibraryError> {
     let held = HeldFile::open(path)?;
     #[cfg(test)]
     run_after_open_hook();
-    let observed = held.fingerprint(recorded)?;
+    let observed = held.fingerprint_in(recorded, memo)?;
     held.check_readable()?;
     Ok(observed)
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Test-only: what [`probe_readable_fingerprint`] runs on this thread
+    /// Test-only: what [`probe_readable_fingerprint_in`] runs on this thread
     /// right after it opens the file. An editor saves by renaming a new file
     /// over the old one, and the interval between the open and the
     /// fingerprint is too short to hit with a real editor.

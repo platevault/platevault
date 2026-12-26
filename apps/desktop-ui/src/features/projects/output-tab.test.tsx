@@ -84,7 +84,7 @@ function host(answers: Record<string, Answer> = {}, rows: OutputObservation_Seri
     }
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "library_list_operations":
       case "project_previous_items":
@@ -658,7 +658,7 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
       const calibrationLocation = { location: { id: "loc-cal", name: "cal place", path: path("/cal"), role: "calibration", lifecycle: "active", availability: "available" }, failure: null }
       const reviewed = { id: "r1", revision: 3, state: "open", source: { relativePath: path("masterDark.xisf"), fingerprint: null, sha256: SHA }, destination: { locationId: "loc-cal", relativePath: path("masterDark.xisf") } }
       const completed = { id: "op2", reviewId: "r1", state: "completed", phase: "registered", error: null, masterId: "m1" }
-      const ownCopy = { code: "own_copy", identity: "op1", scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+      const ownCopy = { code: "own_copy", identity: "op1", scope: null, retry: "review", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
       const open = async (user: ReturnType<typeof userEvent.setup>) => {
         await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.project_output_adopt()}`) }))
         const dialog = await screen.findByRole("dialog")

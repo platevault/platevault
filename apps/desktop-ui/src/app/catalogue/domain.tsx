@@ -13,7 +13,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { DisplayMenu } from "@/components/app/display-menu"
 import { Section } from "@/components/app/page"
-import { CornerGrid, type RegionRect } from "@/components/domain/corner-grid"
+import { CornerGrid, cornerZones } from "@/components/domain/corner-grid"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail, THUMB_W } from "@/components/domain/frame-thumbnails"
 import { Histogram } from "@/components/domain/histogram"
 import { MosaicField, type MosaicFieldPanel, type MosaicPointing } from "@/components/domain/mosaic-field"
@@ -173,7 +173,7 @@ function ReviewVisuals() {
   const m = useMessages()
   const field = useMemo(() => starField("catalogue-corners", FIELD_TRUTH, 1600, 1100, null), [])
   const image = useMemo(() => plateImage(field), [field])
-  const measure = useMemo(() => (zone: RegionRect) => regionStats(field, zone), [field])
+  const cornerStats = useMemo(() => cornerZones(image).map((zone) => regionStats(field, zone)), [field, image])
   const stars = useMemo(() => detectedStars(field), [field])
   const failed = stars.find((s) => s.state === "failed") ?? stars[0]!
   const cutouts = useMemo(() => ({ fitted: (kind: Parameters<typeof renderCutout>[2]) => renderCutout(field, stars[0]!, kind), failed: (kind: Parameters<typeof renderCutout>[2]) => renderCutout(field, failed, kind) }), [field, stars, failed])
@@ -211,7 +211,7 @@ function ReviewVisuals() {
         <Specimen caption={d.catalogue_domain_corners()}>
           <div className="flex h-96 w-full">
             {/* eslint-disable-next-line pv/no-user-string -- a sample file name */}
-            <CornerGrid image={image} measure={measure} stretch="auto" overlay={{ fwhm: true, eccentricity: true }} label="Light_0001.fits" />
+            <CornerGrid image={image} stats={cornerStats} stretch="auto" overlay={{ fwhm: true, eccentricity: true }} label="Light_0001.fits" />
           </div>
         </Specimen>
         <Specimen caption={d.catalogue_domain_filmstrip()}>
