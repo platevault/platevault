@@ -16,13 +16,12 @@ import { BoxTable } from "@/components/app/box"
 import type { Action, Column } from "@/components/app/contracts"
 import { ChoiceListField, SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureText } from "@/components/app/run-result"
 import { formatCount, formatExposure, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { pathKey } from "@/lib/native-path"
 import { nameText } from "@/lib/path-text"
 import { OwnCopyTrash } from "./calibration-own-copy"
-import { readError } from "./parts"
 import { homeWrite, locationsQuery } from "./queries"
 
 /** The master an Add version dialog adds to (CAL-FR-14): only a file matching it as a New version can be added. */
@@ -249,7 +248,7 @@ export function ImportMastersDialog({ open, onOpenChange, onSettled, target }: I
           {calibration.length ? (
             <SelectField label={m.calibration_import_location()} value={locationId} options={calibration.map((l) => ({ value: l.location.id, label: l.location.name }))} onChange={setLocation} />
           ) : locations.error ? (
-            <p role="alert">{readError(m, locations.error)}</p>
+            <p role="alert">{readFailureText(m, locations.error)}</p>
           ) : null}
         </>
       ) : null}

@@ -25,7 +25,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { FolderPlus } from "lucide-react"
 import { useState } from "react"
 import { type ActionResult, type ImportCalibrationInput_Serialize, type ImportCameraOption, type ImportDestination, type ImportItem, type ImportKindReview_Serialize, type ImportMode, type ImportOperation_Serialize, type ImportSession_Serialize, library, type NamingFrameType } from "@/api/ipc"
-import { useAddPrerequisite } from "@/app/add-prerequisite"
+import { useAddFilter, useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionBar, ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
@@ -218,6 +218,8 @@ const calibrationText = (m: Messages, s: ImportSession_Serialize) => s.calibrati
 function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; editable: boolean; write: Write }) {
   const m = useMessages()
   const navigate = useNavigate()
+  const AddFilter = useAddFilter()
+  const recheck = () => write(() => library.importRecheck(op.id, op.revision))
   const [selected, setSelected] = useState<string[]>([])
   const split = useSplitDraft(op)
   // A preview's sessions are not the import's: no session choice applies to them until the limits are applied.
@@ -265,7 +267,7 @@ function Sessions({ op, editable, write }: { op: ImportOperation_Serialize; edit
           key={`${u.equipmentId}:${u.value}`}
           tone="warning"
           title={m.session_unknown_filter({ value: u.value })}
-          actions={<ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: u.value, rig: u.rigName }), run: () => void navigate({ to: "/settings/equipment" }) }} />}
+          actions={AddFilter ? <AddFilter rigId={u.equipmentId} value={u.value} onSaved={() => void recheck()} /> : <ActionButton action={{ id: "add-unknown-filter", label: m.equipment_add_value_to_rig({ value: u.value, rig: u.rigName }), run: () => void navigate({ to: "/settings/equipment" }) }} />}
         />
       ))}
       <DataTable

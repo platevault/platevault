@@ -334,7 +334,14 @@ async fn a_workflow_settings_undo_is_one_versioned_write() {
     let undo = undo.unwrap();
     assert_eq!(
         (undo.after, &undo.preimage),
-        (next, &Preimage::Workflow { settings: default.clone(), stored: None, archive: false })
+        (
+            next,
+            &Preimage::Workflow {
+                settings: Box::new(default.clone()),
+                stored: None,
+                archive: false
+            }
+        )
     );
     assert_eq!(catalog.undo(&undo).await.unwrap(), next + 1);
     assert_eq!(catalog.workflow_settings().await.unwrap(), (default.clone(), next + 1));

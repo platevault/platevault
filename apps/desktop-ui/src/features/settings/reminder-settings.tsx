@@ -12,63 +12,29 @@
  *   what was sent).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { library, type PermissionState } from "@/api/ipc"
+import { library } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
+import { LEAD_PRESETS, type LeadUnit, leadAmount, leadMinutes, leadText, permissionText } from "@/components/domain/lead-time"
 import { formatCount } from "@/lib/format"
-import type { Messages } from "@/lib/i18n"
 import { Read } from "./parts"
 import { reminderLeadTimeQuery, reminderStatusQuery, settingsWrite } from "./queries"
 
-type Unit = "minutes" | "hours" | "days"
-const UNIT_MINUTES: Record<Unit, number> = { minutes: 1, hours: 60, days: 1440 }
-/** Presets in minutes; every one is over 30 minutes (PLAN-FR-06). */
-const PRESETS = [60, 180, 360, 720, 1440, 2880]
 const CUSTOM = "custom"
-/** `MIN_LEAD_MINUTES` and `MAX_LEAD_MINUTES` in crates/platevault-model/src/planning.rs. */
-const LEAD_MIN = 30
-const LEAD_MAX = 7 * 1440
-
-/** The lead time in minutes, or null when it is not a whole amount over 30 minutes and at most 7 days. */
-function leadMinutesOf(amount: number | null, unit: Unit): number | null {
-  if (amount === null || !Number.isInteger(amount)) return null
-  const minutes = amount * UNIT_MINUTES[unit]
-  return minutes > LEAD_MIN && minutes <= LEAD_MAX ? minutes : null
-}
-
-function leadText(m: Messages, minutes: number): string {
-  if (minutes % 1440 === 0) return m.plan_lead_days({ count: minutes / 1440 })
-  if (minutes % 60 === 0) return m.plan_lead_hours({ count: minutes / 60 })
-  return m.plan_lead_minutes({ count: minutes })
-}
-
-function permissionText(m: Messages, permission: PermissionState): string {
-  switch (permission.state) {
-    case "granted":
-      return m.targets_permission_granted()
-    case "denied":
-      return m.targets_permission_denied()
-    case "not_determined":
-      return m.targets_permission_ask()
-    case "unavailable":
-      return m.targets_permission_unavailable()
-  }
-}
 
 function LeadTimeDialog({ minutes, revision, open, onOpenChange }: { minutes: number; revision: number; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set } = useDialogForm(open, () => {
-    if (PRESETS.includes(minutes)) return { choice: String(minutes), amount: null as number | null, unit: "hours" as Unit }
-    const unit: Unit = minutes % 1440 === 0 ? "days" : minutes % 60 === 0 ? "hours" : "minutes"
-    return { choice: CUSTOM, amount: minutes / UNIT_MINUTES[unit], unit }
+    if (LEAD_PRESETS.includes(minutes)) return { choice: String(minutes), amount: null as number | null, unit: "hours" as LeadUnit }
+    return { choice: CUSTOM, ...leadAmount(minutes) }
   })
   const custom = values.choice === CUSTOM
-  const lead = custom ? leadMinutesOf(values.amount, values.unit) : Number(values.choice)
+  const lead = custom ? leadMinutes(values.amount, values.unit) : Number(values.choice)
   const label = m.settings_save()
   return (
     <FormDialog
@@ -86,7 +52,7 @@ function LeadTimeDialog({ minutes, revision, open, onOpenChange }: { minutes: nu
       <SelectField
         label={m.plan_reminder_lead()}
         value={values.choice}
-        options={[...PRESETS.map((p) => ({ value: String(p), label: leadText(m, p) })), { value: CUSTOM, label: m.plan_lead_custom() }]}
+        options={[...LEAD_PRESETS.map((p) => ({ value: String(p), label: leadText(m, p) })), { value: CUSTOM, label: m.plan_lead_custom() }]}
         onChange={(choice) => set({ choice })}
       />
       {custom ? (

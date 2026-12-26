@@ -23,8 +23,8 @@ import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/for
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
+import { readFailureText } from "@/components/app/run-result"
 import { FILTER_NAME_MAX } from "./equipment-sections"
-import { readError } from "./parts"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
@@ -63,7 +63,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   if (failed) {
     return (
       <ActionError
-        message={readError(m, failed.error)}
+        message={readFailureText(m, failed.error)}
         onRetry={() => {
           if (unknown.isError) void unknown.refetch()
           if (hidden.isError) void hidden.refetch()
@@ -136,7 +136,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
 }
 
 /** "Add {value}": a new filter on the rig named and matching the value, with the bands the user confirms. */
-export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, refusing } = useDialogForm<{ name: string; bands: Band[] }>(open, () => ({ name: value.slice(0, FILTER_NAME_MAX), bands: guessBands(value) }))
@@ -176,7 +176,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
         label,
         kind: "primary",
         unavailable: blockedByErrors(m, label, errors),
-        run: () => refusing(settingsWrite(client, save), {}),
+        run: () => refusing(settingsWrite(client, save).then((r) => (r.ok && onSaved?.(), r)), {}),
       }}
     >
       <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} disabled={unknownOutcome} error={errors.name} />

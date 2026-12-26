@@ -31,7 +31,6 @@ import { useState } from "react"
 import {
   type ExportSelection_Deserialize,
   library,
-  type PermissionState,
   type PlanCalendarQuery_Deserialize,
   type PlanCriteria,
   type PlanCriteriaValues,
@@ -48,45 +47,14 @@ import { KeyValueList } from "@/components/app/data"
 import { Notice, type PageNotice, toast } from "@/components/app/feedback"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { LEAD_PRESETS, type LeadUnit, leadAmount, leadMinutes, leadText, permissionText } from "@/components/domain/lead-time"
 import { curveText, MOON_BANDS } from "@/components/domain/moon-limits"
 import { formatDateTime, formatNight, zoneAbbreviation } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { readFailure, windowText } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { windowText } from "./parts"
 import { libraryQueryWhen, reminderLeadTimeQuery, reminderStatusQuery, sitesQuery, targetsWrite } from "./queries"
 import { nameText } from "@/lib/path-text"
-
-type LeadUnit = "minutes" | "hours" | "days"
-const UNIT_MINUTES: Record<LeadUnit, number> = { minutes: 1, hours: 60, days: 1440 }
-/**
- * The lead time a reminder accepts (PLAN-FR-06): over 30 minutes and at
- * most 7 days, as `validate_lead_minutes` checks it
- * (`MIN_LEAD_MINUTES`..=`MAX_LEAD_MINUTES` in
- * crates/platevault-model/src/planning.rs).
- */
-const LEAD_MIN = 30
-const LEAD_MAX = 7 * 1440
-/** Presets in minutes, as `LEAD_PRESETS` in settings/reminder-settings.tsx (features cannot import each other); every one is over 30 minutes. */
-const LEAD_PRESETS = [60, 180, 360, 720, 1440, 2880]
-
-/** A lead time in minutes as the form edits it: whole days, else whole hours, else minutes. */
-function leadAmount(minutes: number): { amount: number; unit: LeadUnit } {
-  if (minutes % UNIT_MINUTES.days === 0) return { amount: minutes / UNIT_MINUTES.days, unit: "days" }
-  if (minutes % UNIT_MINUTES.hours === 0) return { amount: minutes / UNIT_MINUTES.hours, unit: "hours" }
-  return { amount: minutes, unit: "minutes" }
-}
-
-/** The lead time in minutes, or null when it is not a whole amount over 30 minutes and at most 7 days. */
-function leadMinutes(amount: number | null, unit: LeadUnit): number | null {
-  if (amount === null || !Number.isInteger(amount)) return null
-  const minutes = amount * UNIT_MINUTES[unit]
-  return minutes > LEAD_MIN && minutes <= LEAD_MAX ? minutes : null
-}
-
-function leadText(m: Messages, minutes: number): string {
-  if (minutes % 1440 === 0) return m.plan_lead_days({ count: minutes / 1440 })
-  if (minutes % 60 === 0) return m.plan_lead_hours({ count: minutes / 60 })
-  return m.plan_lead_minutes({ count: minutes })
-}
 
 /** "18 Sep 2026, 09:40 CEST" in the site's zone. */
 function siteDateTime(iso: string, timeZone: string): string {
@@ -129,19 +97,6 @@ function moonCurvesList(m: Messages, moon: PlanMoonAvoidance): ReactNode {
       ))}
     </ul>
   )
-}
-
-function permissionText(m: Messages, permission: PermissionState): string {
-  switch (permission.state) {
-    case "granted":
-      return m.targets_permission_granted()
-    case "denied":
-      return m.targets_permission_denied()
-    case "not_determined":
-      return m.targets_permission_ask()
-    case "unavailable":
-      return m.targets_permission_unavailable()
-  }
 }
 
 // Enable notifications… ---------------------------------------------------------
@@ -200,11 +155,11 @@ function TargetsRemindersDialog({
   const unavailable = noDefaultSite
     ? blocked(m.targets_reminders_need_default_site())
     : !stored.isSuccess
-      ? blocked(stored.isError ? readFailure(m, stored.error) : m.common_loading())
+      ? blocked(stored.isError ? readFailureText(m, stored.error) : m.common_loading())
       : lead === null
         ? blocked(m.plan_reason_lead_out_of_range())
         : !reviewed
-          ? blocked(failed ? readFailure(m, failed.error) : m.common_loading())
+          ? blocked(failed ? readFailureText(m, failed.error) : m.common_loading())
           : undefined
   return (
     <FormDialog
@@ -452,7 +407,7 @@ export function ExportCalendarDialog({ selection, open, onOpenChange }: { select
         icon: CalendarArrowDown,
         kind: "primary",
         unavailable: !reviewed
-          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailure(m, review.error) : m.common_loading(), blockers: [] }
+          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailureText(m, review.error) : m.common_loading(), blockers: [] }
           : reviewed.windows.length === 0
             ? { action: m.actions_blocked({ action: label }), reason: m.plan_nothing_upcoming(), blockers: [] }
             : undefined,
@@ -493,7 +448,7 @@ export function ExportPlanCalendarDialog({ query, open, onOpenChange }: { query:
         icon: CalendarArrowDown,
         kind: "primary",
         unavailable: !reviewed
-          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailure(m, review.error) : m.common_loading(), blockers: [] }
+          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailureText(m, review.error) : m.common_loading(), blockers: [] }
           : windows === 0
             ? { action: m.actions_blocked({ action: label }), reason: m.plan_nothing_upcoming(), blockers: [] }
             : undefined,

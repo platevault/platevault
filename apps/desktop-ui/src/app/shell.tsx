@@ -86,10 +86,10 @@ interface SourceList {
   current: string | null
 }
 
-/** How many issues are on the Sessions page and on Projects' pages, every severity together. */
+/** How many rows hold an issue on the Sessions page and on Projects' pages, every severity together: the rows the status-bar counters count, each once. */
 function issueBadgeCounts(view: IssueView | undefined): { sessions: number; projects: number } {
-  const pages = view?.pages ?? []
-  const sum = (kind: "sessions" | "project") => pages.filter((page) => page.page.kind === kind).reduce((total, page) => total + page.count, 0)
+  const pages = view?.pageRows ?? []
+  const sum = (kind: "sessions" | "project") => pages.filter((entry) => entry.page.kind === kind).reduce((total, entry) => total + entry.rows, 0)
   return { sessions: sum("sessions"), projects: sum("project") }
 }
 
