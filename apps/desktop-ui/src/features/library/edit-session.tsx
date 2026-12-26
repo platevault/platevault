@@ -12,8 +12,7 @@ import type { Action } from "@/components/app/contracts"
 import { TextAreaField, TextField } from "@/components/app/fields"
 import { toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
-import { readError } from "./parts"
+import { failureMessage, isConflict, readFailureText } from "@/components/app/run-result"
 import { homeWrite, sessionQuery } from "./queries"
 
 /** Edit… from a Sessions row: reads the session first, so the write names the revision it read. A failed read says so and closes. */
@@ -23,7 +22,7 @@ export function EditSessionById({ sessionId, onClose }: { sessionId: string; onC
   const error = read.data ? null : read.error
   useEffect(() => {
     if (!error) return
-    toast({ message: readError(m, error) })
+    toast({ message: readFailureText(m, error) })
     onClose()
   }, [error, m, onClose])
   return read.data ? <EditSessionDialog session={read.data} onClose={onClose} /> : null
@@ -41,7 +40,7 @@ export function EditSessionDialog({ session, onClose }: { session: LibrarySessio
     kind: "primary",
     run: async () => {
       const result = await homeWrite(client, () => library.librarySessionUpdate(id, decisionRevision, name.trim() === "" ? null : name.trim(), notes.trim() === "" ? null : notes))
-      if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
+      if (isConflict(result)) {
         toast({ message: failureMessage(m, result.failure) })
         onClose()
       }

@@ -221,6 +221,7 @@ macro_rules! library_commands {
             crate::commands::project_inputs::project_create_group,
             crate::commands::project_inputs::project_split_group,
             crate::commands::project_inputs::project_rename_group,
+            crate::commands::project_inputs::project_group_name_keys,
             crate::commands::project_inputs::project_set_group_panel,
             crate::commands::project_inputs::project_set_frames,
             crate::commands::project_inputs::project_remove_group,
@@ -536,12 +537,25 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("STARTUP_STATUS_EVENT", splash::STARTUP_STATUS_EVENT)
         .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
         .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
+        .constant("UPDATE_STATUS_EVENT", crate::updater::UPDATE_STATUS_EVENT)
+        .constant("UPDATE_OFFER_EVENT", crate::updater::UPDATE_OFFER_EVENT)
+        .constant("MIN_LEAD_MINUTES", platevault_core::MIN_LEAD_MINUTES)
+        .constant("MAX_LEAD_MINUTES", platevault_core::MAX_LEAD_MINUTES)
+        .constant("MAX_TILE_SIDE", platevault_core::MAX_TILE_SIDE)
+        .constant("MAX_TILE_LEVEL", platevault_core::MAX_TILE_LEVEL)
+        .constant("MAX_SAMPLE_SIDE", platevault_core::MAX_SAMPLE_SIDE)
+        .constant(
+            "DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN",
+            platevault_core::DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN,
+        )
+        .constant("DEFAULT_SPLIT_ROTATION_DEG", platevault_core::DEFAULT_SPLIT_ROTATION_DEG)
         .typ::<splash::StartupStage>()
         .typ::<platevault_model::passband::Passband>()
         .typ::<platevault_model::passband::PassbandEdges>()
         .typ::<platevault_model::passband::StandardLine>()
         .typ::<platevault_model::passband::NamedPassband>()
-        .typ::<platevault_model::passband::StandardFilter>();
+        .typ::<platevault_model::passband::StandardFilter>()
+        .typ::<platevault_model::camera_response::BayerChannel>();
     // Registry constants (ADR 0012): the values live in `platevault_model::registry`.
     let builder = platevault_model::registry::exports()
         .into_iter()

@@ -19,6 +19,7 @@
 import { type QueryClient, type QueryKey, useQuery } from "@tanstack/react-query"
 import type { Messages } from "@/lib/i18n"
 import { type ActionResult, type LibraryCommand, type Project, type ProjectSummary } from "@/api/ipc"
+import { isConflict } from "@/components/app/run-result"
 import { libraryQuery } from "@/api/query"
 
 /** How many Projects one `project_list` or `project_rows` page reads: the list page and the header read the same page. */
@@ -85,7 +86,7 @@ function isProjectRead(key: QueryKey): boolean {
  */
 export async function projectWrite<T>(client: QueryClient, write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
   const result = await write()
-  if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await invalidateProjectReads(client)
+  if (result.ok || isConflict(result)) await invalidateProjectReads(client)
   return result
 }
 

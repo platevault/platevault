@@ -23,14 +23,13 @@ import type { Action, Column } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
 import { EmptyState } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { conflictError, failureMessage, readFailureText } from "@/components/app/run-result"
 import { ListPage } from "@/components/templates/list-page"
 import type { PageViews } from "@/components/templates/parts"
 import { calibrationKindText } from "@/components/domain/calibration-model"
 import { pathName } from "@/lib/native-path"
 import { nameText, pathText } from "@/lib/path-text"
-import { CHANGED_ELSEWHERE, OwnCopyTrash, ownCopyOperation } from "./calibration-own-copy"
-import { readError } from "./parts"
+import { OwnCopyTrash, ownCopyOperation } from "./calibration-own-copy"
 import { allCandidatesQuery, homeWrite, locationsQuery } from "./queries"
 
 export type Candidate = CalibrationInputSummary_Serialize
@@ -62,14 +61,14 @@ export function AddToLibraryDialog({ target, onClose, onSettled }: { target: Ado
     if (target.offer) {
       // An offer is reviewed by its id and the digest it was offered with; the file name is kept under the chosen location.
       const name = pathName(target.offer.path)
-      if (!name) return { ok: false, failure: { source: "library", command: "calibrationReviewAdoption", error: CHANGED_ELSEWHERE } }
+      if (!name) return { ok: false, failure: { source: "library", command: "calibrationReviewAdoption", error: conflictError() } }
       return library.calibrationReviewAdoption({ offerId: target.offer.id, expectedSha256: target.offer.sha256 }, { locationId, relativePath: name })
     }
     const detail = await library.calibrationInput(target.candidate.input)
     if (!detail.ok) return detail
     const copy = detail.data.members.flatMap((member) => member.copies).find((c) => c.availability === "available")
     const name = copy ? pathName(copy.relativePath) : null
-    if (!copy || !name) return { ok: false, failure: { source: "library", command: "calibrationInput", error: CHANGED_ELSEWHERE } }
+    if (!copy || !name) return { ok: false, failure: { source: "library", command: "calibrationInput", error: conflictError() } }
     return library.calibrationReviewAdoption(
       { assetId: copy.assetId, expected: { assetId: copy.assetId, decisionRevision: copy.decisionRevision, fingerprint: copy.fingerprint } },
       { locationId, relativePath: name },
@@ -83,7 +82,7 @@ export function AddToLibraryDialog({ target, onClose, onSettled }: { target: Ado
     }
     // A failed operation is an answer, not a transport failure: nothing was registered.
     if (result.data.state !== "completed") {
-      const failure: LibraryFailure = { source: "library", command: "calibrationAdopt", error: result.data.error ?? CHANGED_ELSEWHERE }
+      const failure: LibraryFailure = { source: "library", command: "calibrationAdopt", error: result.data.error ?? conflictError() }
       setOwnCopy(ownCopyOperation(failure))
       return { ok: false, failure }
     }
@@ -140,7 +139,7 @@ export function AddToLibraryDialog({ target, onClose, onSettled }: { target: Ado
           }}
         />
       ) : locations.error ? (
-        <p role="alert">{readError(m, locations.error)}</p>
+        <p role="alert">{readFailureText(m, locations.error)}</p>
       ) : (
         <p>{m.calibration_import_no_location()}</p>
       )}
@@ -191,7 +190,7 @@ export function CandidatesPage({ views }: { views: PageViews }) {
           rowLabel: candidateName,
           primaryRowAction: add,
           loading: candidates.isPending,
-          error: candidates.error ? { message: readError(m, candidates.error), onRetry: () => void candidates.refetch() } : undefined,
+          error: candidates.error ? { message: readFailureText(m, candidates.error), onRetry: () => void candidates.refetch() } : undefined,
           toolbar: { search: { label: m.calibration_search_candidates(), placeholder: m.calibration_search_candidates(), value: query, onChange: setQuery }, matchCount: rows.length },
           empty: <EmptyState icon={FileSearch} title={m.calibration_no_candidates()} action={null} />,
         }}

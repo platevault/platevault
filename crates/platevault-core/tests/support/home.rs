@@ -37,6 +37,8 @@ pub fn tonight() -> TonightQuery {
 /// Backyard as the default planning site, with Home's criteria set.
 pub async fn default_site(library: &Library) {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Backyard".into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,
