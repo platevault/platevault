@@ -17,7 +17,7 @@ import { useMessages } from "@/app/preferences"
 import type { StepFlow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { SelectField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { toast } from "@/components/app/feedback"
 import { isRefusal } from "@/components/app/run-result"
 import { formatCount } from "@/lib/format"
@@ -80,7 +80,7 @@ export function CorrectMetadataDialog({ session, open, onOpenChange }: { session
   const applyLabel = m.session_apply_correction()
   const flow: StepFlow = {
     steps: [
-      { id: "edit", label: m.session_correction_value(), state: preview ? "finished" : "current" },
+      { id: "edit", label: m.session_correction_value(), state: preview ? "finished" : "current", gate: errors.value ? { reason: m.refusal_blockers({ count: 1 }), blockers: [{ field: "value", label: errors.value }] } : null },
       { id: "review", label: m.dialog_changes(), state: preview ? "current" : "todo" },
     ],
     current: preview ? "review" : "edit",
@@ -105,7 +105,6 @@ export function CorrectMetadataDialog({ session, open, onOpenChange }: { session
       : {
           id: "preview-correction",
           label: previewLabel,
-          unavailable: blockedByErrors(m, previewLabel, errors),
           run: async () => {
             if (!parsed.ok) return
             const result = await library.libraryPreviewMetadata(expected, values.field, parsed.value)
@@ -128,6 +127,7 @@ export function CorrectMetadataDialog({ session, open, onOpenChange }: { session
               onChange={(value) => set({ value })}
               inputMode={NUMERIC.has(values.field) ? "decimal" : "text"}
               readOnly={!editable}
+              field="value"
               error={errors.value}
             />
           </>
