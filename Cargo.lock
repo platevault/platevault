@@ -5386,6 +5386,7 @@ dependencies = [
 name = "platevault_pixels"
 version = "0.1.0"
 dependencies = [
+ "codspeed-divan-compat",
  "fits-header",
  "flate2",
  "hex",
