@@ -30,6 +30,7 @@ pub mod library;
 pub mod link_probe;
 pub mod lookup_provider;
 pub mod model;
+pub mod moon_fit;
 pub mod naming;
 pub mod new_captures;
 pub mod notifier;

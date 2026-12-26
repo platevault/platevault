@@ -55,6 +55,7 @@ pub mod lifecycle;
 pub mod log;
 pub mod lookup_provider;
 pub mod manifests;
+pub mod moon_settings;
 pub mod naming;
 pub mod native;
 pub mod observing_plans;

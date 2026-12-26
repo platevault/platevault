@@ -78,6 +78,8 @@ mod network;
 #[path = "pass_through.rs"]
 mod pass_through;
 
+#[path = "moon_settings.rs"]
+mod moon_settings;
 #[path = "plan_criteria.rs"]
 mod plan_criteria;
 

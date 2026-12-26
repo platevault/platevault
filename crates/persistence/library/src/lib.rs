@@ -616,6 +616,8 @@ pub use settings_activity::{NamingChange, SettingsAttempt, SettingsOutcome, SETT
 pub use settings_audit::SETTINGS_TABLES;
 mod plan_criteria;
 pub use plan_criteria::LIBRARY_CRITERIA_ID;
+mod moon_settings;
+pub use moon_settings::LIBRARY_MOON_SETTINGS_ID;
 mod targets_equipment;
 use targets_equipment::{
     load_all_equipment, load_equipment, load_target, targets_in_cone, upsert_equipment,
