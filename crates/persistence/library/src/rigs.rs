@@ -409,7 +409,7 @@ async fn load_filter_rows(
     equipment_id: Uuid,
 ) -> Result<Vec<RigFilter>> {
     let rows = sqlx::query(
-        "SELECT f.id, f.name, f.match_values, f.bands FROM rig_filters r \
+        "SELECT f.id, f.name, f.match_values, f.passbands, f.bands FROM rig_filters r \
          JOIN filters f ON f.id = r.filter_id WHERE r.equipment_id = ?1 ORDER BY r.position",
     )
     .bind(equipment_id.to_string())
@@ -421,6 +421,7 @@ async fn load_filter_rows(
                 id: parse_uuid(&row.try_get::<String, _>("id")?)?,
                 name: row.try_get("name")?,
                 match_values: from_json(&row.try_get::<String, _>("match_values")?)?,
+                passbands: from_json(&row.try_get::<String, _>("passbands")?)?,
                 bands: from_json(&row.try_get::<String, _>("bands")?)?,
             })
         })
@@ -513,6 +514,7 @@ mod tests {
 
     fn named(name: &str) -> RigFilter {
         RigFilter {
+            passbands: vec![],
             id: Uuid::new_v4(),
             name: name.into(),
             match_values: vec![name.into()],

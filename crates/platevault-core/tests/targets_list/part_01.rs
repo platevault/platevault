@@ -781,6 +781,7 @@ async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let esprit = rig(&library).await;
     let ha = RigFilter {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: "Ha".into(),
         match_values: vec!["Ha".into()],

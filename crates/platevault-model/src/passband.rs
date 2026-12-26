@@ -278,6 +278,56 @@ pub const fn band_passband(band: crate::Band) -> Passband {
     }
 }
 
+/// The named passbands of `bands`, one per distinct band in [`crate::Band`]
+/// order: the FR-010c migration of a filter that has bands and no passbands.
+#[must_use]
+pub fn legacy_passbands(bands: &[crate::Band]) -> Vec<Passband> {
+    let mut sorted = bands.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    sorted.into_iter().map(band_passband).collect()
+}
+
+/// A passband edge within this of a broadband window edge is that window.
+const WINDOW_EDGE_NM: f64 = 0.5;
+
+/// The seven fixed bands of a filter, derived from its passbands (FR-010c),
+/// in [`crate::Band`] order and possibly empty (`Hβ`, `ArIII`).
+///
+/// A passband whose edges are those of the L, R, G or B window gives that
+/// band alone. Any other passband gives Ha when it contains 656.3 nm, SII for
+/// 671.6 or 673.1 nm, OIII for 495.9 or 500.7 nm.
+// shortcut: a broadband window matches by edges within 0.5 nm and then gives no
+// line band, so L (which contains Ha) migrates to [L] and not [L, Ha]; upgrade
+// if a wide custom passband should also count for the lines it covers.
+#[must_use]
+pub fn derive_bands(passbands: &[Passband]) -> Vec<crate::Band> {
+    use crate::Band;
+    let mut bands = std::collections::BTreeSet::new();
+    for p in passbands {
+        let window = [Band::L, Band::R, Band::G, Band::B].into_iter().find(|b| {
+            let w = band_passband(*b);
+            (p.min_nm() - w.min_nm()).abs() <= WINDOW_EDGE_NM
+                && (p.max_nm() - w.max_nm()).abs() <= WINDOW_EDGE_NM
+        });
+        if let Some(band) = window {
+            bands.insert(band);
+            continue;
+        }
+        let contains = |nm: f64| p.min_nm() <= nm && nm <= p.max_nm();
+        for (band, lines) in [
+            (Band::Ha, &[656.3][..]),
+            (Band::Sii, &[671.6, 673.1][..]),
+            (Band::Oiii, &[495.9, 500.7][..]),
+        ] {
+            if lines.iter().any(|nm| contains(*nm)) {
+                bands.insert(band);
+            }
+        }
+    }
+    bands.into_iter().collect()
+}
+
 /// The seven named passbands (spec 047 data-model, "Named passbands").
 pub const NAMED_PASSBANDS: [NamedPassband; 7] = [
     named("L", "L", L, true),
@@ -458,6 +508,26 @@ mod tests {
         let edges: Vec<(f64, f64)> =
             [L, R, G, B].iter().map(|p| (p.min_nm(), p.max_nm())).collect();
         assert_eq!(edges, [(400.0, 700.0), (590.0, 700.0), (500.0, 590.0), (400.0, 500.0)]);
+    }
+
+    #[test]
+    fn bands_round_trip_through_the_named_passbands() {
+        use crate::Band;
+        for bands in [vec![Band::Ha, Band::Oiii], Band::ALL.to_vec(), vec![Band::L]] {
+            assert_eq!(derive_bands(&legacy_passbands(&bands)), bands);
+        }
+        assert_eq!(legacy_passbands(&[Band::Ha, Band::Ha]), vec![HA]);
+    }
+
+    #[test]
+    fn a_passband_with_no_line_or_window_has_no_band() {
+        assert_eq!(derive_bands(&[pb(713.6, 7.0)]), vec![]);
+        assert_eq!(derive_bands(&[pb(486.1, 5.0)]), vec![]);
+        let triad = STANDARD_FILTERS.iter().find(|f| f.id == "TRIAD").unwrap();
+        assert_eq!(
+            derive_bands(triad.passbands),
+            vec![crate::Band::Ha, crate::Band::Sii, crate::Band::Oiii]
+        );
     }
 
     #[test]

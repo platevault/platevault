@@ -70,6 +70,7 @@ async fn dump(fx: &Fixture) -> BTreeMap<String, Vec<String>> {
 
 fn new_filter(name: &str) -> RigFilter {
     RigFilter {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec![name.into()],
@@ -116,6 +117,7 @@ async fn a_repeated_create_is_one_record_and_a_fresh_identical_one_is_two() {
     assert_eq!(catalog.reducers().await.unwrap().len(), 2);
 
     let filter_named = |name: &str| FilterRecord {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec!["Ha".into()],
@@ -352,6 +354,7 @@ async fn an_edit_with_the_retried_payload_but_a_new_submission_conflicts() {
         .unwrap();
     let record = catalog.filter_records().await.unwrap().remove(0);
     let edit = FilterRecordEdit {
+        passbands: None,
         id: record.id,
         name: Some("x".into()),
         match_values: None,

@@ -49,6 +49,7 @@ fn rig_record(
 
 fn filter(name: &str, bands: &[Band]) -> RigFilter {
     RigFilter {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec![name.into()],

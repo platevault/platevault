@@ -35,6 +35,7 @@ async fn redcat(catalog: &Catalog) -> Equipment {
 
 fn filter(id: Uuid, name: &str, values: &[&str], bands: &[Band]) -> RigFilter {
     RigFilter {
+        passbands: vec![],
         id,
         name: name.into(),
         match_values: values.iter().map(|value| (*value).to_owned()).collect(),
@@ -106,4 +107,33 @@ async fn failed_filter_save_keeps_previous_list() {
     drop(catalog);
     let reopened = Catalog::open(&fx.db).await.unwrap();
     assert_previous(&reopened.rig_filters(rig.id).await.unwrap(), 2, &["Ha", "OIII", "SII"]);
+}
+
+/// Spec 047 FR-010c: a filter written with bands only reads back with the
+/// named passbands and the same bands; a filter with no passband and no band
+/// is refused naming `passbands`; a custom line with no band saves.
+#[tokio::test]
+async fn bands_migrate_to_named_passbands_and_a_bandless_custom_filter_saves() {
+    use platevault_model::passband::{Passband, HA, OIII};
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let rig = redcat(&catalog).await;
+    let (duo, ar) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut custom = filter(ar, "ArIII", &["ArIII"], &[]);
+    custom.passbands = vec![Passband { centre_nm: 713.6, fwhm_nm: 7.0 }];
+    let list = [filter(duo, "Duo", &["Duo"], &[Band::Oiii, Band::Ha]), custom];
+    catalog.save_rig_filters(rig.id, &list, 0).await.unwrap();
+
+    let read = catalog.rig_filters(rig.id).await.unwrap().filters;
+    assert_eq!(read[0].bands, [Band::Ha, Band::Oiii]);
+    assert_eq!(read[0].passbands, [HA, OIII]);
+    assert_eq!(read[1].bands, []);
+    assert_eq!(read[1].passbands, [Passband { centre_nm: 713.6, fwhm_nm: 7.0 }]);
+    let record = catalog.filter_records().await.unwrap().into_iter().find(|r| r.id == duo).unwrap();
+    assert_eq!(record.passbands, [HA, OIII]);
+
+    let none = [filter(Uuid::new_v4(), "Nothing", &["Nothing"], &[])];
+    let refused = catalog.save_rig_filters(rig.id, &none, 1).await.unwrap_err();
+    assert_eq!(kind(&refused), "invalid_input");
+    assert!(format!("{refused:?}").contains("passbands"), "{refused:?}");
 }

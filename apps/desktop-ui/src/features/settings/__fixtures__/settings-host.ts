@@ -447,7 +447,8 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
             // A missing createId is refused too: the library's request has no default for it.
             if (f.createId === null || f.createId === undefined) throw refusal("invalid_input", "none")
             const { createId, ...fields } = f
-            return records.get(createId) ?? { ...fields, id: createId }
+            // The input's `passbands` may be null (derive); a record stores it absent.
+            return records.get(createId) ?? { ...fields, passbands: fields.passbands ?? undefined, id: createId }
           }
           const record = records.get(f.id)
           if (!record) throw refusal("conflict", "review", 0)

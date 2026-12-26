@@ -62,6 +62,7 @@ fn reducer(name: &str, factor: f64) -> Reducer {
 
 fn filter_record(name: &str, values: &[&str], bands: &[Band]) -> FilterRecord {
     FilterRecord {
+        passbands: platevault_model::passband::legacy_passbands(bands),
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: values.iter().map(|value| (*value).to_owned()).collect(),
@@ -72,6 +73,7 @@ fn filter_record(name: &str, values: &[&str], bands: &[Band]) -> FilterRecord {
 
 fn as_rig_filter(record: &FilterRecord) -> RigFilter {
     RigFilter {
+        passbands: record.passbands.clone(),
         id: record.id,
         name: record.name.clone(),
         match_values: record.match_values.clone(),
@@ -282,6 +284,7 @@ async fn a_rig_list_save_creates_new_filter_records_and_selects_known_ones_by_id
     let (_fx, catalog) = open().await;
     let (redcat, esprit) = (rig(&catalog, "RedCat").await, rig(&catalog, "Esprit").await);
     let halpha = RigFilter {
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Halpha".into(),
         match_values: vec!["Halpha".into()],
@@ -321,6 +324,7 @@ async fn a_stale_rig_list_save_keeps_a_shared_filter_edit() {
     let renamed =
         catalog.save_filter_record(&FilterRecord { name: "Ha 3nm".into(), ..ha }).await.unwrap();
     let oiii = RigFilter {
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Oiii]),
         id: Uuid::new_v4(),
         name: "OIII".into(),
         match_values: vec!["OIII".into()],
@@ -527,6 +531,7 @@ async fn a_refused_list_save_writes_no_record_edit_and_no_rig() {
         (rigs().await, catalog.filter_records().await.unwrap(), dump(&fx).await);
 
     let duplicate = RigFilter {
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Ha too".into(),
         match_values: vec!["ha".into()],

@@ -22,6 +22,7 @@ async fn open() -> (Fixture, Catalog) {
 
 fn record(name: &str, values: &[&str]) -> FilterRecord {
     FilterRecord {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: values.iter().map(|v| (*v).into()).collect(),
