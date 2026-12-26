@@ -75,7 +75,7 @@ function host(answer: (command: string, payload?: unknown) => unknown) {
     if (command === "planning_library_criteria") return { criteria: VALUES, revision: 1 }
     if (command === "library_new_captures") return { locations: [] }
     if (["library_list_locations", "library_list_operations", "library_list_sessions", "import_list"].includes(command)) return []
-    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
     return null
   })
 }

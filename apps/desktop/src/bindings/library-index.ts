@@ -8490,6 +8490,16 @@ export type IssuePageCount = {
 	rows: number,
 };
 
+/**
+ *  How many rows of one page hold an issue not dismissed, whatever the
+ *  severity: what the source list's badge reads. A session with issues of two
+ *  severities is one row here and one in each severity's counter.
+ */
+export type IssuePageRows = {
+	page: IssuePage,
+	rows: number,
+};
+
 /**  A status-bar counter. */
 export type IssueSeverity = "danger" | "warning" | "info";
 
@@ -8505,6 +8515,12 @@ export type IssueView = {
 	 *  order the issues first name it.
 	 */
 	pages: IssuePageCount[],
+	/**
+	 *  Per page, the rows holding any issue not dismissed, in the order the
+	 *  issues first name the page. The one count the source list's badges
+	 *  read, so they agree with the counters (J38 S1).
+	 */
+	pageRows: IssuePageRows[],
 };
 
 /**  Durable progress of one item. */
