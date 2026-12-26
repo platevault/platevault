@@ -5,8 +5,8 @@
  *
  * In order, the page holds:
  * - the language select, with no machine-translation line (D-W172);
- * - the locations, one table per role. Captures is required; Calibration and
- *   Results are optional. Folders come from the native picker
+ * - the locations, one table per role. Captures is required; Calibration is
+ *   optional. Folders come from the native picker
  *   (locations.tsx). On Windows, the Developer Mode row checks the
  *   processing location for symlinks (`library_check_symlinks`) and never
  *   blocks setup; macOS and Linux show no such row;
@@ -49,7 +49,7 @@ import { formatCount, formatList } from "@/lib/format"
 import { DeveloperModeCheck } from "./developer-mode"
 import { LanguageField } from "./language-field"
 import { AddLocationDialog, failureDetail, isScanning, type LocationRow, locationColumns, ROLES, roleTitle, useLocationActions, useLocationRows } from "./locations"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { settingsWrite } from "./queries"
 import { startWalk } from "./walk"
 
@@ -165,7 +165,7 @@ export function SetupPage() {
         step={
           <>
             <LanguageField />
-            {error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null}
+            {error ? <ActionError message={readFailureText(m, error)} onRetry={retry} /> : null}
             {ROLES.map((role) => {
               const copy = roleTitle(m, role)
               const required = role === "captures"

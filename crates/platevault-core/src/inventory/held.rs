@@ -21,9 +21,66 @@
 
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use super::{fingerprint as fingerprint_of, identity, nanos_since_epoch};
 use crate::{LibraryError, ObservationFingerprint, VolumeIdentity};
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many times this thread asked the operating system for a
+    /// held file's volume (the subprocess on macOS), as against memo hits.
+    pub(crate) static HANDLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What one preview or scan has learned about the volumes its files are on,
+/// by the device number the files' own handles report. Make one per run and
+/// drop it after: a device number is only stable while the volume stays
+/// mounted, so a memo never outlives the run that made it. Answers (and
+/// failures) are kept per recorded volume, because an SMB share's answer
+/// depends on it. A platform with no device number never memoizes.
+#[derive(Default)]
+pub struct VolumeMemo {
+    seen: Mutex<Vec<MemoEntry>>,
+}
+
+struct MemoEntry {
+    device: u64,
+    recorded: Option<VolumeIdentity>,
+    answer: Result<VolumeIdentity, String>,
+}
+
+impl VolumeMemo {
+    fn answer(
+        &self,
+        device: Option<u64>,
+        recorded: Option<&VolumeIdentity>,
+        probe: impl FnOnce() -> Result<VolumeIdentity, String>,
+    ) -> Result<VolumeIdentity, String> {
+        let Some(device) = device else { return probe() };
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(hit) =
+            seen.iter().find(|entry| entry.device == device && entry.recorded.as_ref() == recorded)
+        {
+            return hit.answer.clone();
+        }
+        let answer = probe();
+        seen.push(MemoEntry { device, recorded: recorded.cloned(), answer: answer.clone() });
+        answer
+    }
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)] // shares its signature with the non-unix twin
+fn device_of(meta: &Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.dev())
+}
+
+#[cfg(not(unix))]
+fn device_of(_: &Metadata) -> Option<u64> {
+    None
+}
 
 /// An entry held open by a no-follow handle, with its metadata read through
 /// that handle.
@@ -66,12 +123,32 @@ impl HeldFile {
     /// # Errors
     /// `IdentityConflict` when the volume cannot be qualified from the handle,
     /// or a macOS SMB share is not the recorded one.
+    #[cfg(test)]
     pub fn volume(
         &self,
         recorded: Option<&VolumeIdentity>,
     ) -> Result<VolumeIdentity, LibraryError> {
-        let volume =
-            self.handle_volume(recorded).map_err(|why| identity::unqualified(&self.shown, &why))?;
+        self.volume_in(recorded, &VolumeMemo::default())
+    }
+
+    /// [`Self::volume`], asking the operating system once per volume `memo`
+    /// has not seen: the volume query is a subprocess on macOS, and one
+    /// preview holds thousands of files on a handful of volumes.
+    ///
+    /// # Errors
+    /// As [`Self::volume`].
+    pub fn volume_in(
+        &self,
+        recorded: Option<&VolumeIdentity>,
+        memo: &VolumeMemo,
+    ) -> Result<VolumeIdentity, LibraryError> {
+        let volume = memo
+            .answer(device_of(&self.meta), recorded, || {
+                #[cfg(test)]
+                HANDLE_READS.with(|reads| reads.set(reads.get() + 1));
+                self.handle_volume(recorded)
+            })
+            .map_err(|why| identity::unqualified(&self.shown, &why))?;
         volume.validate().map_err(|error| identity::scoped(error, &self.shown))?;
         Ok(volume)
     }
@@ -134,9 +211,23 @@ impl HeldFile {
     /// # Errors
     /// `InvalidInput` for a link, junction or anything but a regular file; as
     /// [`Self::volume`]; the file ID read's error.
+    #[cfg(test)]
     pub fn fingerprint(
         &self,
         recorded: Option<&VolumeIdentity>,
+    ) -> Result<ObservationFingerprint, LibraryError> {
+        self.fingerprint_in(recorded, &VolumeMemo::default())
+    }
+
+    /// [`Self::fingerprint`] with the volume read through `memo`
+    /// ([`Self::volume_in`]).
+    ///
+    /// # Errors
+    /// As [`Self::fingerprint`].
+    pub fn fingerprint_in(
+        &self,
+        recorded: Option<&VolumeIdentity>,
+        memo: &VolumeMemo,
     ) -> Result<ObservationFingerprint, LibraryError> {
         if fs_pathsafe::is_link_or_junction_metadata(&self.meta) || !self.meta.is_file() {
             return Err(identity::scoped(
@@ -144,7 +235,7 @@ impl HeldFile {
                 &self.shown,
             ));
         }
-        let volume = self.volume(recorded)?;
+        let volume = self.volume_in(recorded, memo)?;
         let file_id =
             self.file_id(&volume).map_err(|error| identity::file_id_error(&self.shown, &error))?;
         let modified_ns =

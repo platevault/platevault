@@ -34,8 +34,8 @@ use std::path::Path;
 
 use fits_header::{FitsError, FromCard, Header};
 use metadata_core::{
-    interpret_wcs_pointing, sexagesimal_dec_to_deg, sexagesimal_ra_to_deg, MetadataExtractError,
-    MetadataExtractor, RawFileMetadata,
+    interpret_wcs_pointing, sexagesimal_dec_to_deg, sexagesimal_ra_to_deg, with_path_keywords,
+    MetadataExtractError, MetadataExtractor, RawFileMetadata,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -143,7 +143,7 @@ fn parse_header_bytes(
         });
     }
 
-    Ok(Some(parse_header(&header)))
+    Ok(Some(with_path_keywords(parse_header(&header), path)))
 }
 
 // ── Header reading ────────────────────────────────────────────────────────────

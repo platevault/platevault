@@ -26,13 +26,12 @@ import { ActionButton } from "@/components/app/actions"
 import { DateText } from "@/components/app/data"
 import { DateField } from "@/components/app/fields"
 import { useFollowLink } from "@/components/app/links"
-import { libraryCodeMessage } from "@/components/app/run-result"
+import { libraryCodeMessage, readFailureText } from "@/components/app/run-result"
 import { StatusBadge, type StatusValue, statusMeta } from "@/components/app/status"
 import { ListPage } from "@/components/templates/list-page"
 import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { jobId, workTitle } from "@/components/domain/running-work"
-import { readError } from "./parts"
 import { ACTIVITY_PAGE, activityFeedQuery, adoptionsQuery, dashboardQuery, locationsQuery, measurementRunsQuery, reminderStatusQuery, runningActivityQuery, scansQuery } from "./queries"
 
 type Outcome = StatusValue<"operation">
@@ -307,7 +306,7 @@ export function ActivityPage() {
   const at = Math.min(page, pages - 1)
   const first = at * PAGE_ROWS
   const pageRange = m.activity_page_range({ from: formatCount(Math.min(first + 1, shown.length)), to: formatCount(Math.min(first + PAGE_ROWS, shown.length)), total: formatCount(shown.length) })
-  const exportBlocked = failed ? readError(m, failed.error) : !complete ? m.common_loading() : shown.length === 0 ? m.activity_empty_operations() : null
+  const exportBlocked = failed ? readFailureText(m, failed.error) : !complete ? m.common_loading() : shown.length === 0 ? m.activity_empty_operations() : null
   return (
     <ListPage
       title={m.nav_activity()}
@@ -337,7 +336,7 @@ export function ActivityPage() {
           search: { label: m.activity_search(), value: query, onChange: (value) => { setQuery(value); setPage(0) } },
         },
         loading: !failed && rows.length === 0 && reads.some((read) => read.isPending),
-        error: failed ? { message: readError(m, failed.error), onRetry: () => reads.forEach((read) => void read.refetch()) } : undefined,
+        error: failed ? { message: readFailureText(m, failed.error), onRetry: () => reads.forEach((read) => void read.refetch()) } : undefined,
         empty: m.activity_empty_operations(),
       }}
     />

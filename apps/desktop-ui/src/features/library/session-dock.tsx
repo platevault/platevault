@@ -21,7 +21,7 @@ import { AddToProjectDialog } from "./add-to-project"
 import { CorrectMetadataDialog } from "./correct-metadata"
 import { createProjectLink } from "./create-project"
 import { EditSessionDialog } from "./edit-session"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { admissionQuery, sessionQuery } from "./queries"
 import { SessionCalibration } from "./session-calibration"
 import { sessionFacts } from "./session-facts"
@@ -57,7 +57,7 @@ export function useSessionDetail(sessionId: string | null, fallbackTitle: string
   const label = summary ? sessionLabel(m, summary.session) : fallbackTitle
   const content = read ? (
     <>
-      {error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null}
+      {error ? <ActionError message={readFailureText(m, error)} onRetry={retry} /> : null}
       <KeyValueList items={sessionFacts(m, read.session)} />
       <Section title={m.nav_calibration()} level={3} id={`${ids}-calibration`} className="mt-4">
         <SessionCalibration session={read.session} admission={read.admission} label={label} tableLabel={label} />
@@ -67,7 +67,7 @@ export function useSessionDetail(sessionId: string | null, fallbackTitle: string
       </Section>
     </>
   ) : error ? (
-    <ActionError message={readError(m, error)} onRetry={retry} />
+    <ActionError message={readFailureText(m, error)} onRetry={retry} />
   ) : (
     <DetailSkeleton label={m.common_loading()} />
   )

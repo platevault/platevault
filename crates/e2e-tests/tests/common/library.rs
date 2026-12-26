@@ -677,3 +677,75 @@ async fn list_sessions(app: &E2eApp) -> Result<Vec<Value>> {
     .await?;
     Ok(v.as_array().cloned().unwrap_or_default())
 }
+
+/// Named volumes for a host with one disk (astro_plan-0zbnl): the e2e build
+/// reads them from `PV_E2E_VOLUMES` (`platevault_core::inventory::e2e_volumes`),
+/// so each root reads as its own volume with a stable id, a removable one is
+/// listed under Import's removable devices, and [`Self::eject`] and
+/// [`Self::mount`] move the folder away and back, as a real eject does.
+pub struct VolumeTable {
+    file: std::path::PathBuf,
+    entries: Vec<Value>,
+}
+
+impl VolumeTable {
+    /// The table of `app`. Nothing is written until the first [`Self::add`].
+    pub fn of(app: &E2eApp) -> Self {
+        Self { file: app.volume_table_path(), entries: Vec::new() }
+    }
+
+    /// Create the folder `root` and name it the volume `id`. `removable` volumes
+    /// are listed as Import devices unless `device` is false (an ejectable
+    /// library disk such as `Cold-1`). Returns the canonical root: the table
+    /// matches paths, so use the returned one for everything below it.
+    pub fn add(
+        &mut self,
+        root: &Path,
+        id: &str,
+        removable: bool,
+        device: bool,
+    ) -> Result<std::path::PathBuf> {
+        std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+        let root = root.canonicalize()?;
+        self.entries.push(json!({
+            "root": root, "id": id, "removable": removable, "device": device,
+        }));
+        std::fs::write(&self.file, serde_json::to_vec(&self.entries)?)
+            .with_context(|| format!("write {}", self.file.display()))?;
+        Ok(root)
+    }
+
+    fn ejected(root: &Path) -> std::path::PathBuf {
+        let mut name = root.file_name().unwrap_or_default().to_os_string();
+        name.push(".ejected");
+        root.with_file_name(name)
+    }
+
+    /// Eject the volume at `root`: its folder leaves, so a location on it goes
+    /// Offline and its device leaves Import's list.
+    pub fn eject(&self, root: &Path) -> Result<()> {
+        std::fs::rename(root, Self::ejected(root))
+            .with_context(|| format!("eject {}", root.display()))
+    }
+
+    /// Mount the volume at `root` again.
+    pub fn mount(&self, root: &Path) -> Result<()> {
+        std::fs::rename(Self::ejected(root), root)
+            .with_context(|| format!("mount {}", root.display()))
+    }
+}
+
+/// Poll `check` every 500 ms until it answers `Some`, for at most `secs`.
+pub async fn eventually<T, F, Fut>(what: &str, secs: u64, mut check: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>>>,
+{
+    for _ in 0..secs * 2 {
+        if let Some(found) = check().await? {
+            return Ok(found);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    bail!("{what} did not happen within {secs} s")
+}

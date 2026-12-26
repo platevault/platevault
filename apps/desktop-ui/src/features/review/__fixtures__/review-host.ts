@@ -13,6 +13,7 @@ import type {
   ErrorResponse,
   FramePreview_Serialize,
   FrameStars_Serialize,
+  FrameZone,
   ImportedValue,
   ImportReview_Serialize,
   ImportRow_Serialize,
@@ -74,6 +75,8 @@ export function asset(n: number, quality: Quality): Asset_Serialize {
     mechanicalRotationDeg: null,
     focalLengthMm: 530,
     pixelSizeUm: 3.76,
+    // The first frame's gain came from its file name (keyword matching), not its header.
+    pathSourced: n === 1 ? ["gain" as const] : [],
   }
   return {
     id: `asset-${n}`,
@@ -457,6 +460,12 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const measured = state.state === "cached"
         const stars: FrameStars_Serialize = { assetId, state, measurementId: measured ? `measurement-${assetId}` : null, stars: measured ? structuredClone(host.stars) : [] }
         return Promise.resolve(host.starsHold).then(() => stars)
+      }
+      case "pix_frame_tiles": {
+        // The corner grid's zone summaries; this host keeps none, so every zone reads no stars.
+        const { assetId, zones } = args as { assetId: string; zones: FrameZone[] }
+        const tiles = zones.map((zone) => ({ zone, stars: [], fittedCount: 0, fwhmPx: null, eccentricity: null, hfrPx: null, background: null, angleDeg: null }))
+        return Promise.resolve({ assetId, measurementId: null, tiles })
       }
       case "pix_star_cutouts": {
         const { assetId, measurementId, star, sha256 } = args as { assetId: string; measurementId: string; star: number; sha256: string }
