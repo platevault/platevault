@@ -107,6 +107,23 @@ impl Catalog {
         row.as_deref().map(from_json).transpose()
     }
 
+    /// The library locations that hold the copies Project `id` takes, for
+    /// the Link and Copy probe's volume comparison (PREP-FR-23).
+    ///
+    /// # Errors
+    /// `PersistenceFailure` for an unreadable catalog or a corrupt record.
+    pub async fn project_source_location_ids(&self, id: Uuid) -> Result<Vec<Uuid>> {
+        let mut conn = self.reader().await?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT a.location_id FROM project_capture_copies c \
+             JOIN assets a ON a.id = c.asset_id WHERE c.project_id = ?1 ORDER BY a.location_id",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.iter().map(|text| parse_uuid(text)).collect()
+    }
+
     /// What Project `id` holds as its intent, read in one snapshot.
     ///
     /// # Errors
