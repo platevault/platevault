@@ -419,6 +419,14 @@ cleanup available, and storage health. Verify sidebar footer shows root health.
     library shell, FR-131/132 are met by one durable row in
     `activity_records` plus an `activity_recorded` event carrying the same
     row; one outcome is never written twice.
+  - *Amendment (astro_plan-0wt1n, rc.4 F-31):* a user decision that makes a
+    record is a mutation too (FR-130). `activity_records` also holds kind
+    `created`, with no before and after value: a Project created
+    (`project_create`), a Target confirmed for sessions (`target_confirm`) and
+    a rig confirmed for sessions (`rig_confirm`). Each is written in the
+    decision's own transaction and announced after the commit. Restoring
+    Naming defaults already records as a `settings_edit`
+    (`naming_restore_defaults`).
 - **FR-134**: Reads, navigation, UI state changes, and transient
   internal/periodic events MUST NOT be durably audited. UI-state settings
   keys (e.g. `rememberFollowLogs`, `plansListDefaultAgeCutoffDays`) fall

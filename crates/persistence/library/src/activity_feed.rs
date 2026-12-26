@@ -738,6 +738,19 @@ async fn record_rows(conn: &mut SqliteConnection, ids: &[Uuid]) -> Result<Vec<Ac
                 _ => ActivityActor::User,
             };
             let kind = row.try_get::<String, _>("kind")?;
+            if kind == "created" {
+                return Ok(ActivityOperation::from_created(
+                    parse_uuid(&row.try_get::<String, _>("id")?)?,
+                    row.try_get("action")?,
+                    ActivitySubject {
+                        kind: row.try_get("subject_kind")?,
+                        id: subject_id,
+                        label: row.try_get("subject_label")?,
+                    },
+                    actor,
+                    row.try_get("recorded_at")?,
+                ));
+            }
             if kind == "settings_edit" {
                 return Ok(ActivityOperation::from_settings_edit(
                     parse_uuid(&row.try_get::<String, _>("id")?)?,

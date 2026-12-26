@@ -151,6 +151,9 @@ const RECORD_ACTION: Record<string, (m: Messages) => string> = {
   workflow_settings_save: (m) => m.activity_action_workflow_settings_save(),
   planning_save_reminder_lead_time: (m) => m.activity_action_planning_save_reminder_lead_time(),
   project_close: (m) => m.stepflow_close_project(),
+  project_create: (m) => m.activity_action_project_create(),
+  target_confirm: (m) => m.activity_action_target_confirm(),
+  rig_confirm: (m) => m.activity_action_rig_confirm(),
 }
 const SUBJECT_KIND: Record<string, (m: Messages) => string> = {
   settings: (m) => m.nav_settings(),
@@ -168,12 +171,12 @@ const SELF_NAMED = new Set(["library_location_save", "archive_default_set", "lib
 /** The refusals, failed saves and settings edits of the common feed, each with what it did to its subject, which subject and who did it. */
 function recordEntries(m: Messages, feed: ActivityOperation[]): Entry[] {
   return feed
-    .filter((op) => op.kind === "refusal" || op.kind === "failed_save" || op.kind === "settings_edit")
+    .filter((op) => op.kind === "refusal" || op.kind === "failed_save" || op.kind === "settings_edit" || op.kind === "created")
     .map((op) => ({
       id: `record:${op.id}`,
       what: op.action && SELF_NAMED.has(op.action) ? named(RECORD_ACTION, m, op.action) : m.settings_joined({ first: op.action ? named(RECORD_ACTION, m, op.action) : "–", second: op.subject?.label || "–" }),
       outcome: null,
-      outcomeText: op.kind === "settings_edit" ? m.activity_applied() : op.kind === "refusal" ? m.activity_refused() : m.status_failed(),
+      outcomeText: op.kind === "settings_edit" || op.kind === "created" ? m.activity_applied() : op.kind === "refusal" ? m.activity_refused() : m.status_failed(),
       // A refusal stores its error's code; it reads as the message the failed action showed.
       detail: op.change ? describeChange(m, op.change.before, op.change.after) : op.reasons.map((reason) => libraryCodeMessage(m, reason) ?? reason).join("; ") || undefined,
       entity: op.subject ? m.settings_joined({ first: named(SUBJECT_KIND, m, op.subject.kind), second: op.subject.id ?? "–" }) : undefined,

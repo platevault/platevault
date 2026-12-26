@@ -465,8 +465,7 @@ use stale_roots::{
 mod association_rows;
 use association_rows::{
     associations_of, check_expected_sessions, confirm_one, kind_text, load_association,
-    load_associations, member_basis, next_revision, record_suggestion, require_subject,
-    upsert_association,
+    load_associations, member_basis, next_revision, record_suggestion, upsert_association,
 };
 mod correction_flow;
 use correction_flow::{
