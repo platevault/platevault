@@ -19,6 +19,9 @@ use persistence_library::ReadSnapshot;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
+use platevault_model::passband::band_passband;
+use platevault_model::registry::moon_penalty::{MoonPenaltySeries, MOON_PENALTY_THRESHOLDS};
+
 use crate::goal_grades::{band_grade, MoonKey};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext, TargetNight};
@@ -668,6 +671,8 @@ struct GradedNight {
     /// The clear span of the band that gives Img time (the first
     /// such band on a tie); none when no band has clear minutes.
     best_window: Option<BestWindow>,
+    /// The night's Moon penalty for the band that gives Img time.
+    moon_penalty: Option<MoonPenaltySeries>,
 }
 
 fn graded_night(
@@ -698,7 +703,28 @@ fn graded_night(
         night.img_time_zero_reason =
             (best == 0).then_some(night.img_time_zero_reason.unwrap_or(ImgTimeZeroReason::Moon));
     }
-    Ok(Ok(GradedNight { night, bands, moon, rule_moon_down, best_window }))
+    let moon_penalty = planning::moon_penalty_wire_series(
+        context,
+        record,
+        site,
+        &[band_passband(penalty_band(&bands))],
+        &MOON_PENALTY_THRESHOLDS,
+    )?
+    .ok();
+    Ok(Ok(GradedNight { night, bands, moon, rule_moon_down, best_window, moon_penalty }))
+}
+
+/// The band whose passband the row's Moon penalty strip is drawn for: the one
+/// that gives Img time (the most clear minutes, the first on a tie), else the
+/// strip's first band, else L, which every rig-less Target reads.
+fn penalty_band(bands: &[BandState]) -> Band {
+    let mut top: Option<&BandState> = None;
+    for state in bands {
+        if top.is_none_or(|t| state.clear_minutes > t.clear_minutes) {
+            top = Some(state);
+        }
+    }
+    top.map_or(Band::L, |state| state.band)
 }
 
 /// A record and its graded night, or why it has none.
@@ -737,6 +763,7 @@ fn listed(
         visible: None,
         bands: Vec::new(),
         altitude_samples_deg: Vec::new(),
+        moon_penalty: None,
         recommendation: None,
         next_opposition: None,
         unknown_reason: None,
@@ -756,10 +783,11 @@ fn listed(
     let mut rule_down = 0;
     match night {
         Err(reason) => row.unknown_reason = Some(reason),
-        Ok(GradedNight { night, bands, moon, rule_moon_down, best_window }) => {
+        Ok(GradedNight { night, bands, moon, rule_moon_down, best_window, moon_penalty }) => {
             row.recommendation = Some(recommendation(&bands));
             row.bands = bands;
             row.altitude_samples_deg = night.altitude_samples_deg;
+            row.moon_penalty = moon_penalty;
             row.max_altitude_deg = night.peak_dark_altitude_deg;
             row.lunar_separation_deg = Some(night.lunar_separation_deg);
             row.img_time_minutes = Some(night.img_time_minutes);

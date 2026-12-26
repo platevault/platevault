@@ -27,8 +27,8 @@ use uuid::Uuid;
 use persistence_library::ReadSnapshot;
 
 use crate::goal_grades::{
-    grade_night, next_good_night, open_project_goals, unfinished_goals, GoalGrade,
-    HomePlanningUnavailable, NextGoodNight, UnfinishedGoal,
+    attach_penalty_series, grade_night, next_good_night, open_project_goals, unfinished_goals,
+    GoalGrade, HomePlanningUnavailable, NextGoodNight, UnfinishedGoal,
 };
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext};
@@ -220,11 +220,12 @@ async fn tonight_from(
         let sky = planning::night_sky(&site, night, flat.darkness)?;
         let best = best_windows(records, &site, night, &criteria, &curves)?;
         let context = NightContext::new(&site, night, &flat)?;
-        let graded: Vec<GoalGrade> =
+        let mut graded: Vec<GoalGrade> =
             grade_night(&goals, &site, &context, &avoidance, PLANNED_MODEL)?
                 .into_iter()
                 .map(|graded| graded.grade)
                 .collect();
+        attach_penalty_series(&goals, &mut graded, &site, &context)?;
         let next = if graded.iter().any(GoalGrade::suits) {
             NextGoodNight::Tonight
         } else {

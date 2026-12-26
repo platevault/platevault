@@ -55,7 +55,8 @@ import { failureMessage, readFailureText } from "@/components/app/run-result"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
-import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
+import { MOON_LIMITS } from "@/components/domain/moon-penalty"
+import { AltitudeSpark, DarkLine, MoonLine, MoonPenaltyLegend, MoonPenaltyNight, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
 import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/format"
@@ -281,6 +282,7 @@ export function TargetsPage() {
       ) : null}
       {basis ? <DarkLine darkness={darkness} timeZone={basis.timeZone} /> : null}
       {moon && basis ? <MoonLine moon={moon} timeZone={basis.timeZone} /> : null}
+      {basis ? <MoonPenaltyLegend limits={MOON_LIMITS} /> : null}
     </>
   )
 
@@ -694,7 +696,13 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, limit: number | null
   const grid = sparkNight(basis, row.altitudeSamplesDeg.length)
   const sky = sparkOf(grid, darkness, row)
   if (!sky || limit === null) return unknown
-  return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
+  return (
+    <>
+      <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
+      <br />
+      <MoonPenaltyNight series={row.moonPenalty} darkness={darkness} timeZone={basis.timeZone} />
+    </>
+  )
 }
 
 /** Why this guidance first, then each band graded for the night and the library's recommendation, which opens its explanation; unknown with the row's reason. The strip clips at its end, so the trigger leads, as an icon that fits the narrowest Filters column at 1280 px. */

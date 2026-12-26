@@ -60,7 +60,8 @@ import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList, type KeyValueItem } from "@/components/app/data"
 import { ActionError, DetailSkeleton, EmptyState, TableSkeleton, UnknownValue } from "@/components/app/feedback"
 import { usePlanningSite } from "@/components/domain/planning-site"
-import { DarkLine, MoonLine } from "@/components/domain/sky-lines"
+import { MOON_LIMITS } from "@/components/domain/moon-penalty"
+import { DarkLine, MoonLine, MoonPenaltyLegend, MoonPenaltyNight } from "@/components/domain/sky-lines"
 import { type GradeBadge, GradeBadges } from "@/components/domain/grade-badges"
 import type { PathItem } from "@/components/app/page"
 import { type DetailSection, DetailPage } from "@/components/templates/detail-page"
@@ -305,6 +306,7 @@ function tonightItems(
   const moonLine = moon ? moonTonight(moon) : null
   if (basis) items.push({ label: m.plan_dark(), value: <DarkLine darkness={darknessTonight(darkness)} timeZone={basis.timeZone} bare /> })
   if (moonLine && basis) items.push({ label: m.tonight_moon(), value: <MoonLine moon={moonLine} timeZone={basis.timeZone} bare /> })
+  if (row.moonPenalty && basis) items.push({ label: m.moon_penalty_label(), value: <><MoonPenaltyNight series={row.moonPenalty} darkness={darknessTonight(darkness)} timeZone={basis.timeZone} costs /><br /><MoonPenaltyLegend limits={MOON_LIMITS} /></> })
   if (grades && grades.length > 0) {
     const badges: GradeBadge[] = grades.flatMap((g) => (g.band && g.grade ? [{ band: g.band, grade: g.grade }] : []))
     items.push({ label: m.targets_goal_grades(), value: <GradeBadges grades={badges.length > 0 ? badges : null} wrap /> })

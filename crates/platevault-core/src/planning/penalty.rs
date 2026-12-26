@@ -8,7 +8,9 @@
 use super::*;
 
 use platevault_model::passband::Passband;
-use platevault_model::registry::moon_penalty::{MoonPenalty, MoonPenaltyThresholds, MoonSummary};
+use platevault_model::registry::moon_penalty::{
+    MoonPenalty, MoonPenaltySample, MoonPenaltySeries, MoonPenaltyThresholds, MoonSummary,
+};
 use platevault_model::SqmSource;
 use skymath::sky_brightness::{passband_moon_to_sky, MoonGeometry, SkyParams};
 
@@ -76,6 +78,48 @@ pub fn moon_penalty_series(
     passbands: &[Passband],
     thresholds: &MoonPenaltyThresholds,
 ) -> Result<Result<Vec<MoonPenalty>, WindowUnavailableReason>, LibraryError> {
+    Ok(sampled(context, target, site, passbands, thresholds)?
+        .map(|samples| samples.into_iter().map(|(penalty, _)| penalty).collect()))
+}
+
+/// [`moon_penalty_series`] as the wire carries it: each penalty with the Moon
+/// separation and the Target's altitude at its instant, and the night's span.
+///
+/// # Errors
+/// As [`moon_penalty`].
+pub fn moon_penalty_wire_series(
+    context: &NightContext,
+    target: &TargetRecord,
+    site: &ObservingSite,
+    passbands: &[Passband],
+    thresholds: &MoonPenaltyThresholds,
+) -> Result<Result<MoonPenaltySeries, WindowUnavailableReason>, LibraryError> {
+    Ok(sampled(context, target, site, passbands, thresholds)?.map(|samples| MoonPenaltySeries {
+        night_start_utc: context.bounds.start,
+        night_end_utc: context.bounds.end,
+        samples: samples
+            .into_iter()
+            .map(|(penalty, (separation_deg, altitude_deg))| MoonPenaltySample {
+                multiplier: penalty.multiplier,
+                hard_stop: penalty.hard_stop,
+                assumed: penalty.assumed,
+                separation_deg: Some(separation_deg),
+                altitude_deg: Some(altitude_deg),
+            })
+            .collect(),
+    }))
+}
+
+/// Each instant's penalty with its (separation, Target altitude), degrees.
+type Sampled = Vec<(MoonPenalty, (f64, f64))>;
+
+fn sampled(
+    context: &NightContext,
+    target: &TargetRecord,
+    site: &ObservingSite,
+    passbands: &[Passband],
+    thresholds: &MoonPenaltyThresholds,
+) -> Result<Result<Sampled, WindowUnavailableReason>, LibraryError> {
     let position = match position(target) {
         Ok(position) => position,
         Err(reason) => return Ok(Err(reason)),
@@ -99,6 +143,7 @@ pub fn moon_penalty_series(
                 context.floor_deg,
                 thresholds,
             )
+            .map(|penalty| (penalty, (sample.separation_deg, sample.target_altitude_deg)))
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Ok)

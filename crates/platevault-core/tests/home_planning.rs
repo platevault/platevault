@@ -591,7 +591,13 @@ async fn calendar_lists_each_night_under_home_criteria() {
             sky.darkness.as_ref().map_or(0, |dark| (dark.end_utc - dark.start_utc).whole_seconds());
         assert_eq!(i64::from(entry.dark_seconds), dark, "{night}");
         let graded = tonight(&library, night).await.goals;
-        let suited: Vec<_> = graded.iter().filter(|grade| grade.suits()).cloned().collect();
+        // The calendar leaves the Moon penalty series to Tonight.
+        let suited: Vec<_> = graded
+            .iter()
+            .filter(|grade| grade.suits())
+            .cloned()
+            .map(|grade| GoalGrade { moon_penalty: None, ..grade })
+            .collect();
         assert_eq!(entry.suited_goals, suited, "{night}");
         for ruled_out in &entry.moon_ruled_out_goals {
             assert_eq!(ruled_out.grade, Some(BandGrade::Poor));

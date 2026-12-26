@@ -39,6 +39,7 @@ export function row(target: TargetCandidate, over: Partial<TargetRow_Serialize> 
       { band: "OIII", grade: "poor", clearMinutes: 0 },
     ],
     altitudeSamplesDeg: SAMPLES,
+    moonPenalty: { nightStartUtc: NIGHT_START, nightEndUtc: NIGHT_END, samples: SAMPLES.map((altitudeDeg, i) => ({ multiplier: 1 + (i % 7) / 4, hardStop: i % 23 === 22, assumed: false, separationDeg: 60, altitudeDeg })) },
     recommendation: "broadband_ok",
     nextOpposition: "2026-11-02",
     unknownReason: null,
