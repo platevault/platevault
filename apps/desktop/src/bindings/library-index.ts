@@ -3091,6 +3091,12 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
 export const PASSBAND_LIMITS = {"centreMaxNm":1100.0,"centreMinNm":300.0,"fwhmMaxNm":400.0,"fwhmMinNm":0.5,"maxPassbands":8,"modelTunedCentreMaxNm":750.0,"modelTunedCentreMinNm":400.0} as const;
 
+export const PREVIEW_MAX_TILE_LEVEL = 8 as const;
+
+export const PREVIEW_MAX_TILE_SIDE = 1024 as const;
+
+export const PREVIEW_THUMBNAIL_SIDE = 256 as const;
+
 export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
@@ -10780,9 +10786,14 @@ export type PresetFilters = {
 export type PresetRef = { kind: "builtin"; preset: BuiltinPreset } | { kind: "saved"; id: string };
 
 /**
- *  A rendered display tile: base64 8-bit gray values and, when any sample is
- *  masked, base64 category codes (0 valid, 1 NaN, 2 +Inf, 3 -Inf, 4 BLANK,
- *  5 saturated). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
+ *  A rendered display tile (PIX-FR-30): base64 8-bit `data` and, when any
+ *  output pixel is masked, base64 category codes `masks` (0 valid, 1 NaN,
+ *  2 +Inf, 3 -Inf, 4 BLANK, 5 saturated), one per output pixel, not per
+ *  channel. `channels` is 1 for a gray tile and 3 for the display-only colour
+ *  tile of a CFA frame, whose `data` is interleaved R, G, B, so `data` holds
+ *  `width * height * channels` bytes. For a colour tile `level`, `x`, `y`,
+ *  `width` and `height` are in the colour grid (half the plane size per axis
+ *  before binning). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
  *  image is cached.
  */
 export type PreviewTile = {
@@ -10793,8 +10804,9 @@ export type PreviewTile = {
 	width: number,
 	height: number,
 	appliedStretch: AppliedStretch,
-	gray: string,
-	mask: string | null,
+	channels: number,
+	data: string,
+	masks: string | null,
 };
 
 /**

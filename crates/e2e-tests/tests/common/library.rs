@@ -691,7 +691,12 @@ pub struct VolumeTable {
 impl VolumeTable {
     /// The table of `app`. Nothing is written until the first [`Self::add`].
     pub fn of(app: &E2eApp) -> Self {
-        Self { file: app.volume_table_path(), entries: Vec::new() }
+        let file = app.volume_table_path();
+        let entries = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self { file, entries }
     }
 
     /// Create the folder `root` and name it the volume `id`. `removable` volumes
@@ -748,4 +753,28 @@ where
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     bail!("{what} did not happen within {secs} s")
+}
+
+/// A scratch folder for a journey's fixtures that can hold a library location.
+///
+/// A location needs a volume the library can identify. On Linux that is the
+/// filesystem UUID under `/dev/disk/by-uuid`, which the `fleet-desktop-test`
+/// container does not have (astro_plan-s9d3t, item 2). Where that directory is
+/// missing, the folder is named a volume in the app's table ([`VolumeTable`]),
+/// so no bind mount of `/dev/disk` is needed. Elsewhere the host's own volume
+/// identifies it, as it does for a user. `PV_E2E_FIXTURE_DIR` still chooses
+/// the parent folder.
+pub fn fixture_dir(app: &E2eApp) -> Result<tempfile::TempDir> {
+    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
+        Ok(base) => {
+            std::fs::create_dir_all(&base)?;
+            tempfile::tempdir_in(base)?
+        }
+        Err(_) => tempfile::tempdir()?,
+    };
+    if cfg!(target_os = "linux") && !Path::new("/dev/disk/by-uuid").is_dir() {
+        let name = dir.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
+        VolumeTable::of(app).add(dir.path(), &format!("E2E-FIXTURES-{name}"), false, false)?;
+    }
+    Ok(dir)
 }

@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, expect, it } from "vitest"
 import { createQueryClient } from "@/api/query"
 import { AddPrerequisiteProvider, useReconnect } from "@/app/add-prerequisite"
 import { setLocale } from "@/app/preferences"
-import { AddCameraOverlay, AddFilterToRigOverlay, AddLocationOverlay, AddSiteOverlay, ReconnectOverlay } from "@/features/settings/add-overlays"
+import { AddCameraOverlay, AddFilterToRigOverlay, AddLocationOverlay, AddSiteOverlay, LocateApplicationOverlay, ReconnectOverlay } from "@/features/settings/add-overlays"
 import { catalog, location, nativePath, settingsHost } from "@/features/settings/__fixtures__/settings-host"
 import { formatCount } from "@/lib/format"
 import { m } from "@/lib/i18n"
@@ -34,7 +34,7 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
-const CONTROLS = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay }
+const CONTROLS = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay, application: LocateApplicationOverlay }
 
 function Caller() {
   const Reconnect = useReconnect()

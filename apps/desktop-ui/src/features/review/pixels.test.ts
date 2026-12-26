@@ -8,8 +8,13 @@ const gray = (level: number, x: number, y: number, width: number, height: number
 
 describe("tiles", () => {
   it("decodes a library tile's base64 gray", () => {
-    const tile: PreviewTile = { plane: 0, level: 2, x: 1, y: 0, width: 2, height: 1, appliedStretch: APPLIED, gray: btoa("\u0001\u00ff"), mask: null }
+    const tile: PreviewTile = { plane: 0, level: 2, x: 1, y: 0, width: 2, height: 1, appliedStretch: APPLIED, channels: 1, data: btoa("\u0001\u00ff"), masks: null }
     expect(grayTile(tile)).toMatchObject({ level: 2, x: 1, width: 2, height: 1, gray: new Uint8Array([1, 255]) })
+  })
+
+  it("draws a colour tile as its channel mean", () => {
+    const tile: PreviewTile = { plane: 0, level: 0, x: 0, y: 0, width: 2, height: 1, appliedStretch: APPLIED, channels: 3, data: btoa("\u0003\u0006\u0009\u0000\u0000\u00ff"), masks: null }
+    expect(grayTile(tile).gray).toEqual(new Uint8Array([6, 85]))
   })
 
   it("picks the coarsest overview level that fits one 1024 px tile", () => {

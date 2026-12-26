@@ -14,7 +14,9 @@ export type AddPrerequisiteKind = "camera" | "location" | "site"
 export type AddFilterProps = { rigId: string; value: string; onSaved?: () => void }
 /** Reconnect a location: picks the folder it moved to, reviews the remap and applies it, over the caller. Mount it once per click, keyed. */
 export type ReconnectProps = { locationId: string }
-export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>> & { filter: ComponentType<AddFilterProps>; reconnect: ComponentType<ReconnectProps> }
+/** Locate an application profile's executable (Settings › Applications), over the caller. */
+export type LocateApplicationProps = { profileId: string; name: string; onSaved?: () => void }
+export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>> & { filter: ComponentType<AddFilterProps>; reconnect: ComponentType<ReconnectProps>; application: ComponentType<LocateApplicationProps> }
 
 const AddPrerequisiteContext = createContext<AddPrerequisiteControls | null>(null)
 
@@ -30,3 +32,6 @@ export const useAddFilter = () => useContext(AddPrerequisiteContext)?.filter ?? 
 
 /** The reconnect-location control, or null where none is supplied. */
 export const useReconnect = () => useContext(AddPrerequisiteContext)?.reconnect ?? null
+
+/** The locate-application control, or null where none is supplied. */
+export const useLocateApplication = () => useContext(AddPrerequisiteContext)?.application ?? null

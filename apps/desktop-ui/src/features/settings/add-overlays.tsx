@@ -7,12 +7,13 @@
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
-import type { AddFilterProps, AddPrerequisiteProps, ReconnectProps } from "@/app/add-prerequisite"
+import type { AddFilterProps, AddPrerequisiteProps, LocateApplicationProps, ReconnectProps } from "@/app/add-prerequisite"
 import { ActionButton, useAction } from "@/components/app/actions"
+import { ProfileDialog } from "./applications-page"
 import { CameraDialog } from "./equipment-page"
 import { AddUnknownFilterDialog } from "./equipment-unknown-filters"
 import { AddLocationDialog, useLocationActions, useLocationRows } from "./locations"
-import { rigsQuery, sitesQuery } from "./queries"
+import { profilesQuery, rigsQuery, sitesQuery } from "./queries"
 import { SiteDialog } from "./sites-page"
 
 export function AddCameraOverlay({ onSaved }: AddPrerequisiteProps) {
@@ -87,6 +88,20 @@ export function ReconnectOverlay({ locationId }: ReconnectProps) {
     <>
       {runner.feedback}
       {dialogs}
+    </>
+  )
+}
+
+/** "Locate {name}": the application's own Edit dialog over the caller; waits for the profile read, whose revision the save is made over. */
+export function LocateApplicationOverlay({ profileId, name, onSaved }: LocateApplicationProps) {
+  const m = useMessages()
+  const [open, setOpen] = useState(false)
+  const profiles = useQuery(profilesQuery())
+  const profile = profiles.data?.find((p) => p.id === profileId)
+  return (
+    <>
+      <ActionButton action={{ id: "locate-application", label: m.settings_locate_named({ name }), opensDialog: true, run: () => setOpen(true), unavailable: profile ? undefined : { action: m.settings_locate_named({ name }), reason: m.common_loading(), blockers: [] } }} />
+      {open && profile ? <ProfileDialog profile={profile} seed={null} others={(profiles.data ?? []).filter((p) => p.id !== profile.id)} open onOpenChange={setOpen} onSaved={onSaved} /> : null}
     </>
   )
 }
