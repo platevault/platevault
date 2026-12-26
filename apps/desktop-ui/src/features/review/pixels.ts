@@ -57,7 +57,10 @@ function encodeBase64(bytes: Uint8Array): string {
 }
 
 export function grayTile(tile: PreviewTile): GrayTile {
-  return { level: tile.level, x: tile.x, y: tile.y, width: tile.width, height: tile.height, gray: decodeBase64(tile.gray), applied: tile.appliedStretch }
+  const data = decodeBase64(tile.data)
+  // A colour tile (`channels` 3, interleaved R, G, B) is drawn as its channel mean until the UI draws colour (astro_plan-i5cka).
+  const gray = tile.channels === 3 ? Uint8Array.from({ length: tile.width * tile.height }, (_, i) => Math.round(((data[i * 3] ?? 0) + (data[i * 3 + 1] ?? 0) + (data[i * 3 + 2] ?? 0)) / 3)) : data
+  return { level: tile.level, x: tile.x, y: tile.y, width: tile.width, height: tile.height, gray, applied: tile.appliedStretch }
 }
 
 /** The finest level at which the whole frame fits in one tile. */

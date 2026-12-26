@@ -322,6 +322,29 @@ pub fn render_thumbnail(
     render_tile(plane, stats, Region { x: 0, y: 0, width, height }, level, stretch)
 }
 
+/// The colour counterpart of [`render_thumbnail`]: the whole colour grid of a
+/// CFA mosaic at the smallest level that fits [`THUMBNAIL_SIDE`].
+///
+/// # Errors
+///
+/// As [`render_colour_tile`].
+pub fn render_colour_thumbnail(
+    plane: &Plane,
+    stats: &PlaneStatistics,
+    stretch: &Stretch,
+) -> Result<ColourTile, PixelError> {
+    let level = (0..=MAX_LEVEL)
+        .find(|level| {
+            colour_grid(plane, *level)
+                .is_some_and(|(width, height)| width <= THUMBNAIL_SIDE && height <= THUMBNAIL_SIDE)
+        })
+        .unwrap_or(MAX_LEVEL);
+    let (width, height) = colour_grid(plane, level).ok_or_else(|| {
+        PixelError::Unsupported("colour tile without a recorded CFA pattern".into())
+    })?;
+    render_colour_tile(plane, stats, Region { x: 0, y: 0, width, height }, level, stretch)
+}
+
 /// The midtones transfer function `((m - 1) x) / ((2m - 1) x - m)`.
 fn mtf(midtones: f64, x: f64) -> f64 {
     if x <= 0.0 {

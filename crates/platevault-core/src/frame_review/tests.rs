@@ -169,7 +169,7 @@ async fn a_queued_frame_previews_while_the_run_is_parked() {
         .await
         .unwrap();
     assert_eq!((tile.level, tile.width, tile.height), (1, 32, 32));
-    assert_eq!(BASE64.decode(&tile.gray).unwrap().len(), 32 * 32);
+    assert_eq!(BASE64.decode(&tile.data).unwrap().len(), 32 * 32);
     let state = &review.frame_states(&[previewed]).await.unwrap()[0];
     assert_eq!(state.state, FrameStateKind::Pending, "the previewed frame is still queued");
     park.release.notify_one();

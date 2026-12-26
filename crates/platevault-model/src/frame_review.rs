@@ -21,6 +21,11 @@ use crate::{
 pub const MAX_TILE_SIDE: u32 = 1024;
 /// Largest preview level; level k averages 2^k blocks.
 pub const MAX_TILE_LEVEL: u8 = 8;
+/// Longest side of a thumbnail, in rendered samples.
+pub const THUMBNAIL_SIDE: u32 = 256;
+/// Version of the thumbnail render pipeline. A cached thumbnail made by an
+/// earlier version is decoded again once (PIX-FR-30): 2 added the colour tile.
+pub const THUMBNAIL_PIPELINE: u32 = 2;
 /// Largest sample readout side.
 pub const MAX_SAMPLE_SIDE: u32 = 64;
 /// Smallest comparison region side.
