@@ -356,6 +356,7 @@ mod unmapped_tests {
     #[test]
     fn only_values_no_configured_filter_claims_are_unmapped() {
         let own = FilterRecord {
+            passbands: vec![],
             id: Uuid::new_v4(),
             name: "Hb".into(),
             match_values: vec!["Hbeta".into()],

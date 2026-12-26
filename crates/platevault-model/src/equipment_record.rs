@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::passband::Passband;
 use crate::{normalize_rig_filters, Band, LibraryError, Revision, RigFilter};
 
 /// A telescope: its name and focal length, `None` while unknown.
@@ -76,13 +77,18 @@ impl Reducer {
 
 /// A filter: its name, the FITS FILTER values it matches and the bands it
 /// passes. A rig's list shows it as a [`RigFilter`].
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct FilterRecord {
     pub id: Uuid,
     pub name: String,
     pub match_values: Vec<String>,
+    /// 1 to 8 top-hat passbands (FR-010c); the stored description.
+    #[serde(default)]
+    pub passbands: Vec<Passband>,
+    /// Derived from the passbands on save; legacy input with no passbands
+    /// migrates to the named passbands of these bands.
     pub bands: Vec<Band>,
     pub revision: Revision,
 }
@@ -92,7 +98,7 @@ impl FilterRecord {
     /// ([`normalize_rig_filters`]).
     ///
     /// # Errors
-    /// `InvalidInput` for a blank name or FILTER value, or no band.
+    /// `InvalidInput` for a blank name or FILTER value, or no passband.
     pub fn normalized(&self) -> Result<Self, LibraryError> {
         let filter = normalize_rig_filters(std::slice::from_ref(&self.as_rig_filter()))
             .map_err(unindexed)?
@@ -107,14 +113,15 @@ impl FilterRecord {
             id: self.id,
             name: self.name.clone(),
             match_values: self.match_values.clone(),
+            passbands: self.passbands.clone(),
             bands: self.bands.clone(),
         }
     }
 
     #[must_use]
     pub fn from_rig_filter(filter: RigFilter, revision: Revision) -> Self {
-        let RigFilter { id, name, match_values, bands } = filter;
-        Self { id, name, match_values, bands, revision }
+        let RigFilter { id, name, match_values, passbands, bands } = filter;
+        Self { id, name, match_values, passbands, bands, revision }
     }
 }
 
@@ -122,11 +129,14 @@ impl FilterRecord {
 /// (`Catalog::save_rig_filters_editing`): the fields the user changed, each
 /// `None` keeping the saved field, at the record revision the edit was read
 /// at.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterRecordEdit {
     pub id: Uuid,
     pub name: Option<String>,
     pub match_values: Option<Vec<String>>,
+    /// Replaces the passbands; with `bands` only, the passbands become the
+    /// named passbands of those bands.
+    pub passbands: Option<Vec<Passband>>,
     pub bands: Option<Vec<Band>>,
     pub revision: Revision,
 }

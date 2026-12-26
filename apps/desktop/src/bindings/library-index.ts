@@ -6437,6 +6437,7 @@ export type FilterRecord = {
 	id: string,
 	name: string,
 	matchValues: string[],
+	passbands: Passband[],
 	bands: Band[],
 	revision: number,
 };
@@ -6446,6 +6447,7 @@ export type FilterRecordSaveInput = {
 	id: string | null,
 	name: string,
 	matchValues: string[],
+	passbands?: Passband[],
 	bands: Band[],
 };
 
@@ -12702,6 +12704,7 @@ export type RigFilter = {
 	 */
 	matchValues: string[],
 	/**  Bands the filter passes, at least one, in [`Band`] order. */
+	passbands: Passband[],
 	bands: Band[],
 };
 
@@ -12711,6 +12714,7 @@ export type RigFilterEditInput = {
 	revision: number,
 	name: string | null,
 	matchValues: string[] | null,
+	passbands?: Passband[],
 	bands: Band[] | null,
 };
 
@@ -12720,6 +12724,7 @@ export type RigFilterInput = {
 	createId: string | null,
 	name: string,
 	matchValues: string[],
+	passbands?: Passband[],
 	bands: Band[],
 };
 
