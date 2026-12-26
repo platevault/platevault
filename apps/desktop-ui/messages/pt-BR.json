@@ -8139,6 +8139,7 @@
   "equipment_hidden_notice": "{value} ocultado",
   "equipment_shown_notice": "{value} exibido",
   "session_review_reopened_notice": "Revisão reaberta",
+  "session_review_finished_next_notice": "Revisão concluída. Abri {session} para revisar.",
   "settings_view_mode_notice": "Modo de visualização padrão: {mode}",
   "import_split_settings_notice": "Limites de divisão das Configurações",
   "settings_retire_files": "Arquivos no disco",

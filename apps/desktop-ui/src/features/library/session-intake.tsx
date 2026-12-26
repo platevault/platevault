@@ -36,7 +36,7 @@ import { ActionBar } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, FlowStep, StepFlow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, Notice } from "@/components/app/feedback"
+import { ActionError, Notice, toast } from "@/components/app/feedback"
 import { ChoiceListField, ComboboxField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
@@ -48,7 +48,7 @@ import { StepPage } from "@/components/templates/step-page"
 import type { Messages } from "@/lib/i18n"
 import { readFailureText } from "@/components/app/run-result"
 import { allSessionsQuery, homeWrite, invalidateLibraryReads } from "./queries"
-import { nextInQueue, readReviewQueue } from "./review-queue"
+import { nextInQueue, readReviewQueueSessions } from "./review-queue"
 import { admissionReadiness } from "./words"
 import { FrameTypeSuggestions } from "./frame-type-suggestions"
 import { keyParts, sessionLabel } from "@/components/domain/session-label"
@@ -222,10 +222,14 @@ export function SessionIntake({ session, admission, viewing, review: Review, ref
     // A queue that cannot be read is shown with a retry, never taken for an empty one.
     setFinishError(null)
     void invalidateLibraryReads(client)
-      .then(() => readReviewQueue(client))
-      .then((ids) => {
+      .then(() => readReviewQueueSessions(client))
+      .then(({ sessions, ids }) => {
         const next = nextInQueue(ids, sessionId)
-        return next ? navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } }) : navigate({ to: "/sessions" })
+        if (!next) return navigate({ to: "/sessions" })
+        // Say the page moved to another session, so the finished one is not mistaken for lost (F-39).
+        const target = sessions.find((s) => s.session.id === next)
+        toast({ message: m.session_review_finished_next_notice({ session: target ? sessionLabel(m, target.session) : "–" }) })
+        return navigate({ to: "/sessions/$sessionId", params: { sessionId: next }, search: { step: "review" } })
       })
       .catch((error: unknown) => setFinishError(error))
   }
