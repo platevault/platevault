@@ -60,6 +60,18 @@ struct Mapping {
     property: Option<(&'static str, Unit)>,
 }
 
+/// The filter field writes every keyword the FITS reader reads it from, so a
+/// patched copy and a re-read agree.
+const FILTER_WRITES: [(&str, Unit); metadata_fits::FILTER_KEYWORDS.len()] = {
+    let mut writes = [("", Unit::Same); metadata_fits::FILTER_KEYWORDS.len()];
+    let mut i = 0;
+    while i < writes.len() {
+        writes[i] = (metadata_fits::FILTER_KEYWORDS[i], Unit::Same);
+        i += 1;
+    }
+    writes
+};
+
 /// Provisional, pending owner confirmation (PREP-FR-20, D-W123, J23 G10):
 /// each correctable capture field's canonical keyword and the aliases the
 /// cited profile evidence names (PREP-FR-21), in the units it gives them.
@@ -112,13 +124,7 @@ const MAPPINGS: [Mapping; 12] = [
     Mapping {
         field: "filter",
         kind: Kind::Text,
-        writes: &[
-            ("FILTER", Unit::Same),
-            ("INSFLNAM", Unit::Same),
-            ("FILT-1", Unit::Same),
-            ("FILTNAM", Unit::Same),
-            ("FILTNAME", Unit::Same),
-        ],
+        writes: &FILTER_WRITES,
         add_unless: &["FILTER"],
         hierarch: &[],
         property: None,
