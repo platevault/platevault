@@ -40,6 +40,8 @@ pub struct RigFilterInput {
     pub create_id: Option<Uuid>,
     pub name: String,
     pub match_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passbands: Option<Vec<platevault_model::passband::Passband>>,
     pub bands: Vec<Band>,
 }
 
@@ -52,6 +54,8 @@ pub struct RigFilterEditInput {
     pub revision: Revision,
     pub name: Option<String>,
     pub match_values: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passbands: Option<Vec<platevault_model::passband::Passband>>,
     pub bands: Option<Vec<Band>>,
 }
 
@@ -136,6 +140,8 @@ pub struct FilterRecordSaveInput {
     pub id: Option<Uuid>,
     pub name: String,
     pub match_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passbands: Option<Vec<platevault_model::passband::Passband>>,
     pub bands: Vec<Band>,
 }
 
@@ -495,6 +501,7 @@ pub async fn library_save_filter(
         id,
         name: input.name,
         match_values: input.match_values,
+        passbands: input.passbands.unwrap_or_default(),
         bands: input.bands,
         revision: expected_revision.unwrap_or_default(),
     };
@@ -566,6 +573,7 @@ pub async fn rig_filters_save(
             id: edit.id,
             name: edit.name,
             match_values: edit.match_values,
+            passbands: edit.passbands,
             bands: edit.bands,
             revision: edit.revision,
         })
@@ -592,6 +600,7 @@ pub async fn rig_filters_save(
             id,
             name: filter.name,
             match_values: filter.match_values,
+            passbands: filter.passbands.unwrap_or_default(),
             bands: filter.bands,
         });
     }

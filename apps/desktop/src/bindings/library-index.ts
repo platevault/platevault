@@ -6437,6 +6437,12 @@ export type FilterRecord = {
 	id: string,
 	name: string,
 	matchValues: string[],
+	/**  1 to 8 top-hat passbands (FR-010c); the stored description. */
+	passbands: Passband[],
+	/**
+	 *  Derived from the passbands on save; legacy input with no passbands
+	 *  migrates to the named passbands of these bands.
+	 */
 	bands: Band[],
 	revision: number,
 };
@@ -6446,6 +6452,7 @@ export type FilterRecordSaveInput = {
 	id: string | null,
 	name: string,
 	matchValues: string[],
+	passbands?: Passband[],
 	bands: Band[],
 };
 
@@ -12701,7 +12708,15 @@ export type RigFilter = {
 	 *  and case-insensitively.
 	 */
 	matchValues: string[],
-	/**  Bands the filter passes, at least one, in [`Band`] order. */
+	/**
+	 *  The filter's top-hat passbands, 1 to 8 (spec 047 FR-010c). The only
+	 *  stored description of what the filter passes.
+	 */
+	passbands: Passband[],
+	/**
+	 *  Bands derived from the passbands, in [`Band`] order; may be empty
+	 *  (`ArIII`). On input with no passbands, the legacy bands to migrate.
+	 */
 	bands: Band[],
 };
 
@@ -12711,6 +12726,7 @@ export type RigFilterEditInput = {
 	revision: number,
 	name: string | null,
 	matchValues: string[] | null,
+	passbands?: Passband[],
 	bands: Band[] | null,
 };
 
@@ -12720,6 +12736,7 @@ export type RigFilterInput = {
 	createId: string | null,
 	name: string,
 	matchValues: string[],
+	passbands?: Passband[],
 	bands: Band[],
 };
 

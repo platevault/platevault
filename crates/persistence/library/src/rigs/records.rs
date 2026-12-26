@@ -8,6 +8,7 @@
 //! rig, rig version, filter list or session changes. Deleting one is in
 //! `inventory`, refused while a rig or rig version uses it.
 
+use platevault_model::passband::legacy_passbands;
 use platevault_model::{
     normalize_rig_filters, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
     Telescope,
@@ -161,7 +162,7 @@ impl Catalog {
     pub async fn filter_records(&self) -> Result<Vec<FilterRecord>> {
         let mut conn = self.reader().await?;
         let rows = sqlx::query(
-            "SELECT id, name, match_values, bands, revision FROM filters ORDER BY name, id",
+            "SELECT id, name, match_values, passbands, bands, revision FROM filters ORDER BY name, id",
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -291,6 +292,12 @@ pub(super) async fn apply_filter_edit(
         id: record.id,
         name: edit.name.clone().unwrap_or(record.name),
         match_values: edit.match_values.clone().unwrap_or(record.match_values),
+        // Edited bands alone replace the passbands with their named ones.
+        passbands: match (&edit.passbands, &edit.bands) {
+            (Some(passbands), _) => passbands.clone(),
+            (None, Some(bands)) => legacy_passbands(bands),
+            (None, None) => record.passbands,
+        },
         bands: edit.bands.clone().unwrap_or(record.bands),
         revision: record.revision + 1,
     }
@@ -317,14 +324,16 @@ pub(super) async fn check_removal(
 pub(super) async fn write_filter(conn: &mut SqliteConnection, filter: &FilterRecord) -> Result<()> {
     super::aliases::refuse_clashes(conn, filter).await?;
     sqlx::query(
-        "INSERT INTO filters (id, name, match_values, bands, revision, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
-         match_values = excluded.match_values, bands = excluded.bands, \
+        "INSERT INTO filters (id, name, match_values, passbands, bands, revision, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
+         match_values = excluded.match_values, passbands = excluded.passbands, \
+         bands = excluded.bands, \
          revision = excluded.revision, updated_at = excluded.updated_at",
     )
     .bind(filter.id.to_string())
     .bind(&filter.name)
     .bind(to_json(&filter.match_values)?)
+    .bind(to_json(&filter.passbands)?)
     .bind(to_json(&filter.bands)?)
     .bind(db_revision(filter.revision)?)
     .bind(now()?)
@@ -357,11 +366,12 @@ pub(super) async fn find_filter(
     conn: &mut SqliteConnection,
     id: Uuid,
 ) -> Result<Option<FilterRecord>> {
-    let row =
-        sqlx::query("SELECT id, name, match_values, bands, revision FROM filters WHERE id = ?1")
-            .bind(id.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
+    let row = sqlx::query(
+        "SELECT id, name, match_values, passbands, bands, revision FROM filters WHERE id = ?1",
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
     row.as_ref().map(filter_from_row).transpose()
 }
 
@@ -388,6 +398,7 @@ fn filter_from_row(row: &SqliteRow) -> Result<FilterRecord> {
         id: parse_uuid(&row.try_get::<String, _>("id")?)?,
         name: row.try_get("name")?,
         match_values: from_json(&row.try_get::<String, _>("match_values")?)?,
+        passbands: from_json(&row.try_get::<String, _>("passbands")?)?,
         bands: from_json(&row.try_get::<String, _>("bands")?)?,
         revision: revision(row.try_get("revision")?)?,
     })

@@ -53,6 +53,7 @@ fn esprit() -> Equipment {
 
 fn filter(name: &str, values: &[&str], bands: &[Band]) -> RigFilter {
     RigFilter {
+        passbands: platevault_model::passband::legacy_passbands(bands),
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: values.iter().map(|value| (*value).to_owned()).collect(),

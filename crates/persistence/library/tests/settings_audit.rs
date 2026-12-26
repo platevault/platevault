@@ -271,6 +271,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
         seen,
         "library_equipment_save",
         catalog.save_filter_record(&FilterRecord {
+            passbands: vec![],
             id: Uuid::new_v4(),
             name: "Ha".into(),
             match_values: vec!["Ha".into()],
@@ -308,6 +309,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
     };
     saves_one!(db, seen, "library_equipment_save", catalog.add_rig_version(&version));
     let ha = RigFilter {
+        passbands: vec![],
         id: filter.id,
         name: "Ha".into(),
         match_values: vec!["Ha".into()],
