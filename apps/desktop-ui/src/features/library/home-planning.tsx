@@ -38,12 +38,13 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton, ActionMenu } from "@/components/app/actions"
 import { BoxEmpty, BoxTable } from "@/components/app/box"
 import type { Column, StepLink } from "@/components/app/contracts"
-import { KeyValueList } from "@/components/app/data"
+import { KeyValueList, type KeyValueItem } from "@/components/app/data"
 import { ActionError, EmptyState, Notice, UnknownValue } from "@/components/app/feedback"
 import { nightsLeftText } from "@/components/domain/deadline-fields"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { type CalendarNight, moonPhrase, NightCalendar } from "@/components/domain/night-calendar"
-import { type MoonTonight, siteTime, siteTimeRange } from "@/components/domain/sky-lines"
+import { MOON_LIMITS } from "@/components/domain/moon-penalty"
+import { type MoonTonight, MoonPenaltyLegend, MoonPenaltyNight, siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatCount, formatList, formatNight } from "@/lib/format"
 import { getLocale, type MessageRef, type Messages, msg } from "@/lib/i18n"
 import { dayInWeek, WEEK_START } from "@/lib/week"
@@ -122,10 +123,11 @@ function nextGoodNightNote(m: Messages, next: NextGoodNight_Serialize | null): s
 function skyList(m: Messages, tonight: Tonight_Serialize) {
   const zone = tonight.timeZone
   if (!zone) return null
-  const items = [
+  const items: KeyValueItem[] = [
     { label: m.plan_dark(), value: tonight.darkness ? siteTimeRange(tonight.darkness.startUtc, tonight.darkness.endUtc, zone) : m.calendar_never_dark() },
     ...(tonight.moon ? [{ label: m.tonight_moon(), value: moonText(m, moonTonight(tonight.moon), zone) }] : []),
   ]
+  if (tonight.goals.some((g) => g.moonPenalty)) items.push({ label: m.moon_penalty_label(), value: <MoonPenaltyLegend limits={MOON_LIMITS} /> })
   return <KeyValueList className="border-b px-3 py-2" items={items} />
 }
 
@@ -150,6 +152,7 @@ export function TonightGoals({ tonight, projects = [], follow, onSetCriteria }: 
     )
   }
   const note = nextGoodNightNote(m, tonight.nextGoodNight)
+  const darkness = tonight.darkness ? { start: tonight.darkness.startUtc, end: tonight.darkness.endUtc } : null
   const columns: Column<GoalGrade_Serialize>[] = [
     {
       id: "goal",
@@ -181,12 +184,15 @@ export function TonightGoals({ tonight, projects = [], follow, onSetCriteria }: 
         if (!w) return <UnknownValue label="–" />
         const range = siteTimeRange(w.startUtc, w.endUtc, w.timeZone)
         const times = w.peakAltitudeDeg === null ? range : m.home_window_peak({ range, altitude: formatCount(Math.round(w.peakAltitudeDeg)) })
-        if (g.moonSeparationDeg === null) return times
+        const strip = <MoonPenaltyNight series={g.moonPenalty} darkness={darkness} timeZone={w.timeZone} costs />
+        if (g.moonSeparationDeg === null) return <>{times}<br />{strip}</>
         return (
           <>
             {times}
             <br />
             <span>{m.plan_moon_away({ separation: Math.round(g.moonSeparationDeg) })}</span>
+            <br />
+            {strip}
           </>
         )
       },

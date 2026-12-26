@@ -73,6 +73,38 @@ pub struct MoonPenalty {
     pub assumed: bool,
 }
 
+/// One night sample of a Moon penalty series: the penalty with what the
+/// strip's tooltip states about the instant.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MoonPenaltySample {
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
+    pub multiplier: f64,
+    pub hard_stop: bool,
+    pub assumed: bool,
+    /// Topocentric Moon to Target separation, degrees.
+    pub separation_deg: Option<f64>,
+    /// The Target's geometric altitude, degrees.
+    pub altitude_deg: Option<f64>,
+}
+
+/// A night's Moon penalty per sample for one Target and filter: the samples
+/// sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+/// instants of the altitude samples. Empty when the Target has no position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MoonPenaltySeries {
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "time::serde::rfc3339")]
+    pub night_start_utc: time::OffsetDateTime,
+    #[cfg_attr(feature = "wire", specta(type = String), schemars(with = "String"))]
+    #[serde(with = "time::serde::rfc3339")]
+    pub night_end_utc: time::OffsetDateTime,
+    pub samples: Vec<MoonPenaltySample>,
+}
+
 /// The Moon numbers of a goal's usable window (spec 047 FR-022, FR-023): the
 /// multiplier over the window's samples and the share of the Moon-free
 /// exposure rate the Moon leaves. Numbers only; the UI colours them with

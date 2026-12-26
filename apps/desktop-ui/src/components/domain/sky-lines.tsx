@@ -6,13 +6,13 @@
  */
 import { Ban, Moon } from "lucide-react"
 import { useId, useState } from "react"
-import type { MoonPhase, NightMoon_Serialize } from "@/api/ipc"
+import type { MoonPenaltySeries, MoonPhase, NightMoon_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatTime, zoneAbbreviation } from "@/lib/format"
 import { type MessageRef, type Messages, msg, say } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
-import { formatMultiplier, type MoonLimits, type PenaltySample, rampColour, summarise } from "./moon-penalty"
+import { formatMultiplier, MOON_LIMITS, type MoonLimits, type PenaltySample, penaltyOf, rampColour, summarise } from "./moon-penalty"
 
 /** The Moon on one night at one site. */
 export interface MoonTonight {
@@ -261,6 +261,25 @@ export function MoonPenaltyStrip({ night, penalties, darkness, limits, timeZone 
         <TooltipContent>{tip}</TooltipContent>
       </Tooltip>
       <MoonMultiplier penalty={worst} limits={limits} />
+    </span>
+  )
+}
+
+/**
+ * A wire series drawn as the strip with its multiplier beside it; with
+ * `costs`, the sentence "costs 1.8x tonight" follows (not for a hard stop,
+ * whose number already reads "Not possible"). Nothing without samples.
+ */
+export function MoonPenaltyNight({ series, darkness, timeZone, costs = false }: { series: MoonPenaltySeries | null; darkness: Darkness; timeZone: string; costs?: boolean }) {
+  const m = useMessages()
+  const drawn = penaltyOf(series)
+  if (!drawn) return null
+  const worst = summarise(drawn.penalties.filter((_, i) => !darkness || (Date.parse(darkness.start) <= drawn.night.samples[i]!.ms && drawn.night.samples[i]!.ms <= Date.parse(darkness.end))))
+  const hard = drawn.penalties.some((p) => p.hardStop)
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2">
+      <MoonPenaltyStrip night={drawn.night} penalties={drawn.penalties} darkness={darkness} limits={MOON_LIMITS} timeZone={timeZone} />
+      {costs && worst && !hard ? <span className="text-xs">{m.moon_penalty_costs({ multiplier: formatMultiplier(worst.worst) })}</span> : null}
     </span>
   )
 }

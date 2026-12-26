@@ -6958,6 +6958,12 @@ export type GoalGrade_Deserialize = {
 	 *  physics model graded the goal and left a window.
 	 */
 	moon: MoonSummary | null,
+	/**
+	 *  The night's Moon penalty per sample for the goal's band (spec 047 FR-022), the
+	 *  strip's data; Tonight fills it, the calendar leaves it absent. Absent too
+	 *  for an ungraded goal.
+	 */
+	moonPenalty: MoonPenaltySeries_Deserialize | null,
 };
 
 /**  One unfinished goal graded for one night. */
@@ -6994,6 +7000,12 @@ export type GoalGrade_Serialize = {
 	 *  physics model graded the goal and left a window.
 	 */
 	moon: MoonSummary | null,
+	/**
+	 *  The night's Moon penalty per sample for the goal's band (spec 047 FR-022), the
+	 *  strip's data; Tonight fills it, the calendar leaves it absent. Absent too
+	 *  for an ungraded goal.
+	 */
+	moonPenalty: MoonPenaltySeries_Serialize | null,
 };
 
 /**
@@ -9419,6 +9431,49 @@ export type ModeIncompatible = {
  *  least separation whenever the Moon is up.
  */
 export type MoonCriterion = { kind: "none" } | { kind: "below_horizon" } | { kind: "min_separation"; minSeparationDeg: number | null };
+
+/**
+ *  One night sample of a Moon penalty series: the penalty with what the
+ *  strip's tooltip states about the instant.
+ */
+export type MoonPenaltySample = {
+	multiplier: number,
+	hardStop: boolean,
+	assumed: boolean,
+	/**  Topocentric Moon to Target separation, degrees. */
+	separationDeg: number | null,
+	/**  The Target's geometric altitude, degrees. */
+	altitudeDeg: number | null,
+};
+
+/**
+ *  A night's Moon penalty per sample for one Target and filter: the samples
+ *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+ *  instants of the altitude samples. Empty when the Target has no position.
+ */
+export type MoonPenaltySeries = MoonPenaltySeries_Serialize | MoonPenaltySeries_Deserialize;
+
+/**
+ *  A night's Moon penalty per sample for one Target and filter: the samples
+ *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+ *  instants of the altitude samples. Empty when the Target has no position.
+ */
+export type MoonPenaltySeries_Deserialize = {
+	nightStartUtc: string,
+	nightEndUtc: string,
+	samples: MoonPenaltySample[],
+};
+
+/**
+ *  A night's Moon penalty per sample for one Target and filter: the samples
+ *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+ *  instants of the altitude samples. Empty when the Target has no position.
+ */
+export type MoonPenaltySeries_Serialize = {
+	nightStartUtc: string,
+	nightEndUtc: string,
+	samples: MoonPenaltySample[],
+};
 
 /**  The Moon's phase in eight named sectors of 45 degrees of Sun-Moon elongation. */
 export type MoonPhase = "new" | "waxing_crescent" | "first_quarter" | "waxing_gibbous" | "full" | "waning_gibbous" | "last_quarter" | "waning_crescent";
@@ -14180,6 +14235,11 @@ export type TargetRow_Deserialize = {
 	 *  the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
 	 */
 	altitudeSamplesDeg: (number | null)[],
+	/**
+	 *  The night's Moon penalty (spec 047 FR-022) at the same instants, for
+	 *  the band that gives Img time; absent when `unknownReason` is set.
+	 */
+	moonPenalty: MoonPenaltySeries_Deserialize | null,
 	recommendation: Recommendation | null,
 	nextOpposition: string | null,
 	unknownReason: PlanningUnknownReason | null,
@@ -14232,6 +14292,11 @@ export type TargetRow_Serialize = {
 	 *  the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
 	 */
 	altitudeSamplesDeg: (number | null)[],
+	/**
+	 *  The night's Moon penalty (spec 047 FR-022) at the same instants, for
+	 *  the band that gives Img time; absent when `unknownReason` is set.
+	 */
+	moonPenalty: MoonPenaltySeries_Serialize | null,
 	recommendation: Recommendation | null,
 	nextOpposition: string | null,
 	unknownReason: PlanningUnknownReason | null,

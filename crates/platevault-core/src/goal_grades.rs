@@ -32,7 +32,9 @@ use std::collections::BTreeMap;
 
 use persistence_library::ReadSnapshot;
 use platevault_model::passband::band_passband;
-use platevault_model::registry::moon_penalty::{MoonModel, MoonSummary, MOON_PENALTY_THRESHOLDS};
+use platevault_model::registry::moon_penalty::{
+    MoonModel, MoonPenaltySeries, MoonSummary, MOON_PENALTY_THRESHOLDS,
+};
 use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
@@ -113,6 +115,10 @@ pub struct GoalGrade {
     /// The Moon's multiplier and yield over `window`; present only when the
     /// physics model graded the goal and left a window.
     pub moon: Option<MoonSummary>,
+    /// The night's Moon penalty per sample for the goal's band (spec 047 FR-022), the
+    /// strip's data; Tonight fills it, the calendar leaves it absent. Absent too
+    /// for an ungraded goal.
+    pub moon_penalty: Option<MoonPenaltySeries>,
 }
 
 impl GoalGrade {
@@ -207,6 +213,7 @@ impl UnfinishedGoal {
             moon_separation_deg,
             deadline: self.deadline.map(|deadline| deadline.progress(night)),
             moon,
+            moon_penalty: None,
         })
     }
 }
@@ -404,6 +411,45 @@ fn physics_grade(
         )?,
         moon_ruled_out: curved.is_none() && longest.is_some(),
     })
+}
+
+/// Gives each graded goal the night's Moon penalty series for its band's
+/// passband, the registry's limits deciding the hard stops. Tonight only: the
+/// calendar grades many nights and does not draw the strip. A goal without a
+/// band or a position keeps none. Blocking.
+///
+/// # Errors
+/// As [`planning::moon_penalty_wire_series`].
+pub(crate) fn attach_penalty_series(
+    goals: &[UnfinishedGoal],
+    grades: &mut [GoalGrade],
+    site: &ObservingSite,
+    context: &NightContext,
+) -> Result<(), LibraryError> {
+    let mut cache: BTreeMap<(Uuid, Band), Option<MoonPenaltySeries>> = BTreeMap::new();
+    for grade in grades {
+        let (Some(band), Some(goal)) =
+            (grade.band, goals.iter().find(|goal| goal.goal_id == grade.goal_id))
+        else {
+            continue;
+        };
+        let key = (goal.target.candidate.id, band);
+        let series = match cache.entry(key) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(slot) => slot.insert(
+                planning::moon_penalty_wire_series(
+                    context,
+                    &goal.target,
+                    site,
+                    &[band_passband(band)],
+                    &MOON_PENALTY_THRESHOLDS,
+                )?
+                .ok(),
+            ),
+        };
+        grade.moon_penalty.clone_from(series);
+    }
+    Ok(())
 }
 
 /// The Target's Moon-free windows of the context's night, read once.
