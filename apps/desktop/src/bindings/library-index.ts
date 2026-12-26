@@ -3046,13 +3046,27 @@ export const BORTLE_CLASSES = [{"class":1,"hintKey":"bortle.1.hint","labelKey":"
 
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
 
+export const DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN = 5.0 as const;
+
+export const DEFAULT_SPLIT_ROTATION_DEG = 5.0 as const;
+
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
 export const INTEGRATION_STEP_NM = 5.0 as const;
 
+export const MAX_LEAD_MINUTES = 10080 as const;
+
+export const MAX_SAMPLE_SIDE = 64 as const;
+
+export const MAX_TILE_LEVEL = 8 as const;
+
+export const MAX_TILE_SIDE = 1024 as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
+
+export const MIN_LEAD_MINUTES = 31 as const;
 
 export const MOON_AVOIDANCE_DEFAULTS = [{"band":"L","distanceDeg":100.0,"widthDays":14.0},{"band":"R","distanceDeg":60.0,"widthDays":10.0},{"band":"G","distanceDeg":100.0,"widthDays":14.0},{"band":"B","distanceDeg":160.0,"widthDays":16.0},{"band":"Ha","distanceDeg":50.0,"widthDays":4.0},{"band":"SII","distanceDeg":55.0,"widthDays":4.0},{"band":"OIII","distanceDeg":80.0,"widthDays":4.0}] as const;
 
