@@ -26,7 +26,7 @@ import type { Action } from "@/components/app/contracts"
 import { ConfirmDialog } from "@/components/app/confirm-dialog"
 import { ActionError, toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage, readFailureMessage } from "@/components/app/run-result"
+import { failureMessage, isConflict, readFailureMessage } from "@/components/app/run-result"
 import { type DeadlineDraft, DeadlineFields, deadlineError, draftOfDeadline, subjectDeadlineOf } from "@/components/domain/deadline-fields"
 import { draftOfSpecs, type GoalDraft, goalKindsError, GoalValuesEditor, specsOf } from "@/components/domain/goal-fields"
 import { specOf } from "./goal-draft"
@@ -94,7 +94,7 @@ export function GoalsDialog({ project, panels, onClose }: { project: Project; pa
   const change = (scope: Scope, patch: Partial<GoalDraft>) => setDrafts((was) => ({ ...was, [scope.key]: { ...draftOf(scope), ...patch } }))
 
   const closeOnConflict = (result: ActionResult<Project>) => {
-    if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
+    if (isConflict(result)) {
       toast({ message: failureMessage(m, result.failure) })
       onClose()
     }

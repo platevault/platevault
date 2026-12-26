@@ -171,6 +171,9 @@ mod measurement_import;
 #[path = "model.rs"]
 mod model;
 
+#[path = "moon_defaults_golden.rs"]
+mod moon_defaults_golden;
+
 #[path = "moon_limits_r2.rs"]
 mod moon_limits_r2;
 
