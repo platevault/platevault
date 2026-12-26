@@ -72,6 +72,20 @@ D10 and `quickstart.md`).
   - `VITE_USE_MOCKS=false` — real backend.
   - `VITE_E2E=1` — exposes the `window.__PV_E2E__` invoke bridge.
 
+## Running journeys on demand (CI)
+
+`.github/workflows/journeys.yml` is dispatch-only (no required check). Give it
+journey ids (`J23,J38`) or `auto`, which maps the diff against `main` to the
+journeys whose `journey.md` names a changed path. It runs the rebuilt-frontend
+tests below on Linux, and on macOS best effort when `macos` is ticked. The
+report is a PASS/FAIL row per test in the job summary, plus the JUnit file.
+
+A journey is runnable there when a test names it: put `J<nn>` in the file's
+`//!` header to map the whole binary, or in a test's `///` doc comment to map
+that test. Only files that read `PV_E2E_WINDOW_LABEL` count (the rebuilt
+shell). Selection logic: `scripts/ci/select-journeys.py`, tests:
+`bash scripts/ci/test-select-journeys.sh`.
+
 ## The rebuilt library shell
 
 `platevault-library` (frontend `apps/desktop-ui`) opens a window labelled
@@ -101,6 +115,20 @@ identify (`identity_conflict`, "volume identity is unqualified"). The
 -v /dev/nvme0n1p1:/dev/nvme0n1p1:ro`, as the `s9d3t` run script does). A
 tempdir on the container overlay can never register, so point
 `PV_E2E_FIXTURE_DIR` (read by `library_shell_harness`) at a bind-mounted directory.
+
+**Named volumes and eject.** The `e2e` build also reads a volume table from the
+file `PV_E2E_VOLUMES`, which the harness points at its instance directory.
+`VolumeTable::of(&app).add(root, id, removable, device)` (in
+`tests/common/library.rs`) makes each root read as its own volume with a stable
+id, so a second or third volume (`Card-2`, `Spare`, `Cold-1`) needs no disk,
+and a removable one with `device` true is listed under Import's removable
+devices. `eject(root)` renames the folder away and `mount(root)` renames it
+back; the availability check (every 30 s) and the device poll (every 2 s) see
+what they see for a real eject. Without the file the build probes the host's
+disks as before. Linux, and the library scan and Import there, are covered.
+macOS and Windows read a held file's volume from its own handle, which the
+table does not reach (`inventory/e2e_volumes.rs`). The `real_volume_*` tests
+stay the check on the real probe.
 
 ## Running two lanes at once
 

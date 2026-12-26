@@ -46,6 +46,8 @@ async fn last_action(db: &Path) -> String {
 
 fn site(name: &str) -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: name.into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,

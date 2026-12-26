@@ -184,7 +184,7 @@ pub fn fixed_basis(criteria: &PlanCriteria) -> EffectivePlanCriteria {
         criteria: PlanCriteriaValues {
             min_altitude_deg: criteria.min_altitude_deg,
             darkness: criteria.darkness,
-            moon: MoonAvoidance::SPEC_047,
+            moon: MoonAvoidance::DEFAULT,
             min_duration_minutes: criteria.min_duration_minutes,
         },
         revision: 0,

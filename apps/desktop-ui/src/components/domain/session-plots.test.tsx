@@ -54,3 +54,29 @@ describe("SessionPlots threshold", () => {
     expect(screen.queryByRole("button")).toBeNull()
   })
 })
+
+describe("SessionPlots median and MAD (PIX-FR-08)", () => {
+  // Median 3; absolute deviations 2, 1, 0, 1, 97 have median 1, so the band is 3 ± 1.4826.
+  const known = [1, 2, 3, 4, 100].map((v, i) => ({ ...point(`p${i}`, i, v), rejected: i === 4 }))
+  const plotY = (value: number) => {
+    const pad = (100 - 1) * 0.08
+    return 8 + (1 - (value - (1 - pad)) / (100 + pad - (1 - pad))) * (200 - 16)
+  }
+
+  it("draws the median line and the band edges, and prints both numbers in the caption", () => {
+    const { container } = render(<SessionPlots {...props} count={5} series={[series(known)]} />)
+    expect(Number(container.querySelector("[data-plot-median]")!.getAttribute("y1"))).toBeCloseTo(plotY(3), 5)
+    const band = container.querySelector("[data-plot-band]")!
+    expect(Number(band.getAttribute("y"))).toBeCloseTo(plotY(3 + 1.4826), 5)
+    expect(Number(band.getAttribute("y")) + Number(band.getAttribute("height"))).toBeCloseTo(plotY(3 - 1.4826), 5)
+    expect(screen.getByText(m.review_plot_median_mad({ median: "3.00 px", mad: "1.00 px" }))).toBeTruthy()
+  })
+
+  it("keeps a rejected frame hollow and draws no band when the MAD is 0", () => {
+    const { container, rerender } = render(<SessionPlots {...props} count={5} series={[series(known)]} />)
+    expect(container.querySelector('[data-point="p4"] circle:last-child')!.getAttribute("class")).toContain("fill-transparent")
+    rerender(<SessionPlots {...props} count={2} series={[series([point("a", 0, 3), point("b", 1, 3)])]} />)
+    expect(container.querySelector("[data-plot-band]")).toBeNull()
+    expect(container.querySelector("[data-plot-median]")).not.toBeNull()
+  })
+})

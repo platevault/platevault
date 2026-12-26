@@ -32,7 +32,8 @@ import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { DefaultArchiveSection } from "./archive-default"
 import { AddLocationDialog, failureDetail, hasIssue, locationColumns, useLocationActions, useLocationRows } from "./locations"
-import { Read, readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { Read } from "./parts"
 import { settingsWrite, workflowQuery } from "./queries"
 
 /** The share the library accepts, as `StorageSettings::LOW_SPACE_PERCENT` validates it. */
@@ -85,7 +86,7 @@ export function LocationsPage() {
         />
         </>
       ) : error ? (
-        <ActionError message={readError(m, error)} onRetry={retry} />
+        <ActionError message={readFailureText(m, error)} onRetry={retry} />
       ) : (
         <TableSkeleton rows={3} columns={6} label={m.location_list_title()} />
       )}

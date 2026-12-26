@@ -618,7 +618,7 @@ mod tests {
         let progress = |goal: GoalSpec| {
             let goal =
                 ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
-            super::goal_progress(&goal, &frames)
+            super::goal_progress(&goal, &frames, &platevault_model::FilterAliases::default())
         };
         let builtin = |name: &str| {
             builtin_goal_templates()
@@ -630,7 +630,8 @@ mod tests {
         let osc = progress(builtin("OSC broadband"));
         assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
         let mono = [frame(true)];
-        let none = super::goal_progress(&osc.goal, &mono);
+        let none =
+            super::goal_progress(&osc.goal, &mono, &platevault_model::FilterAliases::default());
         assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "mono");
         let ha = GoalSpec::Integration {
             channel: Some("Ha".into()),
@@ -679,12 +680,36 @@ mod tests {
                     quality_bars: vec![QualityCriterion::UsableOnly],
                 },
             };
-            super::goal_progress(&goal, &frames).in_project.frames
+            super::goal_progress(&goal, &frames, &platevault_model::FilterAliases::default())
+                .in_project
+                .frames
         };
         assert_eq!(counted("L"), 2, "LUM and Luminance are L");
         assert_eq!(counted("Ha"), 1, "H-alpha is Ha");
         assert_eq!(counted("R"), 1, "RED is R");
         assert_eq!(counted("G"), 0, "no frame is G");
+
+        // The user's own alias of L joins a goal on L, and only that goal.
+        let own = platevault_model::FilterAliases::new([("Lumi 2", "L")]);
+        let frames = [frame("Lumi 2"), frame("LUM")];
+        let goal = |channel: &str| ProjectGoal {
+            id: Uuid::new_v4(),
+            subject_id: subject,
+            group_id: None,
+            goal: GoalSpec::Integration {
+                channel: Some(channel.into()),
+                goal_seconds: 3600,
+                quality_bars: vec![QualityCriterion::UsableOnly],
+            },
+        };
+        assert_eq!(super::goal_progress(&goal("L"), &frames, &own).in_project.frames, 2);
+        assert_eq!(super::goal_progress(&goal("R"), &frames, &own).in_project.frames, 0);
+        assert_eq!(
+            super::goal_progress(&goal("L"), &frames, &platevault_model::FilterAliases::default())
+                .in_project
+                .frames,
+            1
+        );
     }
 
     /// A disposable `max_page_count` catalog forces `SQLITE_FULL` on a Project

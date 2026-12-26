@@ -27,7 +27,7 @@ import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { nightsLeftText } from "@/components/domain/deadline-fields"
-import { BoxTable } from "@/components/app/box"
+import { Box, BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
@@ -51,7 +51,7 @@ import { PickerSky } from "./picker-sky"
 import { SessionPicker } from "./session-picker"
 import { chooseFirst, type PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
-import { defaultGroupName } from "./group-name"
+import { candidateNames, firstFree } from "./group-name"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
@@ -654,7 +654,8 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
   const { m } = ctx
   if (goals.length === 0) return null
   return (
-    <div>
+    // A padded Box, so the lines sit inside the card instead of flush against its edge.
+    <Box>
       <ul aria-label={m.project_goals_title()}>
         {goals.map((g, i) => {
           const line = goalLine(m, g)
@@ -692,7 +693,7 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
           </p>
         )
       })}
-    </div>
+    </Box>
   )
 }
 
@@ -795,11 +796,14 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
   const [typed, setTyped] = useState<string | null>(null)
   const offerRigId = dialog.kind === "split" ? dialog.group.rigId : rigId
   const taken = ctx.desired.groups.map((g) => g.name)
+  const asked = dialog.kind === "rename" || !ctx.rigKnown(offerRigId) ? [] : candidateNames(dialog.kind, ctx.rigName(offerRigId), ctx.desired.groups.filter((g) => g.rigId === offerRigId).length)
+  // The Library compares the names (PRJ-FR-27): the candidates, then the taken names.
+  const keys = useQuery({ ...libraryQuery("projectGroupNameKeys", [...asked, ...taken]), enabled: asked.length > 0 })
   let offered: string
   if (dialog.kind === "rename") offered = dialog.group.name
-  // Until the rig's name is read, offer nothing: a split then goes unnamed and the Library names it.
-  else if (!ctx.rigKnown(offerRigId)) offered = ""
-  else offered = defaultGroupName(dialog.kind, ctx.rigName(offerRigId), ctx.desired.groups.filter((g) => g.rigId === offerRigId).length, taken)
+  // Until the rig's name and the keys are read, offer nothing: a split then goes unnamed and the Library names it.
+  else if (!keys.data) offered = ""
+  else offered = firstFree(asked, keys.data.slice(0, asked.length), keys.data.slice(asked.length))
   const name = typed ?? offered
   const setName = setTyped
   const blank = name.trim() === ""

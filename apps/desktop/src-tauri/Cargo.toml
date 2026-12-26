@@ -21,6 +21,8 @@ app_core = { path = "../../../crates/app/core" }
 # `wire` exports their event payloads to the library-shell bindings.
 desktop_services = { path = "../../../crates/desktop/services", features = ["wire"] }
 platevault_core = { path = "../../../crates/platevault-core", features = ["wire"] }
+# Registry constants and passband types exported to the bindings (ADR 0012).
+platevault_model = { path = "../../../crates/platevault-model", features = ["wire"] }
 platevault_solver_seiza = { path = "../../../crates/solver/seiza" }
 persistence_library = { path = "../../../crates/persistence/library", features = ["wire"] }
 camino = { workspace = true }
@@ -164,7 +166,7 @@ dev-tools = ["app_core/dev-tools", "dep:tauri-plugin-mcp-bridge", "dep:tungsteni
 # Release binaries MUST NOT enable this feature (Constitution Principle V).
 # Also compiles the headless OS-trash double the harness needs, since the Shell
 # trash blocks forever without an interactive window-station.
-e2e = ["dep:tauri-plugin-webdriver", "app_core/e2e-trash-fake"]
+e2e = ["dep:tauri-plugin-webdriver", "app_core/e2e-trash-fake", "platevault_core/e2e-volumes"]
 
 # The workspace table with `unsafe_code` at `deny` instead of `forbid`, so
 # `src/macos_quit.rs` (AppKit delegate calls through objc2) can allow it for

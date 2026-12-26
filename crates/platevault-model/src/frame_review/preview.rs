@@ -380,6 +380,60 @@ pub struct FrameStars {
     pub stars: Vec<StarRecord>,
 }
 
+/// A half-open pixel rectangle of a frame, in storage pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct FrameZone {
+    pub x0: f64,
+    pub y0: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One detected star inside a zone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ZoneStar {
+    pub index: u32,
+    pub x: f64,
+    pub y: f64,
+    pub state: StarState,
+    pub fwhm_px: Option<f64>,
+    pub eccentricity: Option<f64>,
+    pub angle_deg: Option<f64>,
+}
+
+/// The summary of one zone. Every median and the mean angle are null below
+/// three fitted stars. There is no noise value: the stars carry none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ZoneSummary {
+    pub zone: FrameZone,
+    /// Fitted and failed stars inside the zone.
+    pub stars: Vec<ZoneStar>,
+    pub fitted_count: u64,
+    pub fwhm_px: Option<f64>,
+    pub eccentricity: Option<f64>,
+    pub hfr_px: Option<f64>,
+    pub background: Option<f64>,
+    /// Mean major-axis angle in `[0, 180)`.
+    pub angle_deg: Option<f64>,
+}
+
+/// Per-zone summaries of a frame's valid record, in the order of the zones
+/// asked for; empty zones when the frame has no valid record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct FrameTiles {
+    pub asset_id: Uuid,
+    pub measurement_id: Option<Uuid>,
+    pub tiles: Vec<ZoneSummary>,
+}
+
 /// Disclosure of one frame: identity, header evidence, the built-in record
 /// and every imported value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

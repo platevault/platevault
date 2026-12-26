@@ -1243,6 +1243,7 @@ dependencies = [
  "schemars 1.2.1",
  "serde",
  "serde_json",
+ "targeting_resolver",
  "time",
 ]
 
@@ -1726,6 +1727,7 @@ dependencies = [
  "persistence_targets",
  "platevault_core",
  "platevault_eject_windows",
+ "platevault_model",
  "platevault_notify_macos",
  "platevault_picker_windows",
  "platevault_pixels",
@@ -5074,6 +5076,7 @@ dependencies = [
  "audit_types",
  "codspeed-divan-compat",
  "domain_core",
+ "metadata_core",
  "persistence_core",
  "sea-query",
  "serde_json",

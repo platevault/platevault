@@ -180,6 +180,18 @@ describe("New Project", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p-new"))
   })
 
+  it("clicking a rig's name, not only its box, ticks it (F-30)", async () => {
+    host()
+    const { user } = renderDialog()
+    const box = await screen.findByRole("checkbox", { name: "RedCat 51" })
+    expect(box).not.toBeChecked()
+    // The label's own text node: the pointer lands on the text, never on the box.
+    await user.click(screen.getByText("RedCat 51", { selector: "label *, label" }))
+    expect(box).toBeChecked()
+    await user.click(screen.getByText("RedCat 51", { selector: "label *, label" }))
+    expect(box).not.toBeChecked()
+  })
+
   it("asks before dropping a typed draft on Escape, and keeps it on Cancel", async () => {
     host()
     const closed: boolean[] = []

@@ -78,5 +78,6 @@ describe("reviewKey (PIX-FR-13)", () => {
   it("ignores Shift on the keys Shift does not change", () => {
     expect(reviewKey(key("J", { shiftKey: true }), ctx())).toBeNull()
     expect(reviewKey(key("U", { shiftKey: true }), ctx())).toBeNull()
+    expect(reviewKey(key(" ", { shiftKey: true }), ctx())).toBeNull()
   })
 })
