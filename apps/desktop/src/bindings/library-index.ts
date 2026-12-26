@@ -808,6 +808,52 @@ export const commands = {
 	 */
 	projectSetViewSettings: (projectId: string, expectedRevision: number, settings: ProjectViewSettings_Deserialize) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_view_settings", { projectId, expectedRevision, settings })),
 	/**
+	 *  The Project folder default for the picker's pre-fill (PREP-FR-22).
+	 *  Read-only.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	projectFolderDefault: () => typedError<ProjectFolderDefault, ErrorResponse>(__TAURI_INVOKE("project_folder_default")),
+	/**
+	 *  Why the guard refuses `parent` as a Project folder, or `null` when it
+	 *  passes (PREP-FR-22). Advisory for the field; saving and Apply run the
+	 *  same guard again and stay the authority.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	projectFolderCheck: (parent: NativePathWire) => typedError<
+/**
+ *  The folder is inside, is, or contains a registered library location,
+ *  whatever its role. `location` is that location's name.
+ */
+{ reason: "overlaps_location"; location: string } | 
+/**  A filesystem root or a drive root. */
+{ reason: "volume_root" } | 
+/**  The user's home folder itself; a folder inside it is accepted. */
+{ reason: "home_folder" } | 
+/**  An operating-system folder or a folder inside one. */
+{ reason: "system_folder" } | 
+/**  The folder is on a read-only volume, or `PlateVault` cannot write to it. */
+{ reason: "not_writable" } | 
+/**
+ *  The path cannot be reduced to one the guard can compare, so it is
+ *  refused rather than guessed at.
+ */
+{ reason: "unresolvable_path"; cause: UnresolvableReason } | null, ErrorResponse>(__TAURI_INVOKE("project_folder_check", { parent })),
+	/**
+	 *  The Link or Copy preselection and its one-word chip for `parent`
+	 *  (PREP-FR-23). The guard runs first, so a refused folder is never probed.
+	 *  `project_id` is `null` at New Project; `profile_id` names the application
+	 *  (a Siril Project follows the symlink test only, PREP-FR-17).
+	 * 
+	 *  # Errors
+	 *  `InvalidField` naming `parent` when the guard refuses it; `NotFound` for an
+	 *  unknown Project or profile; the OS error when `parent` cannot hold a file.
+	 */
+	projectFolderLinkRecommendation: (projectId: string | null, parent: NativePathWire, profileId: string | null) => typedError<LinkRecommendation, ErrorResponse>(__TAURI_INVOKE("project_folder_link_recommendation", { projectId, parent, profileId })),
+	/**
 	 *  The Apply sheet: the new View as a folder tree, every reason Apply can't
 	 *  run, the files `PlateVault` didn't place, the copies a tool changed and
 	 *  what `View (previous)/` holds, with the new View's footprint. Writes
@@ -6025,6 +6071,13 @@ export type DefaultSiteSaved = {
 	needsReconfirmation: string[],
 };
 
+/**  Why the Project folder default cannot be used. */
+export type DefaultUnavailable = 
+/**  The folder is gone, offline or not a folder. */
+{ cause: "missing" } | 
+/**  The folder no longer passes the Project folder guard. */
+{ cause: "refused"; refusal: ProjectFolderRefusal };
+
 /**
  *  What became of a claimed window identity. No state says delivered: an OS
  *  acceptance does not prove the user saw the notice.
@@ -8875,6 +8928,41 @@ export type LifecycleTransition = {
 	refusal: TransitionRefusal | null,
 };
 
+/**  The one-word reason beside the preselected mode. */
+export type LinkChip = 
+/**  Links work and nothing marks the volume: Link is preselected. */
+"ready" | 
+/**
+ *  A fixed local second disk where a symlink can be made: Link stays
+ *  preselected.
+ */
+"other_volume" | 
+/**
+ *  A removable volume: Copy is preselected (Link, where it works, stays
+ *  selectable).
+ */
+"removable" | 
+/**  A network volume: Copy is preselected. */
+"network" | 
+/**  No symlink right: Windows Developer Mode is off. */
+"privilege" | 
+/**  A filesystem that holds no symlinks, such as FAT or exFAT. */
+"filesystem";
+
+/**  The mode the probe preselects, with its chip (PREP-FR-23). */
+export type LinkRecommendation = {
+	preselected: ViewMode,
+	chip: LinkChip,
+	/**  Link (Symlinks mode) can be chosen: the symlink test passed. */
+	linkSelectable: boolean,
+	/**
+	 *  Copy can be chosen. A Siril Project is not offered Copy where the
+	 *  symlink test fails, because its working sets are symlinks in either
+	 *  mode (PREP-FR-17).
+	 */
+	copyOffered: boolean,
+};
+
 export type Location = {
 	id: string,
 	name: string,
@@ -11320,6 +11408,48 @@ export type ProjectDesired_Serialize = {
 	sessions: ProjectSessionMember[],
 	captures: ProjectCapture_Serialize[],
 };
+
+/**
+ *  The Project folder default as New Project's Location step reads it
+ *  (PREP-FR-22, PREP-AC-41).
+ */
+export type ProjectFolderDefault = 
+/**
+ *  No Project has saved a parent yet: nothing is pre-filled and there is
+ *  no assumed root.
+ */
+{ state: "not_set" } | 
+/**  The last parent used, in use as the pre-fill. */
+{ state: "available"; parent: NativePathWire } | 
+/**
+ *  The last parent used, which cannot be used now. It is shown as
+ *  unavailable, nothing is pre-filled and no other drive is substituted.
+ */
+{ state: "unavailable"; parent: NativePathWire; cause: DefaultUnavailable };
+
+/**
+ *  Why a folder is refused as a Project's parent. The desktop words each
+ *  reason from its tag; `describe` is the English diagnostic for logs.
+ */
+export type ProjectFolderRefusal = 
+/**
+ *  The folder is inside, is, or contains a registered library location,
+ *  whatever its role. `location` is that location's name.
+ */
+{ reason: "overlaps_location"; location: string } | 
+/**  A filesystem root or a drive root. */
+{ reason: "volume_root" } | 
+/**  The user's home folder itself; a folder inside it is accepted. */
+{ reason: "home_folder" } | 
+/**  An operating-system folder or a folder inside one. */
+{ reason: "system_folder" } | 
+/**  The folder is on a read-only volume, or `PlateVault` cannot write to it. */
+{ reason: "not_writable" } | 
+/**
+ *  The path cannot be reduced to one the guard can compare, so it is
+ *  refused rather than guessed at.
+ */
+{ reason: "unresolvable_path"; cause: UnresolvableReason };
 
 /**  One open Project's gaps for a Target in its Plan area. */
 export type ProjectGaps = {
@@ -15133,6 +15263,16 @@ export type UnknownFilter = {
 	rigName: string,
 	value: string,
 };
+
+/**  Why a path that does not exist yet cannot be normalised. */
+export type UnresolvableReason = 
+/**  A Windows device path (`\\.\...`) that is not a drive. */
+"device_path" | 
+/**
+ *  A Windows 8.3 short name (`PROGRA~1`), which names a folder the guard
+ *  cannot see by text.
+ */
+"short_name";
 
 /**
  *  A held, included capture the build can't place, with the last path of its

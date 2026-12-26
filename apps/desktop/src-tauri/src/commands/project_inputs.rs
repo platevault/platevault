@@ -296,6 +296,60 @@ pub async fn project_remove_group(
         .map_err(fail(Some(project_id)))
 }
 
+/// The Project folder default for the picker's pre-fill (PREP-FR-22).
+/// Read-only.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_default(
+    library: State<'_, Arc<Library>>,
+) -> Reply<platevault_core::ProjectFolderDefault> {
+    library.project_folder_default().await.map_err(fail(None))
+}
+
+/// Why the guard refuses `parent` as a Project folder, or `null` when it
+/// passes (PREP-FR-22). Advisory for the field; saving and Apply run the
+/// same guard again and stay the authority.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_check(
+    library: State<'_, Arc<Library>>,
+    parent: platevault_core::NativePath,
+) -> Reply<Option<platevault_core::ProjectFolderRefusal>> {
+    library.project_parent_refusal(&parent).await.map_err(fail(None))
+}
+
+/// The Link or Copy preselection and its one-word chip for `parent`
+/// (PREP-FR-23). The guard runs first, so a refused folder is never probed.
+/// `project_id` is `null` at New Project; `profile_id` names the application
+/// (a Siril Project follows the symlink test only, PREP-FR-17).
+///
+/// # Errors
+/// `InvalidField` naming `parent` when the guard refuses it; `NotFound` for an
+/// unknown Project or profile; the OS error when `parent` cannot hold a file.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_link_recommendation(
+    library: State<'_, Arc<Library>>,
+    project_id: Option<Uuid>,
+    parent: platevault_core::NativePath,
+    profile_id: Option<Uuid>,
+) -> Reply<platevault_core::LinkRecommendation> {
+    let siril = match profile_id {
+        Some(id) => {
+            library.catalog().profile(id).await.map_err(fail(project_id))?.kind
+                == platevault_core::ProfileKind::Siril
+        }
+        None => false,
+    };
+    library.project_link_recommendation(project_id, &parent, siril).await.map_err(fail(project_id))
+}
+
 /// The View step's settings: the input mode, this Project's keyword names
 /// (`null` uses the Settings defaults), the application the View is handed
 /// to and the processing location. A mode switch reaches the View only

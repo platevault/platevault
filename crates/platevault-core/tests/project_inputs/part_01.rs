@@ -987,6 +987,40 @@ async fn the_last_saved_parent_is_the_project_folder_default() {
     );
 }
 
+/// PREP-FR-22, PREP-FR-23 (astro_plan-i2ktc): the field reads the guard's
+/// reason as a tag, a refused parent is never probed (the probe writes in
+/// the folder), and an accepted one gets a recommendation with no file left.
+#[tokio::test]
+async fn the_picker_reads_the_guard_reason_and_probes_only_an_accepted_parent() {
+    use platevault_core::{LinkChip, ProjectFolderRefusal};
+    let world = world().await;
+    let library = &world.library;
+    let inside = NativePath::from_path(&world.captures.path.to_path_buf().unwrap());
+    let refusal = library.project_parent_refusal(&inside).await.unwrap();
+    assert!(matches!(refusal, Some(ProjectFolderRefusal::OverlapsLocation { .. })), "{refusal:?}");
+    let captures = world.captures.path.to_path_buf().unwrap();
+    let before = std::fs::read_dir(&captures).unwrap().count();
+    let error = library.project_link_recommendation(None, &inside, false).await.unwrap_err();
+    assert!(matches!(error, LibraryError::InvalidField { .. }), "{error:?}");
+    assert_eq!(
+        std::fs::read_dir(&captures).unwrap().count(),
+        before,
+        "a refused parent is not written to"
+    );
+
+    let ok = world.temp.path().join("Picked");
+    std::fs::create_dir_all(&ok).unwrap();
+    let ok = NativePath::from_path(&ok);
+    assert_eq!(library.project_parent_refusal(&ok).await.unwrap(), None);
+    let recommendation = library.project_link_recommendation(None, &ok, false).await.unwrap();
+    assert_eq!(recommendation.chip, LinkChip::Ready);
+    let left: Vec<_> = std::fs::read_dir(ok.to_path_buf().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "no probe left: {left:?}");
+}
+
 /// STO-IMP-FR-09, STO-IMP-AC-12 (astro_plan-fwlbz): a Project's own keywords
 /// are refused at save, naming the field and WBPP, when WBPP would read one
 /// in the other; MOSAIC-PANEL saves.

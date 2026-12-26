@@ -157,18 +157,30 @@ impl crate::library::Library {
     /// `InvalidField` naming `parent` with the refusal's diagnostic, or the
     /// catalog's read failure.
     pub async fn check_project_parent(&self, parent: &NativePath) -> Result<(), LibraryError> {
-        let chosen = parent.clone();
-        let resolved = match blocking(move || Ok(resolve_parent(&chosen))).await? {
-            Ok(resolved) => resolved,
-            Err(refusal) => return Err(LibraryError::invalid_field("parent", refusal.describe())),
-        };
-        let overlap = self.catalog().overlapping_location(&resolved).await?;
-        let named = overlap.map(|location| location.name);
-        let refusal = blocking(move || Ok(here(&resolved, named.as_deref()))).await?;
-        match refusal {
+        match self.project_parent_refusal(parent).await? {
             Some(refusal) => Err(LibraryError::invalid_field("parent", refusal.describe())),
             None => Ok(()),
         }
+    }
+
+    /// The guard's verdict on `parent` as a tagged reason, for the field the
+    /// user is picking in. The same judgement as [`Self::check_project_parent`],
+    /// which stays the authority when the parent is saved and at Apply.
+    ///
+    /// # Errors
+    /// The catalog's read failure.
+    pub async fn project_parent_refusal(
+        &self,
+        parent: &NativePath,
+    ) -> Result<Option<ProjectFolderRefusal>, LibraryError> {
+        let chosen = parent.clone();
+        let resolved = match blocking(move || Ok(resolve_parent(&chosen))).await? {
+            Ok(resolved) => resolved,
+            Err(refusal) => return Ok(Some(refusal)),
+        };
+        let overlap = self.catalog().overlapping_location(&resolved).await?;
+        let named = overlap.map(|location| location.name);
+        blocking(move || Ok(here(&resolved, named.as_deref()))).await
     }
 }
 
