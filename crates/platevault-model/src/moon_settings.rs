@@ -275,6 +275,9 @@ impl MoonCurveFormat {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ImportedMoonCurve {
+    // The contract's mirror type: exporting the model type too would register
+    // two `LibraryPlanCriteria` definitions (plan_criteria_ts.rs).
+    #[cfg_attr(feature = "wire", specta(type = crate::plan_criteria_ts::LibraryCriteria))]
     pub criteria: LibraryPlanCriteria,
     pub moon_settings: LibraryMoonSettings,
 }
