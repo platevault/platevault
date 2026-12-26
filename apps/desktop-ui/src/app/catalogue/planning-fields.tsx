@@ -18,6 +18,7 @@ import { CriteriaFilterBar } from "@/components/domain/plan-criteria-filter"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { type CriteriaDraft, type CriteriaField, criteriaErrors, draftOf } from "@/components/domain/plan-criteria"
 import { PlanCriteriaFields } from "@/components/domain/plan-criteria-fields"
+import { SkyDarknessField, sqmOverrideError } from "@/components/domain/sky-darkness-field"
 import { Button } from "@/components/ui/button"
 import { ComponentSection, Specimen } from "./specimen"
 import { d } from "./dev-copy"
@@ -41,6 +42,16 @@ function Criteria({ initial, showErrors }: { initial: CriteriaDraft; showErrors:
   return (
     <div className="grid w-80 gap-3">
       <PlanCriteriaFields values={values} set={(patch) => setValues((v) => ({ ...v, ...patch }))} errorOf={(field) => errors[field]} />
+    </div>
+  )
+}
+
+function Darkness({ initial }: { initial: { bortleClass: number | null; sqmOverride: number | null } }) {
+  const m = useMessages()
+  const [values, setValues] = useState(initial)
+  return (
+    <div className="grid w-80 gap-3">
+      <SkyDarknessField {...values} onChange={(patch) => setValues((v) => ({ ...v, ...patch }))} latitude={52.1} longitude={5.1} sqmError={sqmOverrideError(m, values.sqmOverride)} />
     </div>
   )
 }
@@ -69,13 +80,22 @@ export function PlanningFieldsCatalogue() {
   const [open, setOpen] = useState(false)
   const [criteriaOpen, setCriteriaOpen] = useState(false)
   return (
-    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance"]} description={d.catalogue_planning_fields_desc()}>
+    <ComponentSection components={["PlanCriteriaFields", "PlanCriteriaDialog", "MoonLimitsDialog", "MoonBandFields", "CriteriaFilterBar", "WhyGuidance", "SkyDarknessField"]} description={d.catalogue_planning_fields_desc()}>
       <div className="grid max-w-3xl gap-4">
         <Specimen caption={d.catalogue_planning_fields_empty()}>
           <Criteria initial={draftOf(null)} showErrors={false} />
         </Specimen>
         <Specimen caption={d.catalogue_planning_fields_set()}>
           <Criteria initial={draftOf({ minAltitudeDeg: 30, darkness: "astronomical", moon: { kind: "min_separation", minSeparationDeg: 45 }, minDurationMinutes: 60 })} showErrors />
+        </Specimen>
+        <Specimen caption={d.catalogue_planning_fields_darkness_assumed()}>
+          <Darkness initial={{ bortleClass: null, sqmOverride: null }} />
+        </Specimen>
+        <Specimen caption={d.catalogue_planning_fields_darkness_outside()}>
+          <Darkness initial={{ bortleClass: 4, sqmOverride: 19.5 }} />
+        </Specimen>
+        <Specimen caption={d.catalogue_planning_fields_darkness_invalid()}>
+          <Darkness initial={{ bortleClass: 5, sqmOverride: 25 }} />
         </Specimen>
         <Specimen caption={m.targets_filter_criteria()}>
           <FilterRow />

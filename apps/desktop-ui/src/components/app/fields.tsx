@@ -352,10 +352,12 @@ export interface NumberFieldProps extends FieldChrome {
   min?: number
   max?: number
   step?: number
+  /** Shown while the field is empty, for example the value an empty field falls back to. */
+  placeholder?: string
   disabled?: boolean
 }
 
-export function NumberField({ value, onChange, unit, min, max, step, disabled, label, ...chrome }: NumberFieldProps) {
+export function NumberField({ value, onChange, unit, min, max, step, placeholder, disabled, label, ...chrome }: NumberFieldProps) {
   const m = useMessages()
   return (
     <Field {...chrome} label={unit ? m.fields_label_unit({ label, unit }) : label}>
@@ -367,6 +369,7 @@ export function NumberField({ value, onChange, unit, min, max, step, disabled, l
           min={min}
           max={max}
           step={step}
+          placeholder={placeholder}
           disabled={disabled}
           value={value ?? ""}
           onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}
