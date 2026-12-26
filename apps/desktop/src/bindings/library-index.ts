@@ -3152,8 +3152,9 @@ export const MOON_AVOIDANCE_RANGES = {"distanceDeg":{"max":180.0,"min":0.0},"wid
 
 export const MOON_MODEL_DEFAULT = "physics" as const;
 
-export const MOON_PENALTY_THRESHOLDS = {"failing":3.0,"good":1.5,"notPossible":10.0,"notPossibleSeparationDeg":5.0} as const;
 export const MOON_PENALTY_RANGES = {"lowConfidenceAltitudeDeg":{"max":30.0,"min":0.0},"lowConfidenceSeparationDeg":{"max":60.0,"min":0.0},"notPossibleMax":100.0,"notPossibleSeparationDeg":{"max":30.0,"min":0.0},"sampleIntervalMin":{"max":60.0,"min":1.0}} as const;
+
+export const MOON_PENALTY_THRESHOLDS = {"failing":3.0,"good":1.5,"notPossible":10.0,"notPossibleSeparationDeg":5.0} as const;
 
 export const MOON_SAMPLE_INTERVAL_MIN = 10.0 as const;
 
