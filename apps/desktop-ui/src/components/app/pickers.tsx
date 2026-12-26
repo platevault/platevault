@@ -29,7 +29,7 @@ import { Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxG
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { formatNight } from "@/lib/format"
+import { atNoon, dateFormat, formatNight } from "@/lib/format"
 import { NOMINATIM_SEARCH_URL, PLACE_INTERVAL_MS } from "@/lib/external"
 import { getLocale } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
@@ -66,12 +66,6 @@ function monthWeeks(month: string, weekStart: WeekStart): string[][] {
   } while (monthOf(night) === month)
   return weeks
 }
-
-function dateFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat(getLocale(), { ...options, timeZone: "UTC" })
-}
-
-const atNoon = (night: string) => new Date(`${night}T12:00:00Z`)
 
 export interface NightPickerProps {
   /** The chosen night, `YYYY-MM-DD`. */
