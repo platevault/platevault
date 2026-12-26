@@ -15,7 +15,7 @@
  * - `refused`: a rule refused the call and no data was saved. The dialog
  *   closes and a Refusal shows beside the trigger.
  */
-import type { ActionResult, LibraryErrorCode, LibraryFailure } from "@/api/ipc"
+import { type ActionResult, type ErrorResponse, failureOf, type LibraryErrorCode, type LibraryFailure } from "@/api/ipc"
 import type { Messages } from "@/lib/i18n"
 
 /** What a run returns: the library call's result unchanged, or nothing for a local action. */
@@ -95,9 +95,52 @@ export function failureMessage(m: Messages, failure: RunFailure): string {
   if (failure.source !== "library") return m.action_failure_unreachable()
   recordFailure(failure)
   if (failure.error.masterRefusal?.reason === "camera_conflict") return m.action_failure_camera_conflict()
+  if (failure.error.identityReason === "no_stable_folder_id") return m.action_failure_no_stable_folder_id()
   const code = String(failure.error.code)
   const resolve = Object.hasOwn(LIBRARY_FAILURE, code) ? LIBRARY_FAILURE[code as LibraryErrorCode] : undefined
   return resolve ? resolve(m) : m.action_failure_unknown()
+}
+
+/** A failed call the library refused with an `ErrorResponse`. */
+export type Refused = { ok: false; failure: Extract<LibraryFailure, { source: "library" }> }
+
+/** Whether the library refused `result` with one of `codes`; the library's own answer, never a transport failure. */
+export function isRefusal<T>(result: ActionResult<T>, ...codes: LibraryErrorCode[]): result is Refused {
+  return !result.ok && result.failure.source === "library" && (codes as string[]).includes(String(result.failure.error.code))
+}
+
+/** The library's stale-revision answer: the record changed since it was read. */
+export function isConflict<T>(result: ActionResult<T>): result is Refused {
+  return isRefusal(result, "conflict")
+}
+
+/** A `conflict` answer made on this side, for a write whose outcome is unknown (a lost reply) or whose record is gone. `fields` overrides the defaults (a retry hint of `retry`, nothing else set). */
+export function conflictError(fields: Partial<ErrorResponse> = {}): ErrorResponse {
+  return {
+    code: "conflict",
+    identity: null,
+    scope: null,
+    retry: "retry",
+    currentRevision: null,
+    successors: [],
+    window: null,
+    correction: null,
+    field: null,
+    drift: null,
+    identityReason: null,
+    masterRefusal: null,
+    refused: [],
+    ...fields,
+  }
+}
+
+/**
+ * A failed read's message, from the error a query holds: the library's code from the catalogue, else `fallback`.
+ * A read saves nothing, so `persistence_failure` says the library could not be read.
+ */
+export function readFailureText(m: Messages, error: unknown, fallback: string = m.home_read_failed()): string {
+  const failure = failureOf(error)
+  return failure ? readFailureMessage(m, failure) : fallback
 }
 
 /**

@@ -50,7 +50,7 @@ async fn a_master_inside_a_calibration_location_is_adopted_where_it_lies() {
     let (calibration, calibration_root) =
         location_at(&catalog, &fx, "Astro-T7/Calibration", LocationRole::Calibration).await;
     let (results, results_root) =
-        location_at(&catalog, &fx, "Work/Processing", LocationRole::Results).await;
+        location_at(&catalog, &fx, "Work/Processing", LocationRole::Captures).await;
     scan_frames(
         &catalog,
         &calibration,

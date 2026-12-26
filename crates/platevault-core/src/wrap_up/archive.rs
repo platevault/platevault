@@ -35,8 +35,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use persistence_library::{ArchiveAsset, ArchiveDraft, ArchiveRun, KeptLinkRecord};
-use platevault_pixels::measure;
 use sha2::{Digest, Sha256};
+use subframe_metrics::METHOD;
 use uuid::Uuid;
 
 mod helpers;
@@ -191,7 +191,7 @@ impl Library {
             }
             _ => (Vec::new(), ArchiveOriginals::default()),
         };
-        let method = MeasurementMethod::new(measure::METHOD.name, measure::METHOD.version);
+        let method = MeasurementMethod::new(METHOD.name, METHOD.version);
         let closed = self
             .catalog()
             .close_project(project_id, request.desired_revision, &method, &drafts, originals)

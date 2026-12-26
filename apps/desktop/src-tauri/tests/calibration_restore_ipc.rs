@@ -120,7 +120,7 @@ async fn adopt_master_dark(world: &World) -> Uuid {
     fs::create_dir_all(&stacks).unwrap();
     let stacks = fs::canonicalize(stacks).unwrap();
     let results = library
-        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Results)
+        .register_location(NativePath::from_path(&stacks), "Stacks".into(), LocationRole::Captures)
         .await
         .expect("register Results");
     scan(library, &results, &stacks, &[(SOURCE.into(), master_dark())]).await;

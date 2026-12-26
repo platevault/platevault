@@ -18,7 +18,7 @@ import type { Action } from "@/components/app/contracts"
 import { ChoiceListField } from "@/components/app/fields"
 import { ActionError, toast } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage, readFailureMessage } from "@/components/app/run-result"
+import { failureMessage, isConflict, readFailureMessage } from "@/components/app/run-result"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
 import { projectWrite } from "./queries"
 import { type Subject, SubjectsField } from "./subjects-field"
@@ -36,7 +36,7 @@ export function SubjectsRigsDialog({ project, onClose }: { project: Project; onC
   const rigsFailure = rigs.error ? failureOf(rigs.error) : null
   const label = m.settings_save()
   const closeOnConflict = (result: ActionResult<Project>) => {
-    if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
+    if (isConflict(result)) {
       toast({ message: failureMessage(m, result.failure) })
       onClose()
     }
@@ -74,7 +74,7 @@ export function SubjectsRigsDialog({ project, onClose }: { project: Project; onC
           value={rigIds}
           options={(rigs.data ?? []).map((rig) => ({ value: rig.id, label: rig.name }))}
           onChange={setRigIds}
-          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs />}
+          empty={rigs.isPending ? m.common_loading() : <NoSavedRigs onCreated={(id) => setRigIds((ids) => [...ids, id])} />}
         />
       )}
     </FormDialog>

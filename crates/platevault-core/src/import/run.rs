@@ -135,7 +135,7 @@ impl Library {
             let Some(camera_id) = state.camera_id() else { continue };
             let answered = matches!(state, CameraChoiceState::Valid { .. });
             let Some(metadata) = &record.metadata else { continue };
-            let key = grouping::capture_key(&recorded_metadata(item, metadata)).0;
+            let key = grouping::capture_key(&recorded_metadata(item, metadata), None).0;
             groups.entry(key).or_default().push((item, camera_id, answered));
         }
         let named = |item: &ImportItem| item.relative_path.display();

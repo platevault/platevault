@@ -1,7 +1,7 @@
 ---
 id: J24
 title: Build and open a Project View
-version: 9
+version: 10
 status: draft
 last_reviewed: 2026-10-03
 actors: [primary-user]
@@ -26,7 +26,7 @@ Done means:
 
 - P1: Project `NGC 7000 HOO` has one RedCat group with 208 Usable light frames, including a 56-frame session from 28 Sep. Every session is Ready and has settled, pinned calibration. All required originals are online and their manifest is recorded.
 - P2: Siril is installed and added in Settings > Applications. Its profile has verified folder-input and read-only capability evidence, and its executable can be restored after the missing-application check.
-- P3: `Work/Processing` is writable, supports symbolic links and file clones, and has free space for two complete Views. It holds the capture and Calibration locations.
+- P3: `Work/Processing` is writable, supports symbolic links and file clones, and has free space for two complete Views. It is outside every registered library location: it contains none and lies inside none (PREP-FR-22). The capture and Calibration locations are elsewhere on the same volume.
 - P4: `Scratch/Processing/NGC 7000 HOO/keep.txt` exists with unrelated content and a recorded SHA-256. `Scratch/Processing` is writable and can be unmounted during the journey; it does not support symbolic links.
 - P5: The first chosen processing location is not set for this Project. The Project folder at `Work/Processing/NGC 7000 HOO/` does not exist.
 - P6: The J19/P5 source manifest is available.
@@ -70,6 +70,20 @@ Done means:
 - **Do:** Choose `Work/Processing` as the processing location.
 - **Expect:** The proposed Project path is `Work/Processing/NGC 7000 HOO/`, marked new. Its layout preview contains `View/`, `Processing/Siril/` and `Output/`.
 - **Trace:** PREP-FR-06 (primary), PREP-FR-07 · RES-FR-01 · D-W98
+
+### S6a — Meet the Project folder default and guard {#S6a}
+
+- **Do:** Save the Project with `Work/Processing` as its parent, then open New Project for another Project. Read the Location field. Then pick the registered Captures folder, and a folder that contains it, as the parent.
+- **Expect:** The field is pre-filled with `Work/Processing`, the parent last used. Each registered-location parent is refused with the reason named on the field, naming the overlapping location, and nothing is saved. If `Work/Processing` is gone or offline, the field reads unavailable and no other drive is substituted.
+- **Expect (negative):** On a first use the field is empty and no root is assumed.
+- **Trace:** PREP-FR-22 (primary) · PREP-AC-41, PREP-AC-42
+
+### S6b — Read the Link and Copy chip {#S6b}
+
+- **Do:** Set the Project's folder, then read the View mode and its one-word chip.
+- **Expect:** The probe sets the preselection and the chip. With the folder and sources on one volume, Link is preselected and the chip reads "Ready". On a removable or network volume, Copy is preselected, Link stays selectable when a symlink can be created, and the chip reads "Removable" or "Network". When a symlink cannot be created, Link is disabled and the chip names the cause ("Privilege" or "Filesystem").
+- **Expect (negative):** The probe leaves no file behind, and an explicit Link the user chose on a recommended Copy is kept.
+- **Trace:** PREP-FR-23 (primary) · PREP-AC-44, PREP-AC-45, PREP-AC-46
 
 ### S7 — Read the View and Output layout {#S7}
 
@@ -239,3 +253,6 @@ Done means:
 - **Δ9** 2026-12-17 · +S18, +P10, +SC10 · behavior-change
   An open Apply sheet re-reads and names a kept file that goes missing, without refusing Apply.
   Evidence: PR #2396 (open, astro_plan-bmt16: `apply-sheet.tsx`, `pending-and-leftovers.test.tsx`), STO-FR-10, D-W137, conductor ruling of 2026-12-17 (astro_plan-4d3i1) · by: agent (intent-gated)
+- **Δ10** 2026-12-24 · P3, +S6a, +S6b · behavior-change
+  A Project's folder is outside every registered location, the last parent is the default, and a probe sets the Link or Copy preselection and chip.
+  Evidence: specs/069-application-handoff/spec.md PREP-FR-22, PREP-FR-23, PREP-AC-41 to PREP-AC-46; PR #2741 · by: agent (intent-gated)

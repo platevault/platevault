@@ -76,7 +76,7 @@ use persistence_targets::repositories::q_targets_ingest as repo;
 use sessions::{ObserverContext, SessionKey};
 use sqlx::SqlitePool;
 use time::format_description::well_known::Iso8601;
-use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
+use time::{OffsetDateTime, PrimitiveDateTime};
 
 use contracts_core::ContractError;
 
@@ -132,6 +132,13 @@ pub async fn ingest_light_frames(
     let rows = repo::list_applied_light_plan_items(pool, plan_id).await.map_err(db_err)?;
 
     let mut summary = IngestSummary::default();
+    // The night is named in the selected Site's zone (owner ruling); a Site
+    // without a zone falls back to UTC and is marked by has_observer_location.
+    // A failed read must not block ingest (R11): it takes the marked UTC path.
+    let site_zone = repo::default_site_time_zone(pool).await.unwrap_or_else(|e| {
+        tracing::warn!("ingest: default site zone unreadable, using the UTC fallback: {e:?}");
+        None
+    });
 
     for row in rows {
         // Catalogue-in-place keeps the file at its source; a move lands it at the
@@ -144,7 +151,7 @@ pub async fn ingest_light_frames(
         };
         let item = AppliedItem { root_id, relative_path };
 
-        match ingest_light_frame(pool, bus, plan_id, &item).await? {
+        match ingest_light_frame(pool, bus, plan_id, &item, site_zone.as_deref()).await? {
             FrameOutcome::NotLight => {}
             FrameOutcome::Skipped => summary.skipped += 1,
             FrameOutcome::Ingested => {
@@ -176,6 +183,7 @@ async fn ingest_light_frame(
     bus: Option<&EventBus>,
     plan_id: &str,
     item: &AppliedItem,
+    site_zone: Option<&str>,
 ) -> Result<FrameOutcome, ContractError> {
     // R9: ensure a `library_root` row for the destination root before the
     // `file_record` FK insert. If the path cannot be resolved at all, skip.
@@ -236,7 +244,7 @@ async fn ingest_light_frame(
         }
     });
 
-    let (key, has_observer_location) = derive_session_key(&key_target, &meta);
+    let (key, has_observer_location) = derive_session_key(&key_target, &meta, site_zone);
 
     let session_id = upsert_session(
         pool,
@@ -266,7 +274,7 @@ async fn ingest_light_frame(
     // Record this frame's calibration-matching dimensions on the session
     // (astro-plan-siyk). Same error posture and null semantics as the
     // geometry backfill above.
-    if let Err(e) = backfill_session_fingerprint(pool, &session_id, &meta).await {
+    if let Err(e) = backfill_session_fingerprint(pool, &session_id, &meta, site_zone).await {
         tracing::warn!(session_id, "ingest: failed to backfill session fingerprint: {e:?}");
     }
 
@@ -356,6 +364,7 @@ async fn backfill_session_fingerprint(
     pool: &SqlitePool,
     session_id: &str,
     meta: &RawFileMetadata,
+    site_zone: Option<&str>,
 ) -> Result<(), ContractError> {
     let binning = binning_of(meta);
     let filter = meta.filter.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -374,7 +383,7 @@ async fn backfill_session_fingerprint(
     let has_exposure_start_utc = meta.date_obs.as_deref().is_some_and(|d| !d.trim().is_empty());
     let observing_night_date = sessions::observing_night(
         parse_date_obs(meta.date_obs.as_deref()),
-        Some(&ObserverContext { utc_offset: UtcOffset::UTC }),
+        Some(&observer_for(site_zone)),
     )
     .ok();
 
@@ -394,10 +403,9 @@ async fn backfill_session_fingerprint(
             optic_train: optic_train.as_deref(),
             camera_body_id: camera_body_id.as_deref(),
             observing_night_date: observing_night_date.as_deref(),
-            // R11: ingest always uses the UTC observing-night fallback, so no
-            // frame can assert a real observer location (mirrors
-            // `derive_session_key`'s `has_observer_location = false`).
-            has_observer_location: false,
+            // True only when the night used the Site's own zone; false marks
+            // the UTC fallback so the key can be re-keyed once the Site has one.
+            has_observer_location: site_zone.is_some(),
             has_exposure_start_utc,
         },
     )
@@ -490,17 +498,27 @@ pub async fn ensure_library_root(
 /// boundary uses the UTC fallback (R11). The error path of
 /// [`sessions::SessionKey::new`] is never reached because an observer is always
 /// supplied (UTC); ingest is never blocked on a missing location.
-fn derive_session_key(key_target: &str, meta: &RawFileMetadata) -> (String, bool) {
+fn derive_session_key(
+    key_target: &str,
+    meta: &RawFileMetadata,
+    site_zone: Option<&str>,
+) -> (String, bool) {
     let filter = meta.filter.as_deref().unwrap_or("").trim();
     let binning = binning_of(meta);
     let gain = meta.gain.as_deref().unwrap_or("").trim();
     let capture_at = parse_date_obs(meta.date_obs.as_deref());
 
-    // R11: UTC observer fallback — never propagate ObserverLocationMissing.
-    let observer = ObserverContext { utc_offset: UtcOffset::UTC };
+    let observer = observer_for(site_zone);
     let key = SessionKey::new(key_target, filter, &binning, gain, capture_at, Some(&observer))
         .unwrap_or_else(|_| SessionKey(format!("{key_target}|{filter}|{binning}|{gain}|")));
-    (key.0, false)
+    (key.0, site_zone.is_some())
+}
+
+/// The Site's zone, or UTC for a Site with no zone yet (R11). The UTC case is
+/// marked by `has_observer_location = false` so it can be re-keyed later;
+/// ingest never blocks on a missing zone.
+fn observer_for(site_zone: Option<&str>) -> ObserverContext {
+    ObserverContext { time_zone: site_zone.unwrap_or("UTC").to_owned() }
 }
 
 /// Combine XBINNING/YBINNING into the canonical `NxM` form (e.g. `1x1`), or `""`.
@@ -720,21 +738,11 @@ fn read_metadata(abs_path: &Path) -> Option<Arc<RawFileMetadata>> {
     crate::metadata_cache::cached_extract(abs_path).ok()
 }
 
-/// True when the frame's `IMAGETYP` normalizes to a light frame. Calibration
+/// True when the frame's `IMAGETYP` reads as a light frame. Calibration
 /// frames (bias/dark/flat) and unknown/absent IMAGETYP are excluded (US4 scope).
 fn is_light_frame(meta: &RawFileMetadata) -> bool {
-    matches!(
-        meta.image_typ.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(),
-        Some(
-            "light"
-                | "light frame"
-                | "light frames"
-                | "science"
-                | "science frame"
-                | "science frames"
-                | "object"
-        )
-    )
+    meta.image_typ.as_deref().and_then(metadata_core::FrameType::parse)
+        == Some(metadata_core::FrameType::Light)
 }
 
 /// Join a root path and a relative path with a single separator.

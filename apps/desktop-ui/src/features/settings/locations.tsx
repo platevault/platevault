@@ -58,12 +58,12 @@ import { LocationFreeSpace } from "@/components/domain/location-space"
 import { formatBytes, formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { useMakeDefault } from "./archive-default"
-import { readError } from "./parts"
-import { footprintsQuery, invalidateSettingsReads, isConflict, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
+import { isConflict, readFailureText } from "@/components/app/run-result"
+import { footprintsQuery, invalidateSettingsReads, locationsQuery, type ScanHistory, scanHistoryQuery, scopeKey, settingsWrite } from "./queries"
 import { nameText, pathText } from "@/lib/path-text"
 import { pathKey } from "@/lib/native-path"
 
-export const ROLES: readonly LocationRole[] = ["captures", "calibration", "results"]
+export const ROLES: readonly LocationRole[] = ["captures", "calibration"]
 
 /** One registered location and its newest scan, if it was ever scanned. */
 export interface LocationRow {
@@ -81,9 +81,13 @@ export function isScanning(row: LocationRow): boolean {
   return row.scan?.state === "running"
 }
 
+/** How often the location list is read again (as Activity's running-jobs read does), since no library event reports a registration. */
+const LOCATIONS_REFRESH_MS = 3000
+
 /** The registered locations with their newest scans; `null` until every read answered. */
 export function useLocationRows(): { rows: LocationRow[] | null; error: unknown; retry: () => void; footprintError: unknown; retryFootprints: () => void } {
-  const locations = useQuery(locationsQuery())
+  // A location can be registered or re-selected outside this page, and the library emits no event for it: read the list again on a short interval.
+  const locations = useQuery({ ...locationsQuery(), refetchInterval: LOCATIONS_REFRESH_MS })
   const footprints = useQuery(footprintsQuery())
   const states = locations.data ?? []
   const scans = useQueries({ queries: states.map((state) => scanHistoryQuery(state.location.id)) })
@@ -265,7 +269,7 @@ function FailureDetail({ row }: { row: LocationRow }) {
 /** A running scan's progress, from the status read `ScanWatch` polls, else from the row. */
 function ScanProgress({ name, scan }: { name: string; scan: ScanOperation }) {
   const m = useMessages()
-  const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: false })
+  const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: LOCATIONS_REFRESH_MS })
   const shown = status.data ?? scan
   return (
     <p>
@@ -281,8 +285,6 @@ export function roleTitle(m: Messages, role: LocationRole): { title: string; add
       return { title: m.status_role_captures(), add: m.location_role_captures_add(), list: m.location_role_captures_list() }
     case "calibration":
       return { title: m.status_role_calibration(), add: m.location_role_calibration_add(), list: m.location_role_calibration_list() }
-    case "results":
-      return { title: m.status_role_results(), add: m.location_role_results_add(), list: m.location_role_results_list() }
   }
 }
 
@@ -460,7 +462,7 @@ interface AddDraft {
 }
 
 /** Add location…: the role (fixed when `role` is given), a folder from the native picker and its display name. */
-export function AddLocationDialog({ role, open, onOpenChange }: { role: LocationRole | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddLocationDialog({ role, open, onOpenChange, onSaved }: { role: LocationRole | null; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
   const { values, set, shown } = useDialogForm<AddDraft>(open, () => ({ role: role ?? "captures", path: null, name: "" }))
@@ -485,7 +487,7 @@ export function AddLocationDialog({ role, open, onOpenChange }: { role: Location
         run: () => {
           const path = values.path
           if (!path) return
-          return settingsWrite(client, () => library.libraryRegisterLocation(path, values.name.trim(), values.role))
+          return settingsWrite(client, () => library.libraryRegisterLocation(path, values.name.trim(), values.role)).then((r) => (r.ok && onSaved?.(), r))
         },
       }}
     >
@@ -625,7 +627,7 @@ function RetireLocationDialog({ row, open, onOpenChange }: { row: LocationRow; o
       }}
     >
       {refusedId !== null || changed ? <Notice tone="warning" title={m.location_retire_stale({ name: location.name })} /> : null}
-      {review.isError && !review.isFetching ? <ActionError message={readError(m, review.error)} onRetry={() => void review.refetch()} /> : null}
+      {review.isError && !review.isFetching ? <ActionError message={readFailureText(m, review.error)} onRetry={() => void review.refetch()} /> : null}
       <KeyValueList
         items={[
           { label: m.location_path(), value: <PathText path={pathText(reviewed?.root ?? location.path)} /> },

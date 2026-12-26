@@ -40,7 +40,7 @@ const TEXT = {
   catalogue_glyph_tips_tolerance: "Dark temperature tolerance",
   catalogue_glyph_tips_tolerance_tip: "A dark matches lights whose sensor temperature is within this many degrees.",
   catalogue_glyph_tips_tolerance_label: "About the tolerance",
-  catalogue_f4_no_rigs_desc: "What a rig picker shows when no rig is saved: where rigs are added, linked once Settings › Equipment is registered",
+  catalogue_f4_no_rigs_desc: "What a rig picker shows when no rig is saved: an add-a-rig control, which opens the rig form over the picker's own form",
   catalogue_f4_no_rigs_state: "No saved rig",
   catalogue_grade_badges_wrap: "Wrapping in a narrow place",
   catalogue_grade_badges_desc: "Display-only grade per filter for one night. Tone and icon indicate the grade.",

@@ -38,6 +38,13 @@ pub fn assess_target(candidate: &TargetCandidate, frames: &[CaptureMetadata]) ->
     alias_evidence(candidate, frames, &mut evidence);
     coordinate_evidence(candidate, frames, &mut evidence);
     let footprint = footprint_evidence(candidate, frames, &mut evidence);
+    if let Some(coverage) = coverage(candidate, frames) {
+        evidence.push(EvidenceItem::Coverage {
+            cover: coverage.cover,
+            fill: coverage.fill,
+            part: coverage.part(),
+        });
+    }
     let state = if footprint.qualified {
         AssociationState::Suggested
     } else if footprint.supports {
@@ -113,6 +120,11 @@ fn footprint_evidence(
     Support { supports: inside > 0, qualified }
 }
 
+/// Whether the candidate's footprint holds any frame's pointing.
+pub(super) fn covers_any(candidate: &TargetCandidate, frames: &[CaptureMetadata]) -> bool {
+    frames.iter().any(|frame| footprint_holds(candidate, frame) == Some(true))
+}
+
 /// Whether `frame`'s pointing lies inside `candidate`'s footprint, the
 /// ellipse of its angular size (major axis at its position angle east of
 /// north). Without a position angle an elongated extent is read as the circle
@@ -174,7 +186,7 @@ fn coordinate_evidence(
 }
 
 /// Plate-solved centre when valid, else the header pointing.
-fn frame_pointing(frame: &CaptureMetadata) -> Option<(f64, f64, match_sky::Equatorial)> {
+pub(super) fn frame_pointing(frame: &CaptureMetadata) -> Option<(f64, f64, match_sky::Equatorial)> {
     persistence_library::footprint::frame_pointing(frame)
 }
 

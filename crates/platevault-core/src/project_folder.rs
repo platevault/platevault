@@ -12,10 +12,9 @@
 use std::path::Path;
 
 use crate::library::blocking;
-
 use crate::{
-    normalise_parent, HostOs, LibraryError, NativePath, ProjectFolderRefusal, WINDOWS_SYSTEM_ENV,
-    WRITE_CHECK_PREFIX,
+    normalise_parent, DefaultUnavailable, HostOs, LibraryError, NativePath, ProjectFolderDefault,
+    ProjectFolderRefusal, WINDOWS_SYSTEM_ENV, WRITE_CHECK_PREFIX,
 };
 
 /// The system folders of one operating system and the user's home folder.
@@ -109,12 +108,13 @@ pub fn parent_refusal(
 /// `NotWritable` when a file cannot be made in `parent`, which a read-only
 /// volume and a folder without write permission both refuse. A missing
 /// folder is no refusal here: it is unavailable, which Apply and the picker
-/// report on their own.
+/// report on their own. A path that exists but is a file is refused even where
+/// the OS reports it as not found (Windows, `ERROR_PATH_NOT_FOUND`).
 #[must_use]
 pub fn write_refusal(parent: &Path) -> Option<ProjectFolderRefusal> {
     match tempfile::Builder::new().prefix(WRITE_CHECK_PREFIX).tempfile_in(parent) {
         Ok(_removed_on_drop) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !parent.exists() => None,
         Err(_) => Some(ProjectFolderRefusal::NotWritable),
     }
 }
@@ -170,6 +170,39 @@ impl crate::library::Library {
             None => Ok(()),
         }
     }
+}
+
+impl crate::library::Library {
+    /// The parent last saved for a Project, as the Location step's pre-fill
+    /// (PREP-FR-22, PREP-AC-41): `Available` while the folder exists and
+    /// passes the guard; `Unavailable` when it is gone or no longer passes,
+    /// and then nothing is pre-filled and no other folder is put in its
+    /// place.
+    ///
+    /// # Errors
+    /// The catalog's read failure.
+    pub async fn project_folder_default(&self) -> Result<ProjectFolderDefault, LibraryError> {
+        let Some(parent) = self.catalog().project_folder_default().await? else {
+            return Ok(ProjectFolderDefault::NotSet);
+        };
+        let overlap = self.catalog().overlapping_location(&parent).await?;
+        let overlap = overlap.map(|location| location.name);
+        let checked = parent.clone();
+        let cause = blocking(move || Ok(default_unavailable(&checked, overlap.as_deref()))).await?;
+        Ok(match cause {
+            Some(cause) => ProjectFolderDefault::Unavailable { parent, cause },
+            None => ProjectFolderDefault::Available { parent },
+        })
+    }
+}
+
+/// Why `parent` cannot be the default now, if it cannot.
+fn default_unavailable(parent: &NativePath, overlap: Option<&str>) -> Option<DefaultUnavailable> {
+    let is_folder = parent.to_path_buf().is_ok_and(|path| path.is_dir());
+    if !is_folder {
+        return Some(DefaultUnavailable::Missing);
+    }
+    here(parent, overlap).map(|refusal| DefaultUnavailable::Refused { refusal })
 }
 
 #[cfg(test)]

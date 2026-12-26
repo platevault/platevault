@@ -78,6 +78,24 @@ pub struct UnlinkedAcquisitionSessionRow {
     pub frame_ids: String,
 }
 
+// ── observing site ───────────────────────────────────────────────────────────
+
+/// IANA zone of the default observing Site; `None` when no default Site is
+/// set or its zone is blank (a library saved before zones were required).
+///
+/// # Errors
+///
+/// Returns `persistence_core::DbError::Database` on query failure.
+pub async fn default_site_time_zone(pool: &SqlitePool) -> DbResult<Option<String>> {
+    let zone: Option<(String,)> = sqlx::query_as(
+        "SELECT s.time_zone FROM planning_settings p \
+         JOIN observing_sites s ON s.id = p.default_site_id WHERE p.id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(zone.map(|(z,)| z).filter(|z| !z.trim().is_empty()))
+}
+
 // ── file_record ──────────────────────────────────────────────────────────────
 
 /// Upsert a `file_record` by its UNIQUE `(root_id, relative_path)`, returning

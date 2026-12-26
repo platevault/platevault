@@ -108,9 +108,11 @@ impl Library {
                         slot.insert(self.catalog().rig_versions(rig.equipment_id).await?)
                     }
                 };
-                rig.version_id =
-                    platevault_model::RigVersion::for_night(versions, observing_night(metadata))
-                        .map(|version| version.id);
+                rig.version_id = platevault_model::RigVersion::for_night(
+                    versions,
+                    observing_night(metadata, None),
+                )
+                .map(|version| version.id);
             }
             record.item.rig = rig;
             record.item.unknown_filter = unknown;
@@ -292,22 +294,26 @@ impl Library {
         let Some((rig, filters)) = rigs.get(&key).cloned().flatten() else {
             return Ok((None, None));
         };
-        let unknown = trimmed(metadata.filter.as_deref())
-            .filter(|value| !filters.filters.iter().any(|filter| filter.matches(value)))
-            .map(|value| UnknownFilter {
-                equipment_id: rig.equipment_id,
-                rig_name: rig.name.clone(),
-                value,
-            });
+        let mut unmatched = trimmed(metadata.filter.as_deref())
+            .filter(|value| !filters.filters.iter().any(|filter| filter.matches(value)));
+        // The user's own aliases are read only for a value the shared table does not place.
+        if let Some(value) = &unmatched {
+            let aliases = self.catalog().filter_aliases().await?;
+            if filters.filters.iter().any(|filter| filter.matches_in(&aliases, value)) {
+                unmatched = None;
+            }
+        }
+        let unknown = unmatched.map(|value| UnknownFilter {
+            equipment_id: rig.equipment_id,
+            rig_name: rig.name.clone(),
+            value,
+        });
         Ok((Some(rig), unknown))
     }
 
     pub(super) async fn active_locations(&self) -> Result<Vec<Location>, LibraryError> {
         let mut locations = self.catalog().list_locations().await?;
-        locations.retain(|location| {
-            location.lifecycle == LocationLifecycle::Active
-                && location.role != LocationRole::Results
-        });
+        locations.retain(|location| location.lifecycle == LocationLifecycle::Active);
         Ok(locations)
     }
 }

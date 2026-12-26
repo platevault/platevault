@@ -366,6 +366,25 @@ describe("Removable devices (STO-IMP-FR-10)", () => {
     expect(calls.filter((c) => c === "library_register_location")).toHaveLength(1)
   })
 
+  it("explains an exFAT refusal of Add library folder and offers Import from that folder instead (astro_plan-lly9a)", async () => {
+    const NO_FOLDER_ID = { ...conflict, code: "identity_conflict", retry: "review", currentRevision: null, identityReason: "no_stable_folder_id" }
+    mockHost((command) => {
+      if (command === "import_devices_list") return []
+      if (command === "import_sources_list") return []
+      if (command === "library_pick_folder") return encode("/Volumes/T7/Archive-2025")
+      if (command === "library_register_location") throw NO_FOLDER_ID
+      return null
+    })
+    const { user } = renderAt("/import")
+    const section = (await screen.findByRole("heading", { name: "Add existing library folder" })).closest("section")!
+    await user.click(within(section).getByRole("button", { name: "Choose library folder…" }))
+    await user.click(await within(section).findByRole("button", { name: "Add and index" }))
+    expect(await screen.findByText(m.action_failure_no_stable_folder_id())).toBeInTheDocument()
+    await user.click(await within(section).findByRole("button", { name: m.import_instead_of_library_folder() }))
+    const chooseFolder = screen.getByRole("heading", { name: m.import_choose_folder_title() }).closest("section")!
+    expect(await within(chooseFolder).findByText(m.import_chosen_folder())).toBeInTheDocument()
+  })
+
   it("reads a saved source on a pulled card as Offline and blocks Preview, then Online again once it is back (STO-IMP-AC-15)", async () => {
     let mounted = true
     const saved = () => [{ id: "src-1", name: "Card-1 source", path: encode("/Volumes/Card-1"), lastImportedAt: null, createdAt: "2026-10-01T00:00:00Z", availability: mounted ? "available" : "offline" }]
@@ -1015,6 +1034,46 @@ describe("Session intake", () => {
     expect(screen.queryByText(m.session_no_target_chosen())).toBeNull()
   })
 
+  it.each([[false], [true]])("confirms the Target for the same object and night in one step (unticked: %s)", async (untick) => {
+    const withObject = (id: string, key: string, object: string): LibrarySession_Serialize => {
+      const base = librarySession()
+      const session = { ...base.detail.summary.session, id, key }
+      return { ...base, detail: { ...base.detail, summary: { ...base.detail.summary, session }, assets: [{ id: `a-${id}`, effective: { raw: {}, object } }] } } as unknown as LibrarySession_Serialize
+    }
+    const night = (filter: string) => `capture-v1|type=light|night=2026-09-12@date-loc-noon|filter=${filter}|exposure_s=300`
+    const SECOND = "22222222-2222-2222-2222-222222222222"
+    const THIRD = "33333333-3333-3333-3333-333333333333"
+    const OTHER_NIGHT = "44444444-4444-4444-4444-444444444444"
+    const reads = new Map([
+      [SESSION_ID, withObject(SESSION_ID, night("Ha"), "NGC 7000")],
+      [SECOND, withObject(SECOND, night("OIII"), "ngc  7000")],
+      [THIRD, withObject(THIRD, night("L"), "M 31")],
+      [OTHER_NIGHT, withObject(OTHER_NIGHT, night("Ha").replace("09-12", "09-13"), "NGC 7000")],
+    ])
+    const associated: unknown[] = []
+    mockHost((command, args) => {
+      if (command === "library_session") return reads.get((args as { sessionId: string }).sessionId)
+      if (command === "library_list_sessions") return [...reads.values()].map((r) => r.detail.summary)
+      if (command === "pix_session_intake") return admission()
+      if (command === "library_associate_target") {
+        associated.push(args)
+        return []
+      }
+      return null
+    })
+    const { user } = renderAt(`/sessions/${SESSION_ID}?step=target`)
+    // Only the same-object, same-night session is offered; the other object and the other night are not.
+    const second = await screen.findByRole("checkbox", { name: new RegExp("OIII") })
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1)
+    expect(second).toBeChecked()
+    if (untick) await user.click(second)
+    await user.click(await screen.findByRole("button", { name: m.session_confirm_target() }))
+    await waitFor(() => expect(associated).toHaveLength(1))
+    const own = { sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 7 }
+    const sibling = { sessionId: SECOND, groupingRevision: 4, decisionRevision: 7 }
+    expect(associated).toEqual([{ expected: untick ? [own] : [own, sibling], targetId: "t-ngc7000" }])
+  })
+
   it("words the Target's centre in the field apart from the pointing inside the Target (D-W124)", async () => {
     const read = librarySession()
     const [assessment] = read.targetAssessments
@@ -1028,6 +1087,42 @@ describe("Session intake", () => {
     const evidence = `${m.session_evidence_centre_in_field()} · ${m.session_evidence_pointing_unqualified()}`
     expect(await screen.findByText(evidence)).toBeInTheDocument()
     expect(screen.queryByText(m.session_evidence_pointing(), { exact: false })).toBeNull()
+  })
+
+  it("words a part of a large object, and offers a custom Target when nothing is in the field", async () => {
+    const read = librarySession()
+    const [assessment] = read.targetAssessments
+    const part = { ...read, targetAssessments: [{ ...assessment, state: "needs_review", evidence: [{ kind: "coverage", cover: 0.05, fill: 0.99, part: true }] }] } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return part
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_evidence_coverage_part({ cover: "5%" }))).toBeInTheDocument()
+    cleanup()
+    const empty = { ...read, targetAssessments: [] } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return empty
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_custom_target_none())).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: m.session_custom_target() })).toBeInTheDocument()
+  })
+
+  it("names the OBJECT in the empty Target table instead of saying No OBJECT when the frames have one", async () => {
+    const read = librarySession()
+    const named = { ...read, targetAssessments: [], detail: { ...read.detail, assets: [{ id: "a-1", effective: { raw: {}, object: "NGC 6334" } }] } } as unknown as LibrarySession_Serialize
+    mockHost((command) => {
+      if (command === "library_session") return named
+      if (command === "pix_session_intake") return admission()
+      return null
+    })
+    renderAt(`/sessions/${SESSION_ID}?step=target`)
+    expect(await screen.findByText(m.session_object_is({ object: "NGC 6334" }))).toBeInTheDocument()
+    expect(screen.queryByText(m.session_no_object())).toBeNull()
   })
 
   it("shows the recorded and the corrected Target in a Corrections table (LIB-FR-20)", async () => {
@@ -1136,7 +1231,7 @@ describe("Session intake", () => {
     expect(confirmed[1]).toEqual({ expected: [{ sessionId: SESSION_ID, groupingRevision: 4, decisionRevision: 8 }], equipmentId: "rig-esprit" })
   })
 
-  it("says where rigs are added when none is saved, and confirms nothing", async () => {
+  it("says no rig is saved, and confirms nothing", async () => {
     mockHost((command) => {
       if (command === "library_session") return rigSession()
       if (command === "pix_session_intake") return rigStep()
@@ -1145,9 +1240,6 @@ describe("Session intake", () => {
     })
     renderAt(`/sessions/${SESSION_ID}?step=rig`)
     expect(await screen.findByText(m.rigs_none_saved())).toBeInTheDocument()
-    // Settings › Equipment is not registered here, so the line names it without linking.
-    expect(screen.getByText(m.rigs_add_in_settings())).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: m.rigs_add_in_settings() })).toBeNull()
     expect(screen.queryByRole("combobox", { name: m.session_choose_a_rig() })).toBeNull()
     expect(screen.getByRole("button", { name: m.session_confirm_rig() })).toHaveAttribute("aria-disabled", "true")
   })
@@ -2342,14 +2434,14 @@ describe("Sessions › Add to Project reads each session's current Target", () =
     return added
   }
 
-  async function openAdd() {
+  async function openAdd(count = 2) {
     const { user } = renderAt("/sessions")
     const rows = (await screen.findAllByRole("rowheader")).map((cell) => cell.closest("tr") as HTMLElement)
     expect(rows).toHaveLength(2)
     for (const row of rows) await user.click(within(row).getByRole("checkbox"))
     await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.session_add_to_project()}`) }))
     const dialog = await screen.findByRole("dialog")
-    return { user, add: await within(dialog).findByRole("button", { name: m.sessions_add_count({ count: 2 }) }) }
+    return { user, add: await within(dialog).findByRole("button", { name: m.sessions_add_count({ count }) }) }
   }
 
   it("adds a session whose Target only the pointing resolves, on that Target", async () => {
@@ -2402,12 +2494,13 @@ describe("Sessions › Add to Project reads each session's current Target", () =
     expect(added[0]).toMatchObject({ session: { sessionId: S4, decisionRevision: 8 } })
   })
 
-  it("keeps Add unavailable while a selected session has no Target at all", async () => {
+  it("adds the selected session that has a Target and leaves out the one with no Target at all (F-28)", async () => {
     const added = host({ [S4]: null, [S5]: T_CONFIRMED })
-    const { user, add } = await openAdd()
-    await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "true"))
+    const { user, add } = await openAdd(1)
+    await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
     await user.click(add)
-    expect(added).toHaveLength(0)
+    await waitFor(() => expect(added).toHaveLength(1))
+    expect((added[0] as { sessions: unknown[] }).sessions).toEqual([expect.objectContaining({ sessionId: S5, targetId: T_CONFIRMED })])
   })
 })
 

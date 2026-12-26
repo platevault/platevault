@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Equipment, GoalTemplate, LookupSettingsRecord, TargetsSearchResult, TargetsSearchResults } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
+import { type AddRigProps, AddRigProvider } from "@/app/add-rig"
 import { setLocale } from "@/app/preferences"
 import { m } from "@/lib/i18n"
 import { NewProjectDialog } from "./new-project-dialog"
@@ -32,8 +33,11 @@ const rig = (id: string, name: string): Equipment => ({
 })
 const RIGS = [rig("rig-esprit", "Esprit 100"), rig("rig-redcat", "RedCat 51")]
 
-/** The dialog at `/`, with `/settings/equipment` registered only when `withEquipmentSettings`. */
-function renderDialog({ withEquipmentSettings = false, onOpenChange = () => undefined, onCreated }: { withEquipmentSettings?: boolean; onOpenChange?: (open: boolean) => void; onCreated?: (id: string, revision: number, name: string) => void } = {}) {
+/** A stand-in for the shell's rig overlay control (app/add-rig.tsx): a button that "saves" a rig. */
+const ADD_RIG_STUB = ({ onCreated }: AddRigProps) => <button type="button" onClick={() => onCreated("rig-redcat")}>Add a rig (stub)</button>
+
+/** The dialog at `/`, with `/settings/equipment` registered only when `withEquipmentSettings`, and the shell's rig overlay control only when `withAddRig`. */
+function renderDialog({ withEquipmentSettings = false, withAddRig = false, onOpenChange = () => undefined, onCreated }: { withEquipmentSettings?: boolean; withAddRig?: boolean; onOpenChange?: (open: boolean) => void; onCreated?: (id: string, revision: number, name: string) => void } = {}) {
   const root = createRootRoute()
   const routes = [
     createRoute({ getParentRoute: () => root, path: "/", component: () => <NewProjectDialog open onOpenChange={onOpenChange} onCreated={onCreated} /> }),
@@ -43,7 +47,13 @@ function renderDialog({ withEquipmentSettings = false, onOpenChange = () => unde
   const router = createRouter({ routeTree: root.addChildren(routes), history: createMemoryHistory({ initialEntries: ["/"] }) })
   render(
     <QueryClientProvider client={createQueryClient()}>
-      <RouterProvider router={router} />
+      {withAddRig ? (
+        <AddRigProvider control={ADD_RIG_STUB}>
+          <RouterProvider router={router} />
+        </AddRigProvider>
+      ) : (
+        <RouterProvider router={router} />
+      )}
     </QueryClientProvider>,
   )
   return { router, user: userEvent.setup() }
@@ -170,6 +180,18 @@ describe("New Project", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/projects/p-new"))
   })
 
+  it("clicking a rig's name, not only its box, ticks it (F-30)", async () => {
+    host()
+    const { user } = renderDialog()
+    const box = await screen.findByRole("checkbox", { name: "RedCat 51" })
+    expect(box).not.toBeChecked()
+    // The label's own text node: the pointer lands on the text, never on the box.
+    await user.click(screen.getByText("RedCat 51", { selector: "label *, label" }))
+    expect(box).toBeChecked()
+    await user.click(screen.getByText("RedCat 51", { selector: "label *, label" }))
+    expect(box).not.toBeChecked()
+  })
+
   it("asks before dropping a typed draft on Escape, and keeps it on Cancel", async () => {
     host()
     const closed: boolean[] = []
@@ -220,24 +242,64 @@ describe("New Project", () => {
     expect(created).toEqual([])
   })
 
-  it("says where rigs are added when none is saved, as text while Settings › Equipment is not registered, and creates nothing", async () => {
+  it("says no rig is saved, and creates nothing", async () => {
     const created = host(() => [])
     const { user } = renderDialog()
     expect(await screen.findByText(m.rigs_none_saved())).toBeInTheDocument()
-    expect(screen.getByText(m.rigs_add_in_settings())).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: m.rigs_add_in_settings() })).toBeNull()
     expect(screen.queryByRole("checkbox")).toBeNull()
     await nameIt(user)
     await pickSubject(user)
     expect(createButton()).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByRole("status")).toHaveTextContent(m.project_rig_required())
+    expect(within(screen.getByRole("status")).queryByRole("link")).toBeNull()
     await user.click(createButton())
     expect(created).toEqual([])
   })
 
-  it("links to Settings › Equipment once that route is registered", async () => {
+  it("puts the rig form overlay trigger in the reason when no rig exists, and the status region holds it", async () => {
     host(() => [])
-    renderDialog({ withEquipmentSettings: true })
-    expect(await screen.findByRole("link", { name: m.rigs_add_in_settings() })).toHaveAttribute("href", "/settings/equipment")
+    const { user } = renderDialog({ withAddRig: true, withEquipmentSettings: true })
+    await nameIt(user)
+    await pickSubject(user)
+    const note = screen.getByRole("status")
+    expect(note).toHaveTextContent(m.project_rig_required())
+    expect(within(note).getByRole("button", { name: "Add a rig (stub)" })).toBeInTheDocument()
+    expect(within(note).queryByRole("link")).toBeNull()
+  })
+
+  it("falls back to a link to Settings › Equipment in the reason when the shell supplies no overlay and the route is registered", async () => {
+    host(() => [])
+    const { user } = renderDialog({ withEquipmentSettings: true })
+    await nameIt(user)
+    await pickSubject(user)
+    const note = screen.getByRole("status")
+    expect(note).toHaveTextContent(m.project_rig_required())
+    expect(within(note).getByRole("link", { name: m.rigs_add_one() })).toHaveAttribute("href", "/settings/equipment")
+  })
+
+  it("offers no add-a-rig control in the reason when a rig exists", async () => {
+    host()
+    const { user } = renderDialog({ withAddRig: true, withEquipmentSettings: true })
+    await nameIt(user)
+    await pickSubject(user)
+    const note = screen.getByRole("status")
+    expect(note).toHaveTextContent(m.project_rig_required())
+    expect(within(note).queryByRole("button")).toBeNull()
+    expect(within(note).queryByRole("link")).toBeNull()
+  })
+
+  it("announces the reason politely from a region that exists before the reason does, and clears it once a rig is ticked", async () => {
+    host()
+    const { user } = renderDialog()
+    const note = await screen.findByTestId("create-blocked-reason")
+    expect(note).toHaveAttribute("role", "status")
+    expect(note).toBeEmptyDOMElement()
+    await nameIt(user)
+    await pickSubject(user)
+    expect(screen.getByTestId("create-blocked-reason")).toBe(note)
+    expect(note).toHaveTextContent(m.project_rig_required())
+    await user.click(await screen.findByRole("checkbox", { name: "RedCat 51" }))
+    expect(note).toBeEmptyDOMElement()
   })
 
   it("words a failed rig read with Retry, and offers the rigs once a retry reads them", async () => {

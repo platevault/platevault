@@ -494,6 +494,33 @@ fn binning_normalizes_to_nxn() {
 // ── Observing night (R-18) ────────────────────────────────────────────────
 
 #[test]
+fn one_night_does_not_split_at_midnight() {
+    let cfg = GroupingConfig::default_for(FrameType::Light);
+    let mut before = light_meta();
+    before.date_loc = Some("2025-10-17T23:30:00".to_owned());
+    let mut after = light_meta();
+    after.date_loc = Some("2025-10-18T00:30:00".to_owned());
+    let (a, b) = (group_file(&before, &cfg).key.0, group_file(&after, &cfg).key.0);
+    assert!(a.contains("night=2025-10-17"), "{a}");
+    assert_eq!(a, b, "23:30 and 00:30 are one night");
+}
+
+#[test]
+fn date_obs_fallback_uses_the_site_zone() {
+    let mut cfg = GroupingConfig::default_for(FrameType::Light);
+    cfg.site_time_zone = Some("Australia/Sydney".to_owned());
+    let mut m = light_meta();
+    m.date_loc = None;
+    // 15:00Z on Dec 22 is 02:00 Dec 23 in Sydney (+11): night of Dec 22.
+    m.date_obs = Some("2026-12-22T15:00:00".to_owned());
+    assert!(group_file(&m, &cfg).key.0.contains("night=2026-12-22"));
+    // 02:00Z on Dec 22 is 13:00 Dec 22 in Sydney: night of Dec 22 as well,
+    // while UTC would name Dec 21.
+    m.date_obs = Some("2026-12-22T02:00:00".to_owned());
+    assert!(group_file(&m, &cfg).key.0.contains("night=2026-12-22"));
+}
+
+#[test]
 fn observing_night_prefers_date_loc_date_portion() {
     let cfg = GroupingConfig::default_for(FrameType::Light);
     let key = group_file(&light_meta(), &cfg).key.0;

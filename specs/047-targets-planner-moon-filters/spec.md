@@ -330,9 +330,9 @@ by soonest-next-opposition.
   Every filter has 1 to 8 passbands; there is no class-only fallback and no
   unmapped-filter rule. A passband list integrates as one filter: the
   composite multiplier of a duo-band is the integral over its two passbands.
-  The per-band Lorentzian curves (FR-009, FR-010) are a separate mode that
-  reads the seven fixed bands, which are derived from the passbands (FR-010c);
-  they are not the model's input.
+  The per-band Lorentzian curves (FR-009, FR-010) are a per-band and per-filter
+  override (FR-030) that reads the seven fixed bands, which are derived from the
+  passbands (FR-010c); they are not the model's input.
 - **FR-010b** (standard passbands and filters, D-W183): Standard passbands and
   standard filters are typed constants in one registry module of
   `platevault-model`, exported to TypeScript through the bindings like the other
@@ -387,8 +387,9 @@ by soonest-next-opposition.
   labels "broadband OK", "narrowband only" and "avoid tonight" (FR-009a), the
   Targets filter on them (FR-011) and the presets "Best tonight (broadband)" and
   "Narrowband (Moon up)" (spec 072 PLAN-TGT-FR-09) name a set of bands that are
-  viable tonight, over the seven fixed bands (in physics mode a band is viable
-  when its window has usable samples, FR-029). They are
+  viable tonight, over the seven fixed bands (for a band graded by physics a band is viable
+  when its window has usable samples, FR-029; for one under a curve override,
+  FR-030, when the curve passes). They are
   band-set wording, not a stored or shown filter class, and they stay. Each filter shows a read-only passband
   summary built from the display names of its passbands, for example "Ha 7 nm +
   OIII 7 nm" or "L 400 to 700 nm". A derived class (broadband when the widest
@@ -485,7 +486,8 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   moonless sky, where `m` is the scattered-moonlight photon flux and `s` the
   dark-sky photon flux, each integrated over the passbands (overlaps merged,
   the integration step in the registry, `integration_step_nm`). It is
-  sky-limited and independent of the Target and the camera; help text says "up
+  sky-limited and independent of the Target; it takes the camera type and, for a
+  colour camera, the Bayer channel response (FR-033). Help text says "up
   to" and that a colour camera on a single-line Target can do better or worse.
   Moonlight follows Krisciunas and Schaefer 1991 (PASP 103, 1033) for the V band
   and the wavelength shape in the registry (Rayleigh and Mie weights, solar
@@ -545,7 +547,8 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   default with a Settings field, none hardcoded: the amber stop, the red stop,
   the not-possible limit, the not-possible separation, the usable limit (FR-029), the
   low-confidence separation and Moon altitude (FR-027), the sample interval,
-  the Moon model (FR-030) and the opposition surge switch (FR-032). Settings >
+  and the opposition surge switch (FR-032). The curve overrides of FR-030 are
+  not thresholds: they are per-band and per-filter flags beside the curves. Settings >
   Target Planner > Moon holds them as library defaults, a Project overrides each
   field and resets it to the library value, in the same shape as the per-band
   curves (spec 063 FR-044b). Each field is validated against its registry range and the order `1 < amber <
@@ -570,8 +573,10 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   the share of dark time that is Not possible. The best window of the altitude
   graph stays marked. A Target card shows the strip for the Target's best
   filter: the filter of the selected rig with the lowest median `M` over the
-  window (ties go to the first filter in the rig's order). The Target page shows
-  it for every filter of the selected rig.
+  window (ties go to the first filter in the rig's order); a filter graded by
+  curve (FR-030) has no `M` and is not a candidate, and when every filter of the
+  rig is graded by curve the card shows no strip. The Target page shows
+  it for every filter of the selected rig that is graded by physics.
 - **FR-029** (composition with the window grade): A sample is usable when it
   is not Not possible and `M` is at or below the usable limit of the registry. The curved window is the stretch of usable samples; the Moon-free
   window is unchanged; the night grade keeps its words (good, marginal, poor) and
@@ -583,24 +588,42 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   nothing and ranks nothing in this spec. A window can read good while a cell
   inside it reads 2.9x; the strip shows that. AC: given a Moon-free window of 8
   hours of which 6 hours are usable, the grade is good; given 5.9 hours, marginal;
-  given none, poor. In curve mode (FR-030) the window
-  is computed as before, and the strip and the yield are not shown.
-- **FR-030** (curve mode, import and export): The Lorentzian curve of FR-009
-  stays as a second Moon model, "Curve", chosen by the Moon model setting
-  (physics by default; one global switch, `curve_mode_scope`, default pending
-  the owner; a per-band override is the alternative and a later change), as the format of Target Scheduler (Classic Separation 0
-  to 180, Width 1 to 14), ACP (MoonAvoid distance and width) and Voyager. In
-  curve mode the planner behaves as it did before this spec, with the defaults of
-  the data-model "Default table", which apply to curve mode only. The bands come from the
-  filter's passbands (FR-010c). Export fits `(distance, width)` per band at the
+  given none, poor. For a filter graded by curve (FR-030) the window
+  is computed as before, and the strip and the yield are not shown for that filter.
+- **FR-030** (curve override, import and export; amended 2026-12-24, owner Q10,
+  bead `astro_plan-x39a3.9`): The Lorentzian curve of FR-009 is an override of the
+  physical model, set per band and per filter. There is no global Moon model
+  switch and no `moon_model` setting: physics is the model, and a curve replaces it
+  only where the user chose that. The curve is also the format of Target
+  Scheduler (Classic Separation 0 to 180, Width 1 to 14), ACP (MoonAvoid distance
+  and width) and Voyager. Two flags, both default off, choose the scope:
+  (a) a band override on one of the seven bands (library setting, spec 063
+  FR-044), and (b) a filter override on one filter record (`curve_override`, spec
+  072 PLAN-EQ-FR-01). A filter is graded by curve when its filter override is on,
+  or when it maps to at least one band (FR-010c) and every band it maps to has its
+  band override on; a filter with several mapped bands then takes the strictest
+  (largest) required separation (FR-020). Every other filter is graded by the
+  physical model. A filter that maps to no band (Hβ, ArIII) has no curve, so its
+  filter override cannot be turned on. Moon rules are then per filter: two filters
+  of one rig can be graded by different models in the same night. A curve-graded
+  filter behaves as it did before this spec, with the defaults of the data-model
+  "Default table", which apply to curve-graded filters only; it shows a pill and no
+  multiplier, strip or Moon yield. The physical model never reads a curve and a
+  curve never reads `M`. Export fits `(distance, width)` per band at the
   red stop for the user's site and prints the fit error (2° to 4° rms when the
   contour stays under 120°); when the contour saturates, export writes 180/14
   and says so. Import keeps the imported `(distance, width)` as that band's
-  curve, in curve mode, with no migration of stored curves. AC: given a Target
-  Scheduler profile with Ha 60/7, when the user imports it, then the Ha curve is
-  60/7 and the Moon model setting is unchanged; given the default red stop and
+  curve and turns on that band's override, and nothing else: the other bands, every
+  filter override and the physical model are unchanged, with no migration of stored
+  curves. Resetting a band's curve to the library default keeps its override flag;
+  turning the flag off returns the band to physics and keeps the stored curve. AC:
+  given a Target Scheduler profile with Ha 60/7, when the user imports it, then
+  the Ha curve is 60/7, the Ha override is on, every other band stays on physics,
+  and an OIII filter still shows a multiplier; given the default red stop and
   SQM 21.0, when the user exports Ha, then the file reads 180/14 and the dialog
-  says the contour saturated.
+  says the contour saturated; given a duo-band filter mapped to Ha and OIII with
+  only the Ha override on, then it is graded by physics, and with both on, by the
+  strictest of the two curves.
 - **FR-031** (what Rust owns): `skymath` gets the wavelength-continuous
   functions: `moon_photons(lambda_nm, geometry, params)` (Krisciunas and
   Schaefer V band plus the spectral shape and the Fraunhofer table),
@@ -617,10 +640,55 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   Narrowband agrees with the ESO SkyCalc model to about 15 % and has no measured
   check, so plan for 40 %. Golden rows for OIII are marked `unverified` because
   the OIII dark sky at 0.57 of V is unconfirmed. The opposition surge term
-  (-0.35 mag x exp(-alpha / 6°)) is an optional setting, off by default: SAAO
-  data support it and DECam and BASS data do not. Not verified in this spec and
+  (-0.35 mag x exp(-alpha / 6°)) stays OFF in v1 (owner Q7, 2026-12-24): SAAO
+  data give +0.13 mag V near full Moon and DECam, BASS and Mosaic give -0.17 g
+  and -0.24 r, so the sign is open. The switch stays as it is, default off, and
+  no default changes until the owner's own session backgrounds settle the sign
+  (`astro_plan-oguj3`); the term's final form is the future bead
+  `astro_plan-x39a3.13`. Lamp lines (HPS sodium 589 nm, mercury) are out of v1:
+  the sky is the natural spectrum scaled to the site's SQM, and a site-declared
+  lamp-line input is the future bead `astro_plan-x39a3.12`, which needs a verified
+  lamp spectrum first. Not verified in this spec and
   tracked by `astro_plan-x39a3.2`: the widths of unverified filter constants,
   the sky continuum at 589 to 713 nm, and the airglow cluster near 655.4 nm.
+- **FR-033** (camera type and Bayer channel response; added 2026-12-24, owner
+  Q5, bead `astro_plan-x39a3.10`): `moon_penalty` takes the camera as an input:
+  `CameraResponse::Mono` or `CameraResponse::Osc { channels: [R, G, B] }`, where
+  each channel has a response `r_c(λ)` (a registry constant, below) and a pixel
+  share `n_c` (1 : 2 : 1 for an RGGB mosaic, the two green pixels counted as one
+  channel). The camera type comes from the rig's camera (spec 072 PLAN-EQ-FR-02;
+  the camera model already holds Mono or OSC, `astro_plan-zn7r1`). Mono is the
+  single channel `r(λ) = 1`, `n = 1`, so every mono value of FR-022 is unchanged.
+  For an OSC camera, per channel `c`, `s_c` and `m_c` are the dark-sky and
+  moonlight photon fluxes of FR-022 integrated over the passbands and weighted
+  by `r_c(λ)`. The filter-only signal is a flat spectrum across the passbands,
+  `S_c = ∫ r_c(λ) dλ` over the passbands (overlaps merged); no Target line
+  table is read (that is the post-v1 refinement, FR-034). The multiplier is the
+  optimal channel combination:
+  `M = [Σ_c n_c S_c² / s_c] / [Σ_c n_c S_c² / (s_c + m_c)]`. A channel with
+  `S_c = 0` contributes nothing, and when every `S_c` is 0 the rig has no usable
+  channel and the readout says so instead of a number. The three response
+  curves are one registry constant in `platevault-model` (like the standard
+  passbands, ADR 0012), exported through the bindings, with the source named
+  beside them; v1 ships the Gaussian proxies of the design note (B 465 nm,
+  σ 35 nm; G 535 nm, σ 40 nm; R 610 nm, σ 50 nm), marked `unverified`, because no
+  measured sensor curve was fetched. A per-camera measured response is not in
+  v1. The same `M` feeds the ramp, the hard stop, the strip, the window grade and
+  the Moon yield (FR-023 to FR-029). The curve override of FR-030 is independent
+  of the camera. AC: given a mono camera, every golden row of the data-model is
+  unchanged; given an OSC camera with an L UV/IR-cut filter at full Moon 60°
+  and SQM 21.0, `M` is within 5 % of 11.2 (design note section 3.3, the one
+  target-independent row); given an OSC camera and a duo-band 7 nm filter, `M`
+  differs from the mono composite of 10.9 and lies between the Ha-dominated
+  (7.2) and planetary-nebula (17.6) values of that table; those rows depend on
+  the Target, so the exact value is pinned by a golden row from the reference
+  implementation, not by the table. The bead's wording "matches the design
+  3.3 table within 5 percent" cannot hold for the duo rows, which need a Target;
+  this is raised on `astro_plan-x39a3.10`.
+- **FR-034** (target refinement, post-v1; defined 2026-12-24, bead
+  `astro_plan-x39a3.11`): Not part of v1. The definition is in
+  [`target-refinement.md`](./target-refinement.md). With refinement off, which is
+  the only v1 state, every number of FR-022 to FR-033 is unchanged.
 
 ### Key Entities
 
@@ -693,8 +761,8 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   narrowband") does NOT influence Track A guidance — galaxies are handled
   naturally by reading the L/R/G/B pills; no target-type auto-modulation.
   (Amended 2026-12-23, D-W183: the physical penalty reads the filter's
-  passbands, FR-010a and FR-022, and the Lorentzian guidance above is curve
-  mode, FR-030; there is still no per-target selector.)
+  passbands, FR-010a and FR-022, and the Lorentzian guidance above is the
+  per-band and per-filter curve override, FR-030; there is still no per-target selector.)
 - **Fixed filter vocabulary**: the band set is the fixed broadband set
   L/R/G/B and narrowband set Ha/SII/OIII; it is not derived from the user's
   actual filter inventory in session metadata.

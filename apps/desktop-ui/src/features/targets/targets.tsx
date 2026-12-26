@@ -41,8 +41,9 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { type ActionResult, library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ListOperationRow, ListPopover, ListRows } from "@/components/app/status-bar"
@@ -50,7 +51,7 @@ import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts
 import { ActionError, EmptyState, type PageNotice, TableSkeleton, UnknownValue } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
 import { NightPicker, SitePicker } from "@/components/app/pickers"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureText } from "@/components/app/run-result"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
@@ -61,7 +62,7 @@ import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/for
 import { WhyGuidance } from "@/components/domain/why-guidance"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { favouriteAction, planAction, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite, useEffectiveCriteria } from "./queries"
@@ -113,6 +114,7 @@ function cleaned(search: SearchParams): SearchParams {
 export function TargetsPage() {
   const m = useMessages()
   const navigate = useNavigate()
+  const AddSite = useAddPrerequisite("site")
   const client = useQueryClient()
   const search = useSearch({ strict: false }) as SearchParams
   const shared = usePlanningSite()
@@ -294,6 +296,7 @@ export function TargetsPage() {
     page: data,
     simbadSkipped: searching && (results.data?.simbad.state === "not_searched" || results.data?.simbad.state === "off"),
     onAddSite: () => void navigate({ to: "/settings/sites" }),
+    addSite: AddSite ? <AddSite /> : undefined,
   }) ?? planNotice
 
   const actions: Action[] = [{ id: "moon-limits", label: m.tonight_moon_limits(), icon: MoonStar, opensDialog: true, run: () => setDialog("moon") }]
@@ -303,7 +306,7 @@ export function TargetsPage() {
   const planRows = planWindows(plan.data).filter((r) => !kept || kept.has(r.targetId))
   if (planned) {
     const why = (action: string, reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action }), reason, blockers: [] })
-    const waiting = plan.error ? readFailure(m, plan.error) : page.error ? readFailure(m, page.error) : m.common_loading()
+    const waiting = plan.error ? readFailureText(m, plan.error) : page.error ? readFailureText(m, page.error) : m.common_loading()
     const exportLabel = m.plan_export_calendar()
     const notifyLabel = m.targets_enable_notifications()
     actions.push(
@@ -402,7 +405,7 @@ export function TargetsPage() {
             onRowClick: (h) => void result.act(hitResult(h)),
             rowLabel: (h) => h.candidate.designation,
             loading: cone.isLoading,
-            error: cone.error ? { message: readFailure(m, cone.error), onRetry: () => void cone.refetch() } : undefined,
+            error: cone.error ? { message: readFailureText(m, cone.error), onRetry: () => void cone.refetch() } : undefined,
             toolbar: { matchCount: hits.length },
             empty: named ? <EmptyState icon={Crosshair} title={m.targets_coordinates_none({ radius: formatDegrees(named.radiusDeg, 2) })} action={null} /> : <EmptyState icon={Crosshair} title={m.targets_coordinates()} action={null} />,
             columnsId: "targets-coordinates",
@@ -429,7 +432,7 @@ export function TargetsPage() {
             rowLabel: (r) => r.target.designation,
             rowActions: (r) => [{ id: r.inMyTargets ? "open" : "favourite-add", label: r.inMyTargets ? m.verb_open() : m.targets_favourite_add(), run: () => result.act(r) }],
             loading: results.isLoading,
-            error: results.error ? { message: readFailure(m, results.error), onRetry: () => void results.refetch() } : undefined,
+            error: results.error ? { message: readFailureText(m, results.error), onRetry: () => void results.refetch() } : undefined,
             toolbar: { matchCount: found.length },
             empty: <EmptyState icon={Search} title={m.targets_no_match({ query })} action={null} />,
             columnsId: "targets-search",
@@ -450,7 +453,7 @@ export function TargetsPage() {
     const emptyTitle = (review: PlanCalendarReview_Serialize) =>
       review.planned.length === 0 ? m.targets_planned_empty() : m.targets_none_suitable()
     const plannedBody = planError ? (
-      <ActionError message={readFailure(m, planError)} onRetry={retry} />
+      <ActionError message={readFailureText(m, planError)} onRetry={retry} />
     ) : pending || !plan.data || !nights ? (
       <TableSkeleton rows={2} columns={PLAN_NIGHTS} label={m.common_loading()} />
     ) : plan.data.planned.length === 0 || (kept && nights.every((n) => n.lines.length === 0)) ? (
@@ -499,7 +502,7 @@ export function TargetsPage() {
             if (column) setParams({ sort: sortParam({ column, descending: next.direction === "desc" }), saved: undefined })
           },
           loading: page.isLoading,
-          error: page.error ? { message: readFailure(m, page.error), onRetry: () => void page.refetch() } : undefined,
+          error: page.error ? { message: readFailureText(m, page.error), onRetry: () => void page.refetch() } : undefined,
           toolbar: {
             select: {
               label: m.targets_rig(),
@@ -569,6 +572,8 @@ function pageNotice(
     page: TargetsPage_Serialize | undefined
     simbadSkipped: boolean
     onAddSite: () => void
+    /** The add-site overlay, where the shell supplies one: the page keeps its place. */
+    addSite?: ReactNode
   },
 ): PageNotice | null {
   const { result } = input
@@ -595,7 +600,7 @@ function pageNotice(
       actions: <ActionButton action={{ id: "dismiss-preset", label: m.verb_dismiss(), run: input.dismissPreset }} />,
     }
   if (input.page?.planningUnavailable === "no_site")
-    return { tone: "info", title: m.targets_add_site_in_settings(), actions: <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
+    return { tone: "info", title: m.targets_add_site_in_settings(), actions: input.addSite ?? <ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: input.onAddSite }} /> }
   if (input.simbadSkipped) return { tone: "offline", title: m.targets_lookup_not_searched() }
   return null
 }

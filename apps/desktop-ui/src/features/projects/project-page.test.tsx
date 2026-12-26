@@ -398,7 +398,7 @@ describe("Apply", { timeout: TEST_MS }, () => {
   })
 
   it("shows an Apply that broke off on an error with its error, never as closed during Apply", async () => {
-    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] }
+    const error = { code: "identity_conflict" as const, identity: P, scope: null, retry: "none" as const, currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
     host({ project_apply: () => running(), project_apply_status: (): ApplyStatus_Serialize => ({ state: "stopped", progress: progress({ phase: "old_moved" }), error }) })
     const { client } = renderAt(`/projects/${P}?stage=view`)
     await screen.findByText(m.project_view_settings())
@@ -1290,6 +1290,24 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
   })
 
+  it("disables Apply with no sessions and names why", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [], captures: [] } }) })
+    renderAt(`/projects/${P}`)
+    const apply = await screen.findByRole("button", { name: `${m.project_apply()}…` })
+    await waitFor(() => expect(apply).toHaveAttribute("aria-disabled", "true"))
+    expect(apply).toHaveAccessibleDescription(expect.stringContaining(m.project_apply_needs_sessions()))
+  })
+
+  it("refuses Apply in the sheet opened from the URL when the Project has no sessions", async () => {
+    const { sent } = host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [], captures: [] } }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    const dialog = await screen.findByRole("dialog")
+    const reason = m.project_apply_needs_sessions()
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAccessibleDescription(expect.stringContaining(reason))
+    expect(sent("project_apply")).toHaveLength(0)
+  })
+
   it("sends one add call for a double click and disables Add while it is pending", async () => {
     const { sent } = host({ ...withInputs(), project_add_sessions: () => new Promise(() => {}) })
     renderAt(`/projects/${P}`)
@@ -1331,13 +1349,13 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     host({ project_inputs: () => ({ ...INPUTS, suggestions: [current] }) })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
-    // Two kinds are unsettled; the row names the first only.
-    expect(await screen.findByText(m.domain_join_choose_flats())).toBeInTheDocument()
-    expect(screen.queryByText(m.domain_join_choose_darks())).toBeNull()
+    // Two kinds are unsettled; the row names both at once (F-40).
+    const both = m.domain_join_choose_kinds({ kinds: "flats and darks" })
+    expect(await screen.findByText(both)).toBeInTheDocument()
     await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
     const add = await screen.findByRole("menuitem", { name: m.verb_add() })
     expect(add).toHaveAttribute("aria-disabled", "true")
-    expect(add).toHaveAccessibleDescription(expect.stringContaining(m.domain_join_choose_flats()))
+    expect(add).toHaveAccessibleDescription(expect.stringContaining(both))
     cleanup()
     current = { ...suggestion }
     renderAt(`/projects/${P}`)

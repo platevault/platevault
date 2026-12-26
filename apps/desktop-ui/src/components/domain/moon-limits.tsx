@@ -20,6 +20,7 @@ import type { ActionResult, Band, LibraryFailure, LibraryPlanCriteria, PlanMoonA
 import { useMessages } from "@/app/preferences"
 import { NumberField } from "@/components/app/fields"
 import { type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { conflictError } from "@/components/app/run-result"
 import { numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { CURVE_FIELDS, type CurveField, curveInvalid, DISTANCE, firstInvalidIndex, MOON_BANDS, type MoonAvoidance, type MoonAvoidanceCurve, rebaseEdits, WIDTH } from "./moon-curve"
@@ -132,6 +133,6 @@ function changedElsewhere(revision: number): LibraryFailure {
   return {
     source: "library",
     command: "planningSaveLibraryCriteria",
-    error: { code: "conflict", identity: null, scope: null, retry: "review", currentRevision: revision, successors: [], window: null, correction: null, field: null, drift: null, masterRefusal: null, refused: [] },
+    error: conflictError({ retry: "review", currentRevision: revision }),
   }
 }

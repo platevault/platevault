@@ -49,7 +49,7 @@ import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { useHomeArrangement } from "./home-order"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { byDeadline } from "./open-work-sort"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
@@ -81,7 +81,7 @@ export function HomePage() {
   const editCriteria = record ? () => setEditing(true) : undefined
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
-    dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
+    dashboard.error ? <ActionError message={readFailureText(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
   const calibration = useQuery({ ...allSessionsBrowseQuery({ status: "needs_calibration" }), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
   const work = data ? pendingWork(data) : []
   const pendingRows = pendingWithCalibration(work, calibration.data?.rows ?? [])
@@ -131,7 +131,7 @@ export function HomePage() {
       ],
       content: (
         <>
-          <LocationsTable locations={activeLocations} limit={shownLocations} loading={locations.isPending} error={locations.error ? { message: readError(m, locations.error), onRetry: () => void locations.refetch() } : undefined} follow={follow} />
+          <LocationsTable locations={activeLocations} limit={shownLocations} loading={locations.isPending} error={locations.error ? { message: readFailureText(m, locations.error), onRetry: () => void locations.refetch() } : undefined} follow={follow} />
           {data ? <JobsTable jobs={jobs} limit={shownJobs} follow={follow} /> : null}
         </>
       ),
@@ -266,7 +266,7 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
   const calibrationUnread = dashboard.topLine.needsCalibration > 0 && all.every((w) => w.kind !== "needs-calibration")
   const firstRun = dashboard.topLine.needsTarget + dashboard.topLine.notInAnyProject + dashboard.topLine.needsCalibration === 0 && all.length === 0
   const unreadEmpty = calibrationUnread && all.length === 0
-  const calibrationError = calibration.error ? { message: readError(m, calibration.error), onRetry: () => void calibration.refetch() } : undefined
+  const calibrationError = calibration.error ? { message: readFailureText(m, calibration.error), onRetry: () => void calibration.refetch() } : undefined
   return (
     <>
       <BoxTable

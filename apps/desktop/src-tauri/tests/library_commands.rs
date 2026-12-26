@@ -1018,8 +1018,9 @@ fn project_group_removal_and_view_settings_take_their_arguments() {
         project,
     );
     // An absolute processing location of this OS, so the request is valid and
-    // only the unknown Project refuses it.
-    let parent = native_path(&std::env::temp_dir().join("processing"));
+    // only the unknown Project refuses it. Not under the temp folder: on macOS
+    // that is under `/var`, a system folder the Project folder guard refuses.
+    let parent = native_path(&std::env::current_dir().unwrap().join("processing"));
     let settings = |group: &str, panel: &str| {
         json!({
             "projectId": project,

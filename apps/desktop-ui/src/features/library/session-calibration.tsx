@@ -16,7 +16,7 @@
  * raw set links to its session. A superseded or trashed session offers no write.
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ActionResult, type BetterMatch_Serialize, type ErrorResponse, type InputRef, library, type LibrarySession_Serialize, type MatchOffer_Serialize, type SessionAdmission_Serialize, type SessionCalibration_Serialize } from "@/api/ipc"
+import { type ActionResult, type BetterMatch_Serialize, type InputRef, library, type LibrarySession_Serialize, type MatchOffer_Serialize, type SessionAdmission_Serialize, type SessionCalibration_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionError, Notice } from "@/components/app/feedback"
@@ -26,7 +26,7 @@ import { type CalibrationChoice, type CalibrationSource, PIN_KINDS, type PinKind
 import { keyParts, sessionLabel, useSessionSummaries } from "@/components/domain/session-label"
 import { type MessageRef, type Messages, joinRefs, msg, verbatim } from "@/lib/i18n"
 import { homeWrite } from "./queries"
-import { readError } from "./parts"
+import { conflictError, readFailureText } from "@/components/app/run-result"
 
 /** What matching offers each kind of this session, and the inputs ranked above its pins. */
 interface SessionCalibrationOffers {
@@ -45,7 +45,7 @@ export const inputKey = (input: InputRef) => (input.form === "master" ? `master:
 
 /** The offer chosen is no longer one matching makes: refused as stale, for review, the way the library refuses a stale pick. */
 export function goneOffer(sessionId: string, generation: number): ActionResult<unknown> {
-  const error: ErrorResponse = { code: "conflict", identity: sessionId, scope: null, retry: "review", currentRevision: generation, successors: [], window: null, correction: null, field: null, drift: null, refused: [], masterRefusal: null }
+  const error = conflictError({ identity: sessionId, retry: "review", currentRevision: generation })
   return { ok: false, failure: { source: "library", command: "calibrationReassign", error } }
 }
 
@@ -166,7 +166,7 @@ export function SessionCalibration({ session, admission, label, tableLabel }: { 
         onNo={(picks) => eachPick(picks, generation, no)}
         boxed
       />
-      {failedReads.length > 0 ? <ActionError message={readError(m, failedReads[0]?.error)} onRetry={() => failedReads.forEach((read) => void read.refetch())} /> : null}
+      {failedReads.length > 0 ? <ActionError message={readFailureText(m, failedReads[0]?.error)} onRetry={() => failedReads.forEach((read) => void read.refetch())} /> : null}
       {admission.calibration.matchingPending ? <Notice tone="info" title={m.session_matching_pending()} /> : null}
     </>
   )

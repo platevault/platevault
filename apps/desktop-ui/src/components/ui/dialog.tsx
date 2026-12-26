@@ -9,11 +9,11 @@ import { XIcon } from "lucide-react"
 
 /**
  * Dialog widths (plan §3.1 `dialog.w-sm|md|lg`): 24rem for short forms, 32rem
- * for confirms and most forms, 42rem for file lists and tables. Below `sm` a
+ * for confirms and most forms, 42rem for file lists, 72rem for wide tables. Below `sm` a
  * dialog takes the viewport less its margin. U1's tokens give the same widths
  * as `max-w-dialog-*`; once they land, this map is the one place to switch.
  */
-const DIALOG_WIDTH = { sm: "sm:max-w-sm", md: "sm:max-w-lg", lg: "sm:max-w-2xl" } as const
+const DIALOG_WIDTH = { sm: "sm:max-w-sm", md: "sm:max-w-lg", lg: "sm:max-w-2xl", xl: "sm:max-w-6xl" } as const
 
 type DialogSize = keyof typeof DIALOG_WIDTH
 

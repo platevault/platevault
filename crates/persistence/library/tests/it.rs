@@ -51,6 +51,8 @@ mod equipment_inventory;
 
 #[path = "equipment_records.rs"]
 mod equipment_records;
+#[path = "filter_aliases.rs"]
+mod filter_aliases;
 
 #[path = "equipment_submissions.rs"]
 mod equipment_submissions;
@@ -99,6 +101,9 @@ mod projects;
 
 #[path = "reader_load.rs"]
 mod reader_load;
+
+#[path = "results_retired.rs"]
+mod results_retired;
 
 #[path = "rig_versions.rs"]
 mod rig_versions;

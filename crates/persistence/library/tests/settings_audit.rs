@@ -478,6 +478,7 @@ const NOT_SETTINGS: &[&str] = &[
     "calibration_decisions",
     "calibration_processes",
     "catalog_meta",
+    "project_folder_default",
     "copy_links",
     "correction_previews",
     "corrections",
@@ -630,6 +631,10 @@ const ROW_WRITERS: &[(&str, &str)] = &[
 /// snapshot leaves out). Their callers are not checked.
 const OPEN_OR_OBSERVED: &[(&str, &str)] = &[
     ("seed_library", "seeds the criteria row at open"),
+    (
+        "retire_results_locations",
+        "retires the dropped Results role's locations at open (LIB-FR-32)",
+    ),
     ("mark_location_unavailable", "scan-observed availability, not a setting"),
     ("set_location_unavailable", "scan-observed availability, not a setting"),
     ("mark_location_observed", "scan-observed availability, not a setting"),

@@ -1137,3 +1137,19 @@ fn a_linux_volume_id_follows_the_uuid_mapped_to_the_device_number() {
     map("77ee-new", "/dev/full");
     assert_eq!(id(), None, "a device with no UUID link has no native id");
 }
+
+/// exFAT has no remount-stable folder ID: the refusal stays `identity_conflict`
+/// and carries a typed reason, so the Add library folder dialog can explain it
+/// and offer Import (astro_plan-lly9a).
+#[test]
+fn an_exfat_root_is_refused_with_the_typed_no_stable_folder_id_reason() {
+    use crate::testing::volumes::{on, VolumeSpec};
+    let folder = tempfile::tempdir().unwrap();
+    let _guard = on(folder.path(), VolumeSpec::removable("USB-9"));
+    let Err(refused) = observe(folder.path(), &OsVolumes) else { panic!("exFAT cannot be a root") };
+    assert_eq!(refused.code(), platevault_model::LibraryErrorCode::IdentityConflict);
+    assert_eq!(
+        refused.response(None, None).identity_reason,
+        Some(platevault_model::IdentityConflictReason::NoStableFolderId)
+    );
+}
