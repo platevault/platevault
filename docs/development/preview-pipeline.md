@@ -34,11 +34,17 @@ The auto stretch is the median-based MTF stretch (PIX-FR-26): shadows clip at th
 - f32 planes of 1,000,000 samples or more (`STATS_EXACT_BELOW`): minimum, maximum and counts are exact. The median and MAD come from a strided sample of about 600,000 samples (`stats_sample_step`, odd and not a multiple of the row length), never fewer than 500,000 valid samples (`STATS_SAMPLE_MIN`).
 - f32 planes under 1,000,000 samples: every sample.
 
-The target bound for a sampled value is a median within 0.01 MAD of the exact median, a MAD within 2 % of the exact MAD, and no preview gray level off by more than one step. The 2 % MAD bound is chosen, not measured. The benchmark bead confirms or revises it on real frames.
+A sampled value has three target bounds:
+
+- The median is within 0.01 MAD of the exact median.
+- The MAD is within 2 % of the exact MAD.
+- No preview gray level is off by more than one step.
+
+The 2 % MAD bound is chosen, not measured. The benchmark bead confirms or revises it on real frames.
 
 ## Budget
 
-The budget is a set of targets, not measured facts (PIX-FR-29). The reference is a 6248 x 4176 frame to a 1562 x 1044 tile on a quiet 4-thread pool.
+The budget lists targets (PIX-FR-29). No stage figure is a measurement. The reference is a 6248 x 4176 frame to a 1562 x 1044 tile on a quiet 4-thread pool.
 
 | Stage | u16 (ms) | f32 (ms) |
 | --- | --- | --- |
@@ -47,7 +53,7 @@ The budget is a set of targets, not measured facts (PIX-FR-29). The reference is
 | Bin and stretch | 30 | 50 |
 | Total | about 75 | about 130 |
 
-250 ms is the line the guard flags. The colour figures are estimates on top of these.
+The benchmark guard flags a run above its budget of 250 ms. The colour figures are estimates on top of these.
 
 ## Benchmark
 
