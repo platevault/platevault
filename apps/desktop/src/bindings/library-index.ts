@@ -4502,15 +4502,20 @@ export type BalanceUnit = "seconds" | "frames";
 /**  A band a filter passes, in the order the Targets Filters strip lists them. */
 export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
 
+/**  One band's fitted curve, as export writes it. */
 export type BandCurveFit = {
 	band: Band,
 	distanceDeg: number,
 	widthDays: number,
-	/**  The root-mean-square gap between the fitted curve and the physical
-	 *  contour, in degrees; absent when the contour saturated. */
+	/**
+	 *  The root-mean-square gap between the fitted curve and the physical
+	 *  contour, in degrees; absent when the contour saturated.
+	 */
 	fitErrorDeg: number | null,
-	/**  The contour at full Moon is too wide to fit: the curve is the registry's
-	 *  saturated curve, and the dialog says so. */
+	/**
+	 *  The contour at full Moon is too wide to fit: the curve is the registry's
+	 *  saturated curve, and the dialog says so.
+	 */
 	saturated: boolean,
 };
 
@@ -6225,6 +6230,7 @@ export type EarlierMeasurement = {
 	sha256: string | null,
 };
 
+/**  The settings a read used, with the source of each field. */
 export type EffectiveMoonSettings = {
 	values: MoonPenaltySettings,
 	sources: { [key in string]: CriteriaSource },
@@ -8384,6 +8390,10 @@ export type ImportTargetChoice = { kind: "unclassified" } | { kind: "target"; ta
 /**  Imported values are never verified. */
 export type ImportVerification = "unverified";
 
+/**
+ *  What an import changed: the library criteria (the band's curve) and the
+ *  library Moon settings (the band's override turned on), both committed.
+ */
 export type ImportedMoonCurve = {
 	criteria: LibraryPlanCriteria,
 	moonSettings: LibraryMoonSettings,
@@ -8911,6 +8921,10 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  */
 "own_copy";
 
+/**
+ *  The library's stored settings at their revision; revision 0 is the
+ *  registry defaults before any save.
+ */
 export type LibraryMoonSettings = {
 	settings: MoonPenaltySettings,
 	revision: number,
@@ -9507,11 +9521,16 @@ export type ModeIncompatible = {
 	sizeBytes: number,
 };
 
+/**
+ *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
+ *  ACP and Target Scheduler, so the separation it requires from the Moon is
+ *  `distance` at full Moon and shrinks with `width` as the Moon dims.
+ */
 export type MoonAvoidanceCurve = {
 	/**  The separation required at full Moon, in [0, 180] degrees. */
-	distanceDeg: number,
+	distanceDeg: number | null,
 	/**  The half width in days from full Moon, in [0.5, 30]. */
-	widthDays: number,
+	widthDays: number | null,
 };
 
 /**
@@ -9520,6 +9539,10 @@ export type MoonAvoidanceCurve = {
  */
 export type MoonCriterion = { kind: "none" } | { kind: "below_horizon" } | { kind: "min_separation"; minSeparationDeg: number | null };
 
+/**
+ *  The tool a Moon curve was exported from. All three use the Lorentzian of
+ *  `MoonAvoidanceCurve`; the format only sets the range the tool allows.
+ */
 export type MoonCurveFormat = 
 /**  Target Scheduler Classic: Separation 0 to 180, Width 1 to 14. */
 "target_scheduler" | 
@@ -9528,14 +9551,18 @@ export type MoonCurveFormat =
 /**  Voyager Lorentzian. */
 "voyager";
 
+/**  The fit of every band for one site at one red stop. */
 export type MoonFitExport = {
 	siteId: string,
+	/**  The SQM the fit read: the site's own, its class's or the assumed one. */
 	sqm: number,
 	sqmSource: SqmSource,
+	/**  The red stop (`failing`) the contour was taken at. */
 	failing: number,
 	bands: BandCurveFit[],
 };
 
+/**  A Project's Moon penalty settings: `None` inherits the library's value. */
 export type MoonPenaltyOverride = {
 	good?: number | null,
 	failing?: number | null,
@@ -9551,16 +9578,21 @@ export type MoonPenaltyOverride = {
 	curveOverride?: Partial<{ [key in Band]: boolean }>,
 };
 
+/**  The library's Moon penalty settings, or the effective set after a merge. */
 export type MoonPenaltySettings = {
+	/**  The amber stop of the ramp. */
 	good: number,
+	/**  The red stop of the ramp. */
 	failing: number,
 	notPossible: number,
 	notPossibleSeparationDeg: number,
+	/**  The largest `M` a sample may have and still be usable. */
 	usableLimit: number,
 	lowConfidenceSeparationDeg: number,
 	lowConfidenceMoonAltitudeDeg: number,
 	sampleIntervalMin: number,
 	oppositionSurge: boolean,
+	/**  The Bortle class a site without its own darkness is assumed to have. */
 	assumedBortleClass: number,
 	/**  The bands graded by their curve instead of the physical model. */
 	curveOverride: Band[],
@@ -11512,6 +11544,10 @@ export type ProjectLifecycle = "open" |
 /**  Close was confirmed and its archive transfer is running. */
 "closing" | "closed" | "archived";
 
+/**
+ *  A Project's stored override, its revision (0 before a first save) and the
+ *  settings it plans under.
+ */
 export type ProjectMoonSettings = {
 	projectId: string,
 	override: MoonPenaltyOverride,
