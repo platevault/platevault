@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest"
 import { createQueryClient } from "@/api/query"
 import { AddPrerequisiteProvider, type AddPrerequisiteKind, useAddFilter, useAddPrerequisite } from "@/app/add-prerequisite"
 import { setLocale } from "@/app/preferences"
-import { AddCameraOverlay, AddFilterToRigOverlay, AddLocationOverlay, AddSiteOverlay, ReconnectOverlay } from "@/features/settings/add-overlays"
+import { AddCameraOverlay, AddFilterToRigOverlay, AddLocationOverlay, AddSiteOverlay, LocateApplicationOverlay, ReconnectOverlay } from "@/features/settings/add-overlays"
 import { m } from "@/lib/i18n"
 
 const original = globalThis.ResizeObserver
@@ -33,7 +33,7 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
-const CONTROLS = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay }
+const CONTROLS = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay, application: LocateApplicationOverlay }
 
 /** A caller with a draft: a text box, and the control under test beside it. */
 function Caller({ kind, onSaved }: { kind: AddPrerequisiteKind; onSaved: () => void }) {
