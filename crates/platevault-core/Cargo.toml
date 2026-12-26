@@ -70,6 +70,12 @@ path = "tests/it.rs"
 name = "targets"
 path = "tests/targets.rs"
 
+# Its own binary: the keyword matching rules it saves are process-wide, and
+# every other test that saves workflow settings would reset them mid-test.
+[[test]]
+name = "keyword_matching"
+path = "tests/keyword_matching.rs"
+
 [features]
 # IPC type derives on the types that cross the library-shell boundary. Off by
 # default; only contracts_core and desktop_shell enable it.

@@ -96,7 +96,7 @@ export function host(answers: Record<string, Answer> = {}) {
     if (answer) return answer(fields)
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "planning_library_criteria":
         return { criteria: VALUES, revision: 3 }
       case "planning_reminder_lead_time":

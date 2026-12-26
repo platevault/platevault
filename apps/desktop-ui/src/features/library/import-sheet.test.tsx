@@ -88,7 +88,7 @@ beforeEach(() => {
     if (command === "import_devices_list") return [CARD]
     if (command === "import_sources_list") return []
     if (command === "plugin:event|listen") return 1
-    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
     if (command === "library_list_locations" || command === "library_list_operations") return []
     return null
   })

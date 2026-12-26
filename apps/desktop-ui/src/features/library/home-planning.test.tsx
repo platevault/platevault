@@ -155,7 +155,7 @@ function quietHome(command: string): unknown {
   if (command === "library_list_locations") return []
   if (command === "library_new_captures") return { locations: [] }
   if (command === "library_list_operations") return []
-  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
   if (command === "library_list_sessions") return []
   return null
 }

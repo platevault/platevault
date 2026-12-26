@@ -29,7 +29,7 @@ import type { Action, FlowStep, StepFlow } from "@/components/app/contracts"
 import { ActionError, DetailSkeleton, EmptyState } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import type { Messages } from "@/lib/i18n"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { importQuery, importWrite, locationsQuery, sourcesQuery } from "./queries"
 import { ReviewStep, startAction } from "./import-review"
 import { HashingLine, useImportHashing } from "./import-hashing"
@@ -121,10 +121,10 @@ export function ImportDialog({ open, importId, location, step: asked, onClose, o
     // The body gives way only while there is no import to show; a failed re-read keeps the flow and its draft on screen.
     if (loading) {
       if (failure?.source === "library" && failure.error.code === "not_found") return <EmptyState icon={Import} title={m.import_missing()} action={null} />
-      if (read.error) return <EmptyState icon={Import} title={readError(m, read.error)} action={<ActionButton action={{ id: "retry", label: m.verb_retry(), run: retry }} />} />
+      if (read.error) return <EmptyState icon={Import} title={readFailureText(m, read.error)} action={<ActionButton action={{ id: "retry", label: m.verb_retry(), run: retry }} />} />
       return <DetailSkeleton label={m.common_loading()} />
     }
-    const refreshError = read.error ? <ActionError message={readError(m, read.error)} onRetry={retry} /> : null
+    const refreshError = read.error ? <ActionError message={readFailureText(m, read.error)} onRetry={retry} /> : null
     const step =
       viewing === "source" ? (
         <SourceStep chosen={chosen} onChoose={(picked) => setChoices({ ...choices, picked })} editable={current === "source"} />

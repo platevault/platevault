@@ -5,7 +5,8 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Band, Camera, ErrorResponse, GoalTemplate, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Band, Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import defaultKeywordMatching from "../keyword-matching-defaults.json"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -83,6 +84,7 @@ export const WORKFLOW: WorkflowSettingsRecord_Serialize = {
     calibration: { keepRawFrames: false, oldMasterAfterDays: 180 },
     storage: { lowSpacePercent: 10, defaultArchive: null },
     plateSolve: { auto: true },
+    keywordMatching: defaultKeywordMatching as KeywordMatching,
   },
 }
 
@@ -257,7 +259,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
   const answer = (command: string, a: Record<string, unknown>): unknown => {
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
         return state.locations
       case "library_list_operations": {

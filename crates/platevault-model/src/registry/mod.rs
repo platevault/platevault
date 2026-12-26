@@ -6,6 +6,7 @@
 //! per entry, so the generated bindings carry each value and no TypeScript
 //! file retypes it. A new registry constant adds one line here.
 
+pub mod moon_avoidance;
 pub mod moon_penalty;
 pub mod sky_darkness;
 
@@ -17,6 +18,9 @@ use crate::passband::{
     MAX_PASSBANDS, MODEL_TUNED_CENTRE_MAX_NM, MODEL_TUNED_CENTRE_MIN_NM, NAMED_PASSBANDS,
     PASSBAND_CENTRE_MAX_NM, PASSBAND_CENTRE_MIN_NM, PASSBAND_FWHM_MAX_NM, PASSBAND_FWHM_MIN_NM,
     STANDARD_FILTERS, STANDARD_LINES, STANDARD_WIDTHS_NM,
+};
+use crate::registry::moon_avoidance::{
+    MOON_AVOIDANCE_DEFAULTS, MOON_AVOIDANCE_RANGES, SYNODIC_DAYS,
 };
 
 fn value<T: Serialize + ?Sized>(constant: &T) -> Value {
@@ -51,6 +55,9 @@ pub fn exports() -> Vec<(&'static str, Value)> {
         ("MOON_SAMPLE_INTERVAL_MIN", value(&moon_penalty::MOON_SAMPLE_INTERVAL_MIN)),
         ("BAYER_RESPONSE", value(&BAYER_RESPONSE)),
         ("INTEGRATION_STEP_NM", value(&INTEGRATION_STEP_NM)),
+        ("MOON_AVOIDANCE_DEFAULTS", value(&MOON_AVOIDANCE_DEFAULTS)),
+        ("MOON_AVOIDANCE_RANGES", value(&MOON_AVOIDANCE_RANGES)),
+        ("SYNODIC_DAYS", value(&SYNODIC_DAYS)),
     ]
 }
 
@@ -74,5 +81,11 @@ mod tests {
         let limits = &all.iter().find(|(n, _)| *n == "MOON_PENALTY_THRESHOLDS").unwrap().1;
         assert_eq!(limits["notPossibleSeparationDeg"], 5.0);
         assert_eq!(limits["failing"], 3.0);
+        let moon = &all.iter().find(|(n, _)| *n == "MOON_AVOIDANCE_DEFAULTS").unwrap().1;
+        assert_eq!(
+            moon[3],
+            serde_json::json!({"band": "B", "distanceDeg": 160.0, "widthDays": 16.0})
+        );
+        assert_eq!(moon[5]["band"], "SII");
     }
 }

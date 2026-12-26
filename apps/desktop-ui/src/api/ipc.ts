@@ -57,13 +57,23 @@ export {
   APPLY_WAITING_EVENT,
   BOOT_READY_EVENT,
   CLEAN_UP_PROGRESS_EVENT,
+  DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN,
+  DEFAULT_SPLIT_ROTATION_DEG,
   IMPORT_DEVICES_EVENT,
   IMPORT_HASHING_EVENT,
+  MAX_LEAD_MINUTES,
+  MAX_SAMPLE_SIDE,
+  MAX_TILE_LEVEL,
+  MAX_TILE_SIDE,
   MEASUREMENT_PROGRESS_EVENT,
+  MIN_LEAD_MINUTES,
+  MOON_AVOIDANCE_DEFAULTS,
+  MOON_AVOIDANCE_RANGES,
   NATIVE_QUIT_CONFIRM_EVENT,
   NEW_CAPTURES_EVENT,
   REMINDER_OPEN_EVENT,
   SCAN_PROGRESS_EVENT,
+  SYNODIC_DAYS,
   UPDATE_OFFER_EVENT,
   UPDATE_STATUS_EVENT,
 } from "../../../desktop/src/bindings/library-index"
@@ -129,7 +139,7 @@ export function onLibraryWrite(listener: (command: LibraryCommand) => void): () 
  * Anything not listed counts as a write (the safe default).
  */
 const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
-  "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
+  "projectGroupNameKeys", "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
   "librarySessionDuplicates", "libraryPreviewMetadata", "librarySearchTargets", "libraryResolveTarget",
   "libraryListEquipment", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
   "libraryListOperations", "libraryLocationFootprints", "libraryUnreadScopes", "libraryDataLocation",
