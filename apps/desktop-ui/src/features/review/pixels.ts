@@ -13,14 +13,10 @@
  * - `grayBmpUrl` encodes a thumbnail as an 8-bit grayscale BMP data URL, so a
  *   thumbnail needs no canvas.
  */
-import type { AppliedStretch, PreviewTile, Stretch as WireStretch, ZoneSummary } from "@/api/ipc"
+import { type AppliedStretch, MAX_TILE_LEVEL, MAX_TILE_SIDE, type PreviewTile, type Stretch as WireStretch, type ZoneSummary } from "@/api/ipc"
 import type { RegionStats } from "@/components/domain/corner-grid"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 
-/** The library's largest tile side (`MAX_TILE_SIDE`). */
-const MAX_TILE_SIDE = 1024
-/** The library's coarsest level (`MAX_TILE_LEVEL`). */
-const MAX_LEVEL = 8
 /** Level-0 detail is fetched in blocks of this side, aligned to it, so a pan reuses the blocks it already has. */
 const DETAIL_BLOCK = 512
 /** CornerGrid's largest tile side: the corner inspector fetches its nine regions at this size. */
@@ -67,7 +63,7 @@ export function grayTile(tile: PreviewTile): GrayTile {
 /** The finest level at which the whole frame fits in one tile. */
 export function overviewLevel(width: number, height: number): number {
   let level = 0
-  while (level < MAX_LEVEL && Math.max(Math.ceil(width / 2 ** level), Math.ceil(height / 2 ** level)) > MAX_TILE_SIDE) level++
+  while (level < MAX_TILE_LEVEL && Math.max(Math.ceil(width / 2 ** level), Math.ceil(height / 2 ** level)) > MAX_TILE_SIDE) level++
   return level
 }
 

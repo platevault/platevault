@@ -60,9 +60,16 @@ export {
   BUILTIN_PRESETS,
   CLEAN_UP_PROGRESS_EVENT,
   DARKNESS_LEVELS,
+  DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN,
+  DEFAULT_SPLIT_ROTATION_DEG,
   IMPORT_DEVICES_EVENT,
   IMPORT_HASHING_EVENT,
+  MAX_LEAD_MINUTES,
+  MAX_SAMPLE_SIDE,
+  MAX_TILE_LEVEL,
+  MAX_TILE_SIDE,
   MEASUREMENT_PROGRESS_EVENT,
+  MIN_LEAD_MINUTES,
   MOON_AVOIDANCE_DEFAULTS,
   MOON_AVOIDANCE_RANGES,
   NATIVE_QUIT_CONFIRM_EVENT,
@@ -137,7 +144,7 @@ export function onLibraryWrite(listener: (command: LibraryCommand) => void): () 
  * Anything not listed counts as a write (the safe default).
  */
 const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
-  "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
+  "projectGroupNameKeys", "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
   "librarySessionDuplicates", "libraryPreviewMetadata", "librarySearchTargets", "libraryResolveTarget",
   "libraryListEquipment", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
   "libraryListOperations", "libraryLocationFootprints", "libraryUnreadScopes", "libraryDataLocation",

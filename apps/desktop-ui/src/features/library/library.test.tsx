@@ -853,7 +853,7 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
       Element.prototype.scrollIntoView = scrollIntoView
     })
     /** What the shell's status bar reads around the page: no locations, no issues. */
-    const shellReads = (command: string): unknown => (command === "library_list_locations" ? [] : command === "library_issues" ? { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] } : command === "plugin:event|listen" ? 0 : null)
+    const shellReads = (command: string): unknown => (command === "library_list_locations" ? [] : command === "library_issues" ? { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] } : command === "plugin:event|listen" ? 0 : null)
     function renderStrict(url: string) {
       const router = createAppRouter(createMemoryHistory({ initialEntries: [url] }))
       render(<AppRoot router={router} client={createQueryClient()} />)
@@ -1408,7 +1408,7 @@ function tonight(): Tonight_Serialize {
     peakAltitudeDeg: 70,
   }
   return {
-    site: { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 },
+    site: { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const },
     timeZone: "Europe/Amsterdam",
     night: "2026-10-29",
     criteria: EFFECTIVE,
@@ -1439,7 +1439,7 @@ function emptyHome(command: string): unknown {
   if (command === "library_list_locations") return []
   if (command === "library_new_captures") return { locations: [] }
   if (command === "library_list_operations") return []
-  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
   if (command === "library_list_sessions") return []
   if (command === "import_list") return []
   return null
@@ -2381,7 +2381,7 @@ describe("Sessions › ?issues=with-issues&severity= (J38 S2)", () => {
         sent.push(query)
         return browseReply(answerFor(query))
       }
-      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+      if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       return []
     })
     return sent

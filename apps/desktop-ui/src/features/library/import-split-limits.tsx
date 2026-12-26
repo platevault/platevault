@@ -7,7 +7,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
-import { type ActionResult, data, failureOf, type ImportOperation_Serialize, type ImportSession_Serialize, library, libraryReads, type SplitLimits } from "@/api/ipc"
+import { type ActionResult, data, DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN, DEFAULT_SPLIT_ROTATION_DEG, failureOf, type ImportOperation_Serialize, type ImportSession_Serialize, library, libraryReads, type SplitLimits } from "@/api/ipc"
 import { libraryKey } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionBar } from "@/components/app/actions"
@@ -22,7 +22,7 @@ import { importQuery } from "./queries"
 type Limits = { maxCentreOffsetArcmin: number; maxRotationDeg: number }
 
 // shortcut: a limit the read leaves null starts at the documented Settings default (5′, 5°); read Settings once the review carries it.
-const DEFAULT: Limits = { maxCentreOffsetArcmin: 5, maxRotationDeg: 5 }
+const DEFAULT: Limits = { maxCentreOffsetArcmin: DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN, maxRotationDeg: DEFAULT_SPLIT_ROTATION_DEG }
 /** Core rejects a centre limit of 0′ or less (`SplitLimits::validate`: "an angle in (0, 10800) arcminutes"), so the slider starts one step above it. */
 const CENTRE_MIN = 0.5
 const STEP = 0.5

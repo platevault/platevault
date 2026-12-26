@@ -236,6 +236,72 @@ fn the_phase_names_the_site_colours() {
     );
 }
 
+/// 16x8 mosaic (8x4 cells) holding `2 * (16y + x + 1)`, no saturation level.
+/// At level 2 the cells form two blocks of 4x4 cells side by side.
+fn wide(values: Vec<f32>) -> Plane {
+    let mut mosaic = plane(16, 8, StoredSamples::F32(values), evidence("RGGB", None, None, None));
+    mosaic.saturation = Saturation { level: None, source: SaturationSource::TypeMaximum };
+    mosaic
+}
+
+fn wide_ramp() -> Vec<f32> {
+    (0..128_u8).map(|i| f32::from(2 * (u16::from(i) + 1))).collect()
+}
+
+/// PIX-FR-25: level 2 means each channel over the valid samples of the block.
+/// Block 0: R = 104, G (32 sites) = 121, B = 138. Block 1 is 16 higher in
+/// every channel (x is 8 further right, times the factor 2).
+#[test]
+fn level_2_colour_output_equals_hand_computed_block_means() {
+    let mosaic = wide(wide_ramp());
+    assert_eq!(colour_grid(&mosaic, 2), Some((2, 1)));
+    let (data, masks) = render(&mosaic, 2);
+    assert_eq!(data, [104, 121, 138, 120, 137, 154]);
+    assert_eq!(masks, None);
+}
+
+#[test]
+fn level_2_block_with_one_nan_averages_the_other_samples() {
+    let mut values = wide_ramp();
+    values[0] = f32::NAN; // the first red site of block 0, value 2
+    let (data, masks) = render(&wide(values), 2);
+    // R: (16 * 104 - 2) / 15 = 110.8 -> 111. The other channels and block 1 are untouched.
+    assert_eq!(data, [111, 121, 138, 120, 137, 154]);
+    assert_eq!(masks, Some(vec![1, 0]));
+}
+
+#[test]
+fn level_2_all_invalid_block_keeps_its_category_and_renders_zero() {
+    for (category, code, value) in [("nan", 1_u8, f32::NAN), ("saturated", 5, 1000.0)] {
+        let mut values = wide_ramp();
+        for y in 0..8 {
+            for x in 8..16 {
+                values[y * 16 + x] = value;
+            }
+        }
+        let mut mosaic = wide(values);
+        if code == 5 {
+            mosaic.saturation =
+                Saturation { level: Some(500.0), source: SaturationSource::TypeMaximum };
+        }
+        let (data, masks) = render(&mosaic, 2);
+        assert_eq!(data[3..], [0, 0, 0], "{category}");
+        assert_eq!(masks, Some(vec![0, code]), "{category}");
+    }
+    // Blank: U16 zeros are the BLANK value of `plane`.
+    let mut values: Vec<u16> = (0..128_u16).map(|i| 2 * (i + 1)).collect();
+    for y in 0..8 {
+        for x in 8..16 {
+            values[y * 16 + x] = 0;
+        }
+    }
+    let mut mosaic = plane(16, 8, StoredSamples::U16(values), evidence("RGGB", None, None, None));
+    mosaic.saturation = Saturation { level: None, source: SaturationSource::TypeMaximum };
+    let (data, masks) = render(&mosaic, 2);
+    assert_eq!(data[3..], [0, 0, 0]);
+    assert_eq!(masks, Some(vec![0, 4]));
+}
+
 /// 16x16 RGGB mosaic, 8x8 cells. Cell k holds `[1000, 1050, 1050, 1100][k % 4]`
 /// at all four sites, so each channel has the same values and the pooled
 /// statistics are known by hand: 256 samples, 1000 x 64, 1050 x 128, 1100 x 64,

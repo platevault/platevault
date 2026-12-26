@@ -8,7 +8,7 @@ import { BANDS, type TargetCandidate, type TargetDetail_Serialize, type TargetRo
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 export { EFFECTIVE,  }
-export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0 }
+export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const }
 export const NIGHT = "2026-10-29"
 /** The night's bounds, local noon to local noon in Amsterdam (CET), and its astronomical darkness. */
 export const NIGHT_START = "2026-10-29T11:00:00Z"
@@ -94,7 +94,7 @@ export function host(answers: Record<string, Answer> = {}) {
     if (answer) return answer(fields)
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "planning_library_criteria":
         return { criteria: VALUES, revision: 3 }
       case "planning_reminder_lead_time":

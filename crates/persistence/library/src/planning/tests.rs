@@ -10,6 +10,8 @@ use super::*;
 
 fn site_input(name: String) -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name,
         latitude_deg: 52.09,
         longitude_deg: 5.12,
