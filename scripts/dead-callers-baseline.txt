@@ -267,8 +267,3 @@ validate_passbands
 # Camera channel combination (platevault-model camera_response.rs, spec 047 FR-033). Its caller is
 # core moon_penalty, bead astro-plan-yjfqg (alias astro_plan-yjfqg); only tests reach it until then.
 camera_multiplier
-
-# Moon penalty series (platevault-core planning/penalty.rs, spec 047 FR-022). Its production
-# caller is the usable-sample window of bead astro-plan-l61p3 (alias astro_plan-l61p3; grades, planning.rs, calendar.rs),
-# so only tests reach it until then.
-moon_penalty_series
