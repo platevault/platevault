@@ -3089,6 +3089,12 @@ export const MOON_AVOIDANCE_DEFAULTS = [{"band":"L","distanceDeg":100.0,"widthDa
 
 export const MOON_AVOIDANCE_RANGES = {"distanceDeg":{"max":180.0,"min":0.0},"widthDays":{"max":30.0,"min":0.5}} as const;
 
+export const MOON_MODEL_DEFAULT = "physics" as const;
+
+export const MOON_PENALTY_THRESHOLDS = {"failing":3.0,"good":1.5,"notPossible":10.0,"notPossibleSeparationDeg":5.0} as const;
+
+export const MOON_SAMPLE_INTERVAL_MIN = 10.0 as const;
+
 export const NAMED_PASSBANDS = [{"broadband":true,"id":"L","name":"L","passband":{"centreNm":550.0,"fwhmNm":300.0},"verified":false},{"broadband":true,"id":"R","name":"R","passband":{"centreNm":645.0,"fwhmNm":110.0},"verified":false},{"broadband":true,"id":"G","name":"G","passband":{"centreNm":545.0,"fwhmNm":90.0},"verified":false},{"broadband":true,"id":"B","name":"B","passband":{"centreNm":450.0,"fwhmNm":100.0},"verified":false},{"broadband":false,"id":"HA","name":"Ha","passband":{"centreNm":656.3,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"SII","name":"SII","passband":{"centreNm":672.4,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"OIII","name":"OIII","passband":{"centreNm":500.7,"fwhmNm":7.0},"verified":false}] as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;

@@ -3,7 +3,7 @@
 
 //! Observing windows and the night sky (spec 072): pure astronomical window
 //! computation for a saved Target from a saved site, and the Moon and darkness
-//! window of a night, composed from skymath 0.8.0 twilight, altitude-crossing,
+//! window of a night, composed from skymath 0.9.0 twilight, altitude-crossing,
 //! Moon-crossing, lunar-separation and Moon-phase primitives, with night
 //! boundaries and local times from the bundled IANA time-zone database.
 //! Suitability is astronomical only; nothing here performs I/O.
@@ -44,7 +44,7 @@ use crate::{
 /// and set cross -0.8333 degrees. Time scales are not distinguished: UT1, TT
 /// and UTC are taken as equal. Moon age is the phase angle over 12.190749
 /// degrees per day.
-pub const METHOD: &str = "skymath 0.8.0, geometric altitudes, no refraction; Moon rise and set at \
+pub const METHOD: &str = "skymath 0.9.0, geometric altitudes, no refraction; Moon rise and set at \
      -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 12.190749 deg per day";
 
 /// Altitude of the Moon's centre at displayed rise and set: 34' refraction
@@ -959,6 +959,8 @@ fn complement(spans: &[Span], bounds: Span) -> Vec<Span> {
     out
 }
 
+mod penalty;
 mod sky;
+pub use penalty::{moon_penalty, moon_penalty_series, MoonSample};
 #[allow(clippy::wildcard_imports)]
 use sky::*;
