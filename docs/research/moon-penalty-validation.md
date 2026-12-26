@@ -4,8 +4,8 @@ Bead `astro_plan-jv92q` (V12), 2026-12-26. Checks the shipped multiplier `M = 1 
 (`skymath::passband_moon_to_sky`, called from `platevault_core::planning::moon_penalty`) for the
 broadband bands B, V and R.
 
-**Verdict: follow-up.** V agrees with K&S 1991 to 10 % in `M - 1`. R reads 60 to 90 % high in
-`M - 1` (0.6 to 0.75 mag) against the SAAO-fitted model, and B reads 8 % low beyond 30 degrees and
+**Verdict: follow-up.** V agrees with K&S 1991 to 10 % in `M - 1`. R reads 59 to 88 % high in
+`M` (63 to 100 % in `M - 1`; 0.5 to 0.75 mag) against the SAAO-fitted model, and B reads 8 % low beyond 30 degrees and
 47 to 57 % low inside 10 degrees. Line windows, product cases and measured SQM-meter data were not
 checked. Follow-up beads are listed at the end.
 
@@ -94,7 +94,7 @@ Reference: RSS V at 10, 25, 50, 75 and 100 % illumination.
 ## Reading the numbers
 
 - **V and age.** Within 12 % in M (0.06 to 0.14 mag) for 30 and 90 degrees at every age. That is inside the K&S 8 to 23 % accuracy, so nothing needs correcting.
-- **R is the problem.** skymath's R is 0.5 to 0.75 mag brighter in Moon-to-sky terms from 20 degrees outward, a 59 to 88 % excess in `M - 1`. This is more than the K&S 20 to 30 % range.
+- **R is the problem.** skymath's R is 0.5 to 0.75 mag brighter in Moon-to-sky terms from 20 degrees outward, a 59 to 88 % excess in `M` (63 to 100 % in `M - 1`, from the table's own M values). This is more than the K&S 20 to 30 % range.
   Two things are mixed in this number and the check cannot separate them: the reference's dark-sky V-R of 0.65 (an assumption in the source table) against skymath's own dark-sky colour table (`DARK_CONTINUUM_RELATIVE`),
   and the Moon's scattered V-R colour (reference -0.32 to -0.46; skymath's follows its Rayleigh, Mie and solar terms). Ha and SII sit in R, so a narrowband penalty inherits some of this.
 - **B is low inside 20 degrees.** -47 to -57 % at 5 to 10 degrees, -8 % beyond 30. Inside 20 degrees both models are outside their stated accuracy (`moon-penalty-sources.md`: measured sky 0.4 mag brighter than the model within 20 degrees).
@@ -102,7 +102,7 @@ Reference: RSS V at 10, 25, 50, 75 and 100 % illumination.
 
 ## Error bound for the help text
 
-Broadband V and phase dependence: "up to about 15 % in the multiplier's excess over 1". For the R band and anything red (Ha, SII): "up to about 90 % (0.75 mag)", the current worst case. B near the Moon: "up to half".
+Broadband V and phase dependence: "up to about 15 % in the multiplier's excess over 1". For the R band and anything red (Ha, SII): "up to about 90 % in the multiplier (about 100 % in its excess over 1; 0.75 mag)", the current worst case. B near the Moon: "up to half".
 No user-facing help text states a bound today; the numbers above are the proposal.
 
 ## Follow-ups
