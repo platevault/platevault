@@ -139,7 +139,7 @@ export function onLibraryWrite(listener: (command: LibraryCommand) => void): () 
  * Anything not listed counts as a write (the safe default).
  */
 const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
-  "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
+  "projectGroupNameKeys", "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
   "librarySessionDuplicates", "libraryPreviewMetadata", "librarySearchTargets", "libraryResolveTarget",
   "libraryListEquipment", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
   "libraryListOperations", "libraryLocationFootprints", "libraryUnreadScopes", "libraryDataLocation",

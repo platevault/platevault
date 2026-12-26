@@ -22,6 +22,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
+import { groupNameKeysDouble } from "./group-name.test-utils"
 import { openWrapUp } from "./wrap-up.test-utils"
 import { EFFECTIVE } from "@/test/plan-criteria"
 
@@ -106,6 +107,8 @@ function host(answers: Record<string, Answer> = {}) {
         return INPUTS
       case "project_progress":
         return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "project_group_name_keys":
+        return groupNameKeysDouble(fields.names as string[])
       case "project_apply_preview":
         return preview()
       case "project_wrap_up_status":
@@ -1415,7 +1418,8 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select all 1 shown" }))
     fireEvent.click(await screen.findByRole("button", { name: /^Split group/ }))
-    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("RedCat · 2")
+    const name = await screen.findByRole("textbox", { name: "Name" })
+    await waitFor(() => expect(name).toHaveValue("RedCat · 2"))
   })
 
   const G2 = "55555555-5555-5555-5555-555555555555"
@@ -1445,21 +1449,24 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     host({ ...rig, project_inputs: withGroups("RedCat", "RedCat · 3") })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "RedCat · 3" })
-    expect(await openSplit()).toHaveValue("RedCat · 2")
+    const name = await openSplit()
+    await waitFor(() => expect(name).toHaveValue("RedCat · 2"))
   })
 
   it("never offers a split name whose folder another group already has", async () => {
     host({ ...rig, project_inputs: withGroups("redcat-2", "Other") })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "redcat-2" })
-    expect(await openSplit()).toHaveValue("RedCat · 3")
+    const name = await openSplit()
+    await waitFor(() => expect(name).toHaveValue("RedCat · 3"))
   })
 
   it("offers the split name the Library's folder rule leaves free: Red+Cat-2 takes the RedCat-2 folder", async () => {
     host({ ...rig, project_inputs: withGroups("Red+Cat-2") })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Red+Cat-2" })
-    expect(await openSplit()).toHaveValue("RedCat · 3")
+    const name = await openSplit()
+    await waitFor(() => expect(name).toHaveValue("RedCat · 3"))
   })
 })
 
