@@ -8032,5 +8032,12 @@
     }
   ],
   "location_retired_results_notice_none": "PlateVault no longer has a Results location type. {name} was retired and no file was changed.",
-  "location_retired_results_notice_dismiss": "Dismiss"
+  "location_retired_results_notice_dismiss": "Dismiss",
+  "moon_penalty_tip": "{time}, {multiplier}, Moon {separation}° away, {altitude}° high",
+  "moon_penalty_tip_hard_stop": "{time}, not possible, {multiplier}, Moon {separation}° away, {altitude}° high",
+  "moon_penalty_tip_assumed": "{tip}. Sky darkness assumed",
+  "moon_penalty_aria": "Moon penalty: worst {worst}, best {best}, median {median}, not possible for {share}% of the dark time",
+  "moon_penalty_not_possible": "Not possible",
+  "moon_penalty_legend": "Ramp: 1x green, {good}x amber, {failing}x red. Not possible above {notPossible}x or with the Moon within {separation}°",
+  "moon_penalty_costs": "costs {multiplier} tonight"
 }
