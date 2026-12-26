@@ -667,6 +667,22 @@ fn sqlite_file_path(db_url: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(path_part))
 }
 
+/// The database location as the user knows it: a plain file path when the URL
+/// names a file, else the URL itself (for example an in-memory database).
+fn db_display(db_url: &str) -> String {
+    sqlite_file_path(db_url).map_or_else(|| db_url.to_owned(), |path| path.display().to_string())
+}
+
+/// Start-up message for a database whose migration history differs from this
+/// build: what is wrong, then the two ways out.
+fn schema_mismatch_message(detail: &str, db_url: &str) -> String {
+    format!(
+        "The database was made by a different version of PlateVault ({detail}). \
+         Delete {} to recreate it, or set PV_DB_URL to use another file.",
+        db_display(db_url)
+    )
+}
+
 /// Back up `db_path` via `VACUUM INTO '<db_path>.pre-<version>.bak'` before
 /// running migrations on an existing, behind-schema database.
 ///
@@ -754,7 +770,7 @@ async fn boot(
 ) {
     let db = match Database::connect(&db_url).await {
         Ok(db) => db,
-        Err(e) => return fatal(&app, &format!("failed to connect to SQLite at {db_url}: {e}")),
+        Err(e) => return fatal(&app, &format!("The database at {} could not be opened: {e}. Check that its folder exists and is writable, or set PV_DB_URL to use another file.", db_display(&db_url))),
     };
 
     // Spec 051 US5 (T032): the native application menu — App submenu
@@ -802,22 +818,9 @@ async fn boot(
         // failure that says which migration diverged and what to do about
         // it.
         if let Some(detail) = persistence_core::migration_divergence_detail(&error) {
-            let message = format!(
-                "Database schema does not match this build: {detail}.\n\
-                 \n\
-                 This database was created by a different revision of PlateVault. \
-                 It is a development-only condition — switching between branches \
-                 that each added migrations leaves a file whose migration history \
-                 no longer matches the running binary.\n\
-                 \n\
-                 To recover, delete the database and let it be recreated:\n\
-                 \x20 {db_url}\n\
-                 \n\
-                 Set PV_DB_URL to point at a different file if you need to keep this one."
-            );
-            return fatal(&app, &message);
+            return fatal(&app, &schema_mismatch_message(&detail, &db_url));
         }
-        return fatal(&app, &format!("failed to run migrations on {db_url}: {error}"));
+        return fatal(&app, &format!("The database at {} could not be updated: {error}. Set PV_DB_URL to use another file.", db_display(&db_url)));
     }
     let pool = db.pool().clone();
 
@@ -1216,6 +1219,19 @@ mod tests {
     fn sqlite_file_path_extracts_abs_path() {
         let p = super::sqlite_file_path("sqlite:///home/user/alm.db?mode=rwc").unwrap();
         assert_eq!(p, std::path::PathBuf::from("/home/user/alm.db"));
+    }
+
+    #[test]
+    fn schema_mismatch_message_is_short_and_names_a_plain_path() {
+        let message = super::schema_mismatch_message(
+            "migration 1 differs",
+            "sqlite:///home/user/alm.db?mode=rwc",
+        );
+        assert_eq!(
+            message,
+            "The database was made by a different version of PlateVault (migration 1 differs). \
+             Delete /home/user/alm.db to recreate it, or set PV_DB_URL to use another file."
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Fragment, useState } from "react"
-import { type ActionResult, library, type LibraryCleanupPick, type LibraryCleanupReport, type TrashCandidate, type TrashGroup, type TrashGroupOffer, type TrashRefusal } from "@/api/ipc"
+import { library, type LibraryCleanupPick, type LibraryCleanupReport, type TrashCandidate, type TrashGroup, type TrashGroupOffer, type TrashRefusal } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -27,7 +27,7 @@ import { ActionError, Notice, type PageNotice, TableSkeleton } from "@/component
 import { FormDialog } from "@/components/app/form-dialog"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { readError } from "./parts"
+import { isConflict, readFailureText } from "@/components/app/run-result"
 import { homeWrite } from "./queries"
 import { reasonText } from "./words"
 import { pathText } from "@/lib/path-text"
@@ -73,8 +73,6 @@ function groupTitle(m: Messages, offer: TrashGroupOffer | undefined, group: Tras
   if (group === "rejected_frames") return n > 0 ? m.wrapup_offer_rejected({ count: n, n: formatCount(n), size }) : m.wrapup_offer_rejected_none()
   return n > 0 ? m.wrapup_offer_duplicates({ count: n, n: formatCount(n), size }) : m.wrapup_offer_duplicates_none()
 }
-
-const isConflict = (result: ActionResult<unknown>) => !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 
 export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: boolean; onOpenChange: (open: boolean) => void; onReport: (report: LibraryCleanupReport) => void }) {
   const m = useMessages()
@@ -129,7 +127,7 @@ export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: b
   return (
     <FormDialog open={open} onOpenChange={onOpenChange} size="lg" title={m.library_cleanup_title()} confirm={{ id: "library-cleanup", label, kind: "destructive", unavailable, run }}>
       {refusedDigest !== null ? <Notice tone="warning" title={m.library_cleanup_review_changed()} /> : null}
-      {read.error ? <ActionError message={readError(m, read.error)} onRetry={() => void read.refetch()} /> : null}
+      {read.error ? <ActionError message={readFailureText(m, read.error)} onRetry={() => void read.refetch()} /> : null}
       {!review && !read.error ? <TableSkeleton rows={4} columns={3} label={m.common_loading()} /> : null}
       {review ? (
         <>

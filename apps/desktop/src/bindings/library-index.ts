@@ -755,6 +755,17 @@ export const commands = {
 	 */
 	projectRenameGroup: (projectId: string, expectedRevision: number, groupId: string, name: string) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_rename_group", { projectId, expectedRevision, groupId, name })),
 	/**
+	 *  The keys each candidate group name is compared by (PRJ-FR-27), in the
+	 *  order given: `None` for a name the Library would refuse (blank, a control
+	 *  character, no folder name left, a Windows device name). A client that offers
+	 *  a default name skips the `None` ones and the ones whose keys a group already
+	 *  holds, so it never ports the normaliser.
+	 * 
+	 *  # Errors
+	 *  This read has no runtime failure; a refused name is `None`.
+	 */
+	projectGroupNameKeys: (names: string[]) => __TAURI_INVOKE<(GroupNameKeys | null)[]>("project_group_name_keys", { names }),
+	/**
 	 *  Mark a group a mosaic panel, or not. Marking names it `name`, or by
 	 *  default "Panel N" from its sessions' capture name; unmarking keeps the
 	 *  name unless one is given.
@@ -2425,7 +2436,7 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or a zone outside the bundled database;
 	 *  `NotFound` for an unknown site; `Conflict` for a stale revision.
 	 */
-	planningSaveSite: (siteId: string | null, expectedRevision: number | null, site: SiteInput) => typedError<SiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_save_site", { siteId, expectedRevision, site })),
+	planningSaveSite: (siteId: string | null, expectedRevision: number | null, site: SiteInput_Deserialize) => typedError<SiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_save_site", { siteId, expectedRevision, site })),
 	/**
 	 *  Set or clear the default site; affected subscriptions need reconfirmation
 	 *  and are named.
@@ -3036,15 +3047,53 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const ASSUMED_BORTLE_CLASS = 5 as const;
+
+export const BANDS = ["L","R","G","B","Ha","SII","OIII"] as const;
+
+export const BAYER_RESPONSE = [{"centreNm":610.0,"id":"R","pixelShare":1.0,"sigmaNm":50.0,"verified":false},{"centreNm":535.0,"id":"G","pixelShare":2.0,"sigmaNm":40.0,"verified":false},{"centreNm":465.0,"id":"B","pixelShare":1.0,"sigmaNm":35.0,"verified":false}] as const;
+
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
+export const BORTLE_CLASSES = [{"class":1,"hintKey":"bortle.1.hint","labelKey":"bortle.1.label","representativeSqm":21.9,"sqmMax":22.0,"sqmMin":21.75},{"class":2,"hintKey":"bortle.2.hint","labelKey":"bortle.2.label","representativeSqm":21.7,"sqmMax":21.75,"sqmMin":21.6},{"class":3,"hintKey":"bortle.3.hint","labelKey":"bortle.3.label","representativeSqm":21.45,"sqmMax":21.6,"sqmMin":21.3},{"class":4,"hintKey":"bortle.4.hint","labelKey":"bortle.4.label","representativeSqm":20.8,"sqmMax":21.3,"sqmMin":20.3},{"class":5,"hintKey":"bortle.5.hint","labelKey":"bortle.5.label","representativeSqm":20.0,"sqmMax":20.3,"sqmMin":19.25},{"class":6,"hintKey":"bortle.6.hint","labelKey":"bortle.6.label","representativeSqm":18.9,"sqmMax":19.25,"sqmMin":18.5},{"class":7,"hintKey":"bortle.7.hint","labelKey":"bortle.7.label","representativeSqm":18.25,"sqmMax":18.5,"sqmMin":18.0},{"class":8,"hintKey":"bortle.8.hint","labelKey":"bortle.8.label","representativeSqm":17.5,"sqmMax":18.0,"sqmMin":null},{"class":9,"hintKey":"bortle.9.hint","labelKey":"bortle.9.label","representativeSqm":16.5,"sqmMax":18.0,"sqmMin":null}] as const;
+
+export const BUILTIN_PRESETS = ["best_tonight_broadband","narrowband_moon_up","emission_nebulae_ha","galaxies_dark_sky","planetary_nebulae_oiii","mosaic_candidates","fits_nicely"] as const;
+
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
+
+export const DARKNESS_LEVELS = ["civil","nautical","astronomical"] as const;
+
+export const DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN = 5.0 as const;
+
+export const DEFAULT_SPLIT_ROTATION_DEG = 5.0 as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
+export const INTEGRATION_STEP_NM = 5.0 as const;
+
+export const MAX_LEAD_MINUTES = 10080 as const;
+
+export const MAX_SAMPLE_SIDE = 64 as const;
+
+export const MAX_TILE_LEVEL = 8 as const;
+
+export const MAX_TILE_SIDE = 1024 as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
+
+export const MIN_LEAD_MINUTES = 31 as const;
+
+export const MOON_AVOIDANCE_DEFAULTS = [{"band":"L","distanceDeg":100.0,"widthDays":14.0},{"band":"R","distanceDeg":60.0,"widthDays":10.0},{"band":"G","distanceDeg":100.0,"widthDays":14.0},{"band":"B","distanceDeg":160.0,"widthDays":16.0},{"band":"Ha","distanceDeg":50.0,"widthDays":4.0},{"band":"SII","distanceDeg":55.0,"widthDays":4.0},{"band":"OIII","distanceDeg":80.0,"widthDays":4.0}] as const;
+
+export const MOON_AVOIDANCE_RANGES = {"distanceDeg":{"max":180.0,"min":0.0},"widthDays":{"max":30.0,"min":0.5}} as const;
+
+export const MOON_MODEL_DEFAULT = "physics" as const;
+
+export const MOON_PENALTY_THRESHOLDS = {"failing":3.0,"good":1.5,"notPossible":10.0,"notPossibleSeparationDeg":5.0} as const;
+
+export const MOON_SAMPLE_INTERVAL_MIN = 10.0 as const;
 
 export const NAMED_PASSBANDS = [{"broadband":true,"id":"L","name":"L","passband":{"centreNm":550.0,"fwhmNm":300.0},"verified":false},{"broadband":true,"id":"R","name":"R","passband":{"centreNm":645.0,"fwhmNm":110.0},"verified":false},{"broadband":true,"id":"G","name":"G","passband":{"centreNm":545.0,"fwhmNm":90.0},"verified":false},{"broadband":true,"id":"B","name":"B","passband":{"centreNm":450.0,"fwhmNm":100.0},"verified":false},{"broadband":false,"id":"HA","name":"Ha","passband":{"centreNm":656.3,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"SII","name":"SII","passband":{"centreNm":672.4,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"OIII","name":"OIII","passband":{"centreNm":500.7,"fwhmNm":7.0},"verified":false}] as const;
 
@@ -3054,9 +3103,21 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
 export const PASSBAND_LIMITS = {"centreMaxNm":1100.0,"centreMinNm":300.0,"fwhmMaxNm":400.0,"fwhmMinNm":0.5,"maxPassbands":8,"modelTunedCentreMaxNm":750.0,"modelTunedCentreMinNm":400.0} as const;
 
+export const PLANNER_CATALOGUES = ["messier","ngc","ic","caldwell","sharpless","lbn","ldn","barnard"] as const;
+
+export const PREVIEW_MAX_TILE_LEVEL = 8 as const;
+
+export const PREVIEW_MAX_TILE_SIDE = 1024 as const;
+
+export const PREVIEW_THUMBNAIL_SIDE = 256 as const;
+
+export const PROJECT_LIFECYCLES = ["open","closing","closed","archived"] as const;
+
 export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
+
+export const SQM_OVERRIDE_RANGE = {"max":22.5,"min":16.0} as const;
 
 export const STANDARD_FILTERS = [{"aliases":["l-extreme","lextreme","l extreme"],"id":"L_EXTREME","name":"L-eXtreme","passbands":[{"centreNm":656.3,"fwhmNm":7.0},{"centreNm":500.7,"fwhmNm":7.0}],"verified":true},{"aliases":["l-ultimate","lultimate","l ultimate"],"id":"L_ULTIMATE","name":"L-Ultimate","passbands":[{"centreNm":656.3,"fwhmNm":3.0},{"centreNm":500.7,"fwhmNm":3.0}],"verified":false},{"aliases":["l-enhance","lenhance","l enhance"],"id":"L_ENHANCE","name":"L-eNhance","passbands":[{"centreNm":656.3,"fwhmNm":10.0},{"centreNm":500.7,"fwhmNm":24.0},{"centreNm":486.1,"fwhmNm":24.0}],"verified":false},{"aliases":["alp-t","alpt","alp-t 5nm","alp-t 5 nm"],"id":"ALP_T_5","name":"ALP-T 5 nm","passbands":[{"centreNm":656.3,"fwhmNm":5.0},{"centreNm":500.7,"fwhmNm":5.0}],"verified":false},{"aliases":["alp-t 3nm","alp-t 3 nm"],"id":"ALP_T_3","name":"ALP-T 3 nm","passbands":[{"centreNm":656.3,"fwhmNm":3.0},{"centreNm":500.7,"fwhmNm":3.0}],"verified":true},{"aliases":["duo-band","duoband","duo band"],"id":"DUO_BAND","name":"Duo-band","passbands":[{"centreNm":656.3,"fwhmNm":15.0},{"centreNm":500.7,"fwhmNm":35.0}],"verified":true},{"aliases":["triad","triad ultra","triad-ultra"],"id":"TRIAD","name":"Triad Ultra","passbands":[{"centreNm":486.1,"fwhmNm":5.0},{"centreNm":500.7,"fwhmNm":4.0},{"centreNm":656.3,"fwhmNm":4.0},{"centreNm":672.4,"fwhmNm":4.0}],"verified":false}] as const;
 
@@ -3067,6 +3128,12 @@ export const STANDARD_WIDTHS_NM = [3.0,4.0,5.0,6.0,7.0,8.5,10.0,12.0,15.0,18.0,2
 export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
+export const SYNODIC_DAYS = 29.530589 as const;
+
+export const UPDATE_OFFER_EVENT = "update:offer" as const;
+
+export const UPDATE_STATUS_EVENT = "update:status" as const;
 
 /* Types */
 /**  Who performed a recorded action: the user, or the app on its own. */
@@ -4567,6 +4634,18 @@ export type BasisSession_Serialize = {
 	calibration: SettledCalibration_Serialize,
 };
 
+/**  One Bayer channel: a Gaussian response with peak 1 and its pixel share. */
+export type BayerChannel = {
+	/**  "R", "G", "B". */
+	id: string,
+	centreNm: number,
+	sigmaNm: number,
+	/**  Pixels of this channel per RGGB cell (the two greens are one channel). */
+	pixelShare: number,
+	/**  False: Gaussian proxies of the design note, no measured sensor curve. */
+	verified: boolean,
+};
+
 /**  The span of a row's best window. */
 export type BestWindow = BestWindow_Serialize | BestWindow_Deserialize;
 
@@ -5202,6 +5281,12 @@ export type CaptureMetadata = {
 	 *  merges or splits sessions.
 	 */
 	framingLabel?: string | null,
+	/**
+	 *  Fields read from the file name, not the header (lower confidence): the
+	 *  keyword matching setting filled them. Empty when every value is from
+	 *  the file's own metadata.
+	 */
+	pathSourced?: MatchField[],
 };
 
 /**  A catalogue the Targets page can browse. */
@@ -6868,6 +6953,11 @@ export type GoalGrade_Deserialize = {
 	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Deserialize | null,
+	/**
+	 *  The Moon's multiplier and yield over `window`; present only when the
+	 *  physics model graded the goal and left a window.
+	 */
+	moon: MoonSummary | null,
 };
 
 /**  One unfinished goal graded for one night. */
@@ -6899,6 +6989,11 @@ export type GoalGrade_Serialize = {
 	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Serialize | null,
+	/**
+	 *  The Moon's multiplier and yield over `window`; present only when the
+	 *  physics model graded the goal and left a window.
+	 */
+	moon: MoonSummary | null,
 };
 
 /**
@@ -7049,6 +7144,20 @@ export type GroupKeywords_Serialize = {
  *  the layout's, and a rename changes the folder only on the next Apply.
  */
 export type GroupName = string;
+
+/**
+ *  What two group names of one Project are compared by: the name itself and
+ *  the folder it becomes.
+ */
+export type GroupNameKeys = {
+	/**  [`GroupName::key`], the key the Library refuses a duplicate name by. */
+	nameKey: string,
+	/**
+	 *  The lowercased [`folder_token`], the key two folders on a
+	 *  case-insensitive volume clash by.
+	 */
+	folderKey: string,
+};
 
 /**
  *  Whether framing made a group or the user did (create or split). Framing
@@ -8458,6 +8567,16 @@ export type IssuePageCount = {
 	rows: number,
 };
 
+/**
+ *  How many rows of one page hold an issue not dismissed, whatever the
+ *  severity: what the source list's badge reads. A session with issues of two
+ *  severities is one row here and one in each severity's counter.
+ */
+export type IssuePageRows = {
+	page: IssuePage,
+	rows: number,
+};
+
 /**  A status-bar counter. */
 export type IssueSeverity = "danger" | "warning" | "info";
 
@@ -8473,6 +8592,12 @@ export type IssueView = {
 	 *  order the issues first name it.
 	 */
 	pages: IssuePageCount[],
+	/**
+	 *  Per page, the rows holding any issue not dismissed, in the order the
+	 *  issues first name the page. The one count the source list's badges
+	 *  read, so they agree with the counters (J38 S1).
+	 */
+	pageRows: IssuePageRows[],
 };
 
 /**  Durable progress of one item. */
@@ -8528,9 +8653,33 @@ export type KeptViewLink = {
 	link: NativePathWire,
 };
 
+/**  The keyword-to-meaning mapping, with seeded defaults. */
+export type KeywordMatching = {
+	/**
+	 *  Let a file-name value replace a header value (WBPP "smart naming
+	 *  override"). Off by default: the header is the better source.
+	 */
+	pathOverridesHeader: boolean,
+	/**
+	 *  Read a bare `<number>C` token (`44C`) as the sensor temperature, the
+	 *  way Dwarf names its raw masters.
+	 */
+	bareCelsiusToken: boolean,
+	rules: KeywordRule[],
+};
+
 export type KeywordNames = {
 	group: GroupKeyword,
 	panel: GroupKeyword,
+};
+
+/**
+ *  Ordered keys that locate one field in a file name. Matching is
+ *  case-insensitive; the last matching token wins, as in WBPP.
+ */
+export type KeywordRule = {
+	field: MatchField,
+	keys: string[],
 };
 
 /**  A language the app's message catalogues cover. */
@@ -9108,6 +9257,25 @@ export type MatchCaution =
 /**  Another input ranks the same: no single top input. */
 { caution: "ranking_tie" };
 
+/**  A capture value that may come from a file-name token. */
+export type MatchField = 
+/**  Frame kind. Keys are words (`dark`), the value is the matched word. */
+"image_type" | 
+/**  Exposure in seconds. */
+"exposure" | 
+/**  Camera gain setting. */
+"gain" | 
+/**  Camera offset. */
+"offset" | 
+/**  Target (set) sensor temperature, Celsius. */
+"set_temp" | 
+/**  Measured sensor temperature, Celsius. */
+"ccd_temp" | 
+/**  Square binning factor. */
+"binning" | 
+/**  Filter name. */
+"filter";
+
 /**  One input offered for a kind: the target a pin or suggestion records. */
 export type MatchOffer = MatchOffer_Serialize | MatchOffer_Deserialize;
 
@@ -9254,6 +9422,28 @@ export type MoonCriterion = { kind: "none" } | { kind: "below_horizon" } | { kin
 
 /**  The Moon's phase in eight named sectors of 45 degrees of Sun-Moon elongation. */
 export type MoonPhase = "new" | "waxing_crescent" | "first_quarter" | "waxing_gibbous" | "full" | "waning_gibbous" | "last_quarter" | "waning_crescent";
+
+/**
+ *  The Moon numbers of a goal's usable window (spec 047 FR-022, FR-023): the
+ *  multiplier over the window's samples and the share of the Moon-free
+ *  exposure rate the Moon leaves. Numbers only; the UI colours them with
+ *  [`MOON_PENALTY_THRESHOLDS`].
+ */
+export type MoonSummary = {
+	/**  The largest `M` of the window's samples. */
+	worstMultiplier: number,
+	/**  The smallest `M` of the window's samples. */
+	bestMultiplier: number,
+	/**  The median `M` of the window's samples. */
+	medianMultiplier: number,
+	/**  Moon yield `sum(dt / M) / sum(dt)` over the window, 1 with no Moon. */
+	moonYield: number,
+	/**
+	 *  Minutes of the Moon-free window the Moon makes not possible (a hard
+	 *  stop, or `M` above the failing limit); they are outside the window.
+	 */
+	notPossibleMinutes: number,
+};
 
 /**  How frame names read (PIX-FR-16): display only, never a rename. */
 export type NameTemplate = 
@@ -9627,6 +9817,13 @@ export type ObservingSite = {
 	 *  saved before the floor existed.
 	 */
 	obstructionFloorDeg: number | null,
+	/**  Bortle class 1 to 9 as stored, or none (contract v5). */
+	bortleClass: number | null,
+	/**  The measured SQM as stored, or none. */
+	sqmOverride: number | null,
+	/**  The SQM the site reads under, derived on read by [`effective_sqm`]. */
+	effectiveSqm: number,
+	sqmSource: SqmSource,
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
@@ -10637,9 +10834,14 @@ export type PresetFilters = {
 export type PresetRef = { kind: "builtin"; preset: BuiltinPreset } | { kind: "saved"; id: string };
 
 /**
- *  A rendered display tile: base64 8-bit gray values and, when any sample is
- *  masked, base64 category codes (0 valid, 1 NaN, 2 +Inf, 3 -Inf, 4 BLANK,
- *  5 saturated). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
+ *  A rendered display tile (PIX-FR-30): base64 8-bit `data` and, when any
+ *  output pixel is masked, base64 category codes `masks` (0 valid, 1 NaN,
+ *  2 +Inf, 3 -Inf, 4 BLANK, 5 saturated), one per output pixel, not per
+ *  channel. `channels` is 1 for a gray tile and 3 for the display-only colour
+ *  tile of a CFA frame, whose `data` is interleaved R, G, B, so `data` holds
+ *  `width * height * channels` bytes. For a colour tile `level`, `x`, `y`,
+ *  `width` and `height` are in the colour grid (half the plane size per axis
+ *  before binning). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
  *  image is cached.
  */
 export type PreviewTile = {
@@ -10650,8 +10852,9 @@ export type PreviewTile = {
 	width: number,
 	height: number,
 	appliedStretch: AppliedStretch,
-	gray: string,
-	mask: string | null,
+	channels: number,
+	data: string,
+	masks: string | null,
 };
 
 /**
@@ -13364,13 +13567,27 @@ export type SiteBasis = {
 	elevationM: number | null,
 	/**  The obstruction floor the basis was computed under. */
 	obstructionFloorDeg: number | null,
+	/**
+	 *  The sky darkness the basis was computed under, so a changed assumed
+	 *  class changes the basis (contract v5).
+	 */
+	bortleClass: number | null,
+	sqmOverride: number | null,
+	effectiveSqm: number,
+	sqmSource: SqmSource,
 };
 
 /**
  *  A saved observing site as the user enters it. The time zone is an IANA name
  *  the user chooses; it is never derived from the coordinates.
  */
-export type SiteInput = {
+export type SiteInput = SiteInput_Serialize | SiteInput_Deserialize;
+
+/**
+ *  A saved observing site as the user enters it. The time zone is an IANA name
+ *  the user chooses; it is never derived from the coordinates.
+ */
+export type SiteInput_Deserialize = {
 	name: string,
 	latitudeDeg: number,
 	/**  East-positive. */
@@ -13383,6 +13600,49 @@ export type SiteInput = {
 	 *  floor on an edit and saves 0 for a new site.
 	 */
 	obstructionFloorDeg?: number | null,
+	/**
+	 *  Bortle class, an integer 1 to 9 (contract v5). Left out keeps the
+	 *  stored class on an edit and saves none on a create; `null` clears it.
+	 *  A number, not an integer type, so 5.5 is `InvalidInput` and not a
+	 *  transport error.
+	 */
+	bortleClass?: number | null,
+	/**
+	 *  Measured SQM overriding the class, within `SQM_OVERRIDE_RANGE`. Left
+	 *  out, `null` and a value act as for `bortle_class`.
+	 */
+	sqmOverride?: number | null,
+};
+
+/**
+ *  A saved observing site as the user enters it. The time zone is an IANA name
+ *  the user chooses; it is never derived from the coordinates.
+ */
+export type SiteInput_Serialize = {
+	name: string,
+	latitudeDeg: number,
+	/**  East-positive. */
+	longitudeDeg: number,
+	elevationM: number | null,
+	timeZone: string,
+	/**
+	 *  Degrees above the horizon a Target must clear to count as visible or
+	 *  rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+	 *  floor on an edit and saves 0 for a new site.
+	 */
+	obstructionFloorDeg: number | null,
+	/**
+	 *  Bortle class, an integer 1 to 9 (contract v5). Left out keeps the
+	 *  stored class on an edit and saves none on a create; `null` clears it.
+	 *  A number, not an integer type, so 5.5 is `InvalidInput` and not a
+	 *  transport error.
+	 */
+	bortleClass?: number | null,
+	/**
+	 *  Measured SQM overriding the class, within `SQM_OVERRIDE_RANGE`. Left
+	 *  out, `null` and a value act as for `bortle_class`.
+	 */
+	sqmOverride?: number | null,
 };
 
 /**
@@ -13450,6 +13710,15 @@ export type SplitLimits = {
 	 */
 	maxRotationDeg: number | null,
 };
+
+/**  Where a site's effective SQM comes from (contract v5). */
+export type SqmSource = 
+/**  The site's own measured SQM. */
+"override" | 
+/**  The representative SQM of the site's Bortle class. */
+"bortle" | 
+/**  The representative SQM of the library's assumed class. */
+"assumed";
 
 /**
  *  A standard multi-band filter (FR-010b(d)). `aliases` are FITS FILTER
@@ -15215,6 +15484,12 @@ export type WorkflowSettings_Deserialize = {
 	storage?: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve?: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching?: KeywordMatching,
 };
 
 /**  The library's F4 workflow settings: one document under one revision. */
@@ -15234,6 +15509,12 @@ export type WorkflowSettings_Serialize = {
 	storage: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching: KeywordMatching,
 };
 
 /**  Why Wrap up doesn't open, or one of its steps can't run now. */

@@ -17,6 +17,7 @@
  */
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
+import { isConflict } from "@/components/app/run-result"
 import { type ActionResult, type Asset_Serialize, type ConfirmedImport_Serialize, data, type ExpectedAsset_Deserialize, type FramePreview_Serialize, type FrameZone, library, libraryReads, type MeasurementRun, type NameTemplate, type Quality, type ReviewFrame_Serialize, type RowResolution, type SessionReviewList_Serialize, type ThumbnailEntry_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { afterUndo } from "@/components/app/reversible"
@@ -24,7 +25,7 @@ import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 import { bucketOf, countsOf, labelAfterMark } from "./model"
 import { nameTemplate } from "./name-presets"
 import { useReviewPrefs } from "./prefs"
-import { cornerRegions, detailBlocks, type GrayTile, grayTile, levelExtent, overviewLevel, regionStatsOf, type TileRect, tiledImage, wireStretch } from "./pixels"
+import { colourGrid, colourRect, cornerRegions, detailBlocks, type DisplayTile, displayTile, levelExtent, overviewLevel, regionStatsOf, type TileRect, tiledImage, wireStretch } from "./pixels"
 
 /** How often a list with pending thumbnails asks again. */
 const THUMBNAIL_POLL_MS = 1500
@@ -329,7 +330,7 @@ export function useReviewWrites(sessionId: string) {
         const groupingRevision = Math.max(shown, ...lists().flatMap(([, list]) => (list ? [list.groupingRevision] : [])))
         const result = await library.pixFinishReview(sessionId, groupingRevision)
         // A conflict means the list or grouping moved: re-read both before the action settles, so a retry names the new revision.
-        if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await refresh()
+        if (result.ok || isConflict(result)) await refresh()
         return result
       },
       /** Confirms a reviewed import once; the list re-reads so imported values show beside the built-in ones. */
@@ -379,7 +380,7 @@ export function useStarCutouts(request: { assetId: string; measurementId: string
 }
 
 function tileQuery(assetId: string, sha256: string, level: number, rect: TileRect, stretch: ReturnType<typeof wireStretch>) {
-  return { ...libraryQuery("pixPreviewTile", assetId, sha256, 0, level, rect.x, rect.y, rect.width, rect.height, stretch), staleTime: Number.POSITIVE_INFINITY, select: grayTile }
+  return { ...libraryQuery("pixPreviewTile", assetId, sha256, 0, level, rect.x, rect.y, rect.width, rect.height, stretch), staleTime: Number.POSITIVE_INFINITY, select: displayTile }
 }
 
 export interface FramePixels {
@@ -424,16 +425,20 @@ export function useFramePixels(asset: Asset_Serialize | null, stretch: Stretch, 
   const open = useOpenFrame(asset)
   const preview = open.data ?? null
   const sha256 = preview?.sha256 ?? ""
-  const level = preview ? overviewLevel(preview.width, preview.height) : 0
-  const whole: TileRect = preview ? { x: 0, y: 0, width: levelExtent(preview.width, level), height: levelExtent(preview.height, level) } : { x: 0, y: 0, width: 1, height: 1 }
+  // A CFA frame with a recorded pattern is drawn in colour; its tiles are on the half-size colour grid, so every request is in that grid's coordinates.
+  const grid = preview ? colourGrid(preview) : null
+  const gridSize = grid ?? preview
+  const level = gridSize ? overviewLevel(gridSize.width, gridSize.height) : 0
+  const whole: TileRect = gridSize ? { x: 0, y: 0, width: levelExtent(gridSize.width, level), height: levelExtent(gridSize.height, level) } : { x: 0, y: 0, width: 1, height: 1 }
   // Strong deepens the frame's Auto result, so Auto's overview is read first whenever Strong shows.
   const auto = useQuery({ ...tileQuery(assetId, sha256, level, whole, { kind: "auto" }), enabled: preview !== null && stretch === "strong" })
   const applied = auto.data?.applied ?? null
   const wire = wireStretch(stretch, applied)
   const overview = useQuery({ ...tileQuery(assetId, sha256, level, whole, wire), enabled: preview !== null && (stretch !== "strong" || applied !== null) })
-  const rects = preview ? [...(detail.window && detail.window.scale <= 1 ? detailBlocks(preview, detail.window) : []), ...(detail.corners ? cornerRegions(preview) : [])] : []
+  const sourceRects = preview ? [...(detail.window && detail.window.scale <= 1 ? detailBlocks(preview, detail.window) : []), ...(detail.corners ? cornerRegions(preview) : [])] : []
+  const rects = grid ? sourceRects.map((r) => colourRect(r, grid)).filter((r): r is TileRect => r !== null) : sourceRects
   const details = useQueries({ queries: rects.map((rect) => ({ ...tileQuery(assetId, sha256, 0, rect, wire), enabled: overview.data !== undefined })) })
-  const loaded = details.map((q) => q.data).filter((t): t is GrayTile => t !== undefined)
+  const loaded = details.map((q) => q.data).filter((t): t is DisplayTile => t !== undefined)
   // The loaded tiles are named by their rectangles: a tile's pixels never change for one SHA-256 and stretch.
   const loadedKey = loaded.map((t) => `${t.x},${t.y},${t.width},${t.height}`).join(";")
   const overviewTile = overview.data

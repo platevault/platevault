@@ -11,6 +11,8 @@ use time::macros::{date, datetime};
 
 fn input(zone: &str) -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Outback".into(),
         latitude_deg: -33.87,
         longitude_deg: 151.2,

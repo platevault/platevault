@@ -25,6 +25,9 @@ import { getPreferences } from "./preferences"
 /** What a handler returns: `false` when it did nothing, so the key keeps its default; anything else cancels the default. */
 export type HotkeyRun = (event: KeyboardEvent) => boolean | void
 
+/** The part of a `KeyboardEvent` a chord reads, so a test or a widget can pass a plain object. */
+export type KeyEventLike = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">
+
 /** The key-caps whose `KeyboardEvent.key` differs from the cap. */
 const KEY_OF_CAP: Record<string, string> = {
   "↩": "Enter",
@@ -48,7 +51,7 @@ export function isSingleKey(chord: readonly string[]): boolean {
 }
 
 /** Whether `event` is the chord. A `1-9` cap is any digit of the range. Shift counts only for a letter or a `Shift` cap, as `?` needs it on most layouts. */
-export function matchesChord(event: KeyboardEvent, chord: readonly string[]): boolean {
+export function matchesChord(event: KeyEventLike, chord: readonly string[]): boolean {
   const wants = (token: string) => chord.includes(token)
   const cap = chord.find((token) => !isModifier(token))
   if (cap === undefined) return false
@@ -71,7 +74,7 @@ function entry(id: HotkeyId): Hotkey {
 }
 
 /** Whether `event` is any chord of the entry `id`. */
-export function matches(id: HotkeyId, event: KeyboardEvent): boolean {
+export function matches(id: HotkeyId, event: KeyEventLike): boolean {
   return entry(id).keys.some((chord) => matchesChord(event, chord))
 }
 

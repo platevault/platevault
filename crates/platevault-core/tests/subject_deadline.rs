@@ -30,6 +30,8 @@ async fn open(database: &Path) -> Arc<Library> {
 
 async fn default_site(library: &Library) -> ObservingSite {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "South".into(),
         latitude_deg: SOUTHERN.0,
         longitude_deg: SOUTHERN.1,

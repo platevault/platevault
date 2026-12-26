@@ -10,6 +10,8 @@ use std::sync::LazyLock;
 use metadata_core::{
     v1_normalization_table, FrameType, ImageTypNormalizationTable, RawFileMetadata,
 };
+/// The file-name keyword rules `WorkflowSettings::keyword_matching` holds.
+pub use metadata_core::{KeywordMatching, KeywordRule, MatchField};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -49,6 +51,7 @@ mod equipment_record;
 pub use equipment_record::*;
 mod planning;
 pub use planning::*;
+pub mod camera_response;
 pub mod passband;
 mod plan_criteria;
 pub mod registry;

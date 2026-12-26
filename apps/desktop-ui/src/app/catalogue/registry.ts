@@ -60,7 +60,7 @@ export const CATALOGUE: CatalogueEntry[] = [
   { id: "pickers", components: ["NightPicker", "SitePicker", "SiteLocationField", "TargetPicker", "DisplayMenu"], Entry: PickersCatalogue },
   {
     id: "domain",
-    components: ["Plate", "Histogram", "PlateEvidence", "PlateStack", "MoonLine", "DarkLine", "AltitudeSpark", "NightCalendar", "NightWeek", "MoonPhase", "MosaicField", "SiteMap", "CornerGrid", "FrameThumbnails", "SessionPlots", "StarCutouts"],
+    components: ["Plate", "Histogram", "PlateEvidence", "PlateStack", "MoonLine", "DarkLine", "AltitudeSpark", "MoonMultiplier", "MoonPenaltyLegend", "MoonPenaltyStrip", "NightCalendar", "NightWeek", "MoonPhase", "MosaicField", "SiteMap", "CornerGrid", "FrameThumbnails", "SessionPlots", "StarCutouts"],
     Entry: DomainCatalogue,
   },
   { id: "f4", components: ["CalibrationDiagram", "CalibrationChoices", "ReviewPick", "CalibrationChoiceBadge", "MixedDarksNotice", "MixedDarksHover", "ViewFolderTree", "PlaceLink", "DuplicatesBadge", "ReadinessBadge", "MasterAgeBadge", "LocationFreeSpace", "NoSavedRigs", "StageCell", "GoalsCell", "ProjectCell"], Entry: F4Catalogue },
@@ -88,6 +88,7 @@ export const CATALOGUE: CatalogueEntry[] = [
     id: "fields",
     components: [
       "Field",
+      "FieldBlockersProvider",
       "TextField",
       "TextAreaField",
       "FieldGroup",

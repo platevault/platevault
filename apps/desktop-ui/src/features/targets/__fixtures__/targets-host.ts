@@ -3,12 +3,12 @@
  * command, every call recorded with its arguments, so a test states what
  * the user sees and what each write sends.
  */
-import type { TargetCandidate, TargetDetail_Serialize, TargetRow_Serialize, TargetsBasis_Serialize, TargetsPage_Serialize } from "@/api/ipc"
+import { BANDS, type TargetCandidate, type TargetDetail_Serialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize } from "@/api/ipc"
 
 import { EFFECTIVE, VALUES } from "@/test/plan-criteria"
 
 export { EFFECTIVE,  }
-export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0 }
+export const SITE = { id: "site-1", name: "Backyard", revision: 2, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: 10, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const }
 export const NIGHT = "2026-10-29"
 /** The night's bounds, local noon to local noon in Amsterdam (CET), and its astronomical darkness. */
 export const NIGHT_START = "2026-10-29T11:00:00Z"
@@ -52,8 +52,6 @@ export function row(target: TargetCandidate, over: Partial<TargetRow_Serialize> 
 
 export const BASIS: TargetsBasis_Serialize = { site: SITE, timeZone: "Europe/Amsterdam", night: NIGHT, nightStartUtc: NIGHT_START, nightEndUtc: NIGHT_END, method: "skymath" }
 
-const BANDS: TargetsPage_Serialize["bands"] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
-
 export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPage_Serialize> = {}): TargetsPage_Serialize {
   return {
     basis: BASIS,
@@ -65,7 +63,7 @@ export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPa
     total: rows.length,
     rows,
     rigs: [],
-    bands: BANDS,
+    bands: [...BANDS],
     bandSeparations: (over.bands ?? BANDS).map((band) => ({ band, requiredSeparationDeg: null })),
     criteria: EFFECTIVE,
     ...over,
@@ -96,7 +94,7 @@ export function host(answers: Record<string, Answer> = {}) {
     if (answer) return answer(fields)
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "planning_library_criteria":
         return { criteria: VALUES, revision: 3 }
       case "planning_reminder_lead_time":

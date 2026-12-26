@@ -522,7 +522,7 @@ async fn stretched_tiles_and_regions_change_no_record_and_remeasuring_is_bit_ide
             .preview_tile(&tile_request(stars, &preview.sha256, (0, 0, 128, 128), 0, stretch))
             .await
             .unwrap();
-        assert_eq!(BASE64.decode(&tile.gray).unwrap().len(), 128 * 128);
+        assert_eq!(BASE64.decode(&tile.data).unwrap().len(), 128 * 128);
         if let Stretch::Linear { black, white } = stretch {
             assert_eq!((tile.applied_stretch.black, tile.applied_stretch.white), (black, white));
         }
@@ -751,7 +751,7 @@ async fn defect_and_cfa_frames_keep_masked_samples_and_mosaic_evidence() {
         ))
         .await
         .unwrap();
-    let mask = BASE64.decode(tile.mask.expect("masked samples carry a mask")).unwrap();
+    let mask = BASE64.decode(tile.masks.expect("masked samples carry a mask")).unwrap();
     let codes: Vec<(usize, u8)> = mask
         .iter()
         .enumerate()
@@ -759,7 +759,7 @@ async fn defect_and_cfa_frames_keep_masked_samples_and_mosaic_evidence() {
         .map(|(at, code)| (at, *code))
         .collect();
     assert_eq!(codes, [(18, 1), (19, 2), (20, 3)]);
-    let gray = BASE64.decode(&tile.gray).unwrap();
+    let gray = BASE64.decode(&tile.data).unwrap();
     assert_eq!((gray[18], gray[19], gray[20]), (0, 0, 0));
 
     // Integer frame: the BLANK sample keeps its stored value.
@@ -831,9 +831,18 @@ async fn defect_and_cfa_frames_keep_masked_samples_and_mosaic_evidence() {
             ))
             .await
             .unwrap();
-        let gray = BASE64.decode(&tile.gray).unwrap();
-        let expected: Vec<f64> =
-            CFA_GAINS.iter().map(|gain| 1000.0 * gain * 255.0 / 2000.0).collect();
+        // The CFA frame shows as the display-only colour tile (PIX-FR-24): each
+        // pixel is R, the mean of the two greens and B of one 2x2 cell.
+        assert_eq!(tile.channels, 3, "{name}");
+        let gray = BASE64.decode(&tile.data).unwrap();
+        let [red, green_a, green_b, blue] = CFA_GAINS;
+        let expected: Vec<f64> = [red, f64::midpoint(green_a, green_b), blue]
+            .iter()
+            .cycle()
+            .take(gray.len())
+            .map(|gain| 1000.0 * gain * 255.0 / 2000.0)
+            .collect();
+        assert_eq!(gray.len(), 2 * 2 * 3, "{name}");
         for (shown, expected) in gray.iter().zip(&expected) {
             assert!(
                 (f64::from(*shown) - expected).abs() <= 1.5,
