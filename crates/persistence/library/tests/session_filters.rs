@@ -760,6 +760,7 @@ async fn create_project_from_a_row_holds_the_session_only_when_settled() {
     assert_eq!(kind(&error), "invalid_input", "{error}");
     assert!(error.to_string().contains("choose its flat first"), "{error}");
     assert_eq!(dump(&world.fx.db, &PROJECT_TABLES).await, before, "no Project is saved");
+    assert!(created_rows(catalog).await.is_empty(), "a refused create records nothing");
 
     settle(catalog, ha, InputKind::Flat).await;
     let session = expected_session(&world.session(RC_HA).await);
@@ -776,7 +777,31 @@ async fn create_project_from_a_row_holds_the_session_only_when_settled() {
     let [group] = desired.groups.as_slice() else { panic!("{desired:#?}") };
     assert_eq!((group.id, group.rig_id), (member.group_id, world.redcat.id));
     assert!(!world.listed(SessionFilter::NotInAnyProject).await.contains(&ha));
+    // FR-130: this create path writes the same `created` row as `create_project`.
+    let created = created_rows(catalog).await;
+    let [row] = created.as_slice() else { panic!("{created:#?}") };
+    assert_eq!(row.action.as_deref(), Some("project_create"));
+    assert_eq!(
+        row.subject,
+        Some(platevault_model::ActivitySubject {
+            kind: "project".into(),
+            id: Some(project.id),
+            label: "NGC 7000".into()
+        })
+    );
     world.catalog.close().await.unwrap();
+}
+
+/// The Project `created` activity rows (Target and rig confirmations are
+/// `created` rows too), for the create-from-a-row test.
+async fn created_rows(catalog: &Catalog) -> Vec<platevault_model::ActivityOperation> {
+    let rows = catalog.activity_operations(None, 0, 50).await.unwrap();
+    rows.into_iter()
+        .filter(|row| {
+            row.kind == platevault_model::ActivityKind::Created
+                && row.action.as_deref() == Some("project_create")
+        })
+        .collect()
 }
 
 /// `target` with a 30′×20′ ICRS footprint, which associates by pointing alone.

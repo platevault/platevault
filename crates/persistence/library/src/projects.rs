@@ -13,15 +13,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use platevault_model::{
     builtin_goal_templates, validate_balance_band, validate_goals, validate_project_name,
-    validate_rigs, validate_subjects, ApplicableQuality, Asset, AssetReference, Availability,
-    CaptureInclusion, CaptureMetadata, ColorKind, DeadlineRule, DuplicateRequest, EntrySource,
-    ExclusionBasis, GoalIdentity, GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate,
-    GoalTemplateInput, HoldingProject, InclusionBasis, LibraryError, MeasurementMethod,
-    MeasurementOutcome, MeasurementRecord, MetricId, MetricState, MetricValue, Microseconds,
-    Project, ProjectCandidate, ProjectDesired, ProjectGoal, ProjectInput, ProjectQuery,
-    ProjectSubject, ProjectSuggestion, ProjectSummary, ProjectViewSettings, QualityCriterion,
-    RecordValidity, ReferenceEntry, ReferenceKind, Revision, SubjectDeadline, SubjectInput, Units,
-    DEFAULT_BALANCE_BAND_PERCENT,
+    validate_rigs, validate_subjects, ActivityOperation, ActivitySubject, ApplicableQuality, Asset,
+    AssetReference, Availability, CaptureInclusion, CaptureMetadata, ColorKind, DeadlineRule,
+    DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity, GoalInput, GoalProgress, GoalSpec,
+    GoalTally, GoalTemplate, GoalTemplateInput, HoldingProject, InclusionBasis, LibraryError,
+    MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState, MetricValue,
+    Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal, ProjectInput,
+    ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary, ProjectViewSettings,
+    QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision, SubjectDeadline,
+    SubjectInput, Units, DEFAULT_BALANCE_BAND_PERCENT,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -32,6 +32,7 @@ use uuid::Uuid;
 use super::admission;
 use super::project_inputs::{self, NewGroup};
 use super::rigs::cameras::load_session_camera;
+use super::settings_activity::insert_created;
 use super::{
     capture_quality, db_revision, from_json, from_text, json_ids, load_assets, load_equipment,
     load_target, measurements, next_revision, now, parse_uuid, require_revision, revision, to_json,
@@ -70,10 +71,13 @@ impl Catalog {
         input: &ProjectInput,
         template_id: Option<Uuid>,
     ) -> Result<Project> {
-        let project = write_txn!(self, |conn| {
+        let (project, row) = write_txn!(self, |conn| {
             let id = insert_project_from_template(conn, input, template_id).await?;
-            load_project(conn, id).await?
+            let project = load_project(conn, id).await?;
+            let row = insert_project_created(conn, &project).await?;
+            (project, row)
         });
+        self.announce_edit(Some(&row));
         Ok(project)
     }
 

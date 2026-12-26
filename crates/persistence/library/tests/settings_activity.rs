@@ -528,3 +528,67 @@ async fn a_reminder_lead_time_save_is_one_edit_and_a_refused_one_is_none() {
     assert_eq!((saved.revision, unchanged), (2, None));
     assert_eq!(catalog.activity_operations(None, 0, 10).await.unwrap(), vec![row]);
 }
+
+/// FR-130: creating a Project is a user decision, one `created` row naming it,
+/// written in the creating transaction and announced after the commit.
+#[tokio::test]
+async fn a_created_project_is_one_created_row() {
+    use platevault_model::{AssociationState, Equipment, ProjectInput, Provenance, SubjectInput};
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&heard);
+    catalog.on_settings_edit(std::sync::Arc::new(move |row| sink.lock().unwrap().push(row.id)));
+    let target = catalog.save_target(&support::target("NGC 7000", "ngc 7000"), None).await.unwrap();
+    let rig = Equipment {
+        id: uuid::Uuid::new_v4(),
+        name: "RedCat 51".into(),
+        camera: Some("ASI2600MM".into()),
+        telescope: Some("RedCat 51".into()),
+        focal_length_mm: Some(250.0),
+        pixel_size_um: Some(3.76),
+        sensor_width_px: Some(6248),
+        sensor_height_px: Some(4176),
+        color_kind: None,
+        decision_revision: 0,
+        state: AssociationState::Confirmed,
+        provenance: Provenance::User,
+    };
+    let rig = catalog.save_equipment(&rig, None).await.unwrap();
+    heard.lock().unwrap().clear();
+    let input = ProjectInput {
+        name: "Crab LRGB".into(),
+        notes: None,
+        subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
+        rig_ids: vec![rig.id],
+        goals: Vec::new(),
+    };
+    let project = catalog.create_project(&input).await.unwrap();
+    let created = |rows: Vec<platevault_model::ActivityOperation>| {
+        rows.into_iter().filter(|row| row.kind == ActivityKind::Created).collect::<Vec<_>>()
+    };
+    let rows = created(catalog.activity_operations(None, 0, 10).await.unwrap());
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.kind, ActivityKind::Created);
+    assert_eq!(row.status, OperationStatus::Succeeded);
+    assert_eq!(row.action.as_deref(), Some("project_create"));
+    assert_eq!(
+        row.subject,
+        Some(ActivitySubject {
+            kind: "project".into(),
+            id: Some(project.id),
+            label: "Crab LRGB".into()
+        })
+    );
+    assert_eq!(row.change, None);
+    assert_eq!(*heard.lock().unwrap(), vec![row.id]);
+
+    let refused = catalog.create_project(&ProjectInput { name: " ".into(), ..input }).await;
+    assert!(refused.is_err());
+    assert_eq!(
+        created(catalog.activity_operations(None, 0, 10).await.unwrap()).len(),
+        1,
+        "a refused create records nothing"
+    );
+}

@@ -19,6 +19,23 @@ pub(super) fn not_a_subject(project: Uuid, target: Uuid) -> LibraryError {
     LibraryError::NotFound(format!("Target {target} is not a subject of project {project}"))
 }
 
+/// The Activity row of `project`'s creation (FR-130), in the creating
+/// transaction.
+///
+/// # Errors
+/// `PersistenceFailure` when the row cannot be written.
+pub async fn insert_project_created(
+    conn: &mut SqliteConnection,
+    project: &Project,
+) -> Result<ActivityOperation> {
+    let subject = ActivitySubject {
+        kind: "project".into(),
+        id: Some(project.id),
+        label: project.name.clone(),
+    };
+    insert_created(conn, "project_create", subject).await
+}
+
 /// A new open Project at revision 1 with `input`'s subjects, rigs and goals,
 /// in the caller's transaction: its id.
 ///
