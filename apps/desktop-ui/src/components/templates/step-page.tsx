@@ -31,6 +31,7 @@ import { createContext, type ReactNode, useContext, useState } from "react"
 import type { StepFlow } from "@/components/app/contracts"
 import type { PageNotice } from "@/components/app/feedback"
 import { PageHeader, type PathItem } from "@/components/app/page"
+import { FieldBlockersProvider } from "@/components/app/field-blockers-context"
 import { StepFooter, StepStrip } from "@/components/app/step-flow"
 import { headerActions, headerBar, type ObjectMenu, type PageViews, ViewTabs } from "./parts"
 
@@ -82,7 +83,9 @@ export function StepPage({ path, title, level = 1, status, menu, flow, viewing =
           data-step-region={fill ? "fill" : ""}
           className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4"}
         >
-          <FooterSlot value={fill ? slot : null}>{step}</FooterSlot>
+          <FieldBlockersProvider blockers={viewing === flow.current ? viewed?.gate?.blockers : undefined}>
+            <FooterSlot value={fill ? slot : null}>{step}</FooterSlot>
+          </FieldBlockersProvider>
         </section>
         <StepFooter flow={flow} viewing={viewing} status={fill ? <div ref={setSlot} className="flex min-w-0 flex-[1_1_100%] items-center" data-step-footer-status="" /> : undefined} />
       </ViewTabs>
