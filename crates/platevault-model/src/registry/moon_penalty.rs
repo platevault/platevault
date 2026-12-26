@@ -73,6 +73,31 @@ pub struct MoonPenalty {
     pub assumed: bool,
 }
 
+/// The Moon numbers of a goal's usable window (spec 047 FR-022, FR-023): the
+/// multiplier over the window's samples and the share of the Moon-free
+/// exposure rate the Moon leaves. Numbers only; the UI colours them with
+/// [`MOON_PENALTY_THRESHOLDS`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct MoonSummary {
+    /// The largest `M` of the window's samples.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
+    pub worst_multiplier: f64,
+    /// The smallest `M` of the window's samples.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
+    pub best_multiplier: f64,
+    /// The median `M` of the window's samples.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
+    pub median_multiplier: f64,
+    /// Moon yield `sum(dt / M) / sum(dt)` over the window, 1 with no Moon.
+    #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
+    pub moon_yield: f64,
+    /// Minutes of the Moon-free window the Moon makes not possible (a hard
+    /// stop, or `M` above the failing limit); they are outside the window.
+    pub not_possible_minutes: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

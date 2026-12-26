@@ -697,6 +697,11 @@ impl NightContext {
         u32::try_from(total).unwrap_or(u32::MAX)
     }
 
+    /// The shortest window the criteria list, in minutes.
+    pub(crate) const fn min_duration_minutes(&self) -> u32 {
+        self.criteria.min_duration_minutes
+    }
+
     /// The night's bounds: local noon of its date to the next local noon.
     #[must_use]
     pub const fn bounds(&self) -> Span {
@@ -705,7 +710,7 @@ impl NightContext {
 
     /// The [`ALTITUDE_SAMPLES`] instants a Target's altitude is sampled at,
     /// evenly spaced from the night's start to its end, both included.
-    fn sample_instants(&self) -> impl Iterator<Item = OffsetDateTime> + '_ {
+    pub(crate) fn sample_instants(&self) -> impl Iterator<Item = OffsetDateTime> + '_ {
         // The count is a small constant, so the casts are exact.
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let last = (ALTITUDE_SAMPLES - 1) as i32;
@@ -962,5 +967,6 @@ fn complement(spans: &[Span], bounds: Span) -> Vec<Span> {
 mod penalty;
 mod sky;
 pub use penalty::{moon_penalty, moon_penalty_series, MoonSample};
+pub(crate) use penalty::{usable_window, UsableWindow};
 #[allow(clippy::wildcard_imports)]
 use sky::*;

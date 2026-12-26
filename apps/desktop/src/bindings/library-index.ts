@@ -6953,6 +6953,11 @@ export type GoalGrade_Deserialize = {
 	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Deserialize | null,
+	/**
+	 *  The Moon's multiplier and yield over `window`; present only when the
+	 *  physics model graded the goal and left a window.
+	 */
+	moon: MoonSummary | null,
 };
 
 /**  One unfinished goal graded for one night. */
@@ -6984,6 +6989,11 @@ export type GoalGrade_Serialize = {
 	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Serialize | null,
+	/**
+	 *  The Moon's multiplier and yield over `window`; present only when the
+	 *  physics model graded the goal and left a window.
+	 */
+	moon: MoonSummary | null,
 };
 
 /**
@@ -9412,6 +9422,28 @@ export type MoonCriterion = { kind: "none" } | { kind: "below_horizon" } | { kin
 
 /**  The Moon's phase in eight named sectors of 45 degrees of Sun-Moon elongation. */
 export type MoonPhase = "new" | "waxing_crescent" | "first_quarter" | "waxing_gibbous" | "full" | "waning_gibbous" | "last_quarter" | "waning_crescent";
+
+/**
+ *  The Moon numbers of a goal's usable window (spec 047 FR-022, FR-023): the
+ *  multiplier over the window's samples and the share of the Moon-free
+ *  exposure rate the Moon leaves. Numbers only; the UI colours them with
+ *  [`MOON_PENALTY_THRESHOLDS`].
+ */
+export type MoonSummary = {
+	/**  The largest `M` of the window's samples. */
+	worstMultiplier: number,
+	/**  The smallest `M` of the window's samples. */
+	bestMultiplier: number,
+	/**  The median `M` of the window's samples. */
+	medianMultiplier: number,
+	/**  Moon yield `sum(dt / M) / sum(dt)` over the window, 1 with no Moon. */
+	moonYield: number,
+	/**
+	 *  Minutes of the Moon-free window the Moon makes not possible (a hard
+	 *  stop, or `M` above the failing limit); they are outside the window.
+	 */
+	notPossibleMinutes: number,
+};
 
 /**  How frame names read (PIX-FR-16): display only, never a rename. */
 export type NameTemplate = 
