@@ -35,7 +35,7 @@ pub enum Preimage {
     /// The whole workflow settings document, decoded and as stored (`None`:
     /// no row yet); `archive` names the Default archive save, so the edit
     /// records under the action it reverses.
-    Workflow { settings: WorkflowSettings, stored: Option<String>, archive: bool },
+    Workflow { settings: Box<WorkflowSettings>, stored: Option<String>, archive: bool },
     /// A frame type's stored override (`None`: none, the default applies).
     Naming { frame_type: NamingFrameType, stored: Option<String> },
     /// Every hidden FILTER row of a rig: value and the time it was hidden.

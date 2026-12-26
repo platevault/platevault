@@ -27,7 +27,7 @@ import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { nightsLeftText } from "@/components/domain/deadline-fields"
-import { BoxTable } from "@/components/app/box"
+import { Box, BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
@@ -654,7 +654,8 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
   const { m } = ctx
   if (goals.length === 0) return null
   return (
-    <div>
+    // A padded Box, so the lines sit inside the card instead of flush against its edge.
+    <Box>
       <ul aria-label={m.project_goals_title()}>
         {goals.map((g, i) => {
           const line = goalLine(m, g)
@@ -692,7 +693,7 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
           </p>
         )
       })}
-    </div>
+    </Box>
   )
 }
 

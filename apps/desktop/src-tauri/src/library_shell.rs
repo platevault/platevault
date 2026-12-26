@@ -32,8 +32,8 @@
 //!
 //! A development build (no `custom-protocol`) loads its frontend from `devUrl`,
 //! the production frontend in transition: `apps/desktop-ui`, served on
-//! `127.0.0.1:5180`. A bundled build still embeds the legacy `dist` until the
-//! cutover promotes the replacement into `apps/desktop/src`.
+//! `127.0.0.1:5180`. A bundled build embeds `apps/desktop-ui/dist`
+//! (`frontendDist` in `library/tauri.conf.json`).
 //!
 //! In `dev-tools` (debug-only) builds the MCP bridge always starts, bound to IPv4
 //! loopback, so an agent can drive that page:
@@ -279,6 +279,7 @@ macro_rules! library_commands {
             crate::commands::frame_review::pix_compare_regions,
             crate::commands::frame_review::pix_sample_region,
             crate::commands::frame_review::pix_frame_stars,
+            crate::commands::frame_review::pix_frame_tiles,
             crate::commands::frame_review::pix_star_cutouts,
             crate::commands::frame_review::pix_frame_detail,
             crate::commands::frame_review::pix_review_import,
@@ -386,6 +387,11 @@ macro_rules! library_commands {
             crate::commands::rigs::rig_filters_get,
             crate::commands::rigs::rig_filters_save,
             crate::commands::rigs::rig_unknown_filters,
+            crate::commands::filter_aliases::library_list_built_in_filters,
+            crate::commands::filter_aliases::library_add_built_in_alias,
+            crate::commands::filter_aliases::library_remove_built_in_alias,
+            crate::commands::filter_aliases::library_reset_built_in_aliases,
+            crate::commands::filter_aliases::library_unmapped_filter_values,
             crate::commands::rigs::rig_hidden_filters,
             crate::commands::rigs::rig_filter_set_hidden,
             crate::commands::rigs::rig_filters_set_hidden,
@@ -487,7 +493,7 @@ macro_rules! library_commands {
 #[must_use]
 pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::collect_commands;
-    tauri_specta::Builder::<tauri::Wry>::new()
+    let builder = tauri_specta::Builder::<tauri::Wry>::new()
         // As in the legacy builder: `serde_json::Value` is registered as a
         // named type so its self-referential shape is emitted once rather than
         // inlined forever, and 64-bit integers (sizes, counts, revisions) are
@@ -531,8 +537,20 @@ pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .constant("STARTUP_STATUS_EVENT", splash::STARTUP_STATUS_EVENT)
         .constant("STARTUP_STATUS_REQUEST_EVENT", splash::STARTUP_STATUS_REQUEST_EVENT)
         .constant("BOOT_READY_EVENT", splash::BOOT_READY_EVENT)
+        .constant("UPDATE_STATUS_EVENT", crate::updater::UPDATE_STATUS_EVENT)
+        .constant("UPDATE_OFFER_EVENT", crate::updater::UPDATE_OFFER_EVENT)
         .typ::<splash::StartupStage>()
-        .commands(library_commands!(collect_commands))
+        .typ::<platevault_model::passband::Passband>()
+        .typ::<platevault_model::passband::PassbandEdges>()
+        .typ::<platevault_model::passband::StandardLine>()
+        .typ::<platevault_model::passband::NamedPassband>()
+        .typ::<platevault_model::passband::StandardFilter>()
+        .typ::<platevault_model::camera_response::BayerChannel>();
+    // Registry constants (ADR 0012): the values live in `platevault_model::registry`.
+    let builder = platevault_model::registry::exports()
+        .into_iter()
+        .fold(builder, |builder, (name, value)| builder.constant(name, value));
+    builder.commands(library_commands!(collect_commands))
 }
 
 /// Build the shell, open its catalog and run the event loop.
@@ -557,6 +575,15 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     let (data_dir, owner) = claim_startup(&context.config().identifier, |message| {
         probe.refuse(message, native_refusal);
     })?;
+    // The `e2e` host opens its own window with this key (`test_host`).
+    #[cfg(all(target_os = "macos", not(feature = "e2e")))]
+    let keyed_library = match library_store_id(
+        &data_dir,
+        std::env::var_os(DATA_DIR_ENV).is_some_and(|dir| !dir.is_empty()),
+    )? {
+        Some(store) => Some((defer_library_window(context.config_mut())?, store)),
+        None => None,
+    };
     #[cfg(feature = "e2e")]
     let test_window = test_host::configure(&mut context, std::env::var_os(FRONTEND_URL_ENV))?;
     let builder = shell_builder()?;
@@ -694,7 +721,15 @@ pub fn run(launched: LaunchedApp) -> Result<(), Box<dyn Error>> {
     app.run(move |handle, event| {
         // A staged Install on quit holds the quit while it installs.
         crate::updater::on_run_event(handle, &event);
-        // Tauri has opened the splash and the hidden library window.
+        // Tauri has opened the splash; a keyed library window is built here,
+        // before the splash looks for it.
+        #[cfg(all(target_os = "macos", not(feature = "e2e")))]
+        if let (RunEvent::Ready, Some((window, store))) = (&event, &keyed_library) {
+            if let Err(error) = open_library_window(handle, window, *store) {
+                tracing::error!(%error, "the library window did not open");
+                handle.exit(1);
+            }
+        }
         if let RunEvent::Ready = event {
             splash::opened(handle);
         }
@@ -1408,6 +1443,64 @@ pub(crate) fn webview_store_id(data_dir: &std::path::Path) -> std::io::Result<[u
         .into_bytes())
 }
 
+/// The macOS webview store for the library window: the one
+/// [`webview_store_id`] names for `data_dir`, only when [`DATA_DIR_ENV`] names
+/// the catalog (`overridden`). `WKWebView` keeps one default store per app
+/// identifier, so without a key a fresh data directory still reads the last
+/// run's UI state (`localStorage`: walk state, language, appearance;
+/// astro_plan-5gykq). With no override, which is every real user, the default
+/// store stays, so saved preferences need no migration. macOS before 14 has no
+/// named stores and keeps using the default one.
+///
+/// # Errors
+/// `data_dir` cannot be resolved to a canonical path.
+#[cfg(any(test, all(target_os = "macos", not(feature = "e2e"))))]
+fn library_store_id(
+    data_dir: &std::path::Path,
+    overridden: bool,
+) -> std::io::Result<Option<[u8; 16]>> {
+    if overridden {
+        webview_store_id(data_dir).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Take the library window out of Tauri's config-driven creation and return
+/// its config. tauri-runtime 2.12.1 builds config-declared windows from
+/// `WindowConfig` without reading `data_store_identifier`, so the store key
+/// only applies when the window is built in code ([`open_library_window`]).
+///
+/// # Errors
+/// The config declares no library window.
+#[cfg(any(test, all(target_os = "macos", not(feature = "e2e"))))]
+fn defer_library_window(
+    config: &mut tauri::utils::config::Config,
+) -> Result<tauri::utils::config::WindowConfig, String> {
+    let window = config
+        .app
+        .windows
+        .iter_mut()
+        .find(|w| w.label == splash::LIBRARY_WINDOW)
+        .ok_or("the library shell config declares no library window")?;
+    window.create = false;
+    Ok(window.clone())
+}
+
+/// Build the deferred library window with its webview in `store`. Call it on
+/// [`RunEvent::Ready`], before the splash looks for the window.
+#[cfg(all(target_os = "macos", not(feature = "e2e")))]
+fn open_library_window(
+    handle: &tauri::AppHandle,
+    window: &tauri::utils::config::WindowConfig,
+    store: [u8; 16],
+) -> tauri::Result<()> {
+    tauri::WebviewWindowBuilder::from_config(handle, window)?
+        .data_store_identifier(store)
+        .build()?;
+    Ok(())
+}
+
 /// The `e2e` test host's frontend and window.
 #[cfg(feature = "e2e")]
 mod test_host {
@@ -1625,7 +1718,35 @@ mod test_host_inputs {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use super::{data_dir_override, loopback_frontend, webview_store_id};
+    use super::{
+        context, data_dir_override, defer_library_window, library_store_id, loopback_frontend,
+        webview_store_id,
+    };
+    use crate::library_shell::splash::{LIBRARY_WINDOW, SPLASH_WINDOW};
+
+    /// With a data directory named, the library window's store is that
+    /// directory's and no other; with none, the default store stays.
+    #[test]
+    fn a_named_data_directory_keys_the_library_windows_store() {
+        let run = tempfile::tempdir().expect("run directory");
+        let other = tempfile::tempdir().expect("other run directory");
+        let keyed = library_store_id(run.path(), true).expect("keyed");
+        assert_eq!(keyed, Some(webview_store_id(run.path()).expect("the run's store")));
+        assert_ne!(library_store_id(other.path(), true).expect("keyed"), keyed);
+        assert_eq!(library_store_id(run.path(), false).expect("unkeyed"), None);
+    }
+
+    /// The library window is taken out of config-driven creation (where the
+    /// store key is dropped) and the splash is left alone.
+    #[test]
+    fn the_library_window_is_deferred_and_the_splash_is_not() {
+        let mut context = context();
+        let window = defer_library_window(context.config_mut()).expect("a library window");
+        assert_eq!(window.label, LIBRARY_WINDOW);
+        for config in &context.config().app.windows {
+            assert_eq!(config.create, config.label == SPLASH_WINDOW, "{}", config.label);
+        }
+    }
 
     /// One directory names one store however its path is spelt; another
     /// directory names another, and a missing one names none.

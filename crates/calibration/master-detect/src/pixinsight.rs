@@ -31,10 +31,9 @@
 //! PixInsight XISF will always carry `IMAGETYP`; the path fallback is a safety
 //! net for edge cases.
 
-use crate::{
-    parse_frame_type, path_looks_like_master, read_frame_type, DetectInput, MasterDetection,
-    MasterDetector, Reading,
-};
+use metadata_core::FrameReading;
+
+use crate::{path_looks_like_master, DetectInput, MasterDetection, MasterDetector};
 
 /// Detector for PixInsight / WBPP-created calibration masters.
 pub struct PixInsightDetector;
@@ -72,7 +71,7 @@ impl MasterDetector for PixInsightDetector {
         // Prefer IMAGETYP (strip "master" before parsing). Fall back to path
         // heuristics only when IMAGETYP is absent.
         let frame_type = if let Some(raw) = input.imagetyp {
-            parse_frame_type(raw)?
+            metadata_core::FrameType::parse(raw)?
         } else {
             // No IMAGETYP: try to infer frame type from the path.
             // Only do this when the path also signals a master; otherwise there
@@ -95,10 +94,10 @@ impl MasterDetector for PixInsightDetector {
 fn infer_frame_type_from_path(file_name: &str, rel_path: &str) -> Option<metadata_core::FrameType> {
     let folders = rel_path.split(['/', '\\']);
     for name in std::iter::once(file_name).chain(folders) {
-        match read_frame_type(name) {
-            Reading::Kind(kind) => return Some(kind),
-            Reading::Unknown => return None,
-            Reading::NoKind => {}
+        match metadata_core::FrameType::read(name) {
+            FrameReading::Kind(kind) => return Some(kind),
+            FrameReading::Unknown => return None,
+            FrameReading::NoKind => {}
         }
     }
     None

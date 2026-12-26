@@ -19,6 +19,7 @@
 import { type QueryClient, type QueryKey, useQuery } from "@tanstack/react-query"
 import type { Messages } from "@/lib/i18n"
 import { type ActionResult, type LibraryCommand, type Project, type ProjectSummary } from "@/api/ipc"
+import { isConflict } from "@/components/app/run-result"
 import { libraryQuery } from "@/api/query"
 
 /** How many Projects one `project_list` or `project_rows` page reads: the list page and the header read the same page. */
@@ -85,7 +86,7 @@ function isProjectRead(key: QueryKey): boolean {
  */
 export async function projectWrite<T>(client: QueryClient, write: () => Promise<ActionResult<T>>): Promise<ActionResult<T>> {
   const result = await write()
-  if (result.ok || (result.failure.source === "library" && result.failure.error.code === "conflict")) await invalidateProjectReads(client)
+  if (result.ok || isConflict(result)) await invalidateProjectReads(client)
   return result
 }
 
@@ -95,6 +96,15 @@ export type ProjectHeader = ProjectSummary
 /** What an open Project still lacks before Apply and suggestions work: a subject, then a rig (J20 S9). `null` when it has both. */
 export function missingInputs(m: Messages, header: Pick<ProjectHeader, "subjects" | "rigCount">): string | null {
   return header.subjects.length === 0 ? m.project_subject_required() : header.rigCount === 0 ? m.project_rig_required() : null
+}
+
+/**
+ * Why Apply cannot start, or null. One check for the header action and the Apply sheet, so every way in (header, URL) gives the same reason.
+ * Sessions come first: a new Project with none needs them before anything else.
+ * shortcut: no sessions blocks Apply even when an earlier Apply left links to clear; upgrade when the inputs read reports applied state.
+ */
+export function applyMissing(m: Messages, header: Pick<ProjectHeader, "subjects" | "rigCount">, sessionCount: number | undefined): string | null {
+  return sessionCount === 0 ? m.project_apply_needs_sessions() : missingInputs(m, header)
 }
 
 /** A Closing, Closed or Archived Project is locked for good: no edit, no Apply, no Wrap up step (PRJ-FR-32). */

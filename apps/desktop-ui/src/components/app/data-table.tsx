@@ -109,7 +109,8 @@ import {
   useState,
 } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { getPreferences, useMessages } from "@/app/preferences"
+import { singleKeysOn } from "@/app/hotkeys-runtime"
+import { useMessages } from "@/app/preferences"
 import { useStatusSelection } from "./status-selection"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -900,7 +901,7 @@ export function DataTable<T>({
       event.preventDefault()
       if (onRowClick) onRowClick(row)
       else if (primary) rowRunner(id, () => element).run(primary, element)
-    } else if (event.key === " " && selection && getPreferences().singleKeyShortcuts) {
+    } else if (event.key === " " && selection && singleKeysOn()) {
       // A single-key shortcut (WCAG 2.1.4): the switch turns it off with the app's others.
       event.preventDefault()
       if (canSelect) toggleRow(id, !isSelected)

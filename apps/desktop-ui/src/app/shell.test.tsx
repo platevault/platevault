@@ -62,6 +62,11 @@ const ISSUES: IssueView = {
     { severity: "warning", page: { kind: "project", id: PROJECT }, count: 2, rows: 2 },
     { severity: "danger", page: { kind: "locations" }, count: 1, rows: 1 },
   ],
+  pageRows: [
+    { page: { kind: "sessions" }, rows: 3 },
+    { page: { kind: "project", id: PROJECT }, rows: 2 },
+    { page: { kind: "locations" }, rows: 1 },
+  ],
 }
 
 function location(id: string, availability: "available" | "offline"): LocationState {
@@ -650,13 +655,13 @@ describe("navigation", () => {
     await screen.findByRole("heading", { level: 1, name: "page /" })
 
     await user.click(screen.getByRole("textbox", { name: "Notes" }))
-    await user.keyboard("gp?")
+    await user.keyboard("{Control>}g{/Control}p?")
     expect(history.location.pathname).toBe("/")
-    expect(screen.getByRole("textbox", { name: "Notes" })).toHaveValue("gp?")
+    expect(screen.getByRole("textbox", { name: "Notes" })).toHaveValue("p?")
     expect(screen.queryByRole("dialog", { name: m.shortcuts_title() })).toBeNull()
 
     await user.click(screen.getByRole("button", { name: "Opener" }))
-    await user.keyboard("gp")
+    await user.keyboard("{Control>}g{/Control}p")
     await waitFor(() => expect(history.location.pathname).toBe("/projects"))
     expect(await screen.findByRole("heading", { level: 1, name: "page /projects" })).toBeInTheDocument()
   })
@@ -667,7 +672,7 @@ describe("navigation", () => {
     const { history } = renderShell(["/", "/projects"], "/review", true)
     const display = await screen.findByRole("button", { name: m.review_display() })
     display.focus()
-    await user.keyboard("gp")
+    await user.keyboard("{Control>}g{/Control}p")
     await waitFor(() => expect(history.location.pathname).toBe("/projects"))
     expect(await screen.findByRole("heading", { level: 1, name: "page /projects" })).toBeInTheDocument()
   })
@@ -694,7 +699,7 @@ describe("navigation", () => {
     const { history } = renderShell(["/", "/projects"], "/review", true)
     const display = await screen.findByRole("button", { name: m.review_display() })
     display.focus()
-    await user.keyboard("g")
+    await user.keyboard("{Control>}g{/Control}")
     await user.click(display)
     await screen.findByRole("menu")
     await user.keyboard("{Escape}")
@@ -724,12 +729,12 @@ describe("navigation", () => {
     document.body.append(listbox, combobox)
     try {
       act(() => option.focus())
-      await user.keyboard("gp")
+      await user.keyboard("{Control>}g{/Control}p")
       expect(history.location.pathname).toBe("/")
       // With the listbox gone, a combobox that is not a text field still keeps its keys.
       listbox.remove()
       act(() => combobox.focus())
-      await user.keyboard("gp")
+      await user.keyboard("{Control>}g{/Control}p")
       expect(history.location.pathname).toBe("/")
     } finally {
       listbox.remove()
@@ -745,8 +750,8 @@ describe("navigation", () => {
     const field = document.createElement("input")
     document.body.append(field)
     await user.click(field)
-    await user.keyboard("gpv")
-    expect(field).toHaveValue("gpv")
+    await user.keyboard("{Control>}g{/Control}pv")
+    expect(field).toHaveValue("pv")
     expect(history.location.pathname).toBe("/review")
     expect(document.querySelector("[data-frame-thumbnails]")).toBeNull()
     field.remove()
@@ -761,7 +766,7 @@ describe("navigation", () => {
     display.focus()
     const thumbs = () => document.querySelector("[data-frame-thumbnails]")
     const before = thumbs() !== null
-    await user.keyboard("gv")
+    await user.keyboard("{Control>}g{/Control}v")
     await waitFor(() => expect(thumbs() !== null).not.toBe(before))
     await user.keyboard("p")
     await waitFor(() => expect(commandsSent(host, "pix_session_review_mark")).toHaveLength(1))
@@ -778,11 +783,11 @@ describe("navigation", () => {
     await waitFor(() => expect(rows()).toBe(4))
     const status = () => screen.getByRole("group", { name: m.review_status_line() }).textContent ?? ""
     display.focus()
-    await user.keyboard("g{Control>}a{/Control}")
+    await user.keyboard("{Control>}g{/Control}{Control>}a{/Control}")
     await waitFor(() => expect(status()).toContain(m.status_bar_selected({ count: 4 })))
-    await user.keyboard("g{Escape}")
+    await user.keyboard("{Control>}g{/Control}{Escape}")
     await waitFor(() => expect(status()).not.toContain(m.status_bar_selected({ count: 4 })))
-    await user.keyboard("g{Alt>}2{/Alt}")
+    await user.keyboard("{Control>}g{/Control}{Alt>}2{/Alt}")
     await waitFor(() => expect(rows()).toBe(2))
     expect(history.location.pathname).toBe("/review")
   })
@@ -795,7 +800,6 @@ describe("navigation", () => {
     const rail = () => document.querySelector("aside")?.getAttribute("data-sidebar")
     setSingleKeyShortcuts(false)
     await user.click(screen.getByRole("button", { name: "Opener" }))
-    await user.keyboard("gp")
     await user.keyboard("?")
     await user.keyboard("[[")
     await user.keyboard("/")
@@ -843,7 +847,7 @@ describe("navigation", () => {
     const help = await screen.findByRole("dialog", { name: m.shortcuts_title() })
     // Focus is inside the dialog, on no text field.
     await waitFor(() => expect(help.contains(document.activeElement)).toBe(true))
-    await user.keyboard("gp")
+    await user.keyboard("{Control>}g{/Control}p")
     await user.keyboard("[[")
     expect(history.location.pathname).toBe("/")
     expect(rail()).toBe("full")
@@ -944,5 +948,29 @@ describe("issue counters", () => {
     const nav = await screen.findByRole("navigation", { name: m.shell_nav_main() })
     await waitFor(() => expect(within(nav).getByText(m.shell_nav_sessions_badge({ count: 3 }))).toBeInTheDocument())
     expect(within(nav).getByText(m.shell_nav_projects_badge({ count: 2 }))).toBeInTheDocument()
+  })
+
+  it("badge the rows the counters count, not the issues on them (F-35)", async () => {
+    // One session holds a danger and a warning issue, a second only a warning: 2 rows on Sessions, 3 issues.
+    const two: IssueView = {
+      issues: [
+        issue({ id: "pin", kind: "pin-drift", severity: "danger", page: { kind: "sessions" }, owner: { kind: "session", id: "s1" } }),
+        issue({ id: "drift", kind: "drift", severity: "warning", page: { kind: "sessions" }, owner: { kind: "session", id: "s1" } }),
+        issue({ id: "drift2", kind: "drift", severity: "warning", page: { kind: "sessions" }, owner: { kind: "session", id: "s2" } }),
+      ],
+      dismissed: [],
+      counts: { danger: 1, warning: 2, info: 0 },
+      pages: [
+        { severity: "danger", page: { kind: "sessions" }, count: 1, rows: 1 },
+        { severity: "warning", page: { kind: "sessions" }, count: 2, rows: 2 },
+      ],
+      pageRows: [{ page: { kind: "sessions" }, rows: 2 }],
+    }
+    libraryHost({ library_issues: () => two })
+    renderShell(["/", "/sessions"], "/")
+    const nav = await screen.findByRole("navigation", { name: m.shell_nav_main() })
+    await waitFor(() => expect(within(nav).getByText(m.shell_nav_sessions_badge({ count: 2 }))).toBeInTheDocument())
+    expect(within(nav).queryByText(m.shell_nav_sessions_badge({ count: 3 }))).toBeNull()
+    expect(within(windowStatusBar()).getByRole("button", { name: m.status_bar_warnings({ count: 2 }) })).toBeInTheDocument()
   })
 })

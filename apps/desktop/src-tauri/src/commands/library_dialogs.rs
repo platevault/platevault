@@ -426,14 +426,37 @@ async fn pick_folder_gated<F: std::future::Future>(
 /// answered something other than a local path.
 #[tauri::command]
 #[specta::specta]
-pub async fn library_pick_folder(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
-    pick_folder_gated(&FOLDER_PICKER, pick_folder_native(app)).await.unwrap_or_else(|| {
-        tracing::warn!("folder picker refused: another folder picker is already open");
-        Ok(None)
-    })
+pub async fn library_pick_folder(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<NativePath>, ErrorResponse> {
+    let answer = pick_folder_gated(&FOLDER_PICKER, pick_folder_native(app, window))
+        .await
+        .unwrap_or_else(|| {
+            tracing::warn!("folder picker refused: another folder picker is already open");
+            Ok(None)
+        });
+    log_picker_failure(&answer);
+    answer
 }
 
-async fn pick_folder_native(app: AppHandle) -> Result<Option<NativePath>, ErrorResponse> {
+/// A picker that could not run says so in the log; the caller sees the error
+/// too, but a failure used to leave no trace here (rc.4 F-9, astro_plan-0ghsd).
+fn log_picker_failure<T>(answer: &Result<T, ErrorResponse>) {
+    if let Err(error) = answer {
+        tracing::error!(?error, "folder picker failed");
+    }
+}
+
+/// Run the native picker. The sheet belongs to the window that asked. Left to itself, rfd picks
+/// `NSApp.mainWindow`, or the first window when none is main; a sheet on a
+/// window that is not the one on screen has no one to dismiss it, and one
+/// opened on a window already holding a sheet never shows (rc.4 F-7 and F-9,
+/// astro_plan-d8grx, astro_plan-0ghsd).
+async fn pick_folder_native(
+    app: AppHandle,
+    #[cfg_attr(target_os = "linux", allow(unused_variables))] window: tauri::WebviewWindow,
+) -> Result<Option<NativePath>, ErrorResponse> {
     #[cfg(target_os = "linux")]
     return picked(
         gtk_picker::pick(
@@ -450,7 +473,7 @@ async fn pick_folder_native(app: AppHandle) -> Result<Option<NativePath>, ErrorR
     #[cfg(windows)]
     {
         // The COM dialog needs no app handle.
-        drop(app);
+        drop((app, window));
         // Not the dialog plugin: its rfd adapter decodes the chosen name with
         // `String::from_utf16(..).unwrap()`, so a name with an unpaired
         // surrogate never came back. The COM dialog hands over the wide units.
@@ -467,7 +490,7 @@ async fn pick_folder_native(app: AppHandle) -> Result<Option<NativePath>, ErrorR
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        let dialog = app.dialog().file();
+        let dialog = app.dialog().file().set_parent(&window);
         // The panel blocks its caller until it closes, so it never runs on an
         // async worker.
         let chosen =
@@ -893,6 +916,36 @@ fn native(chosen: tauri::Result<Option<FilePath>>) -> Result<Option<NativePath>,
 
 #[cfg(test)]
 mod tests {
+    /// F-9 (astro_plan-0ghsd): a picker that fails leaves a log line.
+    #[test]
+    fn a_failed_folder_picker_is_logged() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber =
+            tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
+        let failed: Result<(), _> = Err(super::fail(None)(
+            platevault_core::LibraryError::SourceUnavailable("the picker was interrupted".into()),
+        ));
+        tracing::subscriber::with_default(subscriber, || {
+            super::log_picker_failure(&failed);
+            super::log_picker_failure(&Ok::<_, platevault_core::ErrorResponse>(()));
+        });
+        let logged = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(logged.matches("folder picker failed").count(), 1, "{logged}");
+    }
+
     /// F-9 (astro_plan-0ghsd): a second folder picker while one is open is
     /// refused, never queued behind it in silence; finishing the first or
     /// dropping its request opens the gate again.
