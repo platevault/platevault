@@ -60,7 +60,7 @@ copy is the typed registry entry (bead lliwo), and the golden test (bead cxfqb) 
 Other places that repeat numbers (047 spec FR-010, spec 063 `plan-criteria-ipc.md`, spec 072 PLAN-FR-02,
 D-W181) are pointers to this table; if one differs, this table wins.
 
-These curves apply in curve mode only (FR-030); the physical model (FR-022) does not read them.
+These curves apply only where a curve override is on, per band or per filter (FR-030); the physical model (FR-022) does not read them. Each band has a `curve_override` flag (default off, stored with its curve in the library criteria, spec 063 FR-044) and each filter record has one (default off, spec 072 PLAN-EQ-FR-01).
 
 | Band | Distance at full Moon (°) | Width (days) |
 | --- | --- | --- |
@@ -100,8 +100,8 @@ required values at age 0 exceed 12°). With 12° it passes Ha from 7.12 d from f
 7.57 d, OIII from 9.52 d (`width * sqrt(distance/12 - 1)`). R, G, L and B would need 20.0, 37.9,
 37.9 and 56.2 d, so they never pass within one lunation (14.77 d).
 
-**Filter to band (curve mode).** A filter has no class (FR-010a, D-W183). In curve mode, a filter uses
-the curve of each band derived from its passbands (FR-010c): a passband containing 656.3 nm is Ha,
+**Filter to band (curve override).** A filter has no class (FR-010a, D-W183). Where a curve override applies to a filter (FR-030), it uses
+the curve of each band derived from its passbands (FR-010c), the strictest when it maps to several: a passband containing 656.3 nm is Ha,
 671.6 or 673.1 nm is SII, 495.9 or 500.7 nm is OIII, and the L, R, G and B windows are those bands. A
 filter whose passbands map to no band (Hβ, ArIII) has no curve and shows no pill. The earlier rule
 that a class picks the L or Ha curve for such a filter is gone. Why a class cannot stand in for
@@ -132,7 +132,7 @@ twelve Moon geometries ([`docs/research/moon-penalty-sources.md`](../../docs/res
 
 Spec: FR-010a to FR-010d. Stored on the filter record as `passbands`, a JSON array of
 `{ centreNm, fwhmNm }` with 1 to 8 entries, and no class column. The seven-band `bands` field is
-derived from it (FR-010c) and stays the interface of the Targets Filters strip and curve mode.
+derived from it (FR-010c) and stays the interface of the Targets Filters strip and the curve override.
 
 **Named passbands** (top hats; `verified` is false for every row because no maker publishes edges
 for them, so they are conventions):
@@ -183,7 +183,7 @@ unknown-filter dialog.
 
 ## Moon exposure penalty registry
 
-Spec: FR-022 to FR-032. One typed block in the registry module, exported to TypeScript through the
+Spec: FR-022 to FR-033. One typed block in the registry module, exported to TypeScript through the
 bindings. The values below are defaults; every row marked "setting" has a Settings field (FR-026).
 This table is the only place the defaults are stated. Other specs and the UI legend cite it and read
 the values from the registry (ADR 0012); if one differs, this table wins. The unset-site class is
@@ -199,12 +199,12 @@ the `assumedBortleClass` setting of PR #2758 (default 5), not a row here.
 | `low_confidence_separation_deg` | 30 | 0 to 60 | yes |
 | `low_confidence_moon_altitude_deg` | 10 | 0 to 30 | yes |
 | `sample_interval_min` | 10 | 1 to 60 | yes |
-| `moon_model` | physics | physics or curve | yes |
 | `opposition_surge` | off | on or off | yes |
 | `integration_step_nm` | 5 | fixed | no |
 | `night_grade_share` | 75 % | fixed | no |
 | `colour_blind_delta_e` | 10 | fixed | no |
-| `curve_mode_scope` | global | global now, per-band override later (default pending the owner) | no |
+| `curve_mode_scope` | `band_and_filter` | fixed: the curve override is per band and per filter, never a global switch (owner Q10, 2026-12-24, FR-030) | no |
+| `bayer_response` | R 610 nm σ 50, G 535 nm σ 40, B 465 nm σ 35 (Gaussian proxies, `unverified`); pixel shares 1 : 2 : 1 | fixed in v1; a measured per-camera response is later (FR-033) | no |
 
 The model constants live in `skymath` and the registry, with the source named next to each:
 

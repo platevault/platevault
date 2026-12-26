@@ -116,6 +116,20 @@ identify (`identity_conflict`, "volume identity is unqualified"). The
 tempdir on the container overlay can never register, so point
 `PV_E2E_FIXTURE_DIR` (read by `library_shell_harness`) at a bind-mounted directory.
 
+**Named volumes and eject.** The `e2e` build also reads a volume table from the
+file `PV_E2E_VOLUMES`, which the harness points at its instance directory.
+`VolumeTable::of(&app).add(root, id, removable, device)` (in
+`tests/common/library.rs`) makes each root read as its own volume with a stable
+id, so a second or third volume (`Card-2`, `Spare`, `Cold-1`) needs no disk,
+and a removable one with `device` true is listed under Import's removable
+devices. `eject(root)` renames the folder away and `mount(root)` renames it
+back; the availability check (every 30 s) and the device poll (every 2 s) see
+what they see for a real eject. Without the file the build probes the host's
+disks as before. Linux, and the library scan and Import there, are covered.
+macOS and Windows read a held file's volume from its own handle, which the
+table does not reach (`inventory/e2e_volumes.rs`). The `real_volume_*` tests
+stay the check on the real probe.
+
 ## Running two lanes at once
 
 `task e2e-dev-url` prints a `PV_DEV_URL` whose port is derived from the

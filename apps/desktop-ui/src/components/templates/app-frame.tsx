@@ -32,11 +32,10 @@ import { hotkeyLabel } from "@/app/hotkeys"
 import { useMessages } from "@/app/preferences"
 import { IconButton } from "@/components/app/actions"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
-import { useMediaQuery } from "@/lib/use-media-query"
+import { NARROW_QUERY, useMediaQuery } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
 
 /** Below this width the sidebar is a drawer (1280 px at 200 % zoom stays usable). */
-const NARROW_QUERY = "(max-width: 767.98px)"
 
 export interface AppBrand {
   name: string

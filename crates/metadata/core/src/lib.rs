@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 mod evidence;
+pub mod keyword_matching;
 pub mod patch;
 mod profile;
 
@@ -28,6 +29,7 @@ pub use evidence::{
     EvidenceError, EvidenceState, FieldEvidence, MetadataEvidence, MetadataValue, RawMetadata,
     MAX_EVIDENCE_PAYLOAD_BYTES, MAX_EVIDENCE_VALUE_BYTES,
 };
+pub use keyword_matching::{with_path_keywords, KeywordMatching, KeywordRule, MatchField};
 pub use profile::{CaptureProfileError, CaptureProfileRegistry, MAX_CAPTURE_PROFILE_TOML_BYTES};
 
 // ── FrameType ─────────────────────────────────────────────────────────────────
@@ -43,6 +45,21 @@ pub enum FrameType {
     Dark,
     Bias,
     Flat,
+}
+
+/// Kind of calibration frame: dark, flat or bias. The one definition the
+/// session and handoff contracts share.
+///
+/// `calibration_core` (a standalone published crate) and the legacy
+/// `contracts_core::calibration::CalibrationKind` (it adds `BadPixelMap`, which
+/// the legacy bindings still name) keep their own until the legacy drop.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CalibrationKind {
+    Dark,
+    Flat,
+    Bias,
 }
 
 impl FrameType {
@@ -409,6 +426,10 @@ pub struct RawFileMetadata {
     /// the WCS CD matrix (preferred) or `CROTA2` fallback. `None` when no
     /// rotation term is present even though the pointing itself solved.
     pub wcs_rotation_deg: Option<f64>,
+
+    /// Fields read from the file name, not the header (lower confidence).
+    /// See [`keyword_matching`].
+    pub path_sourced: Vec<MatchField>,
 }
 
 // ── Coordinate / value parsing helpers ──────────────────────────────────────

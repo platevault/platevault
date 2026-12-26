@@ -206,6 +206,9 @@ export function RigDialog({
   const clash = addsVersion && (versions ?? []).some((version) => version.validFrom === values.validFrom && version.id !== pending.current?.unsettled?.id)
   const errors = {
     name: values.name.trim() ? undefined : m.settings_name_required(),
+    // A new rig is made of saved parts: its camera and telescope are picked records, never free text or None.
+    cameraId: rig === null && idOf(values.cameraId) === null ? m.equipment_error_pick_camera() : undefined,
+    telescopeId: rig === null && idOf(values.telescopeId) === null ? m.equipment_error_pick_telescope() : undefined,
     // A new rig needs a focal length; a saved one read without it stays Unknown.
     focalLengthMm: positive(values.focalLengthMm) && !(rig === null && values.focalLengthMm === null) ? undefined : m.equipment_error_mm(),
     validFrom: !addsVersion ? undefined : !isDate(values.validFrom) ? m.equipment_error_date() : clash ? m.equipment_error_version_date() : undefined,
@@ -422,8 +425,8 @@ export function RigDialog({
       {keptFields.length > 0 ? <Notice tone="info" title={keptMessage(keptFields)} /> : null}
       {savedFrom ? <Notice tone="info" title={m.equipment_version_saved_from({ night: formatNight(savedFrom, true) })} /> : null}
       <TextField label={m.equipment_rig_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
-      <SelectField<Pick> label={m.equipment_camera()} value={values.cameraId} options={cameraOptions} onChange={(cameraId) => set({ cameraId })} />
-      <SelectField<Pick> label={m.equipment_telescope()} value={values.telescopeId} options={telescopeOptions} onChange={(telescopeId) => pickOptics({ telescopeId })} />
+      <SelectField<Pick> label={m.equipment_camera()} value={values.cameraId} options={cameraOptions} onChange={(cameraId) => set({ cameraId })} error={shown(errors, "cameraId")} note={rig === null && components.cameras.length === 0 ? m.equipment_add_camera_first() : undefined} />
+      <SelectField<Pick> label={m.equipment_telescope()} value={values.telescopeId} options={telescopeOptions} onChange={(telescopeId) => pickOptics({ telescopeId })} error={shown(errors, "telescopeId")} note={rig === null && components.telescopes.length === 0 ? m.equipment_add_telescope_first() : undefined} />
       <SelectField<Pick> label={m.equipment_reducer()} value={values.reducerId} options={reducerOptions} onChange={(reducerId) => pickOptics({ reducerId })} />
       <NumberField label={m.equipment_native_focal_length()} min={1} step={1} value={values.focalLengthMm} onChange={(focalLengthMm) => set({ focalLengthMm })} error={shown(errors, "focalLengthMm")} />
       {addsVersion ? (
