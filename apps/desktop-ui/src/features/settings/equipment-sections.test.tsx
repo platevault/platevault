@@ -803,7 +803,8 @@ describe("Settings › Equipment sections", () => {
       const save = within(dialog).getByRole("button", { name: m.settings_save() })
       await user.click(save)
       expect(await within(dialog).findByText(m.equipment_error_mm())).toBeInTheDocument()
-      expect(focal).toHaveFocus()
+      // Main now also blocks a new rig without a camera, and focus goes to the first invalid field in order.
+      expect(within(dialog).getByRole("combobox", { name: m.equipment_camera() })).toHaveFocus()
       expect(host.sent("library_save_equipment")).toEqual([])
     },
     TEST_MS,
