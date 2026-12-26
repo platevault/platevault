@@ -13,7 +13,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Layers } from "lucide-react"
-import { type ActionResult, type CalibrationInputSummary_Serialize, type CalibrationProcess, type InputKind, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
+import { type ActionResult, type CalibrationInputSummary_Serialize, type CalibrationProcess, library, type RawsOutcome, type RawsRetirement, type RetirementBlocker } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column } from "@/components/app/contracts"

@@ -30,7 +30,6 @@ import { calibrationKindText } from "@/components/domain/calibration-model"
 import { pathName } from "@/lib/native-path"
 import { nameText, pathText } from "@/lib/path-text"
 import { OwnCopyTrash, ownCopyOperation } from "./calibration-own-copy"
-import { kindLabel } from "./calibration-raw-sets"
 import { allCandidatesQuery, homeWrite, locationsQuery } from "./queries"
 
 export type Candidate = CalibrationInputSummary_Serialize
