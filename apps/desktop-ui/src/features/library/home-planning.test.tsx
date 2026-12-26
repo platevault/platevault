@@ -35,7 +35,7 @@ const TONIGHT = "2026-10-29"
 const NIGHTS_FROM_THURSDAY = 32
 /** The library's refusal when a read fails. */
 const PERSISTENCE = { code: "persistence_failure", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null }
-const SITE = { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0 }
+const SITE = { id: "site-1", name: "Backyard", revision: 1, latitudeDeg: 52.09, longitudeDeg: 5.12, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const }
 
 const WINDOW: ObservingWindow_Serialize = {
   key: "t-ngc7000/site-1/2026-10-29T18:30Z",
@@ -66,6 +66,7 @@ function goal(over: Partial<GoalGrade_Serialize>): GoalGrade_Serialize {
     window: WINDOW,
     moonSeparationDeg: null,
     deadline: null,
+    moon: null,
     ...over,
   }
 }
@@ -155,7 +156,7 @@ function quietHome(command: string): unknown {
   if (command === "library_list_locations") return []
   if (command === "library_new_captures") return { locations: [] }
   if (command === "library_list_operations") return []
-  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+  if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
   if (command === "library_list_sessions") return []
   return null
 }

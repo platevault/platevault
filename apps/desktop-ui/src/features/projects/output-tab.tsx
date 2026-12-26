@@ -8,12 +8,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, RefreshCw, Tags } from "lucide-react"
 import { useState } from "react"
-import { failureOf, library, type NativePathWire, type OutputKind, type OutputObservation_Serialize } from "@/api/ipc"
+import { BANDS, failureOf, library, type NativePathWire, type OutputKind, type OutputObservation_Serialize } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import type { Action, Column } from "@/components/app/contracts"
+import type { Action, Blocker, Column } from "@/components/app/contracts"
 import { ActionError, Notice, TableSkeleton, toast } from "@/components/app/feedback"
 import { SelectField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
@@ -27,6 +27,9 @@ import { inputsQuery, isLocked, projectWrite } from "./queries"
 import { kindText, pathText } from "./words"
 import { nameText } from "@/lib/path-text"
 import { pathKey, pathName, textWire } from "@/lib/native-path"
+
+/** The band names the channel list offers; a stored channel outside them is listed too. */
+const KNOWN_CHANNELS: readonly string[] = BANDS
 
 function outputKindText(m: Messages, kind: OutputKind | null): string {
   if (!kind) return "–"
@@ -49,9 +52,6 @@ function outputKindText(m: Messages, kind: OutputKind | null): string {
 }
 
 type KindChoice = "none" | OutputKind["kind"]
-
-/** The Channels the dropdown offers: the bands a filter passes (Targets, Settings). */
-const BANDS: readonly string[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
 
 /** A Channel dropdown value: none, a named Other, or `channel:<name>`. */
 type ChannelChoice = "none" | "other" | `channel:${string}`
@@ -169,7 +169,7 @@ export function OutputTab({ header, chrome }: ProjectTabProps) {
     const name = pathText(file.path)
     const pending = saving.get(pathKey(file.path))
     const shown = pending ? pending.channel : file.channel
-    const known = shown !== null && !BANDS.includes(shown) ? [shown] : []
+    const known = shown !== null && !KNOWN_CHANNELS.includes(shown) ? [shown] : []
     const options: { value: ChannelChoice; label: string }[] = [
       { value: "none", label: m.status_not_set() },
       ...[...BANDS, ...known].map((band) => ({ value: `channel:${band}` as const, label: band })),
@@ -254,7 +254,7 @@ function KindChannelDialog({ file, current, busy, start, onClose, run }: { file:
     ...(file.kind?.kind === "calibration_master" ? [{ value: "calibration_master" as const, label: outputKindText(m, file.kind) }] : []),
     { value: "other", label: m.domain_result_other() },
   ]
-  const known = file.channel !== null && !BANDS.includes(file.channel) ? [file.channel] : []
+  const known = file.channel !== null && !KNOWN_CHANNELS.includes(file.channel) ? [file.channel] : []
   const channelOptions: { value: ChannelChoice; label: string }[] = [
     { value: "none", label: m.status_not_set() },
     ...[...BANDS, ...known].map((band) => ({ value: `channel:${band}` as const, label: band })),
@@ -264,21 +264,24 @@ function KindChannelDialog({ file, current, busy, start, onClose, run }: { file:
   const kindToSave = touched.kind ? kindOf(choice, label, current.kind) : current.kind
   const channelToSave = touched.channel ? channel : current.channel
   const save = m.settings_save()
-  const blocked =
-    busy ? m.status_saving() : touched.kind && choice === "other" && label.trim() === "" ? m.output_refused_kind_name() : touched.channel && channel === "" ? m.output_refused_channel_name() : null
+  // Saving is standing while it runs; the two empty names are on their fields (FR-046).
+  const blockers: Blocker[] = [
+    ...(touched.kind && choice === "other" && label.trim() === "" ? [{ field: "kindName", label: m.output_refused_kind_name() }] : []),
+    ...(touched.channel && channel === "" ? [{ field: "channelName", label: m.output_refused_channel_name() }] : []),
+  ]
   const confirm: Action = {
     id: "kind-channel-save",
     label: save,
     kind: "primary",
-    unavailable: blocked ? { action: m.actions_blocked({ action: save }), reason: blocked, blockers: [] } : undefined,
+    unavailable: busy ? { action: m.actions_blocked({ action: save }), reason: m.status_saving(), blockers: [] } : undefined,
     run: () => run(kindToSave, channelToSave),
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.output_kind_channel_title({ name })} size="md" confirm={confirm}>
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.output_kind_channel_title({ name })} size="md" confirm={confirm} blockers={blockers}>
       <SelectField label={m.output_label_kind({ name })} value={choice} options={options} onChange={(next) => { setTouched((t) => ({ ...t, kind: true })); setChoice(next) }} />
-      {choice === "other" ? <TextField label={m.output_kind_name()} value={label} onChange={setLabel} autoFocus /> : null}
+      {choice === "other" ? <TextField label={m.output_kind_name()} field="kindName" value={label} onChange={setLabel} autoFocus /> : null}
       <SelectField label={m.output_label_channel({ name })} value={channelChoice} options={channelOptions} onChange={(next) => { setTouched((t) => ({ ...t, channel: true })); setChannelChoice(next) }} />
-      {channelChoice === "other" ? <TextField label={m.output_channel_name()} value={channelName} onChange={setChannelName} autoFocus /> : null}
+      {channelChoice === "other" ? <TextField label={m.output_channel_name()} field="channelName" value={channelName} onChange={setChannelName} autoFocus /> : null}
     </FormDialog>
   )
 }
@@ -309,17 +312,15 @@ function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; on
     id: "copy-confirm",
     label,
     kind: "primary",
-    unavailable: !source
-      ? { action: m.actions_blocked({ action: label }), reason: m.output_choose_file(), blockers: [] }
-      : name.trim() === ""
-        ? { action: m.actions_blocked({ action: label }), reason: m.output_refused_name(), blockers: [] }
-        : undefined,
     run: () => (source ? run(source, nameWire(source, name), name.trim()) : undefined),
   }
+  // FR-046: the missing file and the empty name sit on their fields; the Choose button beside the file is the fix.
+  const blockers: Blocker[] = [...(source ? [] : [{ field: "source", label: m.output_choose_file() }]), ...(name.trim() === "" ? [{ field: "name", label: m.output_refused_name() }] : [])]
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={label} size="md" confirm={confirm}>
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={label} size="md" confirm={confirm} blockers={blockers}>
       <TextField
         label={m.output_source()}
+        field="source"
         value={source ? pathText(source) : ""}
         onChange={() => undefined}
         readOnly
@@ -327,7 +328,7 @@ function CopyToOutputDialog({ projectId, onClose, run }: { projectId: string; on
         error={pickFailed ?? undefined}
         action={<ActionButton action={{ id: "choose", label: m.verb_choose(), opensDialog: true, run: choose }} />}
       />
-      <TextField label={m.output_name_in_output()} value={name} onChange={setName} mono description={name.trim() === "" ? undefined : m.output_name_preview({ name: name.trim() })} />
+      <TextField label={m.output_name_in_output()} field="name" value={name} onChange={setName} mono description={name.trim() === "" ? undefined : m.output_name_preview({ name: name.trim() })} />
     </FormDialog>
   )
 }

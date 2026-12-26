@@ -30,10 +30,10 @@ import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject,
 import { useMessages } from "@/app/preferences"
 import type { StepLink } from "@/components/app/contracts"
 import { Preview } from "@/components/app/previews"
-import { formatCount, formatHours } from "@/lib/format"
+import { atNoon, dateFormat, formatCount, formatHours } from "@/lib/format"
 import { getLocale, type Messages, say } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
-import { dayInWeek, startOfWeek, WEEK_START, type WeekStart } from "@/lib/week"
+import { dayInWeek, shiftNight, startOfWeek, WEEK_START, type WeekStart } from "@/lib/week"
 import type { MoonTonight } from "./sky-lines"
 
 export interface CalendarNight {
@@ -63,12 +63,6 @@ export interface NightCalendarProps {
   nights: CalendarNight[]
 }
 
-const DAY_MS = 86_400_000
-
-function shift(night: string, days: number): string {
-  return new Date(Date.parse(`${night}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10)
-}
-
 /** Whole weeks from the start of `today`'s week through the week of `last`. */
 function gridWeeks(today: string, last: string, weekStart: WeekStart): string[][] {
   const weeks: string[][] = []
@@ -77,7 +71,7 @@ function gridWeeks(today: string, last: string, weekStart: WeekStart): string[][
     const week: string[] = []
     for (let i = 0; i < 7; i += 1) {
       week.push(night)
-      night = shift(night, 1)
+      night = shiftNight(night, 1)
     }
     weeks.push(week)
   }
@@ -85,19 +79,13 @@ function gridWeeks(today: string, last: string, weekStart: WeekStart): string[][
 }
 
 const KEYS: Record<string, (night: string, weekStart: WeekStart) => string> = {
-  ArrowLeft: (n) => shift(n, -1),
-  ArrowRight: (n) => shift(n, 1),
-  ArrowUp: (n) => shift(n, -7),
-  ArrowDown: (n) => shift(n, 7),
+  ArrowLeft: (n) => shiftNight(n, -1),
+  ArrowRight: (n) => shiftNight(n, 1),
+  ArrowUp: (n) => shiftNight(n, -7),
+  ArrowDown: (n) => shiftNight(n, 7),
   Home: (n, s) => startOfWeek(n, s),
-  End: (n, s) => shift(n, 6 - dayInWeek(n, s)),
+  End: (n, s) => shiftNight(n, 6 - dayInWeek(n, s)),
 }
-
-function dateFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat(getLocale(), { ...options, timeZone: "UTC" })
-}
-
-const atNoon = (night: string) => new Date(`${night}T12:00:00Z`)
 
 /** "Moon 40% Waxing gibbous", or the phase alone when the illumination is unknown. */
 export function moonPhrase(m: Messages, moon: MoonTonight): string {

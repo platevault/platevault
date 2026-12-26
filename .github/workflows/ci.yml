@@ -1527,6 +1527,8 @@ jobs:
       # Stubbed codesign and hdiutil; needs bash and openssl.
       - name: macOS signature checker tests
         run: node scripts/release/macos-check-app-signature.test.mjs
+      - name: Desktop-ui dist dev-surface check tests
+        run: bash scripts/ci/test-check-desktop-ui-dist-dev-surface.sh
 
   # Dead-caller ratchet — main-push guard.
   #

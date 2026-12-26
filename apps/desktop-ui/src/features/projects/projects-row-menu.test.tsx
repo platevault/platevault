@@ -23,7 +23,7 @@ function host(failReads = 0) {
       case "plugin:event|listen":
         return 1
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "project_rows":
         return [{ ...summary, work: null }]
       case "project_list":

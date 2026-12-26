@@ -39,7 +39,7 @@ targeting = { path = "../../../crates/targeting" }
 # target.moon_opposition.batch (#634): geocentric Sun/Moon position
 # (sun_position/moon_position — not re-exported by `targeting`, which only
 # re-exports the coordinate primitives).
-skymath = "0.8.0"
+skymath = "0.9.0"
 contracts_core = { path = "../../../crates/contracts/core" }
 domain_core = { path = "../../../crates/domain/core" }
 fs_inventory = { path = "../../../crates/fs/inventory" }
@@ -166,7 +166,7 @@ dev-tools = ["app_core/dev-tools", "dep:tauri-plugin-mcp-bridge", "dep:tungsteni
 # Release binaries MUST NOT enable this feature (Constitution Principle V).
 # Also compiles the headless OS-trash double the harness needs, since the Shell
 # trash blocks forever without an interactive window-station.
-e2e = ["dep:tauri-plugin-webdriver", "app_core/e2e-trash-fake"]
+e2e = ["dep:tauri-plugin-webdriver", "app_core/e2e-trash-fake", "platevault_core/e2e-volumes"]
 
 # The workspace table with `unsafe_code` at `deny` instead of `forbid`, so
 # `src/macos_quit.rs` (AppKit delegate calls through objc2) can allow it for

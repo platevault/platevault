@@ -587,6 +587,21 @@
     }
   ],
   "fields_label_unit": "{label} ({unit})",
+  "fields_invalid_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} campo precisa de atenção",
+        "countPlural=*": "{count} campos precisam de atenção"
+      }
+    }
+  ],
   "fields_choose_ellipsis": "Escolher…",
   "fields_path_none_folder": "Nenhuma pasta",
   "fields_path_none_file": "Nenhum arquivo",
@@ -824,7 +839,28 @@
   "session_add_session": "Adicionar sessão",
   "session_added_to_project": "{session} adicionada a {project}",
   "sessions_add_count": "Adicionar {count} sessões",
-  "sessions_add_needs_target": "{count} selecionada(s) sem Alvo. Desmarque-as ou dê um Alvo a elas primeiro.",
+  "sessions_add_needs_target": "{count} selecionada(s) sem Alvo: {names}. Desmarque-as ou dê um Alvo a elas primeiro.",
+  "sessions_add_left_out": "{count} selecionada(s) sem Alvo ficará(ão) de fora: {names}. Dê um Alvo a elas primeiro.",
+  "sessions_added_some_to_project": [
+    {
+      "declarations": [
+        "input count",
+        "input project",
+        "input skipped",
+        "input names",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "count",
+        "countPlural"
+      ],
+      "match": {
+        "count=0, countPlural=*": "{count} sessões adicionadas a {project}. De fora, sem Alvo: {names}",
+        "count=*, countPlural=one": "{count} sessão adicionada a {project}. De fora, sem Alvo: {names}",
+        "count=*, countPlural=*": "{count} sessões adicionadas a {project}. De fora, sem Alvo: {names}"
+      }
+    }
+  ],
   "session_no_target_chosen": "nenhum Alvo escolhido",
   "session_target_for": "Alvo de {name}",
   "session_choose_a_target": "Escolha um Alvo",
@@ -2014,6 +2050,31 @@
   "activity_action_naming_save": "Nomes salvos",
   "activity_action_naming_restore_defaults": "Nomes padrão restaurados",
   "activity_action_lookup_provider_save": "Pesquisa online salva",
+  "activity_action_library_location_save": "Locais alterados",
+  "activity_action_archive_default_set": "Arquivo padrão alterado",
+  "activity_action_library_equipment_save": "Equipamento alterado",
+  "activity_action_planning_site_save": "Locais de observação alterados",
+  "activity_action_planning_criteria_save": "Critérios do plano alterados",
+  "activity_action_prepare_profile_save": "Perfis de aplicação alterados",
+  "activity_action_goal_template_save": "Modelos de meta alterados",
+  "activity_action_workflow_settings_save": "Configurações do fluxo alteradas",
+  "activity_action_planning_save_reminder_lead_time": "Antecedência do lembrete alterada",
+  "activity_change_added": "Adicionado: {names}",
+  "activity_change_removed": "Removido: {names}",
+  "activity_change_changed": "Alterado: {names}",
+  "activity_change_unnamed": "{n} sem nome",
+  "activity_change_section": "{part}: {what}",
+  "activity_change_part_changed": "{part} alterado",
+  "activity_part_locations": "Locais",
+  "activity_part_equipment": "Equipamento",
+  "activity_part_cameras": "Câmeras",
+  "activity_part_telescopes": "Telescópios",
+  "activity_part_reducers": "Redutores",
+  "activity_part_filters": "Filtros",
+  "activity_part_rigVersions": "Versões do conjunto",
+  "activity_part_rigFilters": "Filtros do conjunto",
+  "activity_part_rigFilterLists": "Listas de filtros do conjunto",
+  "activity_part_hiddenFilters": "Filtros ocultos",
   "activity_search": "Pesquisar atividade",
   "activity_range_from": "De",
   "activity_range_to": "Até",
@@ -2925,6 +2986,10 @@
   "equipment_error_whole_pixels": "Informe um número inteiro de pixels, acima de 0",
   "equipment_error_microns": "Informe um tamanho em µm, acima de 0",
   "equipment_error_mm": "Informe um comprimento em mm, acima de 0",
+  "equipment_error_pick_camera": "Escolha uma câmera do seu equipamento",
+  "equipment_error_pick_telescope": "Escolha um telescópio do seu equipamento",
+  "equipment_add_camera_first": "Ainda não há câmeras. Adicione uma em Ajustes › Equipamento e escolha aqui.",
+  "equipment_add_telescope_first": "Ainda não há telescópios. Adicione um em Ajustes › Equipamento e escolha aqui.",
   "equipment_camera_kind": "Tipo de câmera",
   "equipment_camera_alias": "Apelido da câmera",
   "equipment_alias_twice": "Apelido repetido",
@@ -2988,22 +3053,14 @@
   "review_quality_unreviewed_changed": "Não revisado · conteúdo alterado",
   "review_quality_unreviewed_pending": "Não revisado · verificação pendente",
   "review_member_included": "Incluído",
-  "review_key_prev_next": "Frame anterior ou seguinte",
-  "review_key_pick": "Aprovar",
-  "review_key_reject": "Rejeitar",
   "review_key_mark_next": "Marcar e ir para o seguinte",
-  "review_key_zoom": "Zoom: Ajustar ou 1:1",
-  "review_key_fullscreen": "Tela cheia",
   "review_compare": "Comparar",
   "review_corner_inspector": "Inspetor de cantos",
   "review_frame_inspector": "Inspetor do frame",
-  "review_key_view": "Alternar entre tabela, tira e grade",
   "review_table_height": "Altura da tabela",
   "review_key_filter": "Filtro: Todos, Utilizáveis, Inutilizáveis, Não revisados",
   "review_select_all_shown": "Selecionar todos os exibidos",
   "review_key_toggle_selection": "Alternar seleção",
-  "review_key_escape": "Escape sai da tela cheia. Pressione novamente para limpar a seleção.",
-  "review_key_shortcuts": "Atalhos",
   "review_shortcuts_title": "Atalhos da revisão",
   "review_done": "Concluído",
   "measure_frames_not_measured": [
@@ -7211,7 +7268,7 @@
   "action_failure_conflict": "O registro mudou em outro lugar. Revise a versão atual.",
   "action_failure_identity_conflict": "Outro registro já tem esta identidade.",
   "action_failure_camera_conflict": "Conflito de câmera",
-  "action_failure_no_stable_folder_id": "O sistema de arquivos desta unidade (exFAT ou ReFS) não dá um ID estável às pastas, então o PlateVault não saberia distinguir uma pasta substituída ou uma unidade trocada da original. Ela não pode ser adicionada como pasta da biblioteca.",
+  "action_failure_no_stable_folder_id": "O sistema de arquivos desta unidade (exFAT ou ReFS) não identifica pastas de forma confiável, então ela não pode ser uma pasta da biblioteca. Use Importar desta pasta.",
   "import_instead_of_library_folder": "Importar desta pasta",
   "action_failure_access_denied": "O PlateVault teve o acesso negado a um arquivo ou pasta necessário.",
   "action_failure_source_unavailable": "A origem está indisponível. Reconecte a unidade e tente de novo.",
@@ -7309,6 +7366,8 @@
   "shell_not_found_search_action": "Pesquisar",
   "status_bar_scan_finished": "Escaneamento de {name} concluído",
   "status_bar_scans_failed": "Não foi possível ler as tarefas em execução",
+  "review_value_at_least": "{value}+",
+  "review_fwhm_undersampled": "{value}, subamostrado",
   "review_value_px": "{value} px",
   "review_value_arcsec": "{value}″",
   "review_value_adu": "{value} ADU",
@@ -8080,6 +8139,7 @@
   "equipment_hidden_notice": "{value} ocultado",
   "equipment_shown_notice": "{value} exibido",
   "session_review_reopened_notice": "Revisão reaberta",
+  "session_review_finished_next_notice": "Revisão concluída. Abri {session} para revisar.",
   "settings_view_mode_notice": "Modo de visualização padrão: {mode}",
   "import_split_settings_notice": "Limites de divisão das Configurações",
   "settings_retire_files": "Arquivos no disco",
@@ -8437,6 +8497,18 @@
   "calibration_stack_title": "Empilhar {kind}",
   "calibration_stack_no_folder": "Escolha uma pasta de saída",
   "calibration_stack_no_tool": "Escolha uma ferramenta",
+  "settings_file_name_keywords": "Palavras-chave do nome do arquivo",
+  "settings_file_name_keys_hint": "Separe as palavras-chave por vírgulas ou espaços. O texto depois de uma, como em GAIN-100, é o valor.",
+  "settings_file_name_key_invalid": "{name}: uma palavra-chave não pode conter _ e tem no máximo {max} caracteres",
+  "settings_file_name_too_many": "No máximo {max} palavras-chave por campo",
+  "settings_file_name_override": "O nome do arquivo substitui os valores do cabeçalho",
+  "settings_file_name_override_tip": "Desligado: o nome do arquivo preenche só o que o cabeçalho deixa vazio. Ligado: substitui os valores do cabeçalho, como a substituição por nomenclatura inteligente do PixInsight WBPP.",
+  "settings_file_name_override_on": "Um valor no nome do arquivo substitui o dos metadados do arquivo.",
+  "settings_file_name_override_off": "Um valor no nome do arquivo preenche só o que os metadados do arquivo deixam vazio.",
+  "settings_file_name_celsius": "Ler uma temperatura solta como 44C",
+  "settings_restore_file_name_title": "Restaurar as palavras-chave do nome do arquivo para o padrão?",
+  "review_from_file_name": "Do nome do arquivo",
+  "settings_file_name_edit": "Alterar palavras-chave",
   "project_folder_default_label": "Pasta de projeto padrão",
   "project_folder_default_unavailable": "A última pasta de projeto, {path}, não está disponível. Escolha outra.",
   "project_folder_guard_inside_location": "Não é possível usar esta pasta · ela está dentro de {name}, um local registrado",
@@ -8478,5 +8550,12 @@
     }
   ],
   "location_retired_results_notice_none": "O PlateVault não tem mais um tipo de local Resultados. {name} foi desativado e nenhum arquivo foi alterado.",
+  "moon_penalty_tip": "{time}, {multiplier}, Lua a {separation}°, {altitude}° de altura",
+  "moon_penalty_tip_hard_stop": "{time}, impossível, {multiplier}, Lua a {separation}°, {altitude}° de altura",
+  "moon_penalty_tip_assumed": "{tip}. Escuridão do céu presumida",
+  "moon_penalty_aria": "Penalidade da Lua: pior {worst}, melhor {best}, mediana {median}, impossível em {share}% do tempo escuro",
+  "moon_penalty_not_possible": "Impossível",
+  "moon_penalty_legend": "Rampa: 1x verde, {good}x âmbar, {failing}x vermelho. Impossível acima de {notPossible}x ou com a Lua a menos de {separation}°",
+  "moon_penalty_costs": "custa {multiplier} esta noite",
   "location_retired_results_notice_dismiss": "Dispensar"
 }

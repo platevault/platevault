@@ -56,7 +56,9 @@ it("adds a rig in an overlay over New Project, keeps the draft, and ticks the ne
       case "library_add_rig_version":
         return (args as { version: unknown }).version
       case "library_list_cameras":
+        return [{ id: "cam-1", model: "ASI2600MM", alias: null, colorKind: "mono", pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176 }]
       case "library_list_telescopes":
+        return [{ id: "tel-1", name: "Esprit 100", focalLengthMm: 550 }]
       case "library_list_reducers":
       case "goal_template_list":
         return []
@@ -83,19 +85,26 @@ it("adds a rig in an overlay over New Project, keeps the draft, and ticks the ne
   await user.click(await screen.findByRole("option", { name: /NGC 7000/ }))
   expect(await screen.findByRole("rowheader", { name: "NGC 7000" })).toBeInTheDocument()
 
-  // Two openers: the picker's own, and the one beside the "Pick a rig" reason (live region).
-  const reason = screen.getByRole("status")
-  expect(within(reason).getByRole("button", { name: new RegExp(`^${m.rigs_add_one()}`) })).toBeInTheDocument()
-  const add = within(reason).getByRole("button", { name: new RegExp(`^${m.rigs_add_one()}`) })
+  // One opener: the rig picker's own (FR-046 moved the refusal onto the field, so the line beside Create is gone).
+  const add = screen.getByRole("button", { name: new RegExp(`^${m.rigs_add_one()}`) })
   await waitFor(() => expect(add).not.toHaveAttribute("aria-disabled", "true"))
   await user.click(add)
   const overlay = (await screen.findAllByRole("dialog")).find((d) => within(d).queryByRole("textbox", { name: m.equipment_rig_name() })) as HTMLElement
   expect(overlay).toBeDefined()
   await user.type(within(overlay).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit 100")
   await user.type(within(overlay).getByRole("spinbutton", { name: m.equipment_native_focal_length() }), "550")
+  // F-20 + FR-046: a rig is made of saved parts. Save stays available, but with no camera picked it only focuses that field.
+  const camera = within(overlay).getByRole("combobox", { name: m.equipment_camera() })
+  await user.click(within(overlay).getByRole("button", { name: m.settings_save() }))
+  expect(camera).toBeInvalid()
+  expect(screen.queryByRole("checkbox", { name: `Esprit 100 · ${m.equipment_mono()}` })).not.toBeInTheDocument()
+  await user.click(camera)
+  await user.click(await screen.findByRole("option", { name: "ASI2600MM" }))
+  await user.click(within(overlay).getByRole("combobox", { name: m.equipment_telescope() }))
+  await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
   await user.click(within(overlay).getByRole("button", { name: m.settings_save() }))
 
-  expect(await screen.findByRole("checkbox", { name: "Esprit 100" })).toBeChecked()
+  expect(await screen.findByRole("checkbox", { name: `Esprit 100 · ${m.equipment_mono()}` })).toBeChecked()
   expect(screen.getByRole("textbox", { name: new RegExp(m.newproject_field_name()) })).toHaveValue("Cygnus HOO")
   expect(screen.getByRole("rowheader", { name: "NGC 7000" })).toBeInTheDocument()
 })

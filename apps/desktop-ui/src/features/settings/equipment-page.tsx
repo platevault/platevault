@@ -28,7 +28,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionMenu } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { NumberField, SelectField, SwitchField, TextField } from "@/components/app/fields"
-import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { SettingsPage } from "@/components/templates/settings-page"
 import { formatDegrees, formatList, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -37,7 +37,8 @@ import { deleteItem, FilterDialog, filterColumns, RecordSection, type RecordAt, 
 import { UnknownFilters } from "./equipment-unknown-filters"
 import { BuiltInFilters, UnmappedFilterValues } from "./filter-config"
 import { useHeldSave } from "./held-save"
-import { DeletedElsewhere, readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { DeletedElsewhere } from "./parts"
 import { camerasQuery, rigsQuery, settingsWrite } from "./queries"
 import { RigDialog } from "./rig-dialog"
 import { RigFilterPicker } from "./rig-filter-picker"
@@ -118,7 +119,7 @@ const byId = (a: { id: string }, b: { id: string }) => a.id === b.id
  */
 function notReady(m: Messages, label: string, reads: readonly (UseQueryResult<unknown> | undefined)[]): Action["unavailable"] {
   const failed = reads.find((read) => read?.isError)
-  if (failed) return { action: m.actions_blocked({ action: label }), reason: readError(m, failed.error), blockers: [] }
+  if (failed) return { action: m.actions_blocked({ action: label }), reason: readFailureText(m, failed.error), blockers: [] }
   if (reads.some((read) => read?.data === undefined)) return { action: m.actions_blocked({ action: label }), reason: m.common_loading(), blockers: [] }
   return undefined
 }
@@ -291,18 +292,19 @@ export function CameraDialog({ camera, gone, open, onOpenChange, onSaved }: { ca
 
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={camera ? m.settings_edit_title({ name: camera.alias ?? camera.model }) : m.equipment_add_camera()}
-      confirm={{ id: "save-camera", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save().then((r) => (r.ok && onSaved?.(), r)), CAMERA_PATHS) }}
+      confirm={{ id: "save-camera", label, kind: "primary", run: () => refusing(save().then((r) => (r.ok && onSaved?.(), r)), CAMERA_PATHS) }}
     >
       {gone && camera ? <DeletedElsewhere name={camera.alias ?? camera.model} /> : null}
-      <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} error={shown(errors, "model")} autoFocus />
-      <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} error={shown(errors, "alias")} />
+      <TextField label={m.equipment_camera()} value={values.model} onChange={(model) => set({ model })} field="model" error={shown(errors, "model")} autoFocus />
+      <TextField label={m.equipment_camera_alias()} value={values.alias} onChange={(alias) => set({ alias })} field="alias" error={shown(errors, "alias")} />
       <SelectField<CameraDraft["colorKind"]> label={m.equipment_camera_kind()} value={values.colorKind} options={kinds} onChange={(colorKind) => set({ colorKind })} />
-      <NumberField label={m.equipment_pixel_size()} min={0.1} step={0.01} value={values.pixelSizeUm} onChange={(pixelSizeUm) => set({ pixelSizeUm })} error={shown(errors, "pixelSizeUm")} />
-      <NumberField label={m.equipment_sensor_width()} min={1} step={1} value={values.sensorWidthPx} onChange={(sensorWidthPx) => set({ sensorWidthPx })} error={shown(errors, "sensorWidthPx")} />
-      <NumberField label={m.equipment_sensor_height()} min={1} step={1} value={values.sensorHeightPx} onChange={(sensorHeightPx) => set({ sensorHeightPx })} error={shown(errors, "sensorHeightPx")} />
+      <NumberField label={m.equipment_pixel_size()} min={0.1} step={0.01} value={values.pixelSizeUm} onChange={(pixelSizeUm) => set({ pixelSizeUm })} field="pixelSizeUm" error={shown(errors, "pixelSizeUm")} />
+      <NumberField label={m.equipment_sensor_width()} min={1} step={1} value={values.sensorWidthPx} onChange={(sensorWidthPx) => set({ sensorWidthPx })} field="sensorWidthPx" error={shown(errors, "sensorWidthPx")} />
+      <NumberField label={m.equipment_sensor_height()} min={1} step={1} value={values.sensorHeightPx} onChange={(sensorHeightPx) => set({ sensorHeightPx })} field="sensorHeightPx" error={shown(errors, "sensorHeightPx")} />
       <SwitchField label={m.equipment_no_darks()} checked={values.noDarks} onChange={(noDarks) => set({ noDarks })} />
       <SwitchField label={m.equipment_no_bias()} checked={values.noBias} onChange={(noBias) => set({ noBias })} />
     </FormDialog>

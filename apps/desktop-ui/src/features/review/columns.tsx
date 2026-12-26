@@ -40,6 +40,20 @@ export function metricLabel(m: Messages, metric: MetricId): string {
   }
 }
 
+/** A fitted FWHM below this many pixels is labelled undersampled (PIX-FR-22): a chosen threshold, not a measured limit. */
+const UNDERSAMPLED_FWHM_PX = 2
+
+/** True for a pixel FWHM under the undersampling threshold. The value stays shown; threshold selection ignores it. */
+export function isUndersampledFwhm(value: number): boolean {
+  return value < UNDERSAMPLED_FWHM_PX
+}
+
+/** A measured FWHM with its unit, and the undersampled label when it falls under the threshold (PIX-FR-22). */
+function formatFwhm(m: Messages, value: number, units: MetricValue["units"]): string {
+  const text = formatMetric(m, value, units)
+  return units === "px" && isUndersampledFwhm(value) ? m.review_fwhm_undersampled({ value: text }) : text
+}
+
 export function metricOf(frame: Frame, metric: MetricId): MetricValue | null {
   const value = frame.state.values.find((v) => v.metric === metric)
   return value && value.state === "measured" && value.value !== null ? value : null
@@ -64,6 +78,13 @@ export function formatMetric(m: Messages, value: number, units: MetricValue["uni
     case "normalized":
       return formatDecimal(value, 2)
   }
+}
+
+/** A measured value as the table reads it: a star count capped by the detector reads "2,000+", a floor and not a count. */
+export function metricText(m: Messages, value: MetricValue): string {
+  if (value.metric === "fwhm_median") return formatFwhm(m, value.value!, value.units)
+  const text = formatMetric(m, value.value!, value.units)
+  return value.metric === "star_count" && value.reason === "stars_capped" ? m.review_value_at_least({ value: text }) : text
 }
 
 /** The frame's label in words; `short` drops the reason after Unreviewed. */
@@ -130,7 +151,7 @@ function metricColumn(m: Messages, metric: MetricId): Column<Frame> {
       if (!value) return f.state.state === "cached" ? "–" : measurementWord(m, f)
       return (
         <>
-          {formatMetric(m, value.value!, value.units)}
+          {metricText(m, value)}
           <ValueNote frame={f} value={value} label={metricLabel(m, metric)} />
         </>
       )

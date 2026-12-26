@@ -3,7 +3,7 @@
 
 //! Observing windows and the night sky (spec 072): pure astronomical window
 //! computation for a saved Target from a saved site, and the Moon and darkness
-//! window of a night, composed from skymath 0.8.0 twilight, altitude-crossing,
+//! window of a night, composed from skymath 0.9.0 twilight, altitude-crossing,
 //! Moon-crossing, lunar-separation and Moon-phase primitives, with night
 //! boundaries and local times from the bundled IANA time-zone database.
 //! Suitability is astronomical only; nothing here performs I/O.
@@ -44,7 +44,7 @@ use crate::{
 /// and set cross -0.8333 degrees. Time scales are not distinguished: UT1, TT
 /// and UTC are taken as equal. Moon age is the phase angle over 12.190749
 /// degrees per day.
-pub const METHOD: &str = "skymath 0.8.0, geometric altitudes, no refraction; Moon rise and set at \
+pub const METHOD: &str = "skymath 0.9.0, geometric altitudes, no refraction; Moon rise and set at \
      -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 12.190749 deg per day";
 
 /// Altitude of the Moon's centre at displayed rise and set: 34' refraction
@@ -184,7 +184,7 @@ pub fn fixed_basis(criteria: &PlanCriteria) -> EffectivePlanCriteria {
         criteria: PlanCriteriaValues {
             min_altitude_deg: criteria.min_altitude_deg,
             darkness: criteria.darkness,
-            moon: MoonAvoidance::SPEC_047,
+            moon: MoonAvoidance::DEFAULT,
             min_duration_minutes: criteria.min_duration_minutes,
         },
         revision: 0,
@@ -697,6 +697,11 @@ impl NightContext {
         u32::try_from(total).unwrap_or(u32::MAX)
     }
 
+    /// The shortest window the criteria list, in minutes.
+    pub(crate) const fn min_duration_minutes(&self) -> u32 {
+        self.criteria.min_duration_minutes
+    }
+
     /// The night's bounds: local noon of its date to the next local noon.
     #[must_use]
     pub const fn bounds(&self) -> Span {
@@ -705,7 +710,7 @@ impl NightContext {
 
     /// The [`ALTITUDE_SAMPLES`] instants a Target's altitude is sampled at,
     /// evenly spaced from the night's start to its end, both included.
-    fn sample_instants(&self) -> impl Iterator<Item = OffsetDateTime> + '_ {
+    pub(crate) fn sample_instants(&self) -> impl Iterator<Item = OffsetDateTime> + '_ {
         // The count is a small constant, so the casts are exact.
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let last = (ALTITUDE_SAMPLES - 1) as i32;
@@ -959,6 +964,9 @@ fn complement(spans: &[Span], bounds: Span) -> Vec<Span> {
     out
 }
 
+mod penalty;
 mod sky;
+pub use penalty::{moon_penalty, moon_penalty_series, MoonSample};
+pub(crate) use penalty::{usable_window, UsableWindow};
 #[allow(clippy::wildcard_imports)]
 use sky::*;

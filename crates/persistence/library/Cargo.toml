@@ -18,7 +18,7 @@ uuid = { workspace = true, features = ["v5"] }
 time.workspace = true
 sha2.workspace = true
 hex.workspace = true
-skymath = "0.8.0"
+skymath = "0.9.0"
 target-match = "0.5.1"
 tempfile.workspace = true
 specta = { workspace = true, optional = true }

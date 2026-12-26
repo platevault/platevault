@@ -375,7 +375,7 @@ describe("Retire location review", () => {
       await user.click(screen.getByRole("button", { name: new RegExp(`^${m.storage_add_location()}`) }))
       const add = await screen.findByRole("dialog")
       await user.click(within(add).getByRole("button", { name: m.import_choose_a_folder() }))
-      await within(add).findByText("/Astro/NGC7000")
+      await within(add).findByDisplayValue("/Astro/NGC7000")
       await user.click(within(add).getByRole("button", { name: m.storage_add_location() }))
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
       const registered = host.calls.filter((c) => c.command === "library_register_location")

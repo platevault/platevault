@@ -24,6 +24,7 @@ use contracts_core::targets::{
     TargetSource, TargetSuggestion,
 };
 use serde_json::{json, Value};
+use targeting_resolver::simbad::DEFAULT_TAP_ENDPOINT;
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -918,7 +919,7 @@ fn resolver_settings_required_fields_present() {
 
     let settings = ResolverSettings {
         online_enabled: true,
-        simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+        simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
         debounce_ms: 300,
         request_timeout_secs: 10,
     };
@@ -937,7 +938,7 @@ fn resolver_settings_required_fields_present() {
 fn resolver_settings_field_names_camel_case() {
     let settings = ResolverSettings {
         online_enabled: false,
-        simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+        simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
         debounce_ms: 500,
         request_timeout_secs: 15,
     };
@@ -956,7 +957,7 @@ fn resolver_settings_no_extra_keys_beyond_contract() {
 
     let settings = ResolverSettings {
         online_enabled: true,
-        simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+        simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
         debounce_ms: 300,
         request_timeout_secs: 10,
     };
@@ -971,7 +972,7 @@ fn resolver_settings_no_extra_keys_beyond_contract() {
 fn resolver_settings_roundtrip() {
     let settings = ResolverSettings {
         online_enabled: true,
-        simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+        simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
         debounce_ms: 300,
         request_timeout_secs: 10,
     };
@@ -1049,7 +1050,7 @@ fn settings_update_request_required_fields_present() {
         op: "update".to_owned(),
         settings: ResolverSettings {
             online_enabled: false,
-            simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+            simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
             debounce_ms: 300,
             request_timeout_secs: 10,
         },
@@ -1073,7 +1074,7 @@ fn settings_update_request_op_is_update() {
         op: "update".to_owned(),
         settings: ResolverSettings {
             online_enabled: true,
-            simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+            simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
             debounce_ms: 300,
             request_timeout_secs: 10,
         },
@@ -1095,7 +1096,7 @@ fn settings_update_request_no_extra_keys_beyond_contract() {
         op: "update".to_owned(),
         settings: ResolverSettings {
             online_enabled: true,
-            simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+            simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
             debounce_ms: 300,
             request_timeout_secs: 10,
         },
@@ -1115,7 +1116,7 @@ fn settings_update_request_roundtrip() {
         op: "update".to_owned(),
         settings: ResolverSettings {
             online_enabled: false,
-            simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+            simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
             debounce_ms: 200,
             request_timeout_secs: 30,
         },
@@ -1140,7 +1141,7 @@ fn settings_response_required_fields_present() {
         request_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890".to_owned(),
         settings: ResolverSettings {
             online_enabled: true,
-            simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+            simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
             debounce_ms: 300,
             request_timeout_secs: 10,
         },
@@ -1166,7 +1167,7 @@ fn settings_response_no_extra_keys_beyond_contract() {
         request_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890".to_owned(),
         settings: ResolverSettings {
             online_enabled: true,
-            simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+            simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
             debounce_ms: 300,
             request_timeout_secs: 10,
         },
@@ -1185,7 +1186,7 @@ fn settings_response_roundtrip() {
         request_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890".to_owned(),
         settings: ResolverSettings {
             online_enabled: true,
-            simbad_endpoint: "https://simbad.u-strasbg.fr/simbad/sim-tap/sync".to_owned(),
+            simbad_endpoint: DEFAULT_TAP_ENDPOINT.to_owned(),
             debounce_ms: 300,
             request_timeout_secs: 10,
         },

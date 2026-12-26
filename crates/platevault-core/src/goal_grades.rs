@@ -31,6 +31,8 @@ use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
 use persistence_library::ReadSnapshot;
+use platevault_model::passband::band_passband;
+use platevault_model::registry::moon_penalty::{MoonModel, MoonSummary, MOON_PENALTY_THRESHOLDS};
 use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
@@ -50,6 +52,11 @@ time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
 /// How many nights after tonight the next good night is searched for: the
 /// five weeks Home's calendar spans (PLAN-FR-12). PLAN-FR-11 sets no span.
 pub const NEXT_GOOD_NIGHT_SEARCH: u32 = 35;
+
+/// The model Home's Tonight and calendar grade by. shortcut: fixed to the
+/// curve until the model Setting of bead astro_plan-rvv59 exists; the library
+/// default is `MOON_MODEL_DEFAULT` (Physics), which that bead then reads.
+pub(crate) const PLANNED_MODEL: MoonModel = MoonModel::Curve;
 
 /// Why Home's Tonight or calendar computes nothing.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -103,6 +110,9 @@ pub struct GoalGrade {
     pub moon_separation_deg: Option<f64>,
     /// The subject's deadline seen from the graded night (PRJ-FR-23).
     pub deadline: Option<DeadlineProgress>,
+    /// The Moon's multiplier and yield over `window`; present only when the
+    /// physics model graded the goal and left a window.
+    pub moon: Option<MoonSummary>,
 }
 
 impl GoalGrade {
@@ -171,6 +181,7 @@ impl UnfinishedGoal {
         band: Option<Band>,
         grade: Result<BandGrade, Ungraded>,
         window: Option<ObservingWindow>,
+        moon: Option<MoonSummary>,
         site: &ObservingSite,
     ) -> Result<GoalGrade, LibraryError> {
         let moon_separation_deg = match &window {
@@ -195,6 +206,7 @@ impl UnfinishedGoal {
             window,
             moon_separation_deg,
             deadline: self.deadline.map(|deadline| deadline.progress(night)),
+            moon,
         })
     }
 }
@@ -304,17 +316,23 @@ pub(crate) fn grade_night(
     site: &ObservingSite,
     context: &NightContext,
     avoidance: &MoonAvoidance,
+    model: MoonModel,
 ) -> Result<Vec<NightGrade>, LibraryError> {
     let age = context.moon_age_days();
     let night = context.night();
     let mut best: BTreeMap<(Uuid, MoonKey), Option<ObservingWindow>> = BTreeMap::new();
+    let mut free_windows: BTreeMap<Uuid, Vec<ObservingWindow>> = BTreeMap::new();
     let mut graded = Vec::with_capacity(goals.len());
     for goal in goals {
         let ungraded = goal.ungraded();
+        if model == MoonModel::Physics && ungraded.is_none() {
+            graded.push(physics_grade(goal, site, context, &mut free_windows)?);
+            continue;
+        }
         let (Some(band), None) = (strictest_band(goal, avoidance, age), ungraded) else {
             let ungraded = ungraded.unwrap_or(Ungraded::NoBand);
             graded.push(NightGrade {
-                grade: goal.graded(night, None, Err(ungraded), None, site)?,
+                grade: goal.graded(night, None, Err(ungraded), None, None, site)?,
                 moon_ruled_out: false,
             });
             continue;
@@ -334,12 +352,109 @@ pub(crate) fn grade_night(
         let grade = band_grade(longest(&curved), longest(&free));
         let moon_ruled_out = curved.is_none() && free.is_some();
         graded.push(NightGrade {
-            grade: goal.graded(night, Some(band), Ok(grade), curved, site)?,
+            grade: goal.graded(night, Some(band), Ok(grade), curved, None, site)?,
             moon_ruled_out,
         });
     }
     graded.sort_by(|first, second| order(&first.grade, &second.grade));
     Ok(graded)
+}
+
+/// `goal` graded for the context's night by the physics model: the window is
+/// the longest stretch of usable samples ([`planning::usable_window`]) of the
+/// Target's Moon-free windows, under the band whose stretch is shortest, the
+/// earlier in band order on a tie. The 75 percent rule and the Moon-free
+/// window are the curve model's ([`band_grade`]). `free_windows` caches the
+/// Moon-free windows per Target.
+fn physics_grade(
+    goal: &UnfinishedGoal,
+    site: &ObservingSite,
+    context: &NightContext,
+    free_windows: &mut BTreeMap<Uuid, Vec<ObservingWindow>>,
+) -> Result<NightGrade, LibraryError> {
+    let free = free_of(goal, site, context, free_windows)?;
+    let mut strictest: Option<(Band, Option<planning::UsableWindow>)> = None;
+    for band in &goal.bands {
+        let usable = usable_in(goal, *band, site, context, &free)?;
+        let minutes = |held: &Option<planning::UsableWindow>| {
+            held.as_ref().map_or(0, |held| held.window.duration_minutes)
+        };
+        if strictest.as_ref().is_none_or(|(_, held)| minutes(&usable) < minutes(held)) {
+            strictest = Some((*band, usable));
+        }
+    }
+    let Some((band, usable)) = strictest else {
+        // `ungraded` has already sent a goal without a band elsewhere.
+        return Err(LibraryError::InvalidInput("goal has no band to grade".into()));
+    };
+    let curved = usable.as_ref().map(|held| held.window.duration_minutes);
+    let longest = free.iter().map(|window| window.duration_minutes).max();
+    let (window, moon) = match usable {
+        Some(held) => (Some(held.window), Some(held.summary)),
+        None => (None, None),
+    };
+    Ok(NightGrade {
+        grade: goal.graded(
+            context.night(),
+            Some(band),
+            Ok(band_grade(curved, longest)),
+            window,
+            moon,
+            site,
+        )?,
+        moon_ruled_out: curved.is_none() && longest.is_some(),
+    })
+}
+
+/// The Target's Moon-free windows of the context's night, read once.
+fn free_of(
+    goal: &UnfinishedGoal,
+    site: &ObservingSite,
+    context: &NightContext,
+    cache: &mut BTreeMap<Uuid, Vec<ObservingWindow>>,
+) -> Result<Vec<ObservingWindow>, LibraryError> {
+    let id = goal.target.candidate.id;
+    if let Some(found) = cache.get(&id) {
+        return Ok(found.clone());
+    }
+    let found =
+        planning::night_windows(&context.with_moon(MoonCriterion::None), &goal.target, site)?
+            .unwrap_or_default();
+    cache.insert(id, found.clone());
+    Ok(found)
+}
+
+/// The usable stretch of `free` under `band`'s passband at the site's
+/// darkness; the limits are the registry's.
+fn usable_in(
+    goal: &UnfinishedGoal,
+    band: Band,
+    site: &ObservingSite,
+    context: &NightContext,
+    free: &[ObservingWindow],
+) -> Result<Option<planning::UsableWindow>, LibraryError> {
+    if free.is_empty() {
+        return Ok(None);
+    }
+    let thresholds = MOON_PENALTY_THRESHOLDS;
+    let Ok(series) = planning::moon_penalty_series(
+        context,
+        &goal.target,
+        site,
+        &[band_passband(band)],
+        &thresholds,
+    )?
+    else {
+        return Ok(None);
+    };
+    let instants: Vec<_> = context.sample_instants().collect();
+    Ok(planning::usable_window(
+        &instants,
+        &series,
+        free,
+        &thresholds,
+        context.min_duration_minutes(),
+    ))
 }
 
 /// The band of `goal`'s channel that needs the most separation from a Moon
@@ -383,6 +498,7 @@ pub(crate) fn next_good_night(
     night: Date,
     criteria: &PlanCriteria,
     avoidance: &MoonAvoidance,
+    model: MoonModel,
 ) -> Result<NextGoodNight, LibraryError> {
     let gradable: Vec<&UnfinishedGoal> =
         goals.iter().filter(|goal| goal.ungraded().is_none()).collect();
@@ -402,6 +518,18 @@ pub(crate) fn next_good_night(
         }
         let age = context.moon_age_days();
         let mut tried = Vec::new();
+        if model == MoonModel::Physics {
+            let mut free_windows = BTreeMap::new();
+            for goal in &gradable {
+                let free = free_of(goal, site, &context, &mut free_windows)?;
+                for band in &goal.bands {
+                    if usable_in(goal, *band, site, &context, &free)?.is_some() {
+                        return Ok(NextGoodNight::Night { night: candidate });
+                    }
+                }
+            }
+            continue;
+        }
         for goal in &gradable {
             let Some(band) = strictest_band(goal, avoidance, age) else { continue };
             let moon = planning::curve_criterion(avoidance.curve(band), age);

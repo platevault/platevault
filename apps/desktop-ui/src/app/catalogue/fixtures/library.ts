@@ -8,9 +8,6 @@ import type { Evidence } from "@/components/app/evidence-list"
 import { type GoalChannel, type GoalTemplateValue, qualityBarFor } from "@/components/domain/goal-fields"
 import { verbatim } from "@/lib/i18n"
 
-/** Filter bands in the Targets Filters column's strip order. */
-export const BANDS: readonly string[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
-
 /** Target names, as the library's catalogue holds them. */
 export const TARGET_NAMES: readonly string[] = ["M 31", "NGC 7000", "IC 5070"]
 
