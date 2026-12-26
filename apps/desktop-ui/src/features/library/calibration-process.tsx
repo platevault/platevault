@@ -120,10 +120,11 @@ export function StackDialog({ process, kind, onClose }: { process: CalibrationPr
   const tool = profiles.data?.find((p) => p.id === profileId)
   const Locate = useLocateApplication()
   const blockers: Blocker[] = []
-  if (profileId === "") blockers.push({ label: m.calibration_stack_no_tool() })
+  // The tool and the folder are fields (FR-046); a tool that is still loading or not set up has no field to fix it in, so it stays standing.
+  if (profileId === "") blockers.push({ field: "tool", label: m.calibration_stack_no_tool() })
   else if (check.isPending) blockers.push({ label: m.common_loading() })
   else if (check.data?.executable !== "ready") blockers.push({ label: m.domain_stack_not_set_up({ name: tool?.name ?? "" }), link: { to: "/settings/applications" } })
-  if (!folder) blockers.push({ label: m.calibration_stack_no_folder() })
+  if (!folder) blockers.push({ field: "folder", label: m.calibration_stack_no_folder() })
   const choose: Action = {
     id: "stack-choose-folder",
     label: m.import_choose_folder_title(),
@@ -140,13 +141,22 @@ export function StackDialog({ process, kind, onClose }: { process: CalibrationPr
     id: "stack-confirm",
     label: m.verb_stack(),
     kind: "primary",
-    unavailable: blockers.length ? { action: m.verb_stack(), reason: blockers[0]!.label, blockers } : undefined,
     run: () => homeWrite(client, () => library.calibrationStack(process.id, profileId, folder!)),
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.calibration_stack_title({ kind })} size="md" confirm={confirm}>
-      <SelectField label={m.calibration_tool()} value={profileId} options={[{ value: "", label: m.calibration_stack_no_tool() }, ...(profiles.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} onChange={setProfileId} />
-      <Field label={m.run_layout_output_folder()}>{() => <>{folder ? <PathText path={pathText(folder)} /> : null}<ActionButton action={choose} size="default" /></>}</Field>
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.calibration_stack_title({ kind })} size="md" confirm={confirm} blockers={blockers}>
+      <SelectField label={m.calibration_tool()} value={profileId} options={[{ value: "", label: m.calibration_stack_no_tool() }, ...(profiles.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} onChange={setProfileId} field="tool" />
+      <Field label={m.run_layout_output_folder()} field="folder">
+        {(control) => (
+          <>
+            {/* Focusable by script only, so a blocker on this field can move focus here. */}
+            <span id={control.id} tabIndex={-1} aria-invalid={control["aria-invalid"]} aria-describedby={control["aria-describedby"]}>
+              {folder ? <PathText path={pathText(folder)} /> : null}
+            </span>
+            <ActionButton action={choose} size="default" />
+          </>
+        )}
+      </Field>
       {profileId !== "" && tool && check.data && check.data.executable !== "ready" && Locate ? <Locate profileId={profileId} name={tool.name} onSaved={() => void check.refetch()} /> : null}
       {pickFailed ? <p role="alert">{pickFailed}</p> : null}
     </FormDialog>

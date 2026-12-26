@@ -103,7 +103,14 @@ describe("Process rows", () => {
     expect(screen.getByText(new RegExp(`${m.calibration_step_stack()} ${m.calibration_step_todo()}`))).toBeTruthy()
     await userEvent.click(await screen.findByRole("button", { name: `${m.verb_stack()}…` }))
     const dialog = await screen.findByRole("dialog")
-    expect(blocked(within(dialog).getByRole("button", { name: m.verb_stack() }))).toBe(true)
+    // FR-046: Stack stays available; with no tool chosen it focuses the Tool field, says why and writes nothing.
+    const stack = within(dialog).getByRole("button", { name: m.verb_stack() })
+    expect(blocked(stack)).toBe(false)
+    await userEvent.click(stack)
+    const tool = within(dialog).getByRole("combobox", { name: m.calibration_tool() })
+    expect(tool).toHaveFocus()
+    expect(tool).toBeInvalid()
+    expect(tool).toHaveAccessibleDescription(m.calibration_stack_no_tool())
     expect(calls).toEqual([])
   })
 

@@ -157,7 +157,7 @@ function TargetsRemindersDialog({
     : !stored.isSuccess
       ? blocked(stored.isError ? readFailureText(m, stored.error) : m.common_loading())
       : lead === null
-        ? blocked(m.plan_reason_lead_out_of_range())
+        ? undefined // The amount field carries it (FR-046): Enable focuses the amount.
         : !reviewed
           ? blocked(failed ? readFailureText(m, failed.error) : m.common_loading())
           : undefined
@@ -166,6 +166,7 @@ function TargetsRemindersDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={title}
+      blockers={stored.isSuccess && lead === null ? [{ field: "amount", label: m.plan_reason_lead_out_of_range() }] : []}
       confirm={{
         id: "enable-reminders",
         label,
@@ -200,6 +201,7 @@ function TargetsRemindersDialog({
         step={1}
         value={values.amount}
         onChange={(amount) => set({ amount })}
+        field="amount"
         error={stored.isSuccess && lead === null ? m.plan_reason_lead_out_of_range() : undefined}
       />
       <SelectField
