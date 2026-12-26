@@ -2661,7 +2661,7 @@
   "bortle_3_label": "Rural sky",
   "bortle_3_hint": "Light only at the horizon",
   "bortle_4_label": "Rural/suburban transition",
-  "bortle_4_hint": "Light domes in several directions",
+  "bortle_4_hint": "Light domes in two or more directions",
   "bortle_5_label": "Suburban sky",
   "bortle_5_hint": "Milky Way washed out overhead",
   "bortle_6_label": "Bright suburban sky",
