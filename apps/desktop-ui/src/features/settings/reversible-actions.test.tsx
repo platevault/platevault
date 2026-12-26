@@ -205,7 +205,7 @@ function undoHost(host: ReturnType<typeof settingsHost>) {
 const undone = (host: ReturnType<typeof undoHost>) => host.sent("library_undo")
 
 function site(id: string, name: string): ObservingSite {
-  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 }
 
 describe("Settings › Observing sites › Make default", () => {

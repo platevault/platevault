@@ -22,6 +22,7 @@ import { resetCloseRuns } from "./close-run"
 import { ProjectPage } from "./project-page"
 import { ProjectsPage } from "./projects-page"
 import { pathText } from "./words"
+import { groupNameKeysDouble } from "./group-name.test-utils"
 import { openWrapUp } from "./wrap-up.test-utils"
 import { EFFECTIVE } from "@/test/plan-criteria"
 
@@ -93,7 +94,7 @@ function host(answers: Record<string, Answer> = {}) {
     if (answer) return answer(fields)
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "archive_destinations":
       case "library_list_operations":
@@ -106,6 +107,8 @@ function host(answers: Record<string, Answer> = {}) {
         return INPUTS
       case "project_progress":
         return { projectId: P, revision: 4, goals: [], warnings: [] }
+      case "project_group_name_keys":
+        return groupNameKeysDouble(fields.names as string[])
       case "project_apply_preview":
         return preview()
       case "project_wrap_up_status":
@@ -1290,6 +1293,24 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     expect(addAll).toHaveAccessibleDescription(expect.stringContaining(reason))
   })
 
+  it("disables Apply with no sessions and names why", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [], captures: [] } }) })
+    renderAt(`/projects/${P}`)
+    const apply = await screen.findByRole("button", { name: `${m.project_apply()}…` })
+    await waitFor(() => expect(apply).toHaveAttribute("aria-disabled", "true"))
+    expect(apply).toHaveAccessibleDescription(expect.stringContaining(m.project_apply_needs_sessions()))
+  })
+
+  it("refuses Apply in the sheet opened from the URL when the Project has no sessions", async () => {
+    const { sent } = host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [], captures: [] } }) })
+    renderAt(`/projects/${P}?stage=view&apply=open`)
+    const dialog = await screen.findByRole("dialog")
+    const reason = m.project_apply_needs_sessions()
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAttribute("aria-disabled", "true"))
+    expect(within(dialog).getByRole("button", { name: m.project_apply() })).toHaveAccessibleDescription(expect.stringContaining(reason))
+    expect(sent("project_apply")).toHaveLength(0)
+  })
+
   it("sends one add call for a double click and disables Add while it is pending", async () => {
     const { sent } = host({ ...withInputs(), project_add_sessions: () => new Promise(() => {}) })
     renderAt(`/projects/${P}`)
@@ -1331,13 +1352,13 @@ describe("Apply and suggestions need a subject and a rig (J20 S9)", { timeout: T
     host({ project_inputs: () => ({ ...INPUTS, suggestions: [current] }) })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
-    // Two kinds are unsettled; the row names the first only.
-    expect(await screen.findByText(m.domain_join_choose_flats())).toBeInTheDocument()
-    expect(screen.queryByText(m.domain_join_choose_darks())).toBeNull()
+    // Two kinds are unsettled; the row names both at once (F-40).
+    const both = m.domain_join_choose_kinds({ kinds: "flats and darks" })
+    expect(await screen.findByText(both)).toBeInTheDocument()
     await user.click((await screen.findAllByRole("button", { name: m.actions_for({ name: "–" }) })).at(-1)!)
     const add = await screen.findByRole("menuitem", { name: m.verb_add() })
     expect(add).toHaveAttribute("aria-disabled", "true")
-    expect(add).toHaveAccessibleDescription(expect.stringContaining(m.domain_join_choose_flats()))
+    expect(add).toHaveAccessibleDescription(expect.stringContaining(both))
     cleanup()
     current = { ...suggestion }
     renderAt(`/projects/${P}`)
@@ -1397,7 +1418,8 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     await screen.findByRole("rowheader", { name: "Rig · Framing 1" })
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select all 1 shown" }))
     fireEvent.click(await screen.findByRole("button", { name: /^Split group/ }))
-    expect(await screen.findByRole("textbox", { name: "Name" })).toHaveValue("RedCat · 2")
+    const name = await screen.findByRole("textbox", { name: "Name" })
+    await waitFor(() => expect(name).toHaveValue("RedCat · 2"))
   })
 
   const G2 = "55555555-5555-5555-5555-555555555555"
@@ -1427,21 +1449,24 @@ describe("Progress warnings and group names (PRJ-FR-11, PRJ-FR-27)", { timeout: 
     host({ ...rig, project_inputs: withGroups("RedCat", "RedCat · 3") })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "RedCat · 3" })
-    expect(await openSplit()).toHaveValue("RedCat · 2")
+    const name = await openSplit()
+    await waitFor(() => expect(name).toHaveValue("RedCat · 2"))
   })
 
   it("never offers a split name whose folder another group already has", async () => {
     host({ ...rig, project_inputs: withGroups("redcat-2", "Other") })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "redcat-2" })
-    expect(await openSplit()).toHaveValue("RedCat · 3")
+    const name = await openSplit()
+    await waitFor(() => expect(name).toHaveValue("RedCat · 3"))
   })
 
   it("offers the split name the Library's folder rule leaves free: Red+Cat-2 takes the RedCat-2 folder", async () => {
     host({ ...rig, project_inputs: withGroups("Red+Cat-2") })
     renderAt(`/projects/${P}`)
     await screen.findByRole("rowheader", { name: "Red+Cat-2" })
-    expect(await openSplit()).toHaveValue("RedCat · 3")
+    const name = await openSplit()
+    await waitFor(() => expect(name).toHaveValue("RedCat · 3"))
   })
 })
 

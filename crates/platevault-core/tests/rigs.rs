@@ -290,6 +290,15 @@ async fn unmatched_filter_reads_unknown_and_add_changes_only_rig() {
         && association.state == AssociationState::Confirmed));
 }
 
+/// F-33: `Halpha` is unknown on `RedCat` (not on its list) but not unmapped: a built-in filter claims it.
+#[tokio::test]
+async fn a_value_a_built_in_claims_is_unknown_on_a_rig_but_not_unmapped() {
+    let fx = HalphaTest::new().await;
+    fx.confirm_redcat().await;
+    assert_eq!(fx.library.rig_unknown_filters(None).await.unwrap(), fx.halpha_unknown_on_redcat());
+    assert_eq!(fx.library.unmapped_filter_values().await.unwrap(), []);
+}
+
 #[tokio::test]
 async fn declined_prompt_keeps_unknown() {
     let fx = HalphaTest::new().await;

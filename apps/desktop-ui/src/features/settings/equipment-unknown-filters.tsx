@@ -23,7 +23,8 @@ import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { FILTER_NAME_MAX } from "./equipment-sections"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
 
 /** Every band, in `Band` order. */
@@ -62,7 +63,7 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   if (failed) {
     return (
       <ActionError
-        message={readError(m, failed.error)}
+        message={readFailureText(m, failed.error)}
         onRetry={() => {
           if (unknown.isError) void unknown.refetch()
           if (hidden.isError) void hidden.refetch()
@@ -135,12 +136,12 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
 }
 
 /** "Add {value}": a new filter on the rig named and matching the value, with the bands the user confirms. */
-export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, refusing } = useDialogForm<{ bands: Band[] }>(open, () => ({ bands: guessBands(value) }))
+  const { values, set, refusing } = useDialogForm<{ name: string; bands: Band[] }>(open, () => ({ name: value.slice(0, FILTER_NAME_MAX), bands: guessBands(value) }))
   const label = m.settings_save()
-  const errors = { bands: values.bands.length > 0 ? undefined : m.equipment_pick_band() }
+  const errors = { bands: values.bands.length > 0 ? undefined : m.equipment_pick_band(), name: values.name.trim() ? undefined : m.settings_name_required() }
   // While a save's outcome is unknown (its reply was lost), the request is
   // held as sent: its filter list, list revision and submission id
   // (PLAN-EQ-FR-06). Retry sends it again unchanged, never rebuilt over a
@@ -154,7 +155,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
     const sending = held.current ?? {
       filters: [
         ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, bands: f.bands })),
-        { id: null, createId: createId.current, name: value, matchValues: [value], bands: values.bands },
+        { id: null, createId: createId.current, name: values.name.trim(), matchValues: [value], bands: values.bands },
       ],
       revision: rig.filters.revision,
       submissionId: crypto.randomUUID(),
@@ -175,10 +176,10 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange }: { rig
         id: "save-unknown-filter",
         label,
         kind: "primary",
-        run: () => refusing(settingsWrite(client, save), {}),
+        run: () => refusing(settingsWrite(client, save).then((r) => (r.ok && onSaved?.(), r)), {}),
       }}
     >
-      <TextField label={m.equipment_name()} value={value} onChange={() => undefined} readOnly />
+      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} disabled={unknownOutcome} field="name" error={errors.name} />
       <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} field="bands" error={errors.bands} />
     </FormDialog>
   )

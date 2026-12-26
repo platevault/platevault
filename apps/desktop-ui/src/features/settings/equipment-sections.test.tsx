@@ -767,6 +767,8 @@ describe("Settings › Equipment sections", () => {
       await screen.findByRole("rowheader", { name: "RedCat 51" })
       const dialog = await addFromMenu(user, m.equipment_rig())
       await user.type(within(dialog).getByRole("textbox", { name: m.equipment_rig_name() }), "Esprit")
+      await user.click(within(dialog).getByRole("combobox", { name: m.equipment_camera() }))
+      await user.click(await screen.findByRole("option", { name: "ASI2600MM" }))
       await user.click(within(dialog).getByRole("combobox", { name: m.equipment_telescope() }))
       await user.click(await screen.findByRole("option", { name: "Esprit 100" }))
       const from = within(dialog).getByRole("textbox", { name: m.equipment_version_from() })
@@ -818,8 +820,8 @@ describe("Settings › Equipment sections", () => {
       serve({ extraRigs: [second] })
       const { user } = renderAt("/settings/equipment")
       const current = () => screen.getAllByRole("row").filter((r) => r.getAttribute("aria-current") === "true").map((r) => within(r).queryByRole("rowheader")?.textContent)
-      const ha = (await screen.findByRole("rowheader", { name: "Ha" }, { timeout: 5000 })).closest("tr") as HTMLElement
-      await user.hover(await within(ha).findByRole("link", { name: m.equipment_used_by_rigs({ count: 2 }) }))
+      // The built-in filters have an Ha row too; the Filters list's Ha row is the one with Used by.
+      await user.hover(await screen.findByRole("link", { name: m.equipment_used_by_rigs({ count: 2 }) }, { timeout: 5000 }))
       await user.click(await screen.findByRole("link", { name: "Esprit rig" }))
       await waitFor(() => expect(current()).toEqual(["Esprit rig"]))
       // Focus lands on the row's own actions, not on a control inside a cell.

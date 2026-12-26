@@ -220,6 +220,8 @@ fn criteria() -> PlanCriteria {
 
 fn backyard_input() -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Backyard".into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,
@@ -231,6 +233,8 @@ fn backyard_input() -> SiteInput {
 
 fn athens_input() -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Athens".into(),
         latitude_deg: 37.98,
         longitude_deg: 23.73,

@@ -6,12 +6,13 @@
 // J13 S6, S10, S11).
 import { createMemoryHistory } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import type { ActivityOperation } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
+import { m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, location, refusal, scan, settingsHost } from "./__fixtures__/settings-host"
 import { activityFeedQuery } from "./queries"
@@ -109,6 +110,41 @@ describe("Activity audit records", () => {
     TEST_MS,
   )
 
+  it.each([
+    ["library_location_save", "Locations changed", "Library locations"],
+    ["archive_default_set", "Default archive changed", "Archive"],
+    ["library_equipment_save", "Equipment changed", "Equipment"],
+    ["planning_site_save", "Observing sites changed", "Sites"],
+    ["planning_criteria_save", "Plan criteria changed", "Criteria"],
+    ["prepare_profile_save", "Application profiles changed", "Profiles"],
+    ["goal_template_save", "Goal templates changed", "Goals"],
+    ["workflow_settings_save", "Workflow settings changed", "Workflow"],
+    ["planning_save_reminder_lead_time", "Reminder lead time changed", "Reminders"],
+  ])(
+    "labels the %s edit as %s without repeating its subject",
+    async (action, label, subject) => {
+      serve([row({ id: "x1", kind: "settings_edit", action, subject: { kind: "setting", id: "s", label: subject }, change: { before: "1", after: "2" } })])
+      renderAt("/activity")
+      expect(await screen.findByText(label)).toBeInTheDocument()
+      expect(screen.queryByText(`${label} · ${subject}`)).toBeNull()
+    },
+    TEST_MS,
+  )
+
+  it(
+    "summarises a regroup whose moves are named by ids as counts, not ids",
+    async () => {
+      const ids = ["7a3c51e0-0064-5000-8000-000000000011", "7a3c51e0-0064-5000-8000-000000000012", "7a3c51e0-0064-5000-8000-000000000013", "7a3c51e0-0064-5000-8000-000000000014"]
+      const lineage = { predecessors: [ids[0]!], successors: [ids[1]!, ids[2]!], movedAssets: [ids[3]!, "b"], moves: [{ from: ids[0]!, to: ids[1]!, assets: [ids[3]!, "b"] }] }
+      serve([row({ id: "g1", kind: "regroup", lineage })])
+      renderAt("/activity")
+      const regrouped = (await screen.findByText(m.activity_regroup())).closest("tr") as HTMLElement
+      expect(within(regrouped).getByText(m.activity_regroup_detail({ count: 2, moved: "2", from: "1", to: "2" }))).toBeInTheDocument()
+      expect(regrouped.textContent).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/)
+    },
+    TEST_MS,
+  )
+
   it(
     "lists only one Project's rows with ?project= and clears the scope",
     async () => {
@@ -171,11 +207,11 @@ describe("Activity audit records", () => {
       const many = Array.from({ length: 60 }, (_, i) => row({ id: `e${i}`, kind: "settings_edit", action: `save_${String(i).padStart(2, "0")}`, subject: { kind: "setting", id: "s", label: "S" }, change: { before: "1", after: "2" }, startedAt: `2026-12-11T10:${String(59 - i).padStart(2, "0")}:00Z` }))
       serve(many)
       const user = renderAt("/activity")
-      await screen.findByText("save_00 · S")
-      expect(screen.queryByText("save_59 · S")).toBeNull()
+      await screen.findByText("save 00 · S")
+      expect(screen.queryByText("save 59 · S")).toBeNull()
       await user.click(screen.getByRole("button", { name: "Next" }))
-      expect(await screen.findByText("save_59 · S")).toBeInTheDocument()
-      expect(screen.queryByText("save_00 · S")).toBeNull()
+      expect(await screen.findByText("save 59 · S")).toBeInTheDocument()
+      expect(screen.queryByText("save 00 · S")).toBeNull()
     },
     TEST_MS,
   )

@@ -11,3 +11,6 @@ export function useMediaQuery(query: string): boolean {
     () => window.matchMedia(query).matches,
   )
 }
+
+/** A window narrower than the 768 px tablet breakpoint. */
+export const NARROW_QUERY = "(max-width: 767.98px)"
