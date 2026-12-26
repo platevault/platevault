@@ -269,7 +269,11 @@ describe("View step", { timeout: TEST_MS }, () => {
     const reason = await screen.findByRole("button", { name: m.view_open_launch_fails({ name: "Siril" }) })
     reason.focus()
     await user.keyboard("{Enter}")
-    expect(await screen.findByRole("link", { name: m.settings_locate_named({ name: "Siril" }) })).toHaveAttribute("href", "/settings/applications")
+    // The shell's overlay opens the application's own Edit dialog over the View tab; it no longer leaves for Settings.
+    const locate = await screen.findByRole("button", { name: `${m.settings_locate_named({ name: "Siril" })}…` })
+    await waitFor(() => expect(locate).toBeEnabled())
+    await user.click(locate)
+    expect(await screen.findByRole("dialog", { name: m.settings_edit_title({ name: "Siril" }) })).toBeInTheDocument()
   })
 
   it("reveals the View folder by the Project's id", async () => {
