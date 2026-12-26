@@ -9,6 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::moon_avoidance::Limits;
+
 /// The limits of the multiplier `M` (sky-limited exposure multiplier).
 ///
 /// `good` and `failing` are the amber and red stops of the colour ramp (green
@@ -41,6 +43,44 @@ pub const MOON_PENALTY_THRESHOLDS: MoonPenaltyThresholds = MoonPenaltyThresholds
 /// Minutes between the samples of a night's penalty series (spec 047 data-model
 /// `sample_interval_min`). The strip scale is bead astro_plan-p274p's.
 pub const MOON_SAMPLE_INTERVAL_MIN: f64 = 10.0;
+
+/// The registry defaults of the Settings fields that `MOON_PENALTY_THRESHOLDS`
+/// does not hold (spec 047 data-model "Moon exposure penalty registry").
+pub const MOON_LOW_CONFIDENCE_SEPARATION_DEG: f64 = 30.0;
+pub const MOON_LOW_CONFIDENCE_ALTITUDE_DEG: f64 = 10.0;
+pub const MOON_OPPOSITION_SURGE_DEFAULT: bool = false;
+
+/// The Moon curve fit (spec 047 FR-030): the Moon and the Target are both at
+/// this altitude, the contour is sampled at this step in days from full, a
+/// contour at full Moon this wide has saturated, and a saturated band exports
+/// the curve below.
+pub const MOON_FIT_ALTITUDE_DEG: f64 = 45.0;
+pub const MOON_FIT_AGE_STEP_DAYS: f64 = 0.5;
+pub const MOON_FIT_SATURATION_DEG: f64 = 120.0;
+pub const MOON_FIT_SATURATED_DISTANCE_DEG: f64 = 180.0;
+pub const MOON_FIT_SATURATED_WIDTH_DAYS: f64 = 14.0;
+
+/// The ranges a Moon penalty Settings field must keep. The ordering rules
+/// (`1 < good < failing < notPossible`, `usableLimit <= notPossible`) are
+/// checked beside the fields in `MoonPenaltySettings::validate`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoonPenaltyRanges {
+    /// The largest `notPossible` limit.
+    pub not_possible_max: f64,
+    pub not_possible_separation_deg: Limits,
+    pub low_confidence_separation_deg: Limits,
+    pub low_confidence_altitude_deg: Limits,
+    pub sample_interval_min: Limits,
+}
+
+pub const MOON_PENALTY_RANGES: MoonPenaltyRanges = MoonPenaltyRanges {
+    not_possible_max: 100.0,
+    not_possible_separation_deg: Limits { min: 0.0, max: 30.0 },
+    low_confidence_separation_deg: Limits { min: 0.0, max: 60.0 },
+    low_confidence_altitude_deg: Limits { min: 0.0, max: 30.0 },
+    sample_interval_min: Limits { min: 1.0, max: 60.0 },
+};
 
 /// Which Moon model plans a night (spec 047 FR-030).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

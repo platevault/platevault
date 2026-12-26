@@ -209,6 +209,14 @@ macro_rules! library_commands {
             crate::commands::plan_criteria::planning_reset_library_criteria,
             crate::commands::plan_criteria::project_plan_criteria,
             crate::commands::plan_criteria::project_save_plan_criteria,
+            // Moon penalty settings, curve export and import (FR-044b, 047 FR-030)
+            crate::commands::moon_settings::planning_library_moon_settings,
+            crate::commands::moon_settings::planning_save_library_moon_settings,
+            crate::commands::moon_settings::planning_reset_library_moon_settings,
+            crate::commands::moon_settings::project_moon_settings,
+            crate::commands::moon_settings::project_save_moon_settings,
+            crate::commands::moon_settings::planning_export_moon_fit,
+            crate::commands::moon_settings::planning_import_moon_curve,
             crate::commands::project_progress::project_progress,
             // project inputs (065 PRJ-FR-07/08/27/29/31, 066 VSEL-FR-02/10/15)
             crate::commands::project_inputs::project_inputs,

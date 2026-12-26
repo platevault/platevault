@@ -656,6 +656,67 @@ export const commands = {
 	 */
 	projectSavePlanCriteria: (projectId: string, override: PlanCriteriaOverride, expectedRevision: number) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_save_plan_criteria", { projectId, override, expectedRevision })),
 	/**
+	 *  The library's Moon settings at their revision (0 and the registry defaults
+	 *  before a first save).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure`.
+	 */
+	planningLibraryMoonSettings: () => typedError<LibraryMoonSettings, ErrorResponse>(__TAURI_INVOKE("planning_library_moon_settings")),
+	/**
+	 *  Save the library's Moon settings over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming the field; `Conflict` for a stale revision. Nothing
+	 *  is stored on either.
+	 */
+	planningSaveLibraryMoonSettings: (settings: MoonPenaltySettings, expectedRevision: number) => typedError<LibraryMoonSettings, ErrorResponse>(__TAURI_INVOKE("planning_save_library_moon_settings", { settings, expectedRevision })),
+	/**
+	 *  Restore the registry defaults, every curve override off, over
+	 *  `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; nothing is stored.
+	 */
+	planningResetLibraryMoonSettings: (expectedRevision: number) => typedError<LibraryMoonSettings, ErrorResponse>(__TAURI_INVOKE("planning_reset_library_moon_settings", { expectedRevision })),
+	/**
+	 *  A Project's Moon override, its revision (0 until a first save) and its
+	 *  effective settings with each field's source.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure`.
+	 */
+	projectMoonSettings: (projectId: string) => typedError<ProjectMoonSettings, ErrorResponse>(__TAURI_INVOKE("project_moon_settings", { projectId })),
+	/**
+	 *  Replace a Project's whole Moon override over `expected_revision`: a field
+	 *  sent as `null` or left out inherits the library value from then on.
+	 * 
+	 *  # Errors
+	 *  `NotFound`; `InvalidInput` naming the field, or `projectId` for a Project
+	 *  that is not Open; `Conflict` for a stale revision. Nothing is stored on
+	 *  failure.
+	 */
+	projectSaveMoonSettings: (projectId: string, override: MoonPenaltyOverride, expectedRevision: number) => typedError<ProjectMoonSettings, ErrorResponse>(__TAURI_INVOKE("project_save_moon_settings", { projectId, override, expectedRevision })),
+	/**
+	 *  Fit `(distance, width)` per band to the physical model at the red stop for
+	 *  `site_id`'s darkness. The red stop is the Project's effective one when
+	 *  `project_id` is given, else the library's. Stores nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown site or Project; `PersistenceFailure`.
+	 */
+	planningExportMoonFit: (siteId: string, projectId: string | null) => typedError<MoonFitExport, ErrorResponse>(__TAURI_INVOKE("planning_export_moon_fit", { siteId, projectId })),
+	/**
+	 *  Keep an imported curve as `band`'s curve in the library criteria and turn
+	 *  that band's curve override on, and nothing else.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming `curve.distanceDeg` or `curve.widthDays`; `Conflict`
+	 *  naming the criteria or the Moon settings for a stale revision. Nothing is
+	 *  stored on failure.
+	 */
+	planningImportMoonCurve: (band: Band, curve: MoonAvoidanceCurve, format: MoonCurveFormat, expectedCriteriaRevision: number, expectedMoonRevision: number) => typedError<ImportedMoonCurve, ErrorResponse>(__TAURI_INVOKE("planning_import_moon_curve", { band, curve, format, expectedCriteriaRevision, expectedMoonRevision })),
+	/**
 	 *  The Project's goal progress, in goal order, and its warnings. Read-only.
 	 * 
 	 *  # Errors
@@ -3137,6 +3198,8 @@ export const MOON_AVOIDANCE_RANGES = {"distanceDeg":{"max":180.0,"min":0.0},"wid
 
 export const MOON_MODEL_DEFAULT = "physics" as const;
 
+export const MOON_PENALTY_RANGES = {"lowConfidenceAltitudeDeg":{"max":30.0,"min":0.0},"lowConfidenceSeparationDeg":{"max":60.0,"min":0.0},"notPossibleMax":100.0,"notPossibleSeparationDeg":{"max":30.0,"min":0.0},"sampleIntervalMin":{"max":60.0,"min":1.0}} as const;
+
 export const MOON_PENALTY_THRESHOLDS = {"failing":3.0,"good":1.5,"notPossible":10.0,"notPossibleSeparationDeg":5.0} as const;
 
 export const MOON_SAMPLE_INTERVAL_MIN = 10.0 as const;
@@ -4489,6 +4552,23 @@ export type BalanceUnit = "seconds" | "frames";
 
 /**  A band a filter passes, in the order the Targets Filters strip lists them. */
 export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
+
+/**  One band's fitted curve, as export writes it. */
+export type BandCurveFit = {
+	band: Band,
+	distanceDeg: number,
+	widthDays: number,
+	/**
+	 *  The root-mean-square gap between the fitted curve and the physical
+	 *  contour, in degrees; absent when the contour saturated.
+	 */
+	fitErrorDeg: number | null,
+	/**
+	 *  The contour at full Moon is too wide to fit: the curve is the registry's
+	 *  saturated curve, and the dialog says so.
+	 */
+	saturated: boolean,
+};
 
 /**
  *  How well a night suits a band under its Moon-avoidance curve
@@ -6206,6 +6286,15 @@ export type EarlierMeasurement = {
 	measuredAt: string,
 	/**  The SHA-256 of the bytes it measured; its basis. */
 	sha256: string | null,
+};
+
+/**  The settings a read used, with the source of each field. */
+export type EffectiveMoonSettings = {
+	values: MoonPenaltySettings,
+	sources: { [key in string]: CriteriaSource },
+	libraryRevision: number,
+	projectId: string | null,
+	overrideRevision: number | null,
 };
 
 /**  The criteria a read used, with the source of each field. */
@@ -8372,6 +8461,15 @@ export type ImportTargetChoice = { kind: "unclassified" } | { kind: "target"; ta
 export type ImportVerification = "unverified";
 
 /**
+ *  What an import changed: the library criteria (the band's curve) and the
+ *  library Moon settings (the band's override turned on), both committed.
+ */
+export type ImportedMoonCurve = {
+	criteria: LibraryPlanCriteria,
+	moonSettings: LibraryMoonSettings,
+};
+
+/**
  *  A picked file a review read (CAL-FR-13): the folder it lies in, with the
  *  identity that folder had at review, so a confirmation reads the same
  *  folder or refuses.
@@ -8892,6 +8990,15 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  *  reviewed Move to Trash for that copy is offered.
  */
 "own_copy";
+
+/**
+ *  The library's stored settings at their revision; revision 0 is the
+ *  registry defaults before any save.
+ */
+export type LibraryMoonSettings = {
+	settings: MoonPenaltySettings,
+	revision: number,
+};
 
 /**  The library's stored criteria at their revision. */
 export type LibraryPlanCriteria = {
@@ -9520,10 +9627,61 @@ export type ModeIncompatible = {
 };
 
 /**
+ *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
+ *  ACP and Target Scheduler, so the separation it requires from the Moon is
+ *  `distance` at full Moon and shrinks with `width` as the Moon dims.
+ */
+export type MoonAvoidanceCurve = {
+	/**  The separation required at full Moon, in [0, 180] degrees. */
+	distanceDeg: number | null,
+	/**  The half width in days from full Moon, in [0.5, 30]. */
+	widthDays: number | null,
+};
+
+/**
  *  The Moon limit: none, the Moon's center below the geometric horizon, or a
  *  least separation whenever the Moon is up.
  */
 export type MoonCriterion = { kind: "none" } | { kind: "below_horizon" } | { kind: "min_separation"; minSeparationDeg: number | null };
+
+/**
+ *  The tool a Moon curve was exported from. All three use the Lorentzian of
+ *  `MoonAvoidanceCurve`; the format only sets the range the tool allows.
+ */
+export type MoonCurveFormat = 
+/**  Target Scheduler Classic: Separation 0 to 180, Width 1 to 14. */
+"target_scheduler" | 
+/**  ACP `MoonAvoid`: distance and width. */
+"acp" | 
+/**  Voyager Lorentzian. */
+"voyager";
+
+/**  The fit of every band for one site at one red stop. */
+export type MoonFitExport = {
+	siteId: string,
+	/**  The SQM the fit read: the site's own, its class's or the assumed one. */
+	sqm: number,
+	sqmSource: SqmSource,
+	/**  The red stop (`failing`) the contour was taken at. */
+	failing: number,
+	bands: BandCurveFit[],
+};
+
+/**  A Project's Moon penalty settings: `None` inherits the library's value. */
+export type MoonPenaltyOverride = {
+	good?: number | null,
+	failing?: number | null,
+	notPossible?: number | null,
+	notPossibleSeparationDeg?: number | null,
+	usableLimit?: number | null,
+	lowConfidenceSeparationDeg?: number | null,
+	lowConfidenceMoonAltitudeDeg?: number | null,
+	sampleIntervalMin?: number | null,
+	oppositionSurge?: boolean | null,
+	assumedBortleClass?: number | null,
+	/**  Only the bands the Project sets, on or off; a band left out inherits. */
+	curveOverride?: Partial<{ [key in Band]: boolean }>,
+};
 
 /**
  *  One night sample of a Moon penalty series: the penalty with what the
@@ -9566,6 +9724,26 @@ export type MoonPenaltySeries_Serialize = {
 	nightStartUtc: string,
 	nightEndUtc: string,
 	samples: MoonPenaltySample[],
+};
+
+/**  The library's Moon penalty settings, or the effective set after a merge. */
+export type MoonPenaltySettings = {
+	/**  The amber stop of the ramp. */
+	good: number,
+	/**  The red stop of the ramp. */
+	failing: number,
+	notPossible: number,
+	notPossibleSeparationDeg: number,
+	/**  The largest `M` a sample may have and still be usable. */
+	usableLimit: number,
+	lowConfidenceSeparationDeg: number,
+	lowConfidenceMoonAltitudeDeg: number,
+	sampleIntervalMin: number,
+	oppositionSurge: boolean,
+	/**  The Bortle class a site without its own darkness is assumed to have. */
+	assumedBortleClass: number,
+	/**  The bands graded by their curve instead of the physical model. */
+	curveOverride: Band[],
 };
 
 /**  The Moon's phase in eight named sectors of 45 degrees of Sun-Moon elongation. */
@@ -11555,6 +11733,17 @@ export type ProjectInputs_Serialize = {
 export type ProjectLifecycle = "open" | 
 /**  Close was confirmed and its archive transfer is running. */
 "closing" | "closed" | "archived";
+
+/**
+ *  A Project's stored override, its revision (0 before a first save) and the
+ *  settings it plans under.
+ */
+export type ProjectMoonSettings = {
+	projectId: string,
+	override: MoonPenaltyOverride,
+	revision: number,
+	effective: EffectiveMoonSettings,
+};
 
 /**
  *  The durable record that holds a Project for one operation (PREP-FR-19):

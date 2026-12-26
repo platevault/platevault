@@ -62,6 +62,7 @@ pub const SETTINGS_TABLES: &[&str] = &[
     "reminder_lead_time",
     "lookup_provider",
     "library_plan_criteria",
+    "library_moon_settings",
     "locations",
     "equipment",
     "cameras",
@@ -191,9 +192,13 @@ pub async fn sites_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
     }))
 }
 
-/// The library plan criteria row.
+/// The library plan criteria row and the library Moon settings row (FR-044b
+/// keeps both in the planning criteria).
 pub async fn plan_criteria_snapshot(conn: &mut SqliteConnection) -> Result<Value> {
-    rows_json(conn, "SELECT * FROM library_plan_criteria").await
+    Ok(json!({
+        "criteria": rows_json(conn, "SELECT * FROM library_plan_criteria").await?,
+        "moon": rows_json(conn, "SELECT * FROM library_moon_settings").await?,
+    }))
 }
 
 /// The application profiles.
