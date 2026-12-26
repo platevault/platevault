@@ -8550,5 +8550,12 @@
     }
   ],
   "location_retired_results_notice_none": "O PlateVault não tem mais um tipo de local Resultados. {name} foi desativado e nenhum arquivo foi alterado.",
+  "moon_penalty_tip": "{time}, {multiplier}, Lua a {separation}°, {altitude}° de altura",
+  "moon_penalty_tip_hard_stop": "{time}, impossível, {multiplier}, Lua a {separation}°, {altitude}° de altura",
+  "moon_penalty_tip_assumed": "{tip}. Escuridão do céu presumida",
+  "moon_penalty_aria": "Penalidade da Lua: pior {worst}, melhor {best}, mediana {median}, impossível em {share}% do tempo escuro",
+  "moon_penalty_not_possible": "Impossível",
+  "moon_penalty_legend": "Rampa: 1x verde, {good}x âmbar, {failing}x vermelho. Impossível acima de {notPossible}x ou com a Lua a menos de {separation}°",
+  "moon_penalty_costs": "custa {multiplier} esta noite",
   "location_retired_results_notice_dismiss": "Dispensar"
 }
