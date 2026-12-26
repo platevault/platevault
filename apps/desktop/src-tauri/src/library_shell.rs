@@ -214,6 +214,7 @@ macro_rules! library_commands {
             crate::commands::project_inputs::project_inputs,
             crate::commands::project_inputs::project_holding_session,
             crate::commands::project_picker::project_session_picker,
+            crate::commands::project_picker::project_confirm_and_add_sessions,
             crate::commands::project_inputs::project_add_sessions,
             crate::commands::project_inputs::project_remove_sessions,
             crate::commands::project_inputs::project_move_sessions,

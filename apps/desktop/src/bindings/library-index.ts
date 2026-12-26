@@ -690,6 +690,16 @@ export const commands = {
 	 */
 	projectSessionPicker: (projectId: string) => typedError<ProjectPicker, ErrorResponse>(__TAURI_INVOKE("project_session_picker", { projectId })),
 	/**
+	 *  Confirm the suggested rig of each session, then add them to the Project:
+	 *  the picker's `confirmable` sessions in one step (rc.4 F-26).
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale Project revision; `InvalidInput` for a session that
+	 *  is no longer one step from the Project, or naming an admission blocker;
+	 *  `NotFound` for an unknown Project or session.
+	 */
+	projectConfirmAndAddSessions: (projectId: string, expectedRevision: number, sessions: string[]) => typedError<ConfirmAndAdded_Serialize, ErrorResponse>(__TAURI_INVOKE("project_confirm_and_add_sessions", { projectId, expectedRevision, sessions })),
+	/**
 	 *  Add whole Ready sessions, each at the admission basis the user saw, into
 	 *  `group_id` when given, else into the framing group of its rig and optics.
 	 * 
@@ -5577,6 +5587,57 @@ export type ColumnClass = "mapped" | "unavailable" | "identity" | "excluded";
 export type Confidence = "low" | "medium" | "high";
 
 /**
+ *  What `project_confirm_and_add_sessions` did: confirming a rig regroups the
+ *  session on that rig's field, and a regrouped session needs its review and
+ *  calibration again, so only the sessions that stand Ready join.
+ */
+export type ConfirmAndAdded = ConfirmAndAdded_Serialize | ConfirmAndAdded_Deserialize;
+
+/**
+ *  What `project_confirm_and_add_sessions` did: confirming a rig regroups the
+ *  session on that rig's field, and a regrouped session needs its review and
+ *  calibration again, so only the sessions that stand Ready join.
+ */
+export type ConfirmAndAdded_Deserialize = {
+	desired: ProjectDesired_Deserialize,
+	/**  The sessions that joined, after any regroup. */
+	added: string[],
+	/**
+	 *  Sessions with their rig confirmed that did not join, each with what
+	 *  keeps it out.
+	 */
+	leftOut: LeftOut[],
+};
+
+/**
+ *  What `project_confirm_and_add_sessions` did: confirming a rig regroups the
+ *  session on that rig's field, and a regrouped session needs its review and
+ *  calibration again, so only the sessions that stand Ready join.
+ */
+export type ConfirmAndAdded_Serialize = {
+	desired: ProjectDesired_Serialize,
+	/**  The sessions that joined, after any regroup. */
+	added: string[],
+	/**
+	 *  Sessions with their rig confirmed that did not join, each with what
+	 *  keeps it out.
+	 */
+	leftOut: LeftOut[],
+};
+
+/**
+ *  A session whose suggested rig is on the Project's list and whose Target is
+ *  a subject; confirming that rig makes it Ready (F-26).
+ */
+export type ConfirmableSession = {
+	sessionId: string,
+	targetId: string,
+	rigId: string,
+	rigName: string,
+	dateBasis: string | null,
+};
+
+/**
  *  A committed metadata correction plus the outcome of re-deriving the target
  *  suggestions of the resulting sessions (those holding a corrected asset and every
  *  regroup successor).
@@ -8731,6 +8792,12 @@ export type LayoutState =
 /**  It is there already. */
 "present";
 
+/**  A session that did not join after its rig was confirmed. */
+export type LeftOut = {
+	sessionId: string,
+	blockers: AdmissionBlocker[],
+};
+
 /**
  *  One ticked item: a rejected frame's or an extra copy's
  *  `TrashCandidate::id` in its row. The row keeps a frame's key apart from a
@@ -11372,6 +11439,13 @@ export type ProjectOutcome =
 export type ProjectPicker = {
 	projectId: string,
 	rows: PickerRow[],
+	/**
+	 *  Sessions one step from the rows: their Target is a subject, their rig
+	 *  is only suggested and on the Project's rig list, and nothing else
+	 *  holds them back. `project_confirm_and_add_sessions` confirms the rig
+	 *  and adds them in one command.
+	 */
+	confirmable: ConfirmableSession[],
 };
 
 /**  A Project's stored override and the criteria it plans under. */

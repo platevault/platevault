@@ -35,10 +35,10 @@ use crate::project_groups::{
 };
 use crate::rig::rig_field_of_view;
 use crate::{
-    AdmissionBasis, AdmissionRefusal, Association, Equipment, ExpectedSession, FieldOfView,
-    FramingEvidence, GroupKeywords, GroupName, GroupOrigin, HeldFrame, LibraryError,
-    OpticsSignature, PendingChange, Project, ProjectAdded, ProjectDesired, ProjectGroup,
-    ProjectInput, ProjectSuggestion, ProjectViewSettings, ReferenceKind, Revision,
+    AdmissionBasis, AdmissionRefusal, Association, ConfirmAndAdded, Equipment, ExpectedSession,
+    FieldOfView, FramingEvidence, GroupKeywords, GroupName, GroupOrigin, HeldFrame, LeftOut,
+    LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded, ProjectDesired,
+    ProjectGroup, ProjectInput, ProjectSuggestion, ProjectViewSettings, ReferenceKind, Revision,
     SessionPlacement,
 };
 
@@ -450,18 +450,108 @@ impl Library {
         expected: &[ExpectedSession],
         equipment_id: Uuid,
     ) -> Result<Vec<Association>, LibraryError> {
+        Ok(self.confirm_equipment_regrouped(expected, equipment_id).await?.0)
+    }
+
+    /// [`Self::confirm_equipment`], also naming the sessions that stand after
+    /// the regroup: a session a regroup replaced is represented by its
+    /// successors, any other by itself.
+    ///
+    /// # Errors
+    /// As [`Self::confirm_equipment`].
+    pub(crate) async fn confirm_equipment_regrouped(
+        &self,
+        expected: &[ExpectedSession],
+        equipment_id: Uuid,
+    ) -> Result<(Vec<Association>, Vec<Uuid>), LibraryError> {
         let catalog = self.catalog();
         let confirmed = catalog.confirm_equipment(expected, equipment_id).await?;
         let margins = self.framing_margins().await?;
         let equipment = catalog.equipment(equipment_id).await?;
+        let mut standing = Vec::with_capacity(confirmed.len());
         for association in &confirmed {
             let session_id = association.session_id;
             let version = catalog.session_rig_version(session_id).await?.map(|v| v.optics);
-            if let Some(field) = self.rig_field(version.as_ref(), &equipment).await? {
-                catalog.regroup_on_rig(session_id, OnRig { margins: &margins, field }).await?;
+            let lineage = match self.rig_field(version.as_ref(), &equipment).await? {
+                Some(field) => {
+                    catalog.regroup_on_rig(session_id, OnRig { margins: &margins, field }).await?
+                }
+                None => None,
+            };
+            match lineage {
+                Some(lineage) => standing.extend(lineage.successors),
+                None => standing.push(session_id),
             }
         }
-        Ok(confirmed)
+        Ok((confirmed, standing))
+    }
+
+    /// Confirm the suggested rig of each of `sessions`, then add what stands
+    /// Ready to Project `id` whole, as [`Self::add_project_sessions`] adds
+    /// (F-26). Each session must be one the picker offers as confirmable now
+    /// ([`Catalog::project_confirmable_sessions`]); a stale Project revision
+    /// is refused before any rig is confirmed. Confirming a rig regroups the
+    /// session on that rig's field (PRJ-FR-31), and a regrouped session needs
+    /// its review and calibration again, so such a session is confirmed but
+    /// left out, with its blockers named.
+    ///
+    /// shortcut: the rig confirmations and the add are separate writes (VSEL-FR-22). Move
+    /// both into one catalog transaction when rig confirmation gains one.
+    ///
+    /// # Errors
+    /// `Conflict` for a stale Project revision; `InvalidInput` for a session
+    /// that is not confirmable, or as [`Self::add_project_sessions`].
+    pub async fn confirm_and_add_project_sessions(
+        &self,
+        id: Uuid,
+        expected_revision: Revision,
+        sessions: &[Uuid],
+    ) -> Result<ConfirmAndAdded, LibraryError> {
+        let catalog = self.catalog();
+        let current = catalog.project_desired(id).await?.revision;
+        if current != expected_revision {
+            return Err(LibraryError::Conflict { id, current, successors: Vec::new() });
+        }
+        let confirmable = catalog.project_confirmable_sessions(id).await?;
+        let mut adds = Vec::new();
+        let mut left_out = Vec::new();
+        for session_id in sessions {
+            let found = confirmable.iter().find(|c| c.session_id == *session_id).ok_or_else(|| {
+                LibraryError::InvalidInput(format!(
+                    "session {session_id} is not one step from the Project: its Target or suggested rig changed"
+                ))
+            })?;
+            let session = catalog.session(*session_id).await?.summary.session;
+            let expected = ExpectedSession {
+                session_id: session.id,
+                grouping_revision: session.grouping_revision,
+                decision_revision: session.decision_revision,
+            };
+            let (_, standing) = self.confirm_equipment_regrouped(&[expected], found.rig_id).await?;
+            for stands in standing {
+                let admission = catalog.session_admission(stands).await?;
+                if admission.blockers.is_empty() {
+                    adds.push(SessionToAdd {
+                        session_id: stands,
+                        expected: None,
+                        decision_revision: admission.intake.decision_revision,
+                        target_id: found.target_id,
+                    });
+                } else {
+                    left_out.push(LeftOut { session_id: stands, blockers: admission.blockers });
+                }
+            }
+        }
+        let desired = if adds.is_empty() {
+            catalog.project_desired(id).await?
+        } else {
+            self.add_project_sessions(id, expected_revision, &adds, None).await?
+        };
+        Ok(ConfirmAndAdded {
+            desired,
+            added: adds.iter().map(|a| a.session_id).collect(),
+            left_out,
+        })
     }
 
     /// The field of view of a session's rig (PRJ-FR-31, PLAN-EQ-FR-05): with

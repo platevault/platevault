@@ -6777,6 +6777,26 @@
   "project_add_none": "No Ready sessions to add",
   "project_add_none_hint": "A session is Ready once its Target and rig are confirmed.",
   "project_add_none_link": "Confirm them on the Sessions page",
+  "project_add_confirmable_title": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} session is one step from Ready",
+        "countPlural=*": "{n} sessions are one step from Ready"
+      }
+    }
+  ],
+  "project_add_confirmable_hint": "Each has a Target of this Project and a suggested rig on its list. Confirming the rig regroups a session on that rig's field, so one that then needs its review again is confirmed but not added.",
+  "project_add_confirmable_row": "{session} · {rig}",
+  "project_add_confirmable_action": "Confirm and add",
+  "project_add_left_out": "Rig confirmed, not added: {sessions}. Finish their review on the Sessions page first.",
   "project_add_pending": "Adding sessions",
   "project_add_no_match": "No sessions match the filters",
   "project_duplicate_part_count": "{part} ({count})",
