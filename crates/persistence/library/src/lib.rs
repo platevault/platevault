@@ -395,7 +395,7 @@ use read_pages::{
 use session_rows::{
     attach_members, current_member_assets, current_members, current_session_of,
     current_sessions_with_key, insert_lineage, insert_session, lineage_successors,
-    load_session_row, load_sessions, require_available_session, scoped_members,
+    load_session_row, load_session_rows, load_sessions, require_available_session, scoped_members,
     session_availability, session_lineage, successors_of, summarize_rows,
 };
 mod naming;
