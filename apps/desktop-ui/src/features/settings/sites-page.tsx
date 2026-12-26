@@ -39,6 +39,7 @@ import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
+import { SkyDarknessField, sqmOverrideError } from "@/components/domain/sky-darkness-field"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
 import { suggestZone, zoneIds } from "@/lib/time-zone"
@@ -184,6 +185,8 @@ interface SiteDraft {
   elevationM: number | null
   obstructionFloorDeg: number | null
   timeZone: string
+  bortleClass: number | null
+  sqmOverride: number | null
 }
 const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
   name: "name",
@@ -192,6 +195,8 @@ const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
   elevationM: "elevationM",
   obstructionFloorDeg: "obstructionFloorDeg",
   timeZone: "timeZone",
+  bortleClass: "bortleClass",
+  sqmOverride: "sqmOverride",
 }
 
 
@@ -205,6 +210,8 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
     elevationM: site?.elevationM ?? null,
     obstructionFloorDeg: site?.obstructionFloorDeg ?? null,
     timeZone: site?.timeZone ?? "",
+    bortleClass: site?.bortleClass ?? null,
+    sqmOverride: site?.sqmOverride ?? null,
   }))
   const suggested = useRef<string | null>(null)
   const zoneGroups = useMemo(() => zoneGroupsFor(values.timeZone, m.site_time_zone_group_other()), [values.timeZone, m])
@@ -217,11 +224,12 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
     elevationM: values.elevationM === null || Number.isFinite(values.elevationM) ? undefined : m.site_error_elevation(),
     obstructionFloorDeg: values.obstructionFloorDeg === null || (Number.isFinite(values.obstructionFloorDeg) && values.obstructionFloorDeg >= 0 && values.obstructionFloorDeg < 90) ? undefined : m.site_error_obstruction_floor(),
     timeZone: values.timeZone.trim() ? undefined : m.site_error_time_zone_empty(),
+    sqmOverride: sqmOverrideError(m, values.sqmOverride),
   }
   // Built only once both coordinates are set: Save is unavailable until then (`errors`).
   const input: SiteInput | null =
     values.latitudeDeg !== null && values.longitudeDeg !== null
-      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, obstructionFloorDeg: values.obstructionFloorDeg, timeZone: values.timeZone.trim() }
+      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, obstructionFloorDeg: values.obstructionFloorDeg, timeZone: values.timeZone.trim(), bortleClass: values.bortleClass, sqmOverride: values.sqmOverride }
       : null
   return (
     <FormDialog
@@ -263,6 +271,14 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
         groups={zoneGroups}
         error={shown(errors, "timeZone")}
         required
+      />
+      <SkyDarknessField
+        bortleClass={values.bortleClass}
+        sqmOverride={values.sqmOverride}
+        onChange={set}
+        latitude={values.latitudeDeg}
+        longitude={values.longitudeDeg}
+        sqmError={shown(errors, "sqmOverride")}
       />
     </FormDialog>
   )
