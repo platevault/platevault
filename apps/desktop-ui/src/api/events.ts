@@ -40,18 +40,10 @@ import {
   REMINDER_OPEN_EVENT,
   type RemovableDevice,
   type UpdateOffer,
+  UPDATE_OFFER_EVENT,
   type UpdateStatus,
+  UPDATE_STATUS_EVENT,
 } from "./ipc"
-
-/**
- * The update flow's status push (`updater::UPDATE_STATUS_EVENT` in
- * apps/desktop/src-tauri/src/updater.rs). shortcut: the generated client does
- * not export this name yet; take it from there once the library shell does.
- */
-export const UPDATE_STATUS_EVENT = "update:status" as const
-
-/** Where the offer for the release a check found was made (`updater::UPDATE_OFFER_EVENT`); same shortcut as above. */
-export const UPDATE_OFFER_EVENT = "update:offer" as const
 
 /** The payload each library event carries, as the host serialises it. */
 export interface LibraryEventPayloads {
