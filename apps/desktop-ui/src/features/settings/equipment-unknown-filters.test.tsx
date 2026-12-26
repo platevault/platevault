@@ -156,7 +156,7 @@ describe("Settings › Equipment unknown filters", () => {
       const dialog = await screen.findByRole("dialog", { name: m.equipment_add_value({ value: "Halpha" }) })
       const name = within(dialog).getByRole("textbox", { name: m.equipment_name() })
       expect(name).toHaveValue("Halpha")
-      expect(name).toHaveAttribute("readonly")
+      expect(name).toHaveAttribute("maxlength", "24")
       const bands = within(dialog).getByRole("group", { name: m.equipment_bands() })
       expect(within(bands).getByRole("checkbox", { name: "Ha" })).toBeChecked()
       expect(within(bands).getByRole("checkbox", { name: "OIII" })).not.toBeChecked()

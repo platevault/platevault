@@ -74,7 +74,8 @@ import { openProjects, openProjectsQuery } from "@/components/domain/add-to-proj
 import { AddToProjectDialog } from "./add-to-project"
 import { channelCoverageText, coverageByChannel, coverageCopies } from "./coverage"
 import { goalGradesFor } from "./good-tonight"
-import { favouriteAction, planAction as planActionFor, readFailure, RecommendationBadge, Unknown, windowText } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { favouriteAction, planAction as planActionFor, RecommendationBadge, Unknown, windowText } from "./parts"
 import { ExportCalendarDialog, NotificationsPanel, RemindersDialog } from "./planned-tools"
 import { equipmentQuery, gapsQuery, libraryQueryWhen, PLAN_NIGHTS, useGuidanceCurves } from "./queries"
 import { darknessTonight, moonTonight } from "./sky-tonight"
@@ -99,7 +100,7 @@ export function TargetPage() {
       <DetailPage
         path={path}
         title={m.nav_targets()}
-        sections={[{ id: "failed", title: m.target_tonight(), content: <ActionError message={readFailure(m, failed.error)} onRetry={() => void failed.retry()} /> }]}
+        sections={[{ id: "failed", title: m.target_tonight(), content: <ActionError message={readFailureText(m, failed.error)} onRetry={() => void failed.retry()} /> }]}
       />
     )
   }
@@ -187,7 +188,7 @@ function TargetBody({
     icon: FolderInput,
     opensDialog: true,
     run: () => setDialog("project"),
-    unavailable: open.length === 0 ? { action: m.actions_blocked({ action: m.session_add_to_project() }), reason: projects.error ? readFailure(m, projects.error) : projects.isSuccess ? m.target_no_open_project() : m.home_reading(), blockers: [] } : undefined,
+    unavailable: open.length === 0 ? { action: m.actions_blocked({ action: m.session_add_to_project() }), reason: projects.error ? readFailureText(m, projects.error) : projects.isSuccess ? m.target_no_open_project() : m.home_reading(), blockers: [] } : undefined,
   }
   const fav = favouriteAction(m, client, target.id, row.favourite, target.designation)
   // Grades come from Home's Tonight, which is at the default site: shown only when the page plans there too.
@@ -215,7 +216,7 @@ function TargetBody({
           />
           {sessionRows.length > 0 ? <SessionRowsTable m={m} rows={sessionRows} summaries={summaries} /> : null}
           {coverage.error ? (
-            <ActionError message={readFailure(m, coverage.error)} onRetry={() => void coverage.refetch()} />
+            <ActionError message={readFailureText(m, coverage.error)} onRetry={() => void coverage.refetch()} />
           ) : coverage.isPending ? (
             <TableSkeleton rows={1} columns={2} label={m.common_loading()} />
           ) : null}
@@ -228,7 +229,7 @@ function TargetBody({
       content: (
         <>
           <KeyValueList items={[{ label: m.nav_projects(), value: row.projects.length > 0 ? <ProjectLinks projects={row.projects} /> : m.sessions_no_project() }]} />
-          {projects.error ? <ActionError message={readFailure(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
+          {projects.error ? <ActionError message={readFailureText(m, projects.error)} onRetry={() => void projects.refetch()} /> : null}
         </>
       ),
     },
@@ -349,7 +350,7 @@ function nightText(m: Messages, night: NightPlan_Serialize): string {
 
 function windowsContent(m: Messages, basis: TargetsBasis_Serialize | null, windows: { data?: WindowSet_Serialize; error: unknown; refetch: () => Promise<unknown> }) {
   if (!basis) return <Unknown reason="no_site" />
-  if (windows.error) return <ActionError message={readFailure(m, windows.error)} onRetry={() => void windows.refetch()} />
+  if (windows.error) return <ActionError message={readFailureText(m, windows.error)} onRetry={() => void windows.refetch()} />
   const set = windows.data
   if (!set) return <TableSkeleton rows={3} columns={2} label={m.common_loading()} />
   if (set.unavailableReason) return <Unknown reason={set.unavailableReason} />
@@ -417,7 +418,7 @@ function goalsSection(m: Messages, newProjectAction: Action, read: { data?: Proj
         columns={columns}
         getRowId={(r) => r.id}
         loading={read.isPending}
-        error={read.error ? { message: readFailure(m, read.error), onRetry: () => void read.refetch() } : undefined}
+        error={read.error ? { message: readFailureText(m, read.error), onRetry: () => void read.refetch() } : undefined}
         empty={m.targets_no_open_goals()}
       />
     ),

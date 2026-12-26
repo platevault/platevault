@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { Spinner } from "@/components/ui/spinner"
 import type { Messages } from "@/lib/i18n"
-import { MOD_LABEL } from "./fixtures/keys"
+import { sampleChord } from "./fixtures/keys"
 import { TARGET_NAMES } from "./fixtures/library"
 import { after, libraryFailure, SUCCEEDED } from "./fixtures/results"
 import { Specimen } from "./specimen"
@@ -47,9 +47,9 @@ const slowly = () => after(1500, SUCCEEDED)
 /** The demo set: every kind, a dialog opener, a confirm, an unavailable action, a refusal, a failure and a slow run. */
 function demoActions(m: Messages, names: string[]) {
   const start: Action = { id: "start", label: m.newproject_create(), icon: Play, kind: "primary", run: slowly }
-  const rename: Action = { id: "rename", label: m.run_rename(), icon: Pencil, opensDialog: true, shortcut: `${MOD_LABEL}R`, run: done }
+  const rename: Action = { id: "rename", label: m.run_rename(), icon: Pencil, opensDialog: true, shortcut: sampleChord("Mod", "R"), run: done }
   const rescan: Action = { id: "rescan", label: m.location_rescan(), icon: RefreshCw, run: slowly }
-  const copyPath: Action = { id: "copy-path", label: m.session_copy_path(), icon: Copy, shortcut: `⇧${MOD_LABEL}C`, run: done }
+  const copyPath: Action = { id: "copy-path", label: m.session_copy_path(), icon: Copy, shortcut: sampleChord("Shift", "Mod", "C"), run: done }
   const duplicate: Action = { id: "duplicate", label: m.template_duplicate(), run: done }
   const archive: Action = {
     id: "archive",
@@ -131,8 +131,8 @@ function RoleMatrix() {
           <span className="text-muted-foreground">{states[0]}</span>
           <span className="text-muted-foreground">{states[1]}</span>
           <span className="text-muted-foreground">{d.catalogue_actions_role_icon()}</span>
-          <IconButton label={m.targets_night_previous()} icon={ChevronLeft} shortcut={`${MOD_LABEL}←`} />
-          <IconButton label={m.targets_night_next()} icon={ChevronRight} shortcut={`${MOD_LABEL}→`} disabled focusableWhenDisabled />
+          <IconButton label={m.targets_night_previous()} icon={ChevronLeft} shortcut={sampleChord("Mod", "←")} />
+          <IconButton label={m.targets_night_next()} icon={ChevronRight} shortcut={sampleChord("Mod", "→")} disabled focusableWhenDisabled />
         </div>
       </div>
     </div>

@@ -168,6 +168,58 @@ describe("Settings › Matching", () => {
   )
 
   it(
+    "edits the file-name keywords, saves them in the workflow settings and restores the defaults",
+    async () => {
+      const user = userEvent.setup()
+      const host = renderMatching()
+      const section = (await screen.findByRole("heading", { name: m.settings_file_name_keywords() })).closest("section") as HTMLElement
+      expect(within(section).getByText("GAIN")).toBeInTheDocument()
+      expect(within(section).getByRole("button", { name: new RegExp(`^${m.settings_restore_defaults()}`) })).toHaveAttribute("aria-disabled", "true")
+
+      await user.click(within(section).getByRole("button", { name: new RegExp(`^${m.settings_file_name_edit()}`) }))
+      const dialog = await screen.findByRole("dialog", { name: m.settings_file_name_keywords() })
+      const gain = within(dialog).getByRole("textbox", { name: new RegExp(`^${m.session_field_gain()}`) })
+      await user.clear(gain)
+      await user.type(gain, "GAIN, ISO ISO")
+      await user.click(within(dialog).getByRole("switch", { name: new RegExp(`^${m.settings_file_name_override()}`) }))
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+
+      await waitFor(() => expect(host.sent("workflow_settings_save")).toHaveLength(1))
+      const saved = host.state.workflow.settings.keywordMatching
+      expect(saved.pathOverridesHeader).toBe(true)
+      expect(saved.rules.find((rule) => rule.field === "gain")?.keys).toEqual(["GAIN", "ISO"])
+      expect(saved.rules.find((rule) => rule.field === "exposure")?.keys).toEqual(["EXPOSURE", "EXPTIME", "EXP"])
+
+      const restore = new RegExp(`^${m.settings_restore_defaults()}`)
+      await waitFor(() => expect(screen.getByRole("button", { name: restore })).not.toHaveAttribute("aria-disabled", "true"))
+      await user.click(screen.getByRole("button", { name: restore }))
+      const confirm = await screen.findByRole("alertdialog")
+      expect(within(confirm).getByText(m.settings_restore_file_name_title())).toBeInTheDocument()
+      await user.click(within(confirm).getByRole("button", { name: restore }))
+      await waitFor(() => expect(host.sent("workflow_settings_save")).toHaveLength(2))
+      expect(host.state.workflow.settings.keywordMatching).toEqual(WORKFLOW.settings.keywordMatching)
+    },
+    TEST_MS,
+  )
+
+  it(
+    "refuses a keyword with an underscore before saving",
+    async () => {
+      const user = userEvent.setup()
+      const host = renderMatching()
+      const section = (await screen.findByRole("heading", { name: m.settings_file_name_keywords() })).closest("section") as HTMLElement
+      await user.click(within(section).getByRole("button", { name: new RegExp(`^${m.settings_file_name_edit()}`) }))
+      const dialog = await screen.findByRole("dialog", { name: m.settings_file_name_keywords() })
+      const gain = within(dialog).getByRole("textbox", { name: new RegExp(`^${m.session_field_gain()}`) })
+      await user.clear(gain)
+      await user.type(gain, "GAIN_X")
+      expect(within(dialog).getByText(m.settings_file_name_key_invalid({ name: "GAIN_X", max: 32 }))).toBeInTheDocument()
+      expect(host.sent("workflow_settings_save")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "shows download progress as a percentage with Cancel",
     async () => {
       renderMatching(WORKFLOW, (command) => (command === "plate_solve_status" ? { state: "downloading", received: 5, total: 20 } : null))

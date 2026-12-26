@@ -412,11 +412,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dark_flat_calibration_type_rejected_by_db_constraint() {
+    async fn unknown_calibration_type_rejected_by_db_constraint() {
         let pool = setup().await;
         let result =
-            upsert(&pool, params("a-df", "ses-001", "dark_flat", "m-1", 1.0, false, &[])).await;
-        assert!(result.is_err(), "dark_flat should be rejected by DB CHECK constraint");
+            upsert(&pool, params("a-df", "ses-001", "bogus", "m-1", 1.0, false, &[])).await;
+        assert!(result.is_err(), "an unknown kind should be rejected by DB CHECK constraint");
     }
 
     async fn insert_master(pool: &SqlitePool, master_id: &str, frame_ids: &str) {

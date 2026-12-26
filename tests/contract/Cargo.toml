@@ -57,6 +57,7 @@ jsonschema.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+targeting_resolver = { path = "../../crates/targeting/resolver" }
 time.workspace = true
 
 [lints]

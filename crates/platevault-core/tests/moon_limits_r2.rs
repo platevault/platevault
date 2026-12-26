@@ -191,7 +191,7 @@ fn minutes(set: &WindowSet) -> u32 {
 // ---------------------------------------------------------------------------
 
 /// The acceptance case of "Where Moon limits are reported": the seed holds Ha
-/// 60 degrees over 7 days and OIII 110 over 10, and a 10-day-old Moon asks
+/// 50 degrees over 4 days and OIII 80 over 4, and a 10-day-old Moon asks
 /// them differently. With no rig the Targets page and detail, Tonight and the
 /// calendar's night all answer the same Ha and OIII limits. Before this change
 /// none of these replies carried a limit, so the fields do not exist there.
@@ -202,10 +202,10 @@ async fn ha_and_oiii_limits_differ_at_a_ten_day_moon_in_every_reply() {
     let site = default_site(&library).await;
     let target = mine(&library, "Andromeda", Some(ANDROMEDA)).await;
     let curves = library.catalog().library_plan_criteria().await.unwrap().criteria.moon;
-    assert_eq!(curves.curve(Band::Ha), MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 });
+    assert_eq!(curves.curve(Band::Ha), MoonAvoidanceCurve { distance_deg: 50.0, width_days: 4.0 });
     assert_eq!(
         curves.curve(Band::Oiii),
-        MoonAvoidanceCurve { distance_deg: 110.0, width_days: 10.0 }
+        MoonAvoidanceCurve { distance_deg: 80.0, width_days: 4.0 }
     );
     let night = ten_day_night(&library, site).await;
     let age = moon_age(&library, site, night).await;

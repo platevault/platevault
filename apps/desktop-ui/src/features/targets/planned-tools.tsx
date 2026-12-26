@@ -51,7 +51,8 @@ import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { curveText, MOON_BANDS } from "@/components/domain/moon-limits"
 import { formatDateTime, formatNight, zoneAbbreviation } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { readFailure, windowText } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { windowText } from "./parts"
 import { libraryQueryWhen, reminderLeadTimeQuery, reminderStatusQuery, sitesQuery, targetsWrite } from "./queries"
 import { nameText } from "@/lib/path-text"
 
@@ -200,11 +201,11 @@ function TargetsRemindersDialog({
   const unavailable = noDefaultSite
     ? blocked(m.targets_reminders_need_default_site())
     : !stored.isSuccess
-      ? blocked(stored.isError ? readFailure(m, stored.error) : m.common_loading())
+      ? blocked(stored.isError ? readFailureText(m, stored.error) : m.common_loading())
       : lead === null
         ? blocked(m.plan_reason_lead_out_of_range())
         : !reviewed
-          ? blocked(failed ? readFailure(m, failed.error) : m.common_loading())
+          ? blocked(failed ? readFailureText(m, failed.error) : m.common_loading())
           : undefined
   return (
     <FormDialog
@@ -452,7 +453,7 @@ export function ExportCalendarDialog({ selection, open, onOpenChange }: { select
         icon: CalendarArrowDown,
         kind: "primary",
         unavailable: !reviewed
-          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailure(m, review.error) : m.common_loading(), blockers: [] }
+          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailureText(m, review.error) : m.common_loading(), blockers: [] }
           : reviewed.windows.length === 0
             ? { action: m.actions_blocked({ action: label }), reason: m.plan_nothing_upcoming(), blockers: [] }
             : undefined,
@@ -493,7 +494,7 @@ export function ExportPlanCalendarDialog({ query, open, onOpenChange }: { query:
         icon: CalendarArrowDown,
         kind: "primary",
         unavailable: !reviewed
-          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailure(m, review.error) : m.common_loading(), blockers: [] }
+          ? { action: m.actions_blocked({ action: label }), reason: review.isError ? readFailureText(m, review.error) : m.common_loading(), blockers: [] }
           : windows === 0
             ? { action: m.actions_blocked({ action: label }), reason: m.plan_nothing_upcoming(), blockers: [] }
             : undefined,
