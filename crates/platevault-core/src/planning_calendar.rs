@@ -263,6 +263,8 @@ mod tests {
         let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
         let catalog = library.catalog();
         let site = SiteInput {
+            bortle_class: None,
+            sqm_override: None,
             name: "Backyard".into(),
             latitude_deg: 52.09,
             longitude_deg: 5.12,

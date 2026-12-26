@@ -41,14 +41,14 @@ const INPUTS: ProjectInputs_Serialize = {
 
 const SITES: PlanningSites = {
   sites: [
-    { id: "backyard", name: "Backyard", latitudeDeg: 52, longitudeDeg: 5, elevationM: null, obstructionFloorDeg: 0, timeZone: TZ, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
-    { id: "remote", name: "Remote site", latitudeDeg: 38, longitudeDeg: -8, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Lisbon", revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+    { id: "backyard", name: "Backyard", latitudeDeg: 52, longitudeDeg: 5, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const, timeZone: TZ, revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
+    { id: "remote", name: "Remote site", latitudeDeg: 38, longitudeDeg: -8, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const, timeZone: "Europe/Lisbon", revision: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" },
   ],
   defaultSiteId: null,
   settingsRevision: 1,
 }
 
-const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.name, revision: 1, latitudeDeg: 52, longitudeDeg: 5, elevationM: null, obstructionFloorDeg: 0 })
+const site = (id: string) => ({ id, name: SITES.sites.find((s) => s.id === id)!.name, revision: 1, latitudeDeg: 52, longitudeDeg: 5, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const })
 
 /** `planning_target_rows` scoped to the Project: the night's basis, Moon and darkness at `siteId`, or `no_site` without one. */
 function nightPage(siteId: string | null): TargetsPage_Serialize {
@@ -151,7 +151,7 @@ function host(answers: Record<string, Answer> = {}) {
     if (answer) return answer(fields)
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "archive_destinations":
       case "library_list_operations":

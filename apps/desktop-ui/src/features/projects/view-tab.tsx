@@ -21,6 +21,7 @@ import { Pencil, X } from "lucide-react"
 import { useState } from "react"
 import { type ApplyReport_Serialize, type GroupKeywords_Serialize, library, type LibraryFailure, type NativePathWire, type ProjectViewSettings_Serialize, type ViewDrift, type ViewMode } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
+import { useLocateApplication } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Blocker, Column, MenuItem } from "@/components/app/contracts"
@@ -30,7 +31,7 @@ import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
 import { blockedByErrors, FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
-import { failureMessage, readFailureMessage } from "@/components/app/run-result"
+import { failureMessage, isConflict, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -95,7 +96,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
               reason={openRefused.reason}
               blockers={openRefused.blockers}
               listLabel={m.view_open_changed_entries()}
-              actions={openRefused.locate ? <Link to="/settings/applications">{m.settings_locate_named({ name: openRefused.locate })}</Link> : undefined}
+              actions={openRefused.locate ? <LocateApplication profileId={openRefused.locate.profileId} name={openRefused.locate.name} /> : undefined}
             />
           ) : null}
           {opened ? <p>{m.view_open_opened({ name: opened })}</p> : null}
@@ -260,7 +261,7 @@ interface OpenRefusal {
   reason: string
   blockers: Blocker[]
   /** The application whose executable may be missing: the refusal then offers Settings › Applications to locate it. */
-  locate?: string
+  locate?: { profileId: string; name: string }
 }
 
 /**
@@ -276,7 +277,7 @@ interface OpenRefusal {
 function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, profileId: string | null, name: string): Omit<OpenRefusal, "action"> | null {
   if (failure.source !== "library") return null
   const { code, identity, drift } = failure.error
-  if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [], locate: name }
+  if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [], locate: { profileId, name } }
   if (code !== "identity_conflict" || identity !== projectId) return null
   if (!drift || drift.entries.length === 0) return { reason: m.view_open_not_confirmed({ name }), blockers: [] }
   return driftWords(m, drift)
@@ -329,7 +330,7 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
         library.projectSetViewSettings(projectId, revision, { mode, profileId: profileId === "" ? null : profileId, parent, keywords: current ? { group: group.trim(), panel: panel.trim() } : settings.keywords }),
       )
       // A stale draft is never sent again on the new revision: the dialog closes on the re-read and says why.
-      if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
+      if (isConflict(result)) {
         toast({ message: failureMessage(m, result.failure) })
         onClose()
       }
@@ -363,4 +364,11 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
       ) : null}
     </FormDialog>
   )
+}
+
+/** Locate the application over the View tab, or the Settings page where the shell supplies no overlay. */
+function LocateApplication({ profileId, name }: { profileId: string; name: string }) {
+  const m = useMessages()
+  const Overlay = useLocateApplication()
+  return Overlay ? <Overlay profileId={profileId} name={name} /> : <Link to="/settings/applications">{m.settings_locate_named({ name })}</Link>
 }

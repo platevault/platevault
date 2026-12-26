@@ -262,15 +262,13 @@ impl Database {
 pub fn migration_divergence_detail(error: &DbError) -> Option<String> {
     let DbError::Migration(error) = error else { return None };
     let detail = match error {
-        sqlx::migrate::MigrateError::VersionMismatch(version) => format!(
-            "migration {version} was already applied to this database, but its script differs from the one in this build"
-        ),
-        sqlx::migrate::MigrateError::VersionMissing(version) => format!(
-            "migration {version} was applied to this database but does not exist in this build"
-        ),
-        sqlx::migrate::MigrateError::VersionNotPresent(version) => format!(
-            "migration {version} is recorded in this database but is absent from this build's migration set"
-        ),
+        sqlx::migrate::MigrateError::VersionMismatch(version) => {
+            format!("migration {version} differs")
+        }
+        sqlx::migrate::MigrateError::VersionMissing(version)
+        | sqlx::migrate::MigrateError::VersionNotPresent(version) => {
+            format!("migration {version} is not in this version")
+        }
         _ => return None,
     };
     Some(detail)

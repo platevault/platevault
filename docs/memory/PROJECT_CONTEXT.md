@@ -18,8 +18,11 @@ organizes and documents; it never processes images.
 
 - **Local-first file custody**: the app never copies, moves, or modifies
   image files without explicit user approval via a reviewable plan.
-- **PixInsight boundary**: no calibration, debayer, registration,
-  stacking, or editing. The app prepares inputs and documents outputs.
+- **PixInsight boundary**: no calibration, registration, stacking, or
+  editing. The only debayer is the display-only colour view of a CFA frame
+  that constitution 1.2.0 (Principle III) allows; measurement stays on the
+  recorded mosaic (spec 067, PIX-FR-24). The app prepares inputs and documents
+  outputs.
 - **Cross-platform paths**: must handle Windows, macOS, Linux, external
   drives, symlinks, junctions, case sensitivity, long paths.
 - **Research-led modeling**: domain concepts (folder structures, naming

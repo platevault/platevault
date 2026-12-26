@@ -32,14 +32,15 @@ use crate::subframe_csv;
 use crate::{
     reasons, AppliedStretch, Asset, Availability, CfaEvidence, CfaSource, ConfirmedImport,
     CutoutRequest, DecodedBasis, EarlierMeasurement, FrameDetail, FramePreview, FrameStars,
-    FrameState, ImageFormat, ImportBasis, ImportCandidate, ImportFormat, ImportReview,
-    ImportSource, ImportedValue, InputBasis, LibraryError, MaskCounts, MeasurementFailureCode,
-    MeasurementFailureParameters, MeasurementMethod, MeasurementOutcome, MeasurementProgress,
-    MeasurementRecord, MeasurementRun, MetricId, MetricValue, NativePath, ObservationFingerprint,
-    PlaneBasis, PlanePreview, PlaneSummary, PreviewTile, RecordValidity, RegionsRequest, RowMatch,
-    RowResolution, RunIssue, RunState, SampleCategory, SampleFormat, SampleNumber, SampleRequest,
-    SampleValue, SaturationBasis, SaturationSource, Scaling, StarCutouts, StarModel, StarReason,
-    StarRecord, StarState, StarWarning, StoredNumber, Stretch, StretchKind, TileRequest, Units,
+    FrameState, FrameTiles, FrameZone, ImageFormat, ImportBasis, ImportCandidate, ImportFormat,
+    ImportReview, ImportSource, ImportedValue, InputBasis, LibraryError, MaskCounts,
+    MeasurementFailureCode, MeasurementFailureParameters, MeasurementMethod, MeasurementOutcome,
+    MeasurementProgress, MeasurementRecord, MeasurementRun, MetricId, MetricValue, NativePath,
+    ObservationFingerprint, PlaneBasis, PlanePreview, PlaneSummary, PreviewTile, RecordValidity,
+    RegionsRequest, RowMatch, RowResolution, RunIssue, RunState, SampleCategory, SampleFormat,
+    SampleNumber, SampleRequest, SampleValue, SaturationBasis, SaturationSource, Scaling,
+    StarCutouts, StarModel, StarReason, StarRecord, StarState, StarWarning, StoredNumber, Stretch,
+    StretchKind, TileRequest, Units, ZoneStar, ZoneSummary,
 };
 
 mod review_list;
@@ -522,6 +523,60 @@ impl FrameReview {
             _ => Vec::new(),
         };
         Ok(FrameStars { asset_id: asset, measurement_id: state.measurement_id, state, stars })
+    }
+
+    /// Per-zone summaries of the valid record's stars (count, medians, mean
+    /// angle), computed by `subframe_metrics::tile_summary`. A frame without
+    /// a valid record answers every zone with no stars.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown asset; `InvalidInput` for more than
+    /// `MAX_TILE_ZONES` zones or a zone that is not finite or has no area;
+    /// `PersistenceFailure`.
+    pub async fn frame_tiles(
+        &self,
+        asset: Uuid,
+        zones: &[FrameZone],
+    ) -> Result<FrameTiles, LibraryError> {
+        if zones.len() > MAX_TILE_ZONES {
+            return Err(LibraryError::invalid_field("zones", "too many zones"));
+        }
+        let finite = |zone: &FrameZone| {
+            [zone.x0, zone.y0, zone.width, zone.height].iter().all(|v| v.is_finite())
+                && zone.width > 0.0
+                && zone.height > 0.0
+        };
+        if !zones.iter().all(finite) {
+            return Err(LibraryError::invalid_field("zones", "a zone must be finite with an area"));
+        }
+        let stars = self.frame_stars(asset).await?;
+        let measurement = FrameMeasurement {
+            plane: 0,
+            units: subframe_metrics::PlaneUnits::DataUnit,
+            background_median: None,
+            background_noise: None,
+            masks: subframe_metrics::MaskCounts::default(),
+            star_metrics: StarMetrics::Unavailable {
+                reason: subframe_metrics::REASON_NO_VALID_SAMPLES,
+            },
+            stars: stars.stars.iter().map(pixel_star).collect(),
+            truncated: false,
+        };
+        let crate_zones: Vec<_> = zones
+            .iter()
+            .map(|z| subframe_metrics::Zone {
+                x0: z.x0,
+                y0: z.y0,
+                width: z.width,
+                height: z.height,
+            })
+            .collect();
+        let tiles = subframe_metrics::tile_summary(&measurement, &crate_zones)
+            .into_iter()
+            .zip(zones)
+            .map(|(tile, zone)| zone_summary(&tile, *zone))
+            .collect();
+        Ok(FrameTiles { asset_id: asset, measurement_id: stars.measurement_id, tiles })
     }
 
     /// Observed, fitted and residual arrays of one recorded star's box, from

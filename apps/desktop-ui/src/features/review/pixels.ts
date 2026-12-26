@@ -13,20 +13,14 @@
  * - `grayBmpUrl` encodes a thumbnail as an 8-bit grayscale BMP data URL, so a
  *   thumbnail needs no canvas.
  */
-import type { AppliedStretch, PreviewTile, StarRecord, Stretch as WireStretch } from "@/api/ipc"
-import type { RegionRect, RegionStar, RegionStats } from "@/components/domain/corner-grid"
+import { type AppliedStretch, MAX_TILE_LEVEL, MAX_TILE_SIDE, type PreviewTile, type Stretch as WireStretch, type ZoneSummary } from "@/api/ipc"
+import type { RegionStats } from "@/components/domain/corner-grid"
 import type { PlateImage, Stretch, ViewWindow } from "@/components/domain/plate"
 
-/** The library's largest tile side (`MAX_TILE_SIDE`). */
-const MAX_TILE_SIDE = 1024
-/** The library's coarsest level (`MAX_TILE_LEVEL`). */
-const MAX_LEVEL = 8
 /** Level-0 detail is fetched in blocks of this side, aligned to it, so a pan reuses the blocks it already has. */
 const DETAIL_BLOCK = 512
 /** CornerGrid's largest tile side: the corner inspector fetches its nine regions at this size. */
 const CORNER_SIDE = 320
-/** A zone with fewer fitted stars reads no median (CornerGrid shows "–"). */
-const MIN_ZONE_STARS = 3
 
 /** One decoded display tile in level coordinates. */
 export interface GrayTile {
@@ -72,7 +66,7 @@ export function grayTile(tile: PreviewTile): GrayTile {
 /** The finest level at which the whole frame fits in one tile. */
 export function overviewLevel(width: number, height: number): number {
   let level = 0
-  while (level < MAX_LEVEL && Math.max(Math.ceil(width / 2 ** level), Math.ceil(height / 2 ** level)) > MAX_TILE_SIDE) level++
+  while (level < MAX_TILE_LEVEL && Math.max(Math.ceil(width / 2 ** level), Math.ceil(height / 2 ** level)) > MAX_TILE_SIDE) level++
   return level
 }
 
@@ -190,23 +184,11 @@ export function wireStretch(stretch: Stretch, auto: AppliedStretch | null): Wire
   return { kind: "auto" }
 }
 
-function median(values: number[]): number | null {
-  if (values.length === 0) return null
-  const sorted = [...values].sort((a, b) => a - b)
-  const mid = sorted.length >> 1
-  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
-}
-
-/** The recorded stars inside `zone` and the medians over its fitted ones, as CornerGrid draws them. */
-export function zoneStats(stars: readonly StarRecord[], zone: RegionRect): RegionStats {
-  const inZone: RegionStar[] = []
-  for (const s of stars) {
-    if (s.x === null || s.y === null || s.state === "not_fitted") continue
-    if (s.x < zone.x0 || s.y < zone.y0 || s.x >= zone.x0 + zone.width || s.y >= zone.y0 + zone.height) continue
-    inZone.push({ id: s.index, x: s.x, y: s.y, state: s.state, fwhmPx: s.fwhmPx, eccentricity: s.eccentricity, angleDeg: s.positionAngleDeg })
+/** One zone's summary from the library (`pix_frame_tiles`), as CornerGrid draws it. */
+export function regionStatsOf(zone: ZoneSummary): RegionStats {
+  return {
+    stars: zone.stars.flatMap((s) => (s.x === null || s.y === null || s.state === "not_fitted" ? [] : [{ id: s.index, x: s.x, y: s.y, state: s.state, fwhmPx: s.fwhmPx, eccentricity: s.eccentricity, angleDeg: s.angleDeg }])),
+    fwhmPx: zone.fwhmPx,
+    eccentricity: zone.eccentricity,
   }
-  const fitted = inZone.filter((s) => s.state === "fitted")
-  const enough = fitted.length >= MIN_ZONE_STARS
-  const values = (pick: (s: RegionStar) => number | null) => fitted.map(pick).filter((v): v is number => v !== null)
-  return { stars: inZone, fwhmPx: enough ? median(values((s) => s.fwhmPx)) : null, eccentricity: enough ? median(values((s) => s.eccentricity)) : null }
 }

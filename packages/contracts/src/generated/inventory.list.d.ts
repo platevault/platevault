@@ -28,7 +28,7 @@ export type Timestamp = string;
 export type SourceKind = "local_disk" | "external_disk" | "removable" | "network_share";
 export type SourceState = "active" | "missing" | "disabled" | "reconnect_required";
 /**
- * dark_flat is reserved in the FrameType domain enum but is never returned in v1. mixed is a server-derived sentinel for post-promotion regressions.
+ * mixed is a server-derived sentinel for post-promotion regressions.
  */
 export type FrameType = "light" | "dark" | "flat" | "bias" | "mixed";
 export type ErrorCode = "source.unknown" | "filter.invalid" | "contract.version_unsupported";
