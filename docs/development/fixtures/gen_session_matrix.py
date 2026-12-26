@@ -101,9 +101,9 @@ XISF_PROPS_R1 = (
     '<Property id="Image:PixelSize" type="Float64" value="3.76"/>'
 )
 
-BASE_TYP = {"Dark": "DARK", "Bias": "BIAS", "Flat": "FLAT", "DarkFlat": "DARKFLAT"}
+BASE_TYP = {"Dark": "DARK", "Bias": "BIAS", "Flat": "FLAT"}
 MASTER_TYP = {k: f"Master {k}" for k in BASE_TYP}
-PLURAL = {"Dark": "Darks", "Bias": "Biases", "Flat": "Flats", "DarkFlat": "DarkFlats"}
+PLURAL = {"Dark": "Darks", "Bias": "Biases", "Flat": "Flats"}
 
 # CCD temp drift within a session: a few tenths off the set point. First three
 # match the S0 spec (-10.0 / -9.6 / -10.4 for set_temp -10).
@@ -505,7 +505,6 @@ def gen_raw_cal():
     raw("Bias", 5, 0)
     for filt in ("L", "R", "G", "B"):
         raw("Flat", 3, 3.0, filt=filt, obj="FlatWizard", rotang=90.0)
-    raw("DarkFlat", 4, 3.0)
 
 
 def _stripped_name(type_name, gain, offset, exptime, temp, binning, stack, filt=None):
@@ -622,11 +621,6 @@ def gen_masters():
                 M(S0_KEY, "soft:rotation"), filt="L", exptime=3.0, label="rot92")
     emit_master("Flat", cal_meta(exptime=3.0, filt="Ha", rotang=90.0), FLV_MASTERTYP,
                 M(S0_KEY, "excluded:filter"), filt="Ha", exptime=3.0, label="wrongfilter")
-
-    # ── DARKFLAT: one master, never matched in v1 ───────────────────────────
-    emit_master("DarkFlat", cal_meta(exptime=3.0, set_temp=-10, ccd_temp=-10), FLV_MASTERTYP,
-                [], exptime=3.0, label="master")
-    CASES[-1]["note"] = "darkflat masters are never suggested/matched in v1"
 
 
 # ── Self-verification (re-read three files against the manifest) ────────────
