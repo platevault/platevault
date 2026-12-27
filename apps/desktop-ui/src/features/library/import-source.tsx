@@ -33,8 +33,7 @@ import { TextField } from "@/components/app/fields"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
 import { formatDate } from "@/lib/format"
-import { failureMessage } from "@/components/app/run-result"
-import { readError } from "./parts"
+import { failureMessage, readFailureText } from "@/components/app/run-result"
 import { devicesQuery, sourcesQuery } from "./queries"
 import { deviceKind, deviceNote, folderName } from "./words"
 import { pathText } from "@/lib/path-text"
@@ -98,7 +97,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
             return picked(source.spec) || !editable ? null : { id: "use", label: m.import_use_source(), run: () => onChoose(source) }
           }}
           loading={devices.isPending}
-          error={devices.error ? { message: readError(m, devices.error), onRetry: () => void devices.refetch() } : undefined}
+          error={devices.error ? { message: readFailureText(m, devices.error), onRetry: () => void devices.refetch() } : undefined}
           empty={m.import_none_connected()}
         />
       </Section>
@@ -114,7 +113,7 @@ export function SourceStep({ chosen, onChoose, editable }: { chosen: ChosenSourc
             return picked(source.spec) || !editable ? null : { id: "use", label: m.import_use_source(), run: () => onChoose(source) }
           }}
           loading={sources.isPending}
-          error={sources.error ? { message: readError(m, sources.error), onRetry: () => void sources.refetch() } : undefined}
+          error={sources.error ? { message: readFailureText(m, sources.error), onRetry: () => void sources.refetch() } : undefined}
           empty={m.import_no_saved_sources()}
         />
       </Section>

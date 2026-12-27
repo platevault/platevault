@@ -37,6 +37,7 @@ import { m, type Messages } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { ActionButton, actionLabel, onSuccess, useAction } from "./actions"
 import type { Action, FlowStep, StepFlow } from "./contracts"
+import { splitBlockers, useFieldBlockers } from "./field-blockers"
 import { BlockersPreview } from "./previews"
 import { Refusal } from "./refusal"
 
@@ -107,10 +108,12 @@ function flowProceed(flow: StepFlow): Action | null {
   const proceed = flow.proceed
   if (!proceed) return null
   const gate = stepOf(flow, flow.current)?.gate
+  // FR-046: a gate of field blockers only leaves Proceed enabled; choosing it focuses the first invalid field (StepFooter, FormDialog).
+  const standing = gate ? splitBlockers(gate.blockers).standing : []
   return {
     ...proceed,
     kind: "primary",
-    unavailable: gate ? { action: m.actions_blocked({ action: proceed.label }), reason: gate.reason, blockers: gate.blockers } : proceed.unavailable,
+    unavailable: gate && (standing.length > 0 || gate.blockers.length === 0) ? { action: m.actions_blocked({ action: proceed.label }), reason: gate.reason, blockers: standing } : proceed.unavailable,
   }
 }
 
@@ -324,9 +327,13 @@ export function StepFooter({ flow, viewing = flow.current, status }: StepFooterP
   // The footer's last action (Proceed, or Reopen step), else the summary, which then reads the outcome.
   const focusTarget = () => [...(root.current?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].at(-1) ?? summary.current
   const runner = useAction({ focusAfterConfirm: focusTarget })
-  const { access, proceed, skip, reopen } = useStepActions(flow, viewing)
+  const { access, proceed: declared, skip, reopen } = useStepActions(flow, viewing)
   const step = stepOf(flow, viewing)
   const current = stepOf(flow, flow.current)
+  const { focusFirstInvalid } = useFieldBlockers(current?.gate?.blockers ?? [])
+  // FR-046: while a field the step shows is invalid, Proceed focuses the first one and runs nothing. The page (StepPage) holds the fields.
+  const fieldBlocked = splitBlockers(current?.gate?.blockers ?? []).byField.size > 0
+  const proceed = declared && fieldBlocked ? { ...declared, run: () => (focusFirstInvalid(root.current?.parentElement) ? undefined : declared.run()) } : declared
 
   // The actions swap when a step advances, a gate clears or the flow finishes; the focused one can go with them.
   // Focus then stays in the footer, as in DataTable's toolbar slot.
@@ -342,7 +349,7 @@ export function StepFooter({ flow, viewing = flow.current, status }: StepFooterP
     const gate = current?.gate
     actions = (
       <>
-        {runner.feedback ?? (gate && proceed ? <Refusal standing action={m.actions_blocked({ action: proceed.label })} reason={gate.reason} blockers={gate.blockers} /> : null)}
+        {runner.feedback ?? (gate && proceed?.unavailable ? <Refusal standing action={m.actions_blocked({ action: proceed.label })} reason={gate.reason} blockers={gate.blockers} /> : null)}
         {/* Skip is quiet: a ghost button in the footer's skip slot, never primary (F4). */}
         {skip ? (
           <Button variant="ghost" size="sm" data-action={skip.id} disabled={runner.pending !== null} onClick={() => runner.run(skip)}>

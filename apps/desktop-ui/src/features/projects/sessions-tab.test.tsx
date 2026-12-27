@@ -64,8 +64,8 @@ describe("goal progress lines", () => {
       [{ subjectId: SUBJECT, complete: false, weakestGroup: null, channels: [{ channel: "Ha", goalSeconds: 10 * H, countedSeconds: 8 * H }, { channel: "OIII", goalSeconds: 10 * H, countedSeconds: 2 * H }] }],
     )
     const line = screen.getByText(/NGC 7000: incomplete/)
-    expect(line).toHaveTextContent("Ha: 80 % counted · 50 % of goal")
-    expect(line).toHaveTextContent("OIII: 20 % counted · 50 % of goal")
+    expect(line).toHaveTextContent("Ha: 80 % of counted time · 50 % of goal time")
+    expect(line).toHaveTextContent("OIII: 20 % of counted time · 50 % of goal time")
   })
 
   it("says how many nights are left on a subject's deadline", () => {
@@ -101,6 +101,11 @@ describe("suggestion admission text (PRJ-FR-09, PRJ-AC-39)", () => {
     ["bias", "Choose its bias first"],
   ] as const)("reads %s as its own choose-first line", (kind, text) => {
     expect(admissionText(m, unsettled(kind))).toBe(text)
+  })
+
+  it("names every unsettled kind in one line, not one per round trip (F-40)", () => {
+    const all = suggestion([{ blocker: "calibration_unsettled", kinds: ["bias", "dark", "flat"] }] as ProjectSuggestion["blockers"])
+    expect(admissionText(m, all)).toBe("Choose its bias, darks and flats first")
   })
 
   it("reads Ready once nothing blocks the session", () => {

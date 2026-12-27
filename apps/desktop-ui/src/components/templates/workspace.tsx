@@ -28,6 +28,7 @@
 import { X } from "lucide-react"
 import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { matches } from "@/app/hotkeys-runtime"
 import { useMessages } from "@/app/preferences"
 import { IconButton } from "@/components/app/actions"
 import { titleWhenCut } from "@/components/app/cut-title"
@@ -133,7 +134,7 @@ function useHeldFocus(ref: RefObject<HTMLElement | null>, active: boolean, onEsc
     ;(first ?? box).focus({ preventScroll: true })
     function onKeyDown(event: globalThis.KeyboardEvent) {
       if (!box) return
-      if (event.key === "Escape") {
+      if (matches("close", event)) {
         if (event.defaultPrevented) return
         event.preventDefault()
         event.stopPropagation()

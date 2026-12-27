@@ -255,6 +255,8 @@ async fn a_site_keeps_its_obstruction_floor_and_an_old_site_reads_zero() {
     let fx = Fixture::new();
     let catalog = Catalog::open(&fx.db).await.unwrap();
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Ridge".into(),
         latitude_deg: 52.0,
         longitude_deg: 5.0,

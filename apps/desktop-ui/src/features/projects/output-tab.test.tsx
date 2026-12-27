@@ -84,7 +84,7 @@ function host(answers: Record<string, Answer> = {}, rows: OutputObservation_Seri
     }
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "library_list_operations":
       case "project_previous_items":
@@ -193,8 +193,13 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
     await user.keyboard("{Enter}")
     await screen.findByRole("option", { name: m.domain_result_other() })
     await user.keyboard("{End}{Enter}")
-    expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
-    await user.type(await within(dialog).findByRole("textbox", { name: m.output_kind_name() }), "Starless")
+    // FR-046: Save stays enabled; choosing it with no Kind name marks that field, focuses it and writes nothing.
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    const kindName = await within(dialog).findByRole("textbox", { name: m.output_kind_name() })
+    expect(kindName).toHaveAccessibleDescription(m.output_refused_kind_name())
+    expect(kindName).toHaveFocus()
+    expect(sent("project_output_set_details")).toHaveLength(0)
+    await user.type(kindName, "Starless")
     await pick(user, dialog, m.output_label_channel({ name: "a.fit" }), m.status_not_set())
     within(dialog).getByRole("button", { name: m.settings_save() }).focus()
     await user.keyboard("{Enter}")
@@ -242,8 +247,13 @@ describe("Output Kind and channel", { timeout: TEST_MS }, () => {
     const channels = (await screen.findAllByRole("option")).map((o) => o.textContent)
     expect(channels).toEqual([m.status_not_set(), "L", "R", "G", "B", "Ha", "SII", "OIII", m.domain_result_other()])
     await user.click(screen.getByRole("option", { name: m.domain_result_other() }))
-    expect(within(dialog).getByRole("button", { name: m.settings_save() })).toHaveAttribute("aria-disabled", "true")
-    await user.type(await within(dialog).findByRole("textbox", { name: m.output_channel_name() }), " HOO ")
+    // FR-046: Save stays enabled; choosing it with no Channel name marks that field, focuses it and writes nothing.
+    await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+    const channelName = await within(dialog).findByRole("textbox", { name: m.output_channel_name() })
+    expect(channelName).toHaveAccessibleDescription(m.output_refused_channel_name())
+    expect(channelName).toHaveFocus()
+    expect(sent("project_output_set_details")).toHaveLength(0)
+    await user.type(channelName, " HOO ")
     await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
     await waitFor(() => expect(sent("project_output_set_details")).toHaveLength(1))
     expect(sent("project_output_set_details")[0]!.args).toMatchObject({ kind: { kind: "assembled_mosaic" }, channel: "HOO" })
@@ -560,6 +570,23 @@ describe("Output cells, Copy to Output and a closed Project", { timeout: TEST_MS
     // The library resolves the folder from the Project; the caller sends only its id.
     expect(sent("library_pick_file_in")[0]!.args).toEqual({ projectId: P })
     expect(sent("library_pick_file")).toHaveLength(0)
+  })
+
+  it("marks the missing file and name on their fields when Copy is chosen with neither, focusing the file, and copies nothing (FR-046)", async () => {
+    const user = userEvent.setup()
+    const { sent } = host()
+    renderOutput()
+    await user.click(await screen.findByRole("button", { name: `${m.project_copy_to_output()}…` }))
+    const dialog = await screen.findByRole("dialog")
+    const copy = within(dialog).getByRole("button", { name: m.project_copy_to_output() })
+    expect(copy).not.toHaveAttribute("aria-disabled", "true")
+    await user.click(copy)
+    const source = within(dialog).getByRole("textbox", { name: m.output_source() })
+    expect(source).toHaveAttribute("aria-invalid", "true")
+    expect(source).toHaveAccessibleDescription(m.output_choose_file())
+    expect(within(dialog).getByRole("textbox", { name: m.output_name_in_output() })).toHaveAccessibleDescription(m.output_refused_name())
+    expect(source).toHaveFocus()
+    expect(sent("project_copy_to_output")).toHaveLength(0)
   })
 
   it("lists the recorded Output of a Closed Project beside the locked notice", async () => {

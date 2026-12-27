@@ -173,8 +173,10 @@ fn r5_a_frame_that_covers_two_rejected_frames_joins_neither() {
 /// astro_plan-vjuxg: unsolved lights (no sky angle) share a session on a
 /// rig only where the overlap holds at any angle (`certain_separation`).
 /// A 1 x 1 degree field at 30 % proves it within a few arcminutes; frames
-/// 30' apart overlap at some angles but are Unknown, so they stay apart, and
-/// at 90 % nothing is proven at any separation.
+/// 30' apart overlap at some angles but are Unknown, so they stay apart. At
+/// 90 % the angle-free proof reaches nothing, but unrotated lights (no sky
+/// angle, no rotator) of one pointing are measured at one assumed angle and
+/// stay one session (astro_plan-wn8h1).
 #[test]
 fn unsolved_lights_group_only_where_the_overlap_holds_at_any_angle() {
     let field = FieldOfView { width_deg: 1.0, height_deg: 1.0 };
@@ -187,7 +189,20 @@ fn unsolved_lights_group_only_where_the_overlap_holds_at_any_angle() {
     };
     assert_eq!(on_rig(&night(1.0), field, 30.0), vec![vec![0, 1, 2]]);
     assert_eq!(on_rig(&night(30.0), field, 30.0), vec![vec![0], vec![1], vec![2]]);
-    assert_eq!(on_rig(&night(1.0), field, 90.0), vec![vec![0], vec![1], vec![2]]);
+    assert_eq!(on_rig(&night(1.0), field, 90.0), vec![vec![0, 1, 2]]);
+}
+
+/// astro_plan-wn8h1, negative side: unrotated lights offset by about half a
+/// field are measured at one assumed angle and still fall below 90 %.
+#[test]
+fn unrotated_lights_half_a_field_apart_stay_apart_at_90_percent() {
+    let field = FieldOfView { width_deg: 1.0, height_deg: 1.0 };
+    let lights = vec![
+        light(0, 100.0, 0.0, None),
+        light(1, 100.0, 30.0 * ARCMIN, None),
+        light(2, 100.0, 60.0 * ARCMIN, None),
+    ];
+    assert_eq!(on_rig(&lights, field, 90.0), vec![vec![0], vec![1], vec![2]]);
 }
 
 /// A solved light never joins an unsolved one beyond the proof, and hiding

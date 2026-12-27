@@ -18,7 +18,7 @@ import { catalog, settingsHost } from "./__fixtures__/settings-host"
 const TEST_MS = 30_000
 
 function site(id: string, name: string): ObservingSite {
-  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+  return { id, name, latitudeDeg: 52.1, longitudeDeg: 5.1, elevationM: null, obstructionFloorDeg: 0, bortleClass: null, sqmOverride: null, effectiveSqm: 20, sqmSource: "assumed" as const, timeZone: "Europe/Amsterdam", revision: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
 }
 
 /** The settings host, plus `planning_remove_site` as the library answers it: `sites` are in the library's name order, and the default moves to the first remaining one. */
@@ -217,6 +217,26 @@ describe("Settings › Observing sites", () => {
   )
 
   it(
+    "keeps Add available with no name or coordinates: it focuses the Name field first and saves nothing (FR-046)",
+    async () => {
+      const host = serve([site("a", "Test Alpha")], "a")
+      const user = renderAt("/settings/sites")
+      await screen.findByRole("rowheader", { name: "Test Alpha" })
+      await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.tonight_add_site()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      const add = within(dialog).getByRole("button", { name: m.tonight_add_site() })
+      expect(add).not.toHaveAttribute("aria-disabled", "true")
+      await user.click(add)
+      const name = within(dialog).getByRole("textbox", { name: new RegExp(m.site_name()) })
+      expect(name).toHaveFocus()
+      expect(name).toBeInvalid()
+      expect(within(dialog).getByRole("spinbutton", { name: new RegExp(m.site_latitude_field().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })).toBeInvalid()
+      expect(host.sent("planning_save_site")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "pre-fills a new site's zone from the computer's zone when the longitude is near it, and saves it",
     async () => {
       vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "Europe/Amsterdam" } as Intl.ResolvedDateTimeFormatOptions)
@@ -298,6 +318,23 @@ describe("Settings › Observing sites", () => {
       await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
       expect(await screen.findByText(m.site_error_time_zone_empty())).toBeInTheDocument()
       expect(host.sent("planning_save_site")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
+    "saves a site's Bortle class and typed SQM measurement through the dialog",
+    async () => {
+      const host = serve([{ ...site("a", "Test Alpha"), bortleClass: 4 }], "a")
+      const user = renderAt("/settings/sites")
+      const row = (await screen.findByRole("rowheader", { name: "Test Alpha" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button", { name: /Test Alpha/ }))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.settings_edit()}`) }))
+      const dialog = await screen.findByRole("dialog")
+      await user.type(within(dialog).getByRole("spinbutton", { name: m.site_sqm_override_field() }), "21")
+      await user.click(within(dialog).getByRole("button", { name: m.site_save_changes_button() }))
+      await waitFor(() => expect(host.sent("planning_save_site")).toHaveLength(1))
+      expect((host.sent("planning_save_site")[0] as { site: { bortleClass: number; sqmOverride: number } }).site).toMatchObject({ bortleClass: 4, sqmOverride: 21 })
     },
     TEST_MS,
   )

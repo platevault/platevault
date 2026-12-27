@@ -12,6 +12,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { data, libraryReads, type ActionResult, type NativePathWire, type ScanOperation } from "@/api/ipc"
+import { isConflict } from "@/components/app/run-result"
 import { componentsKey } from "@/lib/native-path"
 import { libraryKey, libraryQuery } from "@/api/query"
 
@@ -33,6 +34,8 @@ export const dashboardQuery = () => libraryQuery("homeDashboard", {})
 export const scansQuery = () => libraryQuery("libraryListOperations", null, 0, ACTIVITY_PAGE)
 /** Every location's frame count and footprint (LIB-FR-21), one read for the table. */
 export const footprintsQuery = () => libraryQuery("libraryLocationFootprints")
+/** Notices for Results locations the catalog retired and the user has not dismissed (LIB-FR-32). */
+export const retiredResultsNoticesQuery = () => libraryQuery("libraryRetiredResultsNotices")
 
 /** A scope's identity: its encoding and native components. Display text is never identity (two names can display alike). */
 export const scopeKey = componentsKey
@@ -70,11 +73,6 @@ export const adoptionsQuery = () => libraryQuery("calibrationListAdoptions", nul
 /** Refresh every mounted library read. */
 export function invalidateSettingsReads(client: QueryClient): Promise<void> {
   return client.invalidateQueries({ queryKey: ["library"] })
-}
-
-/** True for the library's stale-revision answer. */
-export function isConflict(result: ActionResult<unknown>): boolean {
-  return !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 }
 
 /**

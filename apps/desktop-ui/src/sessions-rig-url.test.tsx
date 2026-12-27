@@ -40,7 +40,7 @@ function host() {
   mockIPC((command) => {
     if (command === "library_sessions_browse") return browseReply([], { facets } as never)
     if (command === "library_list_locations") return []
-    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
     if (command === "plugin:event|listen") return 0
     return null
   })

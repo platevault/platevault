@@ -28,9 +28,22 @@ CREATE TABLE IF NOT EXISTS filters (
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     -- JSON array of the FITS FILTER values the filter matches.
     match_values TEXT NOT NULL,
-    -- JSON array of the bands it passes, at least one.
-    bands TEXT NOT NULL CHECK (json_array_length(bands) > 0),
+    -- JSON array of `{centreNm, fwhmNm}`, 1 to 8 (spec 047 FR-010c).
+    passbands TEXT NOT NULL CHECK (json_array_length(passbands) BETWEEN 1 AND 8),
+    -- JSON array of the bands derived from `passbands`; empty for a filter
+    -- whose passbands map to no band (ArIII).
+    bands TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0),
+    updated_at TEXT NOT NULL
+) STRICT;
+
+-- The user's own aliases of the built-in filters (F-33 part 2). The built-ins
+-- and their seeded aliases are code; `alias_key` is the lowercase trimmed alias,
+-- so one alias names one filter whatever its case.
+CREATE TABLE IF NOT EXISTS builtin_filter_aliases (
+    alias_key TEXT PRIMARY KEY NOT NULL,
+    alias TEXT NOT NULL CHECK (length(trim(alias)) > 0),
+    filter TEXT NOT NULL,
     updated_at TEXT NOT NULL
 ) STRICT;
 

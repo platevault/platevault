@@ -6,11 +6,9 @@
  * either highlights both. A session without a position is not drawn.
  */
 import { useMessages } from "@/app/preferences"
+import { cosDec, raDelta } from "@/components/domain/sky-math"
 import { cn } from "@/lib/utils"
 import type { PickerRow } from "./session-picker-model"
-
-const raDelta = (a: number, b: number) => ((((a - b) % 360) + 540) % 360) - 180
-const cosDec = (dec: number) => Math.max(0.1, Math.cos((dec * Math.PI) / 180))
 
 export interface PickerSkyProps {
   rows: readonly Pick<PickerRow, "sessionId" | "label" | "pointing" | "footprint">[]

@@ -16,8 +16,13 @@ CREATE TABLE IF NOT EXISTS frame_thumbnails (
     level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 8),
     width INTEGER NOT NULL CHECK (width > 0),
     height INTEGER NOT NULL CHECK (height > 0),
-    gray BLOB NOT NULL,
-    mask BLOB,
+    channels INTEGER NOT NULL CHECK (channels IN (1, 3)),
+    -- 8-bit samples, interleaved when channels is 3: width * height * channels.
+    data BLOB NOT NULL,
+    -- One code per output pixel; NULL when every code is 0.
+    masks BLOB,
+    -- The render pipeline version (PIX-FR-30): an older one is decoded again.
+    pipeline INTEGER NOT NULL CHECK (pipeline > 0),
     decoded_at TEXT NOT NULL,
     PRIMARY KEY (asset_id, sha256)
 ) STRICT;

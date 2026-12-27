@@ -39,6 +39,30 @@ pub enum ProjectLifecycle {
     Archived,
 }
 
+impl ProjectLifecycle {
+    /// Every lifecycle state, in the order a Project passes through them.
+    pub const ALL: [Self; 4] = [Self::Open, Self::Closing, Self::Closed, Self::Archived];
+
+    /// The row of [`Self::ALL`] that holds this state; no wildcard arm, so a
+    /// new variant fails to compile until it is placed.
+    const fn index(self) -> usize {
+        match self {
+            Self::Open => 0,
+            Self::Closing => 1,
+            Self::Closed => 2,
+            Self::Archived => 3,
+        }
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < ProjectLifecycle::ALL.len() {
+        assert!(ProjectLifecycle::ALL[i].index() == i);
+        i += 1;
+    }
+};
+
 impl fmt::Display for ProjectLifecycle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

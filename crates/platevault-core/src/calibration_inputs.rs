@@ -42,6 +42,17 @@ impl Library {
         self.catalog().calibration_inputs(query, &Rules).await
     }
 
+    /// The notices for Results locations the catalog retired, not yet
+    /// dismissed (LIB-FR-32).
+    ///
+    /// # Errors
+    /// See [`persistence_library::Catalog::retired_results_notices`].
+    pub async fn retired_results_notices(
+        &self,
+    ) -> Result<Vec<persistence_library::RetiredResultsNotice>, LibraryError> {
+        self.catalog().retired_results_notices(&Rules).await
+    }
+
     /// One input's evidence, members, excluded members and provenance.
     ///
     /// # Errors

@@ -213,7 +213,7 @@ pub(super) fn identity(kind: InputKind, metadata: &CaptureMetadata) -> BTreeMap<
 /// stripped; never the file name (astro_plan-pq6ad, finding 2).
 pub(super) fn header_kind(metadata: &CaptureMetadata) -> Option<InputKind> {
     let image_type = metadata.image_type.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
-    InputKind::from_frame_type(calibration_master_detect::parse_frame_type(image_type)?)
+    InputKind::from_frame_type(metadata_core::FrameType::parse(image_type)?)
 }
 
 /// What stands between `process`'s raw frames and the OS Trash: a master

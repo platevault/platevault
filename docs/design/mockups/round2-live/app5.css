@@ -1,0 +1,46 @@
+/* Iteration 5 */
+/* Dark filter chips: the tuned-for-dark colours are the dark theme (owner ruling). Light theme is unchanged.
+   Comparison panels: .theme-light and .legacy restore the old colours so #/chips/compare still shows all three. */
+.theme-dark:not(.legacy) { --pb-ha: #d4ae36; --pb-ha-i: #1d1a16; --pb-oiii: #3bbfd4; --pb-oiii-i: #082127; --pb-sii: #e8854a; --pb-sii-i: #1d1204; }
+html.pal-sho.theme-dark { --pb-sii: #ff8f84; --pb-sii-i: #3a0b08; --pb-ha: #a9e063; --pb-ha-i: #12260a; --pb-oiii: #6cc6ff; --pb-oiii-i: #06223a; }
+.theme-dark:not(.legacy) .fl-l { --fb: #bfbab0; --fi: #161512; }
+.theme-dark:not(.legacy) .fl-r { --fb: #f0675c; --fi: #1a0907; }
+.theme-dark:not(.legacy) .fl-g { --fb: #4fb865; --fi: #07170c; }
+.theme-dark:not(.legacy) .fl-b { --fb: #6b97f0; --fi: #08122b; }
+.theme-dark:not(.legacy) .fl-astro { --fb: #a898c8; --fi: #161512; }
+.theme-dark:not(.legacy) .fl-duo { --fi: #161512; }
+.cpanel.theme-light, .cpanel.legacy { --pb-ha: #c9a227; --pb-ha-i: #1d1a16; --pb-oiii: #2fb3c9; --pb-oiii-i: #10262b; --pb-sii: #e0742c; --pb-sii-i: #1d1204; }
+.cpanel.theme-light .fl-l, .cpanel.legacy .fl-l { --fb: #d6d2ca; --fi: #1d1a16; }
+.cpanel.theme-light .fl-r, .cpanel.legacy .fl-r { --fb: #b82a2a; --fi: #fff; }
+.cpanel.theme-light .fl-g, .cpanel.legacy .fl-g { --fb: #25803a; --fi: #fff; }
+.cpanel.theme-light .fl-b, .cpanel.legacy .fl-b { --fb: #2f5fd0; --fi: #fff; }
+.cpanel.theme-light .fl-astro, .cpanel.legacy .fl-astro { --fb: #b9a9d9; --fi: #1d1a16; }
+.cpanel.theme-light .fl-duo, .cpanel.legacy .fl-duo { --fi: #1d1a16; }
+
+.chpage, .cmppage { padding: 12px 24px 24px; overflow: auto; }
+.cmplead { max-width: 900px; margin: 0 0 12px; }
+.chtbl { table-layout: fixed; }
+.cpanel { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 40px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--color-line); }
+.cpanel .cr { font-variant-numeric: tabular-nums; }
+.cpanel .lowc { color: var(--color-warn); font-weight: 600; }
+.cpanel .csame { font-size: 11px; }
+
+.cmpgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.cmpcol { border: 1px solid var(--color-line); border-radius: 8px; padding: 10px; min-width: 0; display: flex; flex-direction: column; gap: 6px; background: var(--color-raised); }
+.cmphead { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.cmphead h2 { font: var(--typography-label); margin: 0; }
+.cmpcol p { margin: 0; font: var(--typography-meta); color: var(--color-text-2); }
+.cmppv { overflow: hidden; max-height: 300px; border-top: 1px solid var(--color-line); padding-top: 6px; pointer-events: none; font-size: 11px; }
+.cmppv .tokbar { flex-wrap: wrap; }
+.cmptbl { max-width: 900px; }
+@media (max-width: 1300px) { .cmpgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.rz { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 2; }
+.rz:hover, .rz:focus-visible, .rz:active { background: color-mix(in oklab, var(--color-text) 30%, transparent); outline: none; }
+
+.fbar { gap: 8px; padding: 4px 0 6px; }
+.ep-warn { display: flex; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--color-warn-tint); border: 1px solid var(--color-warn); margin: 0 0 10px; }
+.ep-warn > svg { color: var(--color-warn); flex: none; margin-top: 2px; }
+.toast-undo { margin-left: 10px; }
+.toastbox { pointer-events: none; }
+.toast-undo { pointer-events: auto; }

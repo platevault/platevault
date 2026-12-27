@@ -43,6 +43,10 @@ fn site(
         created_at: "2026-10-01T10:00:00Z".into(),
         updated_at: "2026-10-01T10:00:00Z".into(),
         obstruction_floor_deg: 0.0,
+        bortle_class: None,
+        sqm_override: None,
+        effective_sqm: 20.0,
+        sqm_source: platevault_model::SqmSource::Assumed,
     }
 }
 
@@ -170,7 +174,7 @@ fn every_listed_minute_at_backyard_meets_altitude_darkness_and_moon_criteria() {
     assert_eq!(set.nights.len(), 30);
     assert_eq!(set.basis.site.name, "Backyard");
     assert_eq!(set.basis.time_zone, "Europe/Amsterdam");
-    assert_eq!(set.basis.method, "skymath 0.8.0, geometric altitudes, no refraction; Moon rise and set at -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 12.190749 deg per day");
+    assert_eq!(set.basis.method, "skymath 0.9.0, geometric altitudes, no refraction; Moon rise and set at -0.8333 degrees; UT1 = TT = UTC; Moon age = phase angle / 12.190749 deg per day");
     assert_eq!((set.basis.target_id, set.basis.target_revision), (ngc.candidate.id, 2));
     assert!(set.windows().count() >= 25, "{set:?}");
     for night in &set.nights {

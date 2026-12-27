@@ -177,6 +177,13 @@ CREATE INDEX IF NOT EXISTS assets_session_size_start
 -- The decided assets alone, so a read that asks which of many assets carry a
 -- decision does not visit the undecided ones (astro-plan-lywhx).
 CREATE INDEX IF NOT EXISTS assets_decided ON assets (id) WHERE quality <> 'unreviewed';
+-- One notice per Results location the open retired (LIB-FR-32): shown until the
+-- user dismisses it, and never recorded again for the same location.
+CREATE TABLE IF NOT EXISTS retired_results_notices (
+    location_id TEXT PRIMARY KEY NOT NULL REFERENCES locations (id),
+    dismissed_at TEXT
+) STRICT;
+
 CREATE INDEX IF NOT EXISTS assets_pending ON assets (location_id) WHERE verification_pending = 1;
 
 -- Every asset except Trashed ones (LIB-FR-18), with every assets column: the one

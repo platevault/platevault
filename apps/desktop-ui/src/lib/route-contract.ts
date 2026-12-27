@@ -14,10 +14,9 @@
  * `routeLink` builds a link whose search keys are checked against the
  * destination route at compile time.
  */
-import type { BuiltinPreset } from "@/api/ipc"
+import { BANDS, BUILTIN_PRESETS, PLANNER_CATALOGUES, type TargetsColumn } from "@/api/ipc"
 import { defaultStringifySearch } from "@tanstack/react-router"
 import { ISSUE_SEVERITIES } from "@/components/app/issue-copy"
-import { BANDS, CATALOGUES, parseSort } from "@/features/targets/targets-model"
 
 /** Reads one search value: the typed value, or undefined to drop it. */
 type Parser<T> = (value: unknown) => T | undefined
@@ -54,10 +53,14 @@ const date: Parser<string> = (value) => {
   return !Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 10) === read ? read : undefined
 }
 
-/** A Targets sort (features/targets/targets-model.ts `parseSort`): a known column, `-` for descending. */
+/** The sortable Targets columns: the table's column ids are the library's column names. */
+export const TARGETS_COLUMNS: readonly TargetsColumn[] = ["designation", "favourite", "type", "altitude", "max_alt", "lunar", "img_time", "filters", "fit", "projects", "opposition", "sessions", "captured"]
+
+/** A Targets sort: a known column, `-` for descending. */
 const sort: Parser<string> = (value) => {
   const read = text(value)
-  return parseSort(read) ? read : undefined
+  const column = read?.startsWith("-") ? read.slice(1) : read
+  return TARGETS_COLUMNS.some((c) => c === column) ? read : undefined
 }
 
 type Schema = Record<string, Parser<string | string[]>>
@@ -101,19 +104,6 @@ const issues = oneOf(["with-issues", "dismissed"])
 /** A dialog or sheet a link opens once (`?new=open`, `?duplicate=open`, `?apply=open`). */
 const opened = oneOf(["open"])
 
-const BUILTIN_PRESETS = [
-  "best_tonight_broadband",
-  "narrowband_moon_up",
-  "emission_nebulae_ha",
-  "galaxies_dark_sky",
-  "planetary_nebulae_oiii",
-  "mosaic_candidates",
-  "fits_nicely",
-] as const satisfies readonly BuiltinPreset[]
-// A preset the bindings add and this list misses fails to compile here.
-const PRESETS_COMPLETE: [Exclude<BuiltinPreset, (typeof BUILTIN_PRESETS)[number]>] extends [never] ? true : never = true
-void PRESETS_COMPLETE
-
 /** Session intake's steps (features/library/session-intake.tsx `INTAKE_STEPS`). */
 export const INTAKE_STEP_VALUES = ["target", "rig", "review"] as const
 /** A Project's tabs (features/projects/project-page.tsx `PROJECT_TABS`), and the old `wrap-up` link it redirects. */
@@ -137,7 +127,7 @@ const TARGETS_SEARCH = {
   lookup: oneOf(["1"]),
   view: oneOf(["planned"]),
   mode: oneOf(["browse"]),
-  cat: listOf(CATALOGUES),
+  cat: listOf(PLANNER_CATALOGUES),
   good: listOf(BANDS),
   fav: oneOf(["yes", "no"]),
   preset: oneOf(BUILTIN_PRESETS),

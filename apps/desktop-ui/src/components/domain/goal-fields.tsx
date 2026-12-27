@@ -17,12 +17,12 @@ import { ActionMenu, IconButton } from "@/components/app/actions"
 import { Box } from "@/components/app/box"
 import type { MenuItem } from "@/components/app/contracts"
 import { FieldGroup, NumberField, SegmentedField } from "@/components/app/fields"
-import type { GoalSpec, QualityCriterion } from "@/api/ipc"
+import type { Band, GoalSpec, QualityCriterion } from "@/api/ipc"
 import { formatCount, formatHours, numberText } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
 /** A goal's channel: a filter band, one-shot colour, or a dual-band filter. */
-export type GoalChannel = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII" | "OSC" | "Dual-band"
+export type GoalChannel = Band | "OSC" | "Dual-band"
 
 /** The channels a goal can name, in the order "Add goal ▾" offers them. */
 const GOAL_CHANNELS: readonly GoalChannel[] = ["L", "R", "G", "B", "Ha", "OIII", "SII", "OSC", "Dual-band"]

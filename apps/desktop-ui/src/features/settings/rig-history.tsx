@@ -17,7 +17,7 @@ import type { StepLink } from "@/components/app/contracts"
 import { ActionError } from "@/components/app/feedback"
 import { UsedByPreview } from "@/components/app/previews"
 import { formatNight, numberText } from "@/lib/format"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 
 /** Today as the user's calendar reads it: a new version's default start date. */
 export function today(now = new Date()): string {
@@ -87,7 +87,7 @@ function opticsText(optics: OpticsSignature, components: Components): string[] {
 /** The current version's start date; the preview lists every version, oldest first, with its components. */
 export function VersionsCell({ rig, versions, components }: { rig: Rig; versions: UseQueryResult<RigVersion_Serialize[]> | undefined; components: Components }) {
   const m = useMessages()
-  if (versions?.isError) return <ActionError message={readError(m, versions.error)} onRetry={() => void versions.refetch()} retryVariant="ghost" />
+  if (versions?.isError) return <ActionError message={readFailureText(m, versions.error)} onRetry={() => void versions.refetch()} retryVariant="ghost" />
   const list = versions?.data
   const current = currentVersion(list)
   if (!list || !current) return "–"

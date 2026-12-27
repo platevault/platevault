@@ -49,6 +49,7 @@ fn rig_record(
 
 fn filter(name: &str, bands: &[Band]) -> RigFilter {
     RigFilter {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec![name.into()],
@@ -241,6 +242,8 @@ async fn union_of_bands_across_project_rigs() {
             None,
             None,
             &SiteInput {
+                bortle_class: None,
+                sqm_override: None,
                 name: "Backyard".into(),
                 latitude_deg: BACKYARD.0,
                 longitude_deg: BACKYARD.1,
@@ -419,7 +422,7 @@ async fn size_or_fov_unknown_reads_dash_with_reason() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp.path().join("library.sqlite")).await;
     let esprit = esprit(&library).await;
-    let blind = rig(&library, "No focal length", ColorKind::Mono, None, &lrgb()).await;
+    let blind = rig(&library, "No focal length", ColorKind::Mono, None, &[]).await;
 
     // NGC 6992 (Eastern Veil) has no catalogued size in the seed.
     let request = TargetsQuery {

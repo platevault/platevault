@@ -16,6 +16,7 @@
 import { useId } from "react"
 import { useMessages } from "@/app/preferences"
 import { UnknownValue } from "@/components/app/feedback"
+import { cosDec, raDelta } from "@/components/domain/sky-math"
 import { formatCount, formatDec, formatDegrees, formatRa } from "@/lib/format"
 
 interface FieldSize {
@@ -47,11 +48,6 @@ export interface MosaicPointing {
   panelId: string
   inside: boolean
 }
-
-const cosDec = (dec: number) => Math.max(0.1, Math.cos((dec * Math.PI) / 180))
-
-/** RA difference a − b in degrees, wrapped to −180…180. */
-const raDelta = (a: number, b: number) => ((((a - b) % 360) + 540) % 360) - 180
 
 export interface MosaicFieldProps {
   panels: readonly MosaicFieldPanel[]

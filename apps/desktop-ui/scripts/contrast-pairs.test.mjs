@@ -99,6 +99,8 @@ const PAIRS = [
   ["z4ibg", "checked checkbox on a hovered selected row (page)", "primary", row("background", "hover"), 3],
   ["z4ibg", "checked checkbox on a selected row (card)", "primary", row("card", "rest"), 3],
   ["z4ibg", "checked checkbox on a hovered selected row (card)", "primary", row("card", "hover"), 3],
+  // The Moon penalty ramp anchors (index.css) alias these tokens; the strip paints them on the page and on cards.
+  ...["success", "warning", "destructive", "muted-foreground"].flatMap((token) => ["background", "card"].map((on) => ["p274p", `Moon penalty ramp ${token} on ${on}`, token, on, 3])),
 ]
 
 /** The Planned calendar's window colours (astro_plan-wht8p), read from the component, on its cell and its bar's track. */

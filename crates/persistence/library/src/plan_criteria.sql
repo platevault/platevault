@@ -34,3 +34,23 @@ CREATE TABLE IF NOT EXISTS project_plan_criteria_override (
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TEXT NOT NULL
 ) STRICT;
+
+-- The library's Moon penalty settings (spec 063 FR-044b): one row of the
+-- shared model's `MoonPenaltySettings` JSON. No row reads the registry
+-- defaults at revision 0, so a library from before this table behaves as the
+-- defaults; the first save writes revision 1.
+CREATE TABLE IF NOT EXISTS library_moon_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    settings TEXT NOT NULL CHECK (json_valid(settings)),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    updated_at TEXT NOT NULL
+) STRICT;
+
+-- A Project's Moon penalty overrides: `MoonPenaltyOverride` JSON, every unset
+-- field inheriting. Kept, with its revision, when a save clears every field.
+CREATE TABLE IF NOT EXISTS project_moon_settings_override (
+    project_id TEXT PRIMARY KEY REFERENCES projects (id) ON DELETE CASCADE,
+    settings TEXT NOT NULL CHECK (json_valid(settings)),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    updated_at TEXT NOT NULL
+) STRICT;

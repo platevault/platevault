@@ -21,13 +21,13 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Eye, FolderPlus, LayoutGrid, Pencil, Plus, Scissors, Trash2 } from "lucide-react"
 import { Fragment, type ReactNode, useRef, useState } from "react"
-import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type InputKind, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
+import { type ActionResult, type GoalProgress, library, type ProjectCapture_Serialize, type ProjectDesired_Serialize, type ProjectGroup, type HeldFrame, type ProjectInputs_Serialize, type ProjectSessionMember, type ProjectSuggestion, type ProjectWarning, type SessionSummary, type SubjectDeadlineProgress, type SubjectProgress } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 import { nightsLeftText } from "@/components/domain/deadline-fields"
-import { BoxTable } from "@/components/app/box"
+import { Box, BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
@@ -49,9 +49,9 @@ import { usePendingSection } from "./pending-panel"
 import { hasPanelMap, PanelMap } from "./panel-map"
 import { PickerSky } from "./picker-sky"
 import { SessionPicker } from "./session-picker"
-import type { PickerAdd } from "./session-picker"
+import { chooseFirst, type PickerAdd } from "./session-picker"
 import { type FrameCount, type FrameDecision, frameCount, frameDecision, type LiveQuality } from "./sessions-tab-count"
-import { defaultGroupName } from "./group-name"
+import { candidateNames, firstFree } from "./group-name"
 import { SubjectsRigsDialog } from "./subjects-rigs-dialog"
 
 /** Each rig's saved name, read once per rig. */
@@ -569,18 +569,6 @@ function HeldTable({ ctx, highlighted }: { ctx: SectionContext; highlighted: str
 // Suggestions
 // ---------------------------------------------------------------------------
 
-function chooseFirst(m: Messages, kind: InputKind | undefined): string {
-  switch (kind) {
-    case "dark":
-      return m.domain_join_choose_darks()
-    case "bias":
-      return m.domain_join_choose_bias()
-    case "flat":
-    case undefined:
-      return m.domain_join_choose_flats()
-  }
-}
-
 export function admissionText(m: Messages, suggestion: ProjectSuggestion): string {
   const blocker = suggestion.blockers[0]
   if (!blocker) return m.status_ready()
@@ -594,8 +582,8 @@ export function admissionText(m: Messages, suggestion: ProjectSuggestion): strin
     case "rig_mismatch":
       return m.project_blocker_rig_mismatch()
     case "calibration_unsettled":
-      // PRJ-FR-09: the first unsettled kind, as the session picker words it; the row's other kinds show once this one is settled.
-      return chooseFirst(m, blocker.kinds[0])
+      // PRJ-FR-09: every unsettled kind at once, as the session picker words it.
+      return chooseFirst(m, blocker.kinds)
   }
 }
 
@@ -666,7 +654,8 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
   const { m } = ctx
   if (goals.length === 0) return null
   return (
-    <div>
+    // A padded Box, so the lines sit inside the card instead of flush against its edge.
+    <Box>
       <ul aria-label={m.project_goals_title()}>
         {goals.map((g, i) => {
           const line = goalLine(m, g)
@@ -704,7 +693,7 @@ export function progressLines(ctx: Pick<SectionContext, "m" | "groupName">, goal
           </p>
         )
       })}
-    </div>
+    </Box>
   )
 }
 
@@ -807,11 +796,14 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
   const [typed, setTyped] = useState<string | null>(null)
   const offerRigId = dialog.kind === "split" ? dialog.group.rigId : rigId
   const taken = ctx.desired.groups.map((g) => g.name)
+  const asked = dialog.kind === "rename" || !ctx.rigKnown(offerRigId) ? [] : candidateNames(dialog.kind, ctx.rigName(offerRigId), ctx.desired.groups.filter((g) => g.rigId === offerRigId).length)
+  // The Library compares the names (PRJ-FR-27): the candidates, then the taken names.
+  const keys = useQuery({ ...libraryQuery("projectGroupNameKeys", [...asked, ...taken]), enabled: asked.length > 0 })
   let offered: string
   if (dialog.kind === "rename") offered = dialog.group.name
-  // Until the rig's name is read, offer nothing: a split then goes unnamed and the Library names it.
-  else if (!ctx.rigKnown(offerRigId)) offered = ""
-  else offered = defaultGroupName(dialog.kind, ctx.rigName(offerRigId), ctx.desired.groups.filter((g) => g.rigId === offerRigId).length, taken)
+  // Until the rig's name and the keys are read, offer nothing: a split then goes unnamed and the Library names it.
+  else if (!keys.data) offered = ""
+  else offered = firstFree(asked, keys.data.slice(0, asked.length), keys.data.slice(asked.length))
   const name = typed ?? offered
   const setName = setTyped
   const blank = name.trim() === ""
@@ -822,7 +814,6 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
     label,
     kind: "primary",
     // A split may go unnamed: the library names it "<Rig> · 2".
-    unavailable: blank && dialog.kind !== "split" ? { action: m.actions_blocked({ action: label }), reason: m.project_name_required(), blockers: [] } : undefined,
     run: () => {
       if (dialog.kind === "rename") return ctx.writes.renameGroup(dialog.group.id, name.trim())
       if (dialog.kind === "split") return ctx.writes.splitGroup(dialog.group.id, dialog.sessions, blank ? null : name.trim())
@@ -830,9 +821,9 @@ function SessionsDialog({ ctx, dialog, onClose }: { ctx: SectionContext; dialog:
     },
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={title} size="sm" confirm={confirm}>
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={title} size="sm" confirm={confirm} blockers={blank && dialog.kind !== "split" ? [{ field: "name", label: m.project_name_required() }] : []}>
       {dialog.kind === "new-group" && rigsOfSelection.length > 1 ? <SelectField label={m.project_col_rig()} value={rigId} options={rigsOfSelection.map((id) => ({ value: id, label: ctx.rigName(id) }))} onChange={setRigId} /> : null}
-      <TextField label={m.newproject_field_name()} value={name} onChange={setName} autoFocus description={dialog.kind === "split" ? m.project_split_moves({ count: dialog.sessions.length }) : undefined} />
+      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={setName} autoFocus description={dialog.kind === "split" ? m.project_split_moves({ count: dialog.sessions.length }) : undefined} />
     </FormDialog>
   )
 }

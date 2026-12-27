@@ -20,6 +20,8 @@
 //! [`validate_pattern_str`] reuses the registry as the single validation
 //! authority for token names — it does not hand-roll a token vocabulary.
 
+use metadata_core::FrameType;
+
 use crate::V1_REGISTRY;
 
 // ── FrameTypeClass ─────────────────────────────────────────────────────────
@@ -99,41 +101,25 @@ impl FrameTypeClass {
 
 /// Map a raw frame-type string + master flag to a [`FrameTypeClass`].
 ///
-/// `frame_type` is matched case-insensitively against the normalized vocabulary
-/// produced by `crates/metadata/core` (`light`/`dark`/`flat`/`bias`), plus the
-/// common long-form synonyms (`light frame`, `dark frame`, …) that appear in raw
-/// headers. Returns `None` for an unrecognized type.
+/// `frame_type` is read by [`FrameType::parse`], the one frame-type rule
+/// (case-insensitive whole tokens: `light`/`dark`/`flat`/`bias`, plus the
+/// synonyms and long forms of raw headers such as `light frame`, `offset`,
+/// `science`). Returns `None` for an unrecognized type, and for a string that
+/// names both a dark and a flat.
 ///
 /// `is_master` selects the master variant for flat/dark/bias. Lights are never
 /// masters: a light with `is_master = true` still resolves to [`FrameTypeClass::Light`].
 #[must_use]
 pub fn classify_frame(frame_type: &str, is_master: bool) -> Option<FrameTypeClass> {
-    let normalized = frame_type.trim().to_ascii_lowercase();
-    let base = match normalized.as_str() {
-        "light" | "light frame" | "lights" => Base::Light,
-        "flat" | "flat frame" | "flats" | "flatfield" => Base::Flat,
-        "dark" | "dark frame" | "darks" => Base::Dark,
-        "bias" | "bias frame" | "biases" | "offset" => Base::Bias,
-        _ => return None,
-    };
-
-    Some(match (base, is_master) {
-        (Base::Light, _) => FrameTypeClass::Light,
-        (Base::Flat, false) => FrameTypeClass::Flat,
-        (Base::Flat, true) => FrameTypeClass::MasterFlat,
-        (Base::Dark, false) => FrameTypeClass::Dark,
-        (Base::Dark, true) => FrameTypeClass::MasterDark,
-        (Base::Bias, false) => FrameTypeClass::Bias,
-        (Base::Bias, true) => FrameTypeClass::MasterBias,
+    Some(match (FrameType::parse(frame_type)?, is_master) {
+        (FrameType::Light, _) => FrameTypeClass::Light,
+        (FrameType::Flat, false) => FrameTypeClass::Flat,
+        (FrameType::Flat, true) => FrameTypeClass::MasterFlat,
+        (FrameType::Dark, false) => FrameTypeClass::Dark,
+        (FrameType::Dark, true) => FrameTypeClass::MasterDark,
+        (FrameType::Bias, false) => FrameTypeClass::Bias,
+        (FrameType::Bias, true) => FrameTypeClass::MasterBias,
     })
-}
-
-#[derive(Clone, Copy)]
-enum Base {
-    Light,
-    Flat,
-    Dark,
-    Bias,
 }
 
 // ── Default patterns ───────────────────────────────────────────────────────
@@ -260,6 +246,8 @@ mod tests {
     #[test]
     fn classify_unknown_returns_none() {
         assert_eq!(classify_frame("snapshot", false), None);
+        // Both a dark and a flat: no class (CAL-FR-29), as `FrameType::parse` reads it.
+        assert_eq!(classify_frame("Dark Flat", false), None);
         assert_eq!(classify_frame("", false), None);
     }
 

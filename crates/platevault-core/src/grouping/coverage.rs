@@ -11,7 +11,10 @@
 //! [`Coverage::Rejected`] only when it is measured, or proven zero, below it;
 //! [`Coverage::Unknown`] in every other case. Unknown never joins. So missing
 //! evidence can only lower the verdict: hiding an input turns a measured
-//! verdict into Unknown, never into Certified.
+//! verdict into Unknown, never into Certified. One accepted exception
+//! (astro_plan-wn8h1, in `framing`): when both frames lack a sky angle and a
+//! rotator, they are measured at one assumed angle, so hiding both angles of
+//! a solved pair can join it.
 //!
 //! - **Fields.** Coverage uses the rig's field of view only; a field missing
 //!   on either side is unknown (PLAN-EQ-FR-05), whatever the headers say.
@@ -36,8 +39,10 @@
 //! - **Unsolved frames** (a sky angle missing on either side) on one rig
 //!   field are Certified when their centres lie within
 //!   [`certain_separation`], a proof that holds at any sky angle; beyond it
-//!   they stay Unknown. Hiding an angle then keeps a proven pair Certified
-//!   and turns a measured one Unknown, so it never joins two frames.
+//!   they stay Unknown. Hiding one angle then keeps a proven pair Certified
+//!   and turns a measured one Unknown, so it never joins two frames. The
+//!   exception is `framing`'s unrotated rule (both sky angle and rotator
+//!   missing on both frames), which measures them at one assumed angle.
 //! - **Anything else** (a corner behind
 //!   the midpoint's horizon, a degenerate field) is unknown. ROTATANG alone
 //!   is not an orientation on the sky (the rig's offset and parity are not

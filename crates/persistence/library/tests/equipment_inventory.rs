@@ -150,6 +150,7 @@ impl Inventory {
 
 fn filter(name: &str, band: Band) -> RigFilter {
     RigFilter {
+        passbands: platevault_model::passband::legacy_passbands(&[band]),
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec![name.into()],
@@ -422,6 +423,7 @@ async fn a_retried_list_save_selects_the_filter_record_it_created() {
         [vec![], vec!["clear".to_string(), "CLR".to_string()]].into_iter().enumerate()
     {
         let clear = RigFilter {
+            passbands: platevault_model::passband::legacy_passbands(&[Band::L]),
             id: Uuid::new_v4(),
             name: format!("clear {n}"),
             match_values: values,
