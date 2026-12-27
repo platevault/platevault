@@ -7,7 +7,7 @@
  */
 import type { Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, RetiredResultsNotice, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, ProjectFolderDefault, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import defaultKeywordMatching from "../keyword-matching-defaults.json"
-import { BANDS } from "@/api/ipc"
+import { type Band, BANDS } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
@@ -51,9 +51,20 @@ export function scan(id: string, locationId: string, state: ScanOperation["state
   }
 }
 
+/** The aliases the library seeds each built-in filter with (`BUILT_IN_FILTERS` in filter_alias.rs). */
+const SEEDED_ALIASES: Record<Band, string[]> = {
+  L: ["l", "lum", "luminance", "clear"],
+  R: ["r", "red"],
+  G: ["g", "green"],
+  B: ["b", "blue"],
+  Ha: ["ha", "h-alpha", "halpha", "h", "h-a", "hydrogen alpha"],
+  SII: ["sii", "s2", "s-ii", "s"],
+  OIII: ["oiii", "o3", "o-iii", "o"],
+}
+
 const RIG: Rig = {
   equipment: { id: "rig-1", name: "RedCat 51", camera: "ASI2600MM", telescope: "RedCat 51", focalLengthMm: 250, pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176, colorKind: "mono", decisionRevision: 4, state: "confirmed", provenance: { source: "user" } },
-  filters: { equipmentId: "rig-1", revision: 2, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] }] },
+  filters: { equipmentId: "rig-1", revision: 2, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }], bands: ["Ha"] }] },
   bands: ["Ha"],
   fieldOfView: null,
 }
@@ -394,7 +405,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "library_unmapped_filter_values":
         return state.unmapped ?? []
       case "library_list_built_in_filters":
-        return BANDS.map((name) => ({ name, seededAliases: name === "L" ? ["l", "lum", "luminance", "clear"] : [name.toLowerCase()], userAliases: state.userAliases?.[name] ?? [] }))
+        return BANDS.map((name) => ({ name, seededAliases: SEEDED_ALIASES[name], userAliases: state.userAliases?.[name] ?? [] }))
       case "library_add_built_in_alias": {
         const own = (state.userAliases ??= {})
         own[a.filter as string] = [...(own[a.filter as string] ?? []), (a.alias as string).trim()]
@@ -504,10 +515,17 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       }
       case "library_save_filter": {
         const input = a.input as RigFilterInput & { id: string }
+        if (a.expectedRevision === null && !filterRecords().has(input.id)) {
+          // A new record: held by no rig until a list selects it.
+          const created = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), passbands: input.passbands ?? undefined, bands: input.bands }
+          unlisted.set(input.id, created)
+          filterRevisions.set(input.id, 1)
+          return { ...created, revision: 1 }
+        }
         const current = filterRevisions.get(input.id) ?? 1
         if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
         filterRevisions.set(input.id, current + 1)
-        const saved = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), bands: input.bands }
+        const saved = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), passbands: input.passbands ?? undefined, bands: input.bands }
         if (unlisted.has(input.id)) unlisted.set(input.id, saved)
         state.rigs = state.rigs.map((r) => ({ ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => (f.id === input.id ? saved : f)) } }))
         return { ...saved, revision: current + 1 }

@@ -40,6 +40,11 @@ export function formatDecimal(value: number, digits: number): string {
   return numberFormat(digits).format(value)
 }
 
+/** A number with the locale's separators and at most `maxDigits` decimals, none trailing: "656.3", "7" (en-GB), "656,3" (pt-BR). */
+export function formatMaxDecimals(value: number, maxDigits: number): string {
+  return numberFormat(0, maxDigits).format(value)
+}
+
 /** Integration time: "9h 15m", "45m", "0h 00m" for zero. */
 export function formatDuration(seconds: number): string {
   const totalMinutes = Math.round(seconds / 60)

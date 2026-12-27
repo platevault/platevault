@@ -108,6 +108,7 @@ it("adds an unknown filter to its rig in an overlay, keeps the caller's draft, a
   const sent: unknown[] = []
   mockIPC((command, args) => {
     if (command === "library_list_rig_filters") return [rig]
+    if (command === "library_list_built_in_filters") return [{ name: "Ha", seededAliases: ["ha", "halpha"], userAliases: [] }]
     if (command === "rig_filters_save") {
       sent.push(args)
       return { ok: true, value: null }
@@ -124,7 +125,7 @@ it("adds an unknown filter to its rig in an overlay, keeps the caller's draft, a
           Note
           <input value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
-        {Add ? <Add rigId="rig-1" value="Ha7nm" onSaved={saved} /> : null}
+        {Add ? <Add rigId="rig-1" value="Halpha" onSaved={saved} /> : null}
       </form>
     )
   }
@@ -137,7 +138,7 @@ it("adds an unknown filter to its rig in an overlay, keeps the caller's draft, a
   )
   const user = userEvent.setup()
   await user.type(screen.getByRole("textbox", { name: "Note" }), "half done")
-  await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.equipment_add_value_to_rig({ value: "Ha7nm", rig: "RedCat 51" })}`) }))
+  await user.click(await screen.findByRole("button", { name: new RegExp(`^${m.equipment_add_value_to_rig({ value: "Halpha", rig: "RedCat 51" })}`) }))
   const overlay = await screen.findByRole("dialog")
   await user.click(within(overlay).getByRole("button", { name: m.settings_save() }))
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(1))
