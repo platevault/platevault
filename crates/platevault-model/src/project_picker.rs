@@ -82,6 +82,24 @@ pub struct PickerRow {
 pub struct ProjectPicker {
     pub project_id: Uuid,
     pub rows: Vec<PickerRow>,
+    /// Sessions one step from the rows: their Target is a subject, their rig
+    /// is only suggested and on the Project's rig list, and nothing else
+    /// holds them back. `project_confirm_and_add_sessions` confirms the rig
+    /// and adds them in one command.
+    pub confirmable: Vec<ConfirmableSession>,
+}
+
+/// A session whose suggested rig is on the Project's list and whose Target is
+/// a subject; confirming that rig makes it Ready (F-26).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ConfirmableSession {
+    pub session_id: Uuid,
+    pub target_id: Uuid,
+    pub rig_id: Uuid,
+    pub rig_name: String,
+    pub date_basis: Option<String>,
 }
 
 /// A session the catalog offers a Project before its evidence is read.
@@ -93,4 +111,28 @@ pub struct PickerCandidate {
     pub date_basis: Option<String>,
     pub suggested: bool,
     pub admission: SessionAdmission,
+}
+
+/// What `project_confirm_and_add_sessions` did: confirming a rig regroups the
+/// session on that rig's field, and a regrouped session needs its review and
+/// calibration again, so only the sessions that stand Ready join.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ConfirmAndAdded {
+    pub desired: crate::ProjectDesired,
+    /// The sessions that joined, after any regroup.
+    pub added: Vec<Uuid>,
+    /// Sessions with their rig confirmed that did not join, each with what
+    /// keeps it out.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A session that did not join after its rig was confirmed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct LeftOut {
+    pub session_id: Uuid,
+    pub blockers: Vec<AdmissionBlocker>,
 }

@@ -22,9 +22,9 @@ use crate::library::Library;
 use crate::project_groups::{place_sessions, SessionToPlace};
 use crate::rig::field_of_view;
 use crate::{
-    FieldOfView, FovProvenance, FramingEvidence, FramingMargins, LibraryError, OpticsSignature,
-    PickerCandidate, PickerFov, PickerGroup, PickerRow, ProjectGroup, ProjectPicker,
-    SessionPlacement,
+    ConfirmableSession, FieldOfView, FovProvenance, FramingEvidence, FramingMargins, LibraryError,
+    OpticsSignature, PickerCandidate, PickerFov, PickerGroup, PickerRow, ProjectGroup,
+    ProjectPicker, SessionPlacement,
 };
 
 /// What the picker reads about one candidate beyond the catalog's admission.
@@ -264,6 +264,20 @@ impl Library {
             });
         }
         let project = PickerProject { groups: desired.groups, subjects, rig_ids: project.rig_ids };
-        Ok(ProjectPicker { project_id: id, rows: picker_rows(&project, sessions, &margins)? })
+        let mut confirmable = Vec::new();
+        for found in catalog.project_confirmable_sessions(id).await? {
+            confirmable.push(ConfirmableSession {
+                session_id: found.session_id,
+                target_id: found.target_id,
+                rig_id: found.rig_id,
+                rig_name: catalog.equipment(found.rig_id).await?.name,
+                date_basis: found.date_basis,
+            });
+        }
+        Ok(ProjectPicker {
+            project_id: id,
+            rows: picker_rows(&project, sessions, &margins)?,
+            confirmable,
+        })
     }
 }
