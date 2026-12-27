@@ -18,7 +18,6 @@
 //! checked before any mutation.
 
 use camino::Utf8Path;
-use filetime::FileTime;
 
 use crate::failure::{FailureCode, PlanItemFailure, RollbackOutcome};
 
@@ -150,8 +149,7 @@ fn move_file_with_ops(
     // Read source mtime before the copy so it is available even if the source
     // later becomes inaccessible.  Failure to read mtime is non-fatal: the data
     // is already in `source` and will be preserved by the copy regardless.
-    let source_mtime =
-        std::fs::metadata(source).map(|m| FileTime::from_last_modification_time(&m)).ok();
+    let source_mtime = std::fs::metadata(source).and_then(|m| m.modified()).ok();
 
     if let Err(copy_err) = copy(source, destination) {
         return Err((
@@ -166,7 +164,7 @@ fn move_file_with_ops(
     // look like a new file to any watcher on the destination root.
     // Failure is non-fatal: the bytes are correct; we warn and continue.
     if let Some(mtime) = source_mtime {
-        if let Err(e) = filetime::set_file_mtime(destination, mtime) {
+        if let Err(e) = crate::ops::set_mtime(destination, mtime) {
             tracing::warn!(
                 %destination,
                 error = %e,
@@ -521,16 +519,14 @@ mod tests {
         std::fs::write(&src, b"data").unwrap();
 
         // Pin source mtime to a known value in the past.
-        let known_mtime = filetime::FileTime::from_unix_time(1_700_000_000, 0);
-        filetime::set_file_mtime(&src, known_mtime).unwrap();
+        let known_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        crate::ops::set_mtime(&src, known_mtime).unwrap();
 
         move_file_with_ops(&src, &dst, fake_exdev, real_copy, |p| std::fs::remove_file(p)).unwrap();
 
-        let dst_mtime =
-            filetime::FileTime::from_last_modification_time(&std::fs::metadata(&dst).unwrap());
+        let dst_mtime = std::fs::metadata(&dst).unwrap().modified().unwrap();
         assert_eq!(
-            dst_mtime.unix_seconds(),
-            known_mtime.unix_seconds(),
+            dst_mtime, known_mtime,
             "destination mtime must match source mtime after cross-volume move"
         );
     }
@@ -545,18 +541,16 @@ mod tests {
         let dst = root.join("dest.fits");
         std::fs::write(&src, b"data").unwrap();
 
-        let known_mtime = filetime::FileTime::from_unix_time(1_600_000_000, 0);
-        filetime::set_file_mtime(&src, known_mtime).unwrap();
+        let known_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        crate::ops::set_mtime(&src, known_mtime).unwrap();
 
         // Real rename — same-volume, no cross-device error.
         move_file(&src, &dst).unwrap();
 
-        let dst_mtime =
-            filetime::FileTime::from_last_modification_time(&std::fs::metadata(&dst).unwrap());
+        let dst_mtime = std::fs::metadata(&dst).unwrap().modified().unwrap();
         // rename(2) preserves mtime on every supported OS.
         assert_eq!(
-            dst_mtime.unix_seconds(),
-            known_mtime.unix_seconds(),
+            dst_mtime, known_mtime,
             "rename preserves mtime; destination should match the known pinned mtime"
         );
     }

@@ -23,7 +23,6 @@
 
 use camino::Utf8Path;
 use domain_core::source_view::Materialization;
-use filetime::FileTime;
 
 use crate::failure::{FailureCode, PlanItemFailure};
 
@@ -68,8 +67,7 @@ pub fn create_link(
         Materialization::Copy => {
             // Read source mtime before copying so it survives even if the source
             // later becomes inaccessible.
-            let source_mtime =
-                std::fs::metadata(source).map(|m| FileTime::from_last_modification_time(&m)).ok();
+            let source_mtime = std::fs::metadata(source).and_then(|m| m.modified()).ok();
 
             std::fs::copy(source, destination)
                 .map_err(|e| PlanItemFailure::from_io(&e, "copy file"))?;
@@ -79,7 +77,7 @@ pub fn create_link(
             // materialization would look like a new file to any watcher.
             // Failure is non-fatal — bytes are correct; warn and continue.
             if let Some(mtime) = source_mtime {
-                if let Err(e) = filetime::set_file_mtime(destination, mtime) {
+                if let Err(e) = crate::ops::set_mtime(destination, mtime) {
                     tracing::warn!(
                         %destination,
                         error = %e,
@@ -191,16 +189,14 @@ mod tests {
         std::fs::write(&source, b"data").unwrap();
 
         // Pin source mtime to a known value in the past.
-        let known_mtime = filetime::FileTime::from_unix_time(1_700_000_000, 0);
-        filetime::set_file_mtime(&source, known_mtime).unwrap();
+        let known_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        crate::ops::set_mtime(&source, known_mtime).unwrap();
 
         create_link(&source, &dest, Materialization::Copy).unwrap();
 
-        let dest_mtime =
-            filetime::FileTime::from_last_modification_time(&std::fs::metadata(&dest).unwrap());
+        let dest_mtime = std::fs::metadata(&dest).unwrap().modified().unwrap();
         assert_eq!(
-            dest_mtime.unix_seconds(),
-            known_mtime.unix_seconds(),
+            dest_mtime, known_mtime,
             "Copy materialization must restore source mtime on destination"
         );
     }
@@ -208,14 +204,14 @@ mod tests {
     #[test]
     fn symlink_and_hardlink_do_not_use_mtime_restore_path() {
         // Symlinks and hardlinks share the underlying inode or target mtime by
-        // OS contract; no filetime call is made by the executor for these kinds.
+        // OS contract; no mtime call is made by the executor for these kinds.
         // This test confirms they succeed and the destination is accessible.
         let dir = tempfile::tempdir().unwrap();
         let source = utf8(dir.path().join("source.fits"));
         std::fs::write(&source, b"data").unwrap();
 
-        let known_mtime = filetime::FileTime::from_unix_time(1_600_000_000, 0);
-        filetime::set_file_mtime(&source, known_mtime).unwrap();
+        let known_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        crate::ops::set_mtime(&source, known_mtime).unwrap();
 
         let dest_sym = utf8(dir.path().join("sym.fits"));
         create_link(&source, &dest_sym, Materialization::Symlink).unwrap();

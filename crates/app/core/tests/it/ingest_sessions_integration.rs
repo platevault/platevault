@@ -349,11 +349,14 @@ async fn catalogued_frame_is_recorded_identically_to_a_moved_frame() {
             Some("2026-06-21T22:00:00"),
             None,
         );
-        filetime::set_file_mtime(
-            tmp.path().join(name),
-            filetime::FileTime::from_unix_time(1_750_000_000, 0),
-        )
-        .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(tmp.path().join(name))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000),
+            ))
+            .unwrap();
     }
 
     build_applied_plan(
