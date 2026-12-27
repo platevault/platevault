@@ -2190,11 +2190,12 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fits-header"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e2ba2c109f4f44f1fe28aa0d4a3d568c4e6049bb919ea1e29e1305f99594348"
+checksum = "cadb1eff1e60af632f7d958cf097d6c8d3af1605151beb7191d918efc350c620"
 dependencies = [
- "skymath 0.6.0",
+ "skymath 0.7.2",
+ "tempfile",
  "thiserror 2.0.19",
  "time",
 ]
@@ -6901,6 +6902,16 @@ name = "skymath"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a79e14882fa3b8890da09ab6c285953fc3ad0fa801bdb73bacf1492309091c"
+dependencies = [
+ "thiserror 2.0.19",
+ "time",
+]
+
+[[package]]
+name = "skymath"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8778103b2c0df97997a13aaf7ca04ba98e406cdd1bbab48bbe364a0afeedd78"
 dependencies = [
  "thiserror 2.0.19",
  "time",
