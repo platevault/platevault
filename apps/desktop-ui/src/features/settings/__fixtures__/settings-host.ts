@@ -5,7 +5,7 @@
  * makes the next call of a command answer with the library's structured
  * refusal instead.
  */
-import type { Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, RetiredResultsNotice, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
+import type { Camera, ErrorResponse, GoalTemplate, KeywordMatching, LibraryPlanCriteria, LocationFootprint, LocationState, LookupSettings, LookupSettingsRecord, RetiredResultsNotice, NamingTemplate, NativePathWire, ObservingSite, PlanCriteriaValues, Profile, ProjectFolderDefault, Reducer, RemapBlock, RemapReview_Serialize, Rig, RigFilter, RigFilterEditInput, RigFilterInput, RigFilterRemovalInput, RigVersion_Serialize, ScanOperation, SetupState, SymlinkCapability, TargetCandidate, Telescope, UndoToken, WorkflowSettingsRecord_Serialize } from "@/api/ipc"
 import defaultKeywordMatching from "../keyword-matching-defaults.json"
 import { BANDS } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
@@ -142,6 +142,8 @@ export interface Catalog {
   footprints: LocationFootprint[]
   /** What `library_retired_results_notices` answers; `library_dismiss_retired_results_notice` removes one. */
   retiredNotices: RetiredResultsNotice[]
+  /** What `project_folder_default` answers. */
+  projectFolderDefault: ProjectFolderDefault
   workflow: WorkflowSettingsRecord_Serialize
   libraryCriteria: LibraryPlanCriteria
   rigs: Rig[]
@@ -181,6 +183,7 @@ export function catalog(over: Partial<Catalog> = {}): Catalog {
     unread: {},
     footprints: [],
     retiredNotices: [],
+    projectFolderDefault: { state: "not_set" },
     workflow: structuredClone(WORKFLOW),
     libraryCriteria: structuredClone(LIBRARY_CRITERIA),
     rigs: [structuredClone(RIG)],
@@ -285,6 +288,10 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return null
       case "library_developer_mode":
         return state.developerMode
+      case "project_folder_default":
+        return state.projectFolderDefault
+      case "project_folder_link_report":
+        return { volumeKind: "local", otherVolume: false, sameKindAsSources: true, symlink: "available", junction: true, hardLink: false, clones: false }
       case "library_check_symlinks":
         return state.symlinks
       case "library_pick_folder":
