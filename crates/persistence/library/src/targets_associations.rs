@@ -280,28 +280,9 @@ impl Catalog {
     pub async fn regroup_on_rig<G: Grouping>(
         &self,
         session_id: Uuid,
-        mut grouping: G,
+        grouping: G,
     ) -> Result<Option<SessionLineage>> {
-        let lineage = write_txn!(self, |conn| {
-            if load_session_row(conn, session_id).await?.superseded_by.is_some() {
-                None
-            } else {
-                // shortcut: recorded as a correction with its own id; give the
-                // rig regroup its own lineage cause when the schema next changes.
-                let cause = Cause::Correction(Uuid::new_v4());
-                regroup_sessions(
-                    conn,
-                    &BTreeSet::from([session_id]),
-                    &BTreeSet::new(),
-                    &BTreeMap::new(),
-                    &mut grouping,
-                    cause,
-                )
-                .await?
-                .map(|regrouped| regrouped.lineage)
-            }
-        });
-        Ok(lineage)
+        Ok(write_txn!(self, |conn| regroup_on_rig_in(conn, session_id, grouping).await?))
     }
 
     /// Record automatic association evidence. Confirmed associations and the
@@ -379,35 +360,68 @@ impl Catalog {
         subject: Uuid,
         write: SessionWrite<'_>,
     ) -> Result<Vec<Association>> {
-        let confirmed = write_txn!(self, |conn| {
-            let (action, label) = match kind {
-                AssociationKind::Target => {
-                    ("target_confirm", load_target(conn, subject).await?.candidate.designation)
-                }
-                AssociationKind::Equipment => {
-                    ("rig_confirm", load_equipment(conn, subject).await?.name)
-                }
-            };
-            let sessions = check_expected_sessions(conn, expected).await?;
-            for session in expected {
-                import::guard_session_write(conn, session.session_id, write).await?;
-            }
-            let updated_at = now()?;
-            let mut confirmed = Vec::with_capacity(sessions.len());
-            for session in &sessions {
-                confirmed.push(confirm_one(conn, session, kind, subject, &updated_at).await?);
-            }
-            // One row per decision (FR-130), written with it.
-            let row = insert_created(
-                conn,
-                action,
-                ActivitySubject { kind: kind_text(kind).into(), id: Some(subject), label },
-            )
-            .await?;
-            (confirmed, row)
+        let (confirmed, row) = write_txn!(self, |conn| {
+            confirm_association_in(conn, expected, kind, subject, write).await?
         });
-        let (confirmed, row) = confirmed;
         self.announce_edit(Some(&row));
         Ok(confirmed)
     }
+}
+
+/// [`Catalog::confirm_association`] on the caller's transaction: the
+/// confirmed associations and the Activity row written with them.
+pub async fn confirm_association_in(
+    conn: &mut SqliteConnection,
+    expected: &[ExpectedSession],
+    kind: AssociationKind,
+    subject: Uuid,
+    write: SessionWrite<'_>,
+) -> Result<(Vec<Association>, platevault_model::ActivityOperation)> {
+    let (action, label) = match kind {
+        AssociationKind::Target => {
+            ("target_confirm", load_target(conn, subject).await?.candidate.designation)
+        }
+        AssociationKind::Equipment => ("rig_confirm", load_equipment(conn, subject).await?.name),
+    };
+    let sessions = check_expected_sessions(conn, expected).await?;
+    for session in expected {
+        import::guard_session_write(conn, session.session_id, write).await?;
+    }
+    let updated_at = now()?;
+    let mut confirmed = Vec::with_capacity(sessions.len());
+    for session in &sessions {
+        confirmed.push(confirm_one(conn, session, kind, subject, &updated_at).await?);
+    }
+    // One row per decision (FR-130), written with it.
+    let row = insert_created(
+        conn,
+        action,
+        ActivitySubject { kind: kind_text(kind).into(), id: Some(subject), label },
+    )
+    .await?;
+    Ok((confirmed, row))
+}
+
+/// [`Catalog::regroup_on_rig`] on the caller's transaction.
+pub async fn regroup_on_rig_in<G: Grouping>(
+    conn: &mut SqliteConnection,
+    session_id: Uuid,
+    mut grouping: G,
+) -> Result<Option<SessionLineage>> {
+    if load_session_row(conn, session_id).await?.superseded_by.is_some() {
+        return Ok(None);
+    }
+    // shortcut: recorded as a correction with its own id; give the
+    // rig regroup its own lineage cause when the schema next changes.
+    let cause = Cause::Correction(Uuid::new_v4());
+    Ok(regroup_sessions(
+        conn,
+        &BTreeSet::from([session_id]),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut grouping,
+        cause,
+    )
+    .await?
+    .map(|regrouped| regrouped.lineage))
 }

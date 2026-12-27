@@ -702,7 +702,7 @@ impl Catalog {
     }
 }
 
-async fn confirmable_candidates(
+pub async fn confirmable_candidates(
     conn: &mut SqliteConnection,
     id: Uuid,
 ) -> Result<Vec<ConfirmableCandidate>> {

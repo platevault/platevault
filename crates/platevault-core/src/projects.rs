@@ -22,7 +22,9 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use persistence_library::{Catalog, NewGroup, SessionAdd, SessionQuery};
+use persistence_library::{
+    Catalog, ConfirmableCandidate, NewGroup, SessionAdd, SessionDetail, SessionQuery, SessionsTxn,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -36,10 +38,10 @@ use crate::project_groups::{
 use crate::rig::rig_field_of_view;
 use crate::{
     AdmissionBasis, AdmissionRefusal, Association, ConfirmAndAdded, Equipment, ExpectedSession,
-    FieldOfView, FramingEvidence, GroupKeywords, GroupName, GroupOrigin, HeldFrame, LeftOut,
-    LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded, ProjectDesired,
+    FieldOfView, FramingEvidence, FramingMargins, GroupKeywords, GroupName, GroupOrigin, HeldFrame,
+    LeftOut, LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded, ProjectDesired,
     ProjectGroup, ProjectInput, ProjectSuggestion, ProjectViewSettings, ReferenceKind, Revision,
-    Session, SessionPlacement,
+    RigVersion, Session, SessionAdmission, SessionPlacement,
 };
 
 /// One session to add, at the admission basis the user saw (`None` takes
@@ -228,11 +230,20 @@ impl Library {
         sessions: &[SessionToAdd],
         group: Option<Uuid>,
     ) -> Result<PlacementPlan, LibraryError> {
-        let margins = self.catalog().workflow_settings().await?.0.framing;
         let mut places = Vec::with_capacity(sessions.len());
         for session in sessions {
             places.push(self.session_to_place(session).await?);
         }
+        self.plan_placement(groups, &places, group).await
+    }
+
+    async fn plan_placement(
+        &self,
+        groups: &[ProjectGroup],
+        places: &[SessionToPlace],
+        group: Option<Uuid>,
+    ) -> Result<PlacementPlan, LibraryError> {
+        let margins = self.catalog().workflow_settings().await?.0.framing;
         let plan = match group {
             Some(group_id) => PlacementPlan {
                 groups: Vec::new(),
@@ -248,7 +259,7 @@ impl Library {
                     })
                     .collect(),
             },
-            None => place_sessions(groups, &places, &margins)?,
+            None => place_sessions(groups, places, &margins)?,
         };
         require_distinct_folders(
             groups.iter().map(|group| &group.name).chain(plan.groups.iter().map(|g| &g.name)),
@@ -413,18 +424,35 @@ impl Library {
     async fn session_to_place(&self, add: &SessionToAdd) -> Result<SessionToPlace, LibraryError> {
         let catalog = self.catalog();
         let admission = catalog.session_admission(add.session_id).await?;
-        let Some(rig_id) = admission.intake.rig_id else {
+        let version = catalog.session_rig_version(add.session_id).await?;
+        let equipment = match admission.intake.rig_id {
+            Some(rig_id) => Some(catalog.equipment(rig_id).await?),
+            None => None,
+        };
+        let detail = catalog.session(add.session_id).await?;
+        self.place_from(add, admission, version, equipment, &detail).await
+    }
+
+    /// [`Self::session_to_place`] from what it read, so Confirm and add can
+    /// read the same on its transaction.
+    async fn place_from(
+        &self,
+        add: &SessionToAdd,
+        admission: SessionAdmission,
+        version: Option<RigVersion>,
+        equipment: Option<Equipment>,
+        detail: &SessionDetail,
+    ) -> Result<SessionToPlace, LibraryError> {
+        let (Some(rig_id), Some(equipment)) = (admission.intake.rig_id, equipment) else {
             return Err(AdmissionRefusal {
                 session_id: add.session_id,
                 blockers: admission.blockers,
             }
             .into());
         };
-        let version = catalog.session_rig_version(add.session_id).await?.map(|v| v.optics);
-        let equipment = catalog.equipment(rig_id).await?;
+        let version = version.map(|v| v.optics);
         let field = self.rig_field(version.as_ref(), &equipment).await?;
         let optics = version.unwrap_or(UNKNOWN_OPTICS);
-        let detail = catalog.session(add.session_id).await?;
         Ok(SessionToPlace {
             session_id: add.session_id,
             rig_id,
@@ -486,35 +514,116 @@ impl Library {
         Ok((confirmed, standing))
     }
 
-    /// Confirm the suggested rig of each of `sessions`, then add what stands
-    /// Ready to Project `id` whole, as [`Self::add_project_sessions`] adds
-    /// (F-26). Each session must be one the picker offers as confirmable now
-    /// ([`Catalog::project_confirmable_sessions`]); a stale Project revision
-    /// is refused before any rig is confirmed. Confirming a rig regroups the
-    /// session on that rig's field (PRJ-FR-31), and a regrouped session needs
-    /// its review and calibration again, so such a session is confirmed but
-    /// left out, with its blockers named. A suggested Target is confirmed
-    /// first. Each confirmation is its own write: if a later one fails, the
-    /// earlier ones stay and nothing is added.
-    ///
-    /// shortcut: the rig confirmations and the add are separate writes (VSEL-FR-22). Move
-    /// both into one catalog transaction when rig confirmation gains one.
+    /// Confirm `rig_id` for `session` on `tx` and regroup each confirmed
+    /// session on that rig's field; the sessions that stand after.
+    async fn confirm_rig_in(
+        &self,
+        tx: &mut SessionsTxn<'_>,
+        margins: &FramingMargins,
+        session: Session,
+        rig_id: Uuid,
+    ) -> Result<Vec<Uuid>, LibraryError> {
+        let expected = ExpectedSession {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
+        };
+        let confirmed = tx.confirm_equipment(&[expected], rig_id).await?;
+        let equipment = tx.equipment(rig_id).await?;
+        let mut standing = Vec::with_capacity(confirmed.len());
+        for association in &confirmed {
+            let stands = association.session_id;
+            let version = tx.session_rig_version(stands).await?.map(|v| v.optics);
+            let lineage = match self.rig_field(version.as_ref(), &equipment).await? {
+                Some(field) => tx.regroup_on_rig(stands, OnRig { margins, field }).await?,
+                None => None,
+            };
+            match lineage {
+                Some(lineage) => standing.extend(lineage.successors),
+                None => standing.push(stands),
+            }
+        }
+        Ok(standing)
+    }
+
+    /// What placement reads about each of `adds`, read on `tx`.
+    async fn places_in(
+        &self,
+        tx: &mut SessionsTxn<'_>,
+        adds: &[SessionToAdd],
+    ) -> Result<Vec<SessionToPlace>, LibraryError> {
+        let mut places = Vec::with_capacity(adds.len());
+        for add in adds {
+            let admission = tx.session_admission(add.session_id).await?;
+            let version = tx.session_rig_version(add.session_id).await?;
+            let equipment = match admission.intake.rig_id {
+                Some(rig_id) => Some(tx.equipment(rig_id).await?),
+                None => None,
+            };
+            let detail = tx.session(add.session_id).await?;
+            places.push(self.place_from(add, admission, version, equipment, &detail).await?);
+        }
+        Ok(places)
+    }
+
+    /// Confirm the suggested Target and rig of one confirmable session on
+    /// `tx`; the sessions that stand after.
+    async fn confirm_one_in(
+        &self,
+        tx: &mut SessionsTxn<'_>,
+        margins: &FramingMargins,
+        found: &ConfirmableCandidate,
+    ) -> Result<Vec<Uuid>, LibraryError> {
+        let session_id = found.session_id;
+        if found.confirms_target {
+            let session = tx.session(session_id).await?.summary.session;
+            let expected = ExpectedSession {
+                session_id: session.id,
+                grouping_revision: session.grouping_revision,
+                decision_revision: session.decision_revision,
+            };
+            tx.associate_target(&[expected], found.target_id).await?;
+        }
+        // Read again: confirming the Target moves the session's revisions.
+        match found.rig_id {
+            Some(rig_id) => {
+                let session = tx.session(session_id).await?.summary.session;
+                self.confirm_rig_in(tx, margins, session, rig_id).await
+            }
+            None => Ok(vec![session_id]),
+        }
+    }
+
+    /// Confirm the suggested Target and rig of each of `sessions`, then add
+    /// what stands Ready to Project `id` whole, as [`Self::add_project_sessions`]
+    /// adds (F-26). Each session must be one the picker offers as confirmable
+    /// now ([`Catalog::project_confirmable_sessions`]); a stale Project
+    /// revision is refused before anything is written. Confirming a rig
+    /// regroups the session on that rig's field (PRJ-FR-31), and a regrouped
+    /// session needs its review and calibration again, so such a session is
+    /// confirmed but left out, with its blockers named. All of it is one
+    /// catalog transaction (lyuk2): if any step fails, nothing is confirmed,
+    /// regrouped or added.
     ///
     /// # Errors
     /// `Conflict` for a stale Project revision; `InvalidInput` for a session
     /// that is not confirmable, or as [`Self::add_project_sessions`].
+    // The transaction holds the writer until commit on purpose: that is the
+    // single-transaction guarantee.
+    #[allow(clippy::significant_drop_tightening)]
     pub async fn confirm_and_add_project_sessions(
         &self,
         id: Uuid,
         expected_revision: Revision,
         sessions: &[Uuid],
     ) -> Result<ConfirmAndAdded, LibraryError> {
-        let catalog = self.catalog();
-        let current = catalog.project_desired(id).await?.revision;
+        let mut tx = self.catalog().begin_sessions_txn().await?;
+        let current = tx.project_desired(id).await?.revision;
         if current != expected_revision {
             return Err(LibraryError::Conflict { id, current, successors: Vec::new() });
         }
-        let confirmable = catalog.project_confirmable_sessions(id).await?;
+        let confirmable = tx.confirmable_sessions(id).await?;
+        let margins = self.framing_margins().await?;
         let mut adds = Vec::new();
         let mut left_out = Vec::new();
         for session_id in sessions {
@@ -523,25 +632,9 @@ impl Library {
                     "session {session_id} is not one step from the Project: its Target or suggested rig changed"
                 ))
             })?;
-            let expected = |session: Session| ExpectedSession {
-                session_id: session.id,
-                grouping_revision: session.grouping_revision,
-                decision_revision: session.decision_revision,
-            };
-            if found.confirms_target {
-                let session = catalog.session(*session_id).await?.summary.session;
-                catalog.associate_target(&[expected(session)], found.target_id).await?;
-            }
-            // Read again: confirming the Target moves the session's revisions.
-            let standing = match found.rig_id {
-                Some(rig_id) => {
-                    let session = catalog.session(*session_id).await?.summary.session;
-                    self.confirm_equipment_regrouped(&[expected(session)], rig_id).await?.1
-                }
-                None => vec![*session_id],
-            };
+            let standing = self.confirm_one_in(&mut tx, &margins, found).await?;
             for stands in standing {
-                let admission = catalog.session_admission(stands).await?;
+                let admission = tx.session_admission(stands).await?;
                 if admission.blockers.is_empty() {
                     adds.push(SessionToAdd {
                         session_id: stands,
@@ -554,11 +647,14 @@ impl Library {
                 }
             }
         }
-        let desired = if adds.is_empty() {
-            catalog.project_desired(id).await?
-        } else {
-            self.add_project_sessions(id, expected_revision, &adds, None).await?
-        };
+        let mut desired = tx.project_desired(id).await?;
+        if !adds.is_empty() {
+            let places = self.places_in(&mut tx, &adds).await?;
+            let plan = self.plan_placement(&desired.groups, &places, None).await?;
+            desired =
+                tx.add_project_sessions(id, expected_revision, &plan.groups, &plan.adds).await?;
+        }
+        tx.commit().await?;
         Ok(ConfirmAndAdded {
             desired,
             added: adds.iter().map(|a| a.session_id).collect(),

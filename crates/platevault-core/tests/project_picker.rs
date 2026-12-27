@@ -390,11 +390,11 @@ async fn a_session_with_a_suggested_target_and_rig_is_confirmed_and_added_in_one
     assert!(after.confirmable.is_empty(), "both are confirmed now");
 }
 
-/// VSEL-FR-22: the rig confirmations and the add are separate writes. When
-/// the add fails, nothing is added and the Project keeps its revision, and the
+/// lyuk2: Confirm and add is one transaction. When the add fails, nothing is
+/// added, the Project keeps its revision, and the rig is NOT confirmed; the
 /// rig stays confirmed (the user's decision); the error reaches the caller.
 #[tokio::test]
-async fn a_failed_add_leaves_the_rig_confirmed_and_the_project_untouched() {
+async fn a_failed_add_rolls_back_the_rig_confirmation() {
     let world = catalogued(ViewMode::Symlinks).await;
     let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
     world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
@@ -427,15 +427,21 @@ async fn a_failed_add_leaves_the_rig_confirmed_and_the_project_untouched() {
     assert_eq!(after.revision, before.revision, "a failed add bumps no revision");
     assert!(after.sessions.is_empty(), "nothing was added");
     let picker = world.library.project_session_picker(world.project).await.unwrap();
-    assert!(picker.confirmable.is_empty(), "the rig stays confirmed, as FR-22 says");
+    let found: Vec<(Uuid, Option<Uuid>)> =
+        picker.confirmable.iter().map(|c| (c.session_id, c.rig_id)).collect();
+    assert_eq!(
+        found,
+        vec![(ha.id, Some(world.rig))],
+        "the rig confirmation was rolled back with the failed add"
+    );
 }
 
-/// VSEL-FR-22: Target, rig and add are three writes with no rollback. When the
-/// rig write fails after the Target was confirmed, the Target stays confirmed,
+/// lyuk2: Target, rig and add are one transaction. When the rig write fails
+/// after the Target was confirmed, the Target confirmation is rolled back too,
 /// nothing is added, the Project keeps its revision and the error reaches the
 /// caller.
 #[tokio::test]
-async fn a_failed_rig_write_leaves_the_target_confirmed_and_nothing_added() {
+async fn a_failed_rig_write_rolls_back_the_target_confirmation() {
     let world = catalogued(ViewMode::Symlinks).await;
     let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
     world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
@@ -470,8 +476,8 @@ async fn a_failed_rig_write_leaves_the_target_confirmed_and_nothing_added() {
         picker.confirmable.iter().map(|c| (c.session_id, c.rig_id, c.confirms_target)).collect();
     assert_eq!(
         found,
-        vec![(ha.id, Some(world.rig), false)],
-        "the Target stays confirmed, the rig is still only suggested"
+        vec![(ha.id, Some(world.rig), true)],
+        "the Target confirmation was rolled back: it is only suggested again"
     );
 }
 
