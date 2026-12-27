@@ -10,20 +10,22 @@
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query"
 import { Inbox } from "lucide-react"
 import { useId } from "react"
-import { type ActionResult, type Band, BANDS, type FilterRecord, library, type Reducer, type Rig, type Telescope } from "@/api/ipc"
+import { type ActionResult, type FilterRecord, library, type Reducer, type Rig, STANDARD_FILTERS, type Telescope } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { EmptyState } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
-import { ChoiceListField, NumberField, TextField } from "@/components/app/fields"
+import { NumberField, TextField } from "@/components/app/fields"
 import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { UsedByPreview } from "@/components/app/previews"
 import { ListSection } from "@/components/templates/settings-page"
 import { formatList, numberText, orEmpty } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
+import { draftOf, type PassbandsDraft, passbandSummary, resolvePassbands } from "@/lib/passbands"
 import { useHeldSave } from "./held-save"
 import { DeletedElsewhere, Read } from "./parts"
+import { PassbandEditor } from "@/components/app/passband-editor"
 import { settingsWrite } from "./queries"
 import { formatValues, parseValues } from "./rig-filter-text"
 import { rigLink } from "./rig-history"
@@ -46,6 +48,8 @@ export function sameValue<D>(field: keyof D, a: D, b: D): boolean {
   const y = b[field]
   if (typeof x === "string" && typeof y === "string") return x.trim() === y.trim()
   if (Array.isArray(x) && Array.isArray(y)) return x.length === y.length && x.every((item, i) => item === y[i])
+  // A draft part held as an object (the passband rows): equal when it reads the same.
+  if (typeof x === "object" && x !== null && typeof y === "object" && y !== null) return JSON.stringify(x) === JSON.stringify(y)
   return x === y
 }
 
@@ -249,7 +253,7 @@ export function filterColumns(m: Messages, users: ReadonlyMap<string, Rig[]>): C
   return [
     { id: "name", header: m.equipment_name(), rowHeader: true, truncate: true, truncateMin: "name", sortValue: (f) => f.name, cell: (f) => f.name },
     { id: "matches", header: m.equipment_matches_filter(), truncate: true, sortValue: (f) => f.matchValues.join(","), cell: (f) => (f.matchValues.length > 0 ? formatList(f.matchValues) : "–") },
-    { id: "bands", header: m.equipment_bands(), sortValue: (f) => f.bands.length, cell: (f) => formatList(f.bands) },
+    { id: "passbands", header: m.equipment_passbands(), truncate: true, sortValue: (f) => f.passbands?.length ?? 0, cell: (f) => passbandSummary(m, f.passbands) || "–" },
     { id: "used", header: m.calibration_used_by(), sortValue: (f) => users.get(f.id)?.length ?? 0, cell: (f) => <UsedBy rigs={users.get(f.id)} /> },
   ]
 }
@@ -259,17 +263,17 @@ interface FilterDraft {
   name: string
   /** As typed: FILTER values joined by `formatValues`. */
   matchValues: string
-  bands: Band[]
+  passbands: PassbandsDraft
 }
-const FILTER_FIELDS = ["name", "matchValues", "bands"] as const satisfies readonly (keyof FilterDraft)[]
-const FILTER_PATHS: FieldPaths<keyof FilterDraft> = { name: "name", matchValues: "matchValues", bands: "bands" }
+const FILTER_FIELDS = ["name", "matchValues", "passbands"] as const satisfies readonly (keyof FilterDraft)[]
+const FILTER_PATHS: FieldPaths<keyof FilterDraft> = { name: "name", matchValues: "matchValues", passbands: "passbands" }
 
 /** A new filter may start from a FILTER value the user is mapping: its name and matched value. */
 const filterDraftOf = (f: FilterRecord | null, from?: string): FilterDraft => ({
   createId: f ? null : crypto.randomUUID(),
   name: f?.name ?? from?.slice(0, FILTER_NAME_MAX) ?? "",
   matchValues: f ? formatValues(f.matchValues) : from ? formatValues([from]) : "",
-  bands: f ? [...f.bands] : [],
+  passbands: draftOf(f?.passbands ?? []),
 })
 
 export function FilterDialog({ record, gone, open, onOpenChange, from }: DialogProps<FilterRecord> & { from?: string }) {
@@ -278,7 +282,9 @@ export function FilterDialog({ record, gone, open, onOpenChange, from }: DialogP
   const { values, set, shown, refusing } = useDialogForm<FilterDraft>(open, () => filterDraftOf(record, from))
   const held = useHeldSave<FilterDraft, RecordAt, FilterRecord>(() => ({ draft: values, at: { id: record?.id ?? values.createId, revision: record?.revision ?? null } }))
   const label = m.settings_save()
-  const errors = { name: values.name.trim() ? undefined : m.settings_name_required(), bands: values.bands.length > 0 ? undefined : m.equipment_pick_band() }
+  const resolved = resolvePassbands(values.passbands, m)
+  const errors = { name: values.name.trim() ? undefined : m.settings_name_required(), passbands: resolved.errors[0] }
+  const passbandsShown = shown(errors, "passbands")
   const save = () =>
     settingsWrite(client, () =>
       held(values, {
@@ -286,7 +292,7 @@ export function FilterDialog({ record, gone, open, onOpenChange, from }: DialogP
         fields: FILTER_FIELDS,
         same: sameValue,
         send: (draft, at) => {
-          const input = { id: at.id, name: draft.name.trim(), matchValues: parseValues(draft.matchValues), bands: BANDS.filter((band) => draft.bands.includes(band)) }
+          const input = { id: at.id, name: draft.name.trim(), matchValues: parseValues(draft.matchValues), passbands: resolvePassbands(draft.passbands, m).passbands, bands: [] }
           return (id) => library.librarySaveFilter(input, at.revision, id)
         },
         read: async (at, reply) => {
@@ -310,7 +316,16 @@ export function FilterDialog({ record, gone, open, onOpenChange, from }: DialogP
       {gone && record ? <DeletedElsewhere name={record.name} /> : null}
       <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} field="name" error={shown(errors, "name")} autoFocus />
       <TextField label={m.equipment_matches_filter()} placeholder={m.equipment_matches_example()} value={values.matchValues} onChange={(matchValues) => set({ matchValues })} field="matchValues" error={shown(errors, "matchValues")} />
-      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} onChange={(bands) => set({ bands })} field="bands" error={shown(errors, "bands")} />
+      <PassbandEditor
+        draft={values.passbands}
+        resolved={resolved}
+        onChange={(passbands) => set({ passbands })}
+        onStandard={(id) => {
+          const standard = STANDARD_FILTERS.find((filter) => filter.id === id)
+          if (standard) set({ name: standard.name.slice(0, FILTER_NAME_MAX) })
+        }}
+        error={passbandsShown ? (resolved.errors.length > 0 ? resolved.errors : [passbandsShown]) : undefined}
+      />
     </FormDialog>
   )
 }

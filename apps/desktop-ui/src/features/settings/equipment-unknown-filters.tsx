@@ -7,48 +7,29 @@
  * - Not now hides it (`rig_filter_set_hidden`); the rig's Hidden line lists
  *   it, and Show brings every hidden value of that rig back. Neither changes
  *   a filter list, and the value stays unknown on its sessions.
- * - Add filter opens "Add {value}": the name is the value, the bands start
- *   from a guess the user confirms, and Save appends it to the rig's list
- *   over the list's revision (`rig_filters_save`).
+ * - Add filter opens "Add {value}": the name is the value, the passbands start
+ *   from the standard or built-in filter whose aliases name the value (none
+ *   when no alias does), the user confirms them, and Save appends it to the
+ *   rig's list over the list's revision (`rig_filters_save`).
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
-import { type Band, BANDS, library, type Rig, type RigFilterInput, type RigHiddenFilter } from "@/api/ipc"
+import { type BuiltInFilter, library, type Rig, type RigFilterInput, type RigHiddenFilter } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { ActionError, Notice } from "@/components/app/feedback"
-import { ChoiceListField, TextField } from "@/components/app/fields"
+import { TextField } from "@/components/app/fields"
 import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { formatCount, formatList } from "@/lib/format"
 import { readFailureText } from "@/components/app/run-result"
+import { builtInFiltersQuery } from "./equipment-queries"
 import { FILTER_NAME_MAX } from "./equipment-sections"
+import { guessPassbands, resolvePassbands } from "@/lib/passbands"
+import { PassbandEditor } from "@/components/app/passband-editor"
 import { invalidateSettingsReads, mayHaveCommitted, settingsWrite } from "./queries"
-
-/** Bands a FILTER value most likely passes, to start "Add {value}". The user confirms them. */
-export function guessBands(value: string): Band[] {
-  const v = value.toLowerCase()
-  const found = new Set<Band>()
-  // Letter-only boundaries, so "Sharpstar L" or "Alpha" do not hit the Ha pattern
-  // while "Ha7nm" and "OIII_3nm" still match (\b would treat digits and "_" as word characters).
-  const word = (alternatives: string) => new RegExp(`(?<![a-z])(?:${alternatives})(?![a-z])`)
-  if (word("h-?a|h-?alpha").test(v)) found.add("Ha")
-  if (word("o-?iii|o3").test(v)) found.add("OIII")
-  if (word("s-?ii|s2").test(v)) found.add("SII")
-  if (word("extreme|enhance|enhancer|dual|duo").test(v)) {
-    found.add("Ha")
-    found.add("OIII")
-  }
-  if (found.size === 0) {
-    if (word("l|lum|luminance").test(v)) found.add("L")
-    else if (word("r|red").test(v)) found.add("R")
-    else if (word("g|green").test(v)) found.add("G")
-    else if (word("b|blue").test(v)) found.add("B")
-  }
-  return BANDS.filter((band) => found.has(band))
-}
 
 export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   const m = useMessages()
@@ -132,13 +113,30 @@ export function UnknownFilters({ rigs }: { rigs: Rig[] }) {
   )
 }
 
-/** "Add {value}": a new filter on the rig named and matching the value, with the bands the user confirms. */
-export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved }: { rig: Rig; value: string; open: boolean; onOpenChange: (open: boolean) => void; onSaved?: () => void }) {
+interface AddUnknownFilterProps {
+  rig: Rig
+  value: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onSaved?: () => void
+}
+
+/** "Add {value}": a new filter on the rig named and matching the value, with the passbands the user confirms. */
+export function AddUnknownFilterDialog(props: AddUnknownFilterProps) {
+  // The built-in aliases are read before the dialog opens, so its passbands start from them.
+  const built = useQuery(builtInFiltersQuery())
+  if (built.isPending) return null
+  return <AddUnknownFilterForm {...props} builtIn={built.data ?? []} />
+}
+
+function AddUnknownFilterForm({ rig, value, open, onOpenChange, onSaved, builtIn }: AddUnknownFilterProps & { builtIn: readonly BuiltInFilter[] }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, refusing } = useDialogForm<{ name: string; bands: Band[] }>(open, () => ({ name: value.slice(0, FILTER_NAME_MAX), bands: guessBands(value) }))
+  const { values, set, shown, refusing } = useDialogForm(open, () => ({ name: value.slice(0, FILTER_NAME_MAX), passbands: guessPassbands(value, builtIn) }))
   const label = m.settings_save()
-  const errors = { bands: values.bands.length > 0 ? undefined : m.equipment_pick_band(), name: values.name.trim() ? undefined : m.settings_name_required() }
+  const resolved = resolvePassbands(values.passbands, m)
+  const errors = { passbands: resolved.errors[0], name: values.name.trim() ? undefined : m.settings_name_required() }
+  const passbandsShown = shown(errors, "passbands")
   // While a save's outcome is unknown (its reply was lost), the request is
   // held as sent: its filter list, list revision and submission id
   // (PLAN-EQ-FR-06). Retry sends it again unchanged, never rebuilt over a
@@ -151,8 +149,8 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved
   const save = async () => {
     const sending = held.current ?? {
       filters: [
-        ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, bands: f.bands })),
-        { id: null, createId: createId.current, name: values.name.trim(), matchValues: [value], bands: values.bands },
+        ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, passbands: f.passbands, bands: f.bands })),
+        { id: null, createId: createId.current, name: values.name.trim(), matchValues: [value], passbands: resolved.passbands, bands: [] },
       ],
       revision: rig.filters.revision,
       submissionId: crypto.randomUUID(),
@@ -177,7 +175,7 @@ export function AddUnknownFilterDialog({ rig, value, open, onOpenChange, onSaved
       }}
     >
       <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} disabled={unknownOutcome} field="name" error={errors.name} />
-      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} disabled={unknownOutcome} onChange={(bands) => set({ bands })} field="bands" error={errors.bands} />
+      <PassbandEditor draft={values.passbands} resolved={resolved} onChange={(passbands) => set({ passbands })} error={passbandsShown ? (resolved.errors.length > 0 ? resolved.errors : [passbandsShown]) : undefined} disabled={unknownOutcome} />
     </FormDialog>
   )
 }
