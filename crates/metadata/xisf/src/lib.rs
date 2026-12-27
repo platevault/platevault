@@ -135,6 +135,10 @@ fn get_str(header: &Header, key: &str) -> Option<String> {
     }
 }
 
+/// Keywords that carry the filter name, in reading order: `FILTER` first, then
+/// the aliases other writers use (same set as the FITS extractor).
+const FILTER_KEYWORDS: [&str; 5] = ["FILTER", "INSFLNAM", "FILT-1", "FILTNAM", "FILTNAME"];
+
 /// Trim and treat an empty value as absent. `xisf_header`'s `FromField<String>`
 /// never returns `None` for an empty-but-present keyword, unlike the numeric
 /// `FromField` impls (which already reject empty text); string-typed fields
@@ -212,7 +216,7 @@ fn parse_header(header: &Header) -> RawFileMetadata {
     let mut meta = RawFileMetadata::default();
 
     meta.image_typ = non_empty(get_str(header, "IMAGETYP"));
-    meta.filter = non_empty(get_str(header, "FILTER"));
+    meta.filter = FILTER_KEYWORDS.iter().find_map(|key| non_empty(get_str(header, key)));
     meta.object = non_empty(get_str(header, "OBJECT"));
     // EXPTIME takes priority; EXPOSURE is the fallback.
     meta.exposure =
@@ -452,6 +456,22 @@ mod tests {
         let meta = parse(&data);
         assert_eq!(meta.filter, Some("Ha".to_owned()));
         assert_eq!(meta.object, Some("NGC 7000".to_owned()));
+    }
+
+    #[test]
+    fn reads_filter_from_each_alias_alone() {
+        for key in ["INSFLNAM", "FILT-1", "FILTNAM", "FILTNAME"] {
+            let data = build_xisf(&[(key, "'Ha      '", "")]);
+            assert_eq!(parse(&data).filter, Some("Ha".to_owned()), "{key}");
+        }
+    }
+
+    #[test]
+    fn filter_wins_over_aliases_and_empty_falls_through() {
+        let data = build_xisf(&[("FILT-1", "'L       '", ""), ("FILTER", "'OIII    '", "")]);
+        assert_eq!(parse(&data).filter, Some("OIII".to_owned()));
+        let data = build_xisf(&[("FILTER", "'        '", ""), ("FILT-1", "'L       '", "")]);
+        assert_eq!(parse(&data).filter, Some("L".to_owned()));
     }
 
     #[test]
