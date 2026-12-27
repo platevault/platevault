@@ -45,7 +45,7 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
 /** The Project's Sessions read at `revision`, as `project_inputs` returns it: nothing pending before the first Apply. */
 function inputsAt(revision: number): ProjectInputs_Serialize {
   return {
-    desired: { projectId: PROJECT, revision, lifecycle: "open", settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") }, groups: [], sessions: [], captures: [] },
+    desired: { projectId: PROJECT, revision, lifecycle: "open", settings: { mode: "symlinks", keywords: null, profileId: null, parent: path("/p") }, groups: [], sessions: [{ sessionId: "s1", groupId: "g1", placement: "framing", targetId: "t", groupingRevision: 1, calibrationGeneration: 1, addedAt: "2026-10-01T00:00:00Z", site: { state: "unknown" as const } }], captures: [] },
     keywords: { group: "GROUP", panel: "PANEL" },
     folders: [],
     pending: [],

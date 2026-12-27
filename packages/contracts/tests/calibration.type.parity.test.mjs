@@ -9,9 +9,7 @@
 // - all three spec-007 contracts define `$defs.CalibrationType`;
 // - each one enumerates exactly `dark`, `flat`, `bias`;
 // - `contracts_core::calibration_match::CalibrationType` enumerates the same
-//   three variants, parsed out of the Rust source;
-// - `dark_flat` appears in none of them (FR-001 / R-DarkFlat-Reserved reserves
-//   the name in the domain enum but never exposes it in v1 contracts).
+//   three variants, parsed out of the Rust source.
 //
 // T040 originally read "…matches the canonical definition in spec 002 when
 // spec 002 adds it" and was deferred on that condition. Spec 002 never added a
@@ -30,7 +28,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
 
 const CANONICAL = ["dark", "flat", "bias"];
-const RESERVED_NEVER_EXPOSED = "dark_flat";
 
 const CONTRACTS = [
   "specs/007-calibration-matching-rules/contracts/calibration.match.suggest.json",
@@ -59,10 +56,6 @@ for (const rel of CONTRACTS) {
   assert(
     sameSet(def.enum, CANONICAL),
     `${rel}: CalibrationType enum is [${CANONICAL.join(", ")}], got [${(def.enum ?? []).join(", ")}]`,
-  );
-  assert(
-    !JSON.stringify(schema).includes(`"${RESERVED_NEVER_EXPOSED}"`),
-    `${rel}: ${RESERVED_NEVER_EXPOSED} is never exposed in a v1 contract`,
   );
 }
 

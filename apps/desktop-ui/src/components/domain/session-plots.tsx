@@ -4,7 +4,9 @@
  * star count, background, in capture order whatever the list's sort.
  * Clicking a point makes that frame current; the current and selected frames
  * stand out and rejected ones are hollow. Hovering a point reads its frame and
- * value in the plot's caption, so no tooltip hides data. A threshold, when
+ * value in the plot's caption, so no tooltip hides data. Each plot draws the
+ * session median and a band of median ± 1.4826 MAD, and prints both numbers in
+ * its caption; they describe the session and select nothing (PIX-FR-08). A threshold, when
  * the host passes one, shows as a dashed line on its plot. Pointer only by
  * design: the frame list is the keyboard path to the same choices, so the
  * figures are hidden from assistive technology except their captions.
@@ -61,6 +63,20 @@ const EDGE = 2
 const PAD_R = 6
 const PAD_T = 8
 const PAD_B = 8
+/** Scales a MAD to a standard deviation for normally distributed values. */
+const MAD_TO_SIGMA = 1.4826
+
+function median(sorted: readonly number[]): number {
+  const mid = sorted.length >> 1
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+}
+
+/** The median and the median absolute deviation of the values; both 0 for none. */
+function medianMad(values: readonly number[]): { median: number; mad: number } {
+  if (values.length === 0) return { median: 0, mad: 0 }
+  const centre = median([...values].sort((a, b) => a - b))
+  return { median: centre, mad: median(values.map((v) => Math.abs(v - centre)).sort((a, b) => a - b)) }
+}
 
 function Dot({ className }: { className: string }) {
   return (
@@ -91,6 +107,10 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect, on
   const y = (value: number) => PAD_T + (1 - (value - min) / (max - min)) * (H - PAD_T - PAD_B)
   // Hit areas never reach the neighbouring frame, so a click picks the point under the pointer.
   const hit = Math.max(2.5, Math.min(7, (W - padL - PAD_R) / Math.max(1, count) / 2))
+  const { median: centre, mad } = medianMad(values)
+  const half = MAD_TO_SIGMA * mad
+  const bandTop = Math.max(PAD_T, y(centre + half))
+  const bandBottom = Math.min(H - PAD_B, y(centre - half))
   const line = threshold && threshold.seriesId === series.id ? threshold : null
   const tickKey = points.length > 0 ? `${series.tick(hi)}\n${series.tick(lo)}` : ""
   // The left pad fits the widest tick label as rendered, so no tick is clipped in any locale.
@@ -104,6 +124,7 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect, on
       {/* The name wraps rather than truncates; the shared grid row keeps every plot the same height. */}
       <figcaption className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-1 text-xs text-muted-foreground">
         <span className="min-w-0 font-medium [overflow-wrap:anywhere] text-foreground">{series.label}</span>
+        {points.length > 0 ? <span className="tabular-nums" data-plot-stat="">{m.review_plot_median_mad({ median: series.format(centre), mad: series.format(mad) })}</span> : null}
         {onThreshold && points.length > 0 ? (
           <button type="button" className="rounded-sm text-link hover:underline focus-visible:outline-2" aria-label={m.review_plot_threshold_label({ metric: series.label })} onClick={() => onThreshold(series.id)}>
             {m.review_plot_threshold_ellipsis()}
@@ -126,6 +147,8 @@ function MetricPlot({ series, count, activeId, selected, threshold, onSelect, on
                 </text>
               </g>
             ))}
+            {half > 0 && bandBottom > bandTop ? <rect data-plot-band="" x={padL} y={bandTop} width={Math.max(0, W - padL - PAD_R)} height={bandBottom - bandTop} className="fill-info/15" /> : null}
+            <line data-plot-median="" x1={padL} x2={W - PAD_R} y1={y(centre)} y2={y(centre)} className="stroke-info" strokeWidth={1} />
             {line ? (
               <g data-plot-threshold="">
                 <line x1={padL} x2={W - PAD_R} y1={y(line.value)} y2={y(line.value)} className="stroke-warning" strokeWidth={1.25} strokeDasharray="4 3" />

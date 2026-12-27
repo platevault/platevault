@@ -42,7 +42,7 @@ function installEmptyHost() {
   mockIPC((command, payload) => {
     if (command === "plugin:event|listen") return (payload as { handler?: unknown } | undefined)?.handler
     if (command === "plugin:event|unlisten") return null
-    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+    if (command === "library_issues") return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
     if (command === "library_sessions_browse") return browseReply([])
     if (command === "library_list_locations" || command === "library_list_sessions") return []
     return null

@@ -34,6 +34,8 @@ const NIGHT: Date = date!(2026 - 10 - 10);
 
 async fn site(library: &Library, name: &str) -> Uuid {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: name.into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,
@@ -136,6 +138,7 @@ async fn project_planning_lists_only_its_subjects() {
 
     let backyard = site(&library, "Backyard").await;
     let ha = RigFilter {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: "Ha".into(),
         match_values: vec!["Ha".into()],
@@ -190,6 +193,7 @@ async fn project_windows_use_the_projects_moon_override() {
     let catalog = library.catalog();
     let esprit = catalog.save_equipment(&rig("Esprit 100"), None).await.unwrap().id;
     let filter = |name: &str, band| RigFilter {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec![name.into()],

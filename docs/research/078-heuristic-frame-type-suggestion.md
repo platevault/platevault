@@ -30,10 +30,9 @@ are documented, threshold-based research questions). Override safety already
 comes from scoping edits to a single session (Q8), so this only needs to be a
 good *suggester*, not an infallible classifier.
 
-**Types.** Four: `light`, `dark`, `flat`, `bias`. **`dark_flat` is dropped** —
-consistent with spec 007 (R-DarkFlat-Reserved: modern flat panels make
-dark-flats largely unnecessary; not matched in v1), and it has no measurable
-signature distinct from a short dark/bias anyway (§5.3).
+**Types.** Four: `light`, `dark`, `flat`, `bias`. There is no dark-flat kind
+(spec 068: modern flat panels make it largely unnecessary), and it has no
+measurable signature distinct from a short dark/bias anyway (§5.3).
 
 **Why measurable-only (design constraints established with the user):**
 
@@ -383,7 +382,7 @@ prerequisite this feature's metadata work should satisfy.
 
 - **Measurable-metrics-only.** No IMAGETYP-trust, no string/filename tokens, no
   `BITPIX`/`STACKCNT`, no non-round-exposure signal, no catalogue lookup in the
-  fast path. Types: `light`, `dark`, `flat`, `bias` — **dark-flat dropped**.
+  fast path. Types: `light`, `dark`, `flat`, `bias`.
 - **FLAT is the one high-confidence verdict:** distributed-patch **median** ADU
   **≥ 40%** on a raw sub ⇒ flat (flats 45–59% vs everything ≤8%, wide empty gap,
   camera-independent), with low exposure as a secondary confirmer. The measured

@@ -162,6 +162,11 @@ pub struct CaptureMetadata {
     /// merges or splits sessions.
     #[serde(default)]
     pub framing_label: Option<String>,
+    /// Fields read from the file name, not the header (lower confidence): the
+    /// keyword matching setting filled them. Empty when every value is from
+    /// the file's own metadata.
+    #[serde(default)]
+    pub path_sourced: Vec<metadata_core::MatchField>,
 }
 
 fn finite(value: Option<f64>) -> Option<f64> {
@@ -243,6 +248,7 @@ impl From<&RawFileMetadata> for CaptureMetadata {
             pixel_size_um: finite(raw.pixel_size_um),
             stack_count: raw.stack_count,
             framing_label: None,
+            path_sourced: raw.path_sourced.clone(),
         }
     }
 }

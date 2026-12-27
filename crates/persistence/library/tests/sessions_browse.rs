@@ -650,3 +650,27 @@ async fn the_copy_count_sort_ties_fall_back_to_the_default_order_across_pages() 
         assert_eq!(walked, newest_first, "descending {descending}");
     }
 }
+
+/// FR-130: a confirmed rig and a confirmed Target are user decisions, each one
+/// `created` Activity row naming what was confirmed.
+#[tokio::test]
+async fn a_confirmed_rig_and_target_are_activity_rows() {
+    let w = world().await;
+    w.confirm_target(0, "NGC 7000").await;
+    let feed = w.catalog.activity_operations(None, 0, 50).await.unwrap();
+    let created: Vec<_> = feed
+        .iter()
+        .filter(|row| row.kind == platevault_model::ActivityKind::Created)
+        .map(|row| {
+            let subject = row.subject.as_ref().unwrap();
+            (row.action.clone().unwrap(), subject.kind.clone(), subject.label.clone())
+        })
+        .collect();
+    let count = |action: &str, label: &str| {
+        created.iter().filter(|(a, _, l)| a == action && l == label).count()
+    };
+    assert_eq!(count("rig_confirm", "RedCat 51"), 7);
+    assert_eq!(count("rig_confirm", "Esprit 100"), 3);
+    assert_eq!(count("target_confirm", "NGC 7000"), 1);
+    assert_eq!(created.len(), 11);
+}

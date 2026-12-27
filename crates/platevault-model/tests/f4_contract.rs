@@ -430,6 +430,21 @@ fn workflow_defaults_are_the_owner_approved_starting_values() {
             // Owner ruling 2026-12-21 (astro_plan-z463y): the solver is ON by default,
             // an automatic plate solve after import, switchable in Settings.
             "plateSolve": {"auto": true},
+            // astro_plan-19e13 (F-12): the seeded file-name rules, WBPP-style.
+            "keywordMatching": {
+                "pathOverridesHeader": false,
+                "bareCelsiusToken": true,
+                "rules": [
+                    {"field": "image_type", "keys": []},
+                    {"field": "exposure", "keys": ["EXPOSURE", "EXPTIME", "EXP"]},
+                    {"field": "gain", "keys": ["GAIN"]},
+                    {"field": "offset", "keys": ["OFFSET"]},
+                    {"field": "set_temp", "keys": ["SET-TEMP", "SETTEMP", "TEMPERATURE", "TEMP"]},
+                    {"field": "ccd_temp", "keys": ["CCD-TEMP"]},
+                    {"field": "binning", "keys": ["BINNING", "XBINNING", "BIN"]},
+                    {"field": "filter", "keys": ["FILTER"]},
+                ],
+            },
         })
     );
     round_trip(&settings);
@@ -472,17 +487,17 @@ fn calibration_settings_refuse_a_zero_day_old_master_threshold() {
 #[test]
 fn each_band_has_its_own_moon_avoidance_curve() {
     let mut curves = MoonAvoidance::default();
-    assert_eq!(curves.curve(Band::Ha), MoonAvoidanceCurve { distance_deg: 60.0, width_days: 7.0 });
-    assert_eq!(curves.curve(Band::Oiii).min_separation_deg(0.0), 110.0);
-    assert!((curves.curve(Band::L).min_separation_deg(14.0) - 60.0).abs() < 1e-9);
+    assert_eq!(curves.curve(Band::Ha), MoonAvoidanceCurve { distance_deg: 50.0, width_days: 4.0 });
+    assert_eq!(curves.curve(Band::Oiii).min_separation_deg(0.0), 80.0);
+    assert!((curves.curve(Band::L).min_separation_deg(14.0) - 50.0).abs() < 1e-9);
     // skymath keeps angles in radians, so the degrees round-trip is exact only to rounding.
     let clamped = curves.curve(Band::Sii).min_separation_deg(-1.0);
-    assert!((clamped - 60.0).abs() < 1e-9, "age clamps at full");
+    assert!((clamped - 55.0).abs() < 1e-9, "age clamps at full");
 
     curves.set(Band::Oiii, MoonAvoidanceCurve { distance_deg: 30.0, width_days: 2.0 });
     curves.validate().unwrap();
     assert_eq!(curves.curve(Band::Oiii).distance_deg, 30.0);
-    assert_eq!(curves.curve(Band::Ha).distance_deg, 60.0, "only OIII changed");
+    assert_eq!(curves.curve(Band::Ha).distance_deg, 50.0, "only OIII changed");
     round_trip(&curves);
 
     for curve in [

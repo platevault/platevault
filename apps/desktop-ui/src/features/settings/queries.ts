@@ -12,6 +12,7 @@
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { data, libraryReads, type ActionResult, type NativePathWire, type ScanOperation } from "@/api/ipc"
+import { isConflict } from "@/components/app/run-result"
 import { componentsKey } from "@/lib/native-path"
 import { libraryKey, libraryQuery } from "@/api/query"
 
@@ -70,11 +71,6 @@ export const adoptionsQuery = () => libraryQuery("calibrationListAdoptions", nul
 /** Refresh every mounted library read. */
 export function invalidateSettingsReads(client: QueryClient): Promise<void> {
   return client.invalidateQueries({ queryKey: ["library"] })
-}
-
-/** True for the library's stale-revision answer. */
-export function isConflict(result: ActionResult<unknown>): boolean {
-  return !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 }
 
 /**

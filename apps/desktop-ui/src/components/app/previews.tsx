@@ -41,6 +41,7 @@ import { type CalibrationKind, KIND_NAME } from "@/components/domain/calibration
 import { formatCount, formatExposure } from "@/lib/format"
 import { type MessageRef, msg, say } from "@/lib/i18n"
 import { BoxTable } from "./box"
+import { splitBlockers } from "./field-blockers"
 import type { Blocker, BlockerColumns, Column, StepLink } from "./contracts"
 import { KeyValueList } from "./data"
 import { StatusBadge } from "./status"
@@ -163,7 +164,8 @@ export interface BlockersPreviewProps {
 }
 
 /** The card's body: the blockers as a list, or a table with `columns`, then the actions that resolve them. A ConfirmDialog whose action is blocked shows it in place. */
-export function BlockersBody({ action, reason, blockers, columns, listLabel, actions }: Omit<BlockersPreviewProps, "children">) {
+export function BlockersBody({ action, reason, blockers: held, columns, listLabel, actions }: Omit<BlockersPreviewProps, "children">) {
+  const blockers = splitBlockers(held).standing
   return (
     <>
       {blockers.length === 0 ? null : columns ? <BlockerTable caption={`${action} · ${reason}`} blockers={blockers} columns={columns} /> : <Rows rows={blockers} label={listLabel} />}
@@ -172,7 +174,9 @@ export function BlockersBody({ action, reason, blockers, columns, listLabel, act
   )
 }
 
-export function BlockersPreview({ children, ...blocked }: BlockersPreviewProps) {
+/** Only standing blockers show here: a blocker that names a field is shown on that field (FR-046). */
+export function BlockersPreview({ children, ...held }: BlockersPreviewProps) {
+  const blocked = { ...held, blockers: splitBlockers(held.blockers).standing }
   if (children) return <Blockable unavailable={blocked}>{children}</Blockable>
   if (blocked.blockers.length === 0 && !blocked.actions) return <span className="text-muted-foreground">{blocked.reason}</span>
   return (

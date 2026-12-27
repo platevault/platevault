@@ -197,7 +197,7 @@ impl From<MoonAvoidance> for Moon {
 
 impl From<Moon> for MoonAvoidance {
     fn from(moon: Moon) -> Self {
-        let mut avoidance = Self::SPEC_047;
+        let mut avoidance = Self::DEFAULT;
         for (band, curve) in BANDS.into_iter().zip(moon.curves()) {
             avoidance.set(band, curve.into());
         }

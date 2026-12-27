@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it } from "vitest"
 import type { ApplyPreview_Serialize, NativePathWire, ProjectSummary } from "@/api/ipc"
 import { createQueryClient } from "@/api/query"
+import { AddPrerequisiteProvider } from "@/app/add-prerequisite"
 import { m } from "@/lib/i18n"
 import { ApplySheet } from "./apply-sheet"
 import { resetApplyRuns } from "./apply-run"
@@ -50,15 +51,18 @@ function preview(over: Partial<ApplyPreview_Serialize> = {}): ApplyPreview_Seria
   }
 }
 
-function open(sheet: ApplyPreview_Serialize) {
+function open(sheet: ApplyPreview_Serialize, withReconnect = false) {
   const sent: { command: string; args: unknown }[] = []
   mockIPC((command, args) => {
     sent.push({ command, args })
+    if (command === "library_session") return { detail: { summary: { session: { name: "Offline night", key: "k" }, locationIds: ["loc-9", "loc-10"] } } }
     return command === "project_apply_preview" ? sheet : null
   })
+  const sheetEl = <ApplySheet header={HEADER} onClose={() => undefined} />
+  const none = () => null
   render(
     <QueryClientProvider client={createQueryClient()}>
-      <ApplySheet header={HEADER} onClose={() => undefined} />
+      {withReconnect ? <AddPrerequisiteProvider controls={{ camera: none, location: none, site: none, filter: none, application: none, reconnect: ({ locationId }) => <p data-testid="reconnect">{locationId}</p> }}>{sheetEl}</AddPrerequisiteProvider> : sheetEl}
     </QueryClientProvider>,
   )
   return sent
@@ -84,6 +88,15 @@ describe("Apply sheet: unresolved inputs", () => {
     expect(await screen.findByRole("menuitem", { name: m.project_add_reconnect() })).toBeInTheDocument()
     expect(screen.getByRole("menuitem", { name: m.project_add_locate() })).toBeInTheDocument()
     expect(screen.getByRole("menuitem", { name: m.project_remove() })).toBeInTheDocument()
+  })
+
+  it("reconnects the session's location in an overlay over the sheet, not by leaving it", async () => {
+    open(preview(), true)
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getAllByText("Offline night").length).toBeGreaterThan(0))
+    await menuOf(user, 0)
+    await user.click(await screen.findByRole("menuitem", { name: m.project_add_reconnect() }))
+    expect(await screen.findByTestId("reconnect")).toHaveTextContent("loc-9")
   })
 
   it("offers no Reconnect on a retired input", async () => {

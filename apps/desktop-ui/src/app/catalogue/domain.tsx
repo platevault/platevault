@@ -13,14 +13,16 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { DisplayMenu } from "@/components/app/display-menu"
 import { Section } from "@/components/app/page"
-import { CornerGrid, type RegionRect } from "@/components/domain/corner-grid"
+import { CornerGrid, cornerZones } from "@/components/domain/corner-grid"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail, THUMB_W } from "@/components/domain/frame-thumbnails"
 import { Histogram } from "@/components/domain/histogram"
 import { MosaicField, type MosaicFieldPanel, type MosaicPointing } from "@/components/domain/mosaic-field"
 import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
 import { Plate, type PlateImage, type PlateView, STRETCH_LABEL, STRETCHES, type Stretch, type ViewWindow, ZOOM_LABEL, ZOOMS, type Zoom } from "@/components/domain/plate"
 import { type PlotSeries, SessionPlots } from "@/components/domain/session-plots"
-import { AltitudeSpark, DarkLine, MoonLine } from "@/components/domain/sky-lines"
+import { MOON_PENALTY_THRESHOLDS } from "@/api/ipc"
+import type { PenaltySample } from "@/components/domain/moon-penalty"
+import { AltitudeSpark, DarkLine, MoonLine, MoonMultiplier, MoonPenaltyLegend, MoonPenaltyStrip } from "@/components/domain/sky-lines"
 import { type CalendarNight, NightCalendar, NightWeek, type WeekNight } from "@/components/domain/night-calendar"
 import { StarCutouts } from "@/components/domain/star-cutouts"
 import { StatusBadge } from "@/components/app/status"
@@ -173,7 +175,7 @@ function ReviewVisuals() {
   const m = useMessages()
   const field = useMemo(() => starField("catalogue-corners", FIELD_TRUTH, 1600, 1100, null), [])
   const image = useMemo(() => plateImage(field), [field])
-  const measure = useMemo(() => (zone: RegionRect) => regionStats(field, zone), [field])
+  const cornerStats = useMemo(() => cornerZones(image).map((zone) => regionStats(field, zone)), [field, image])
   const stars = useMemo(() => detectedStars(field), [field])
   const failed = stars.find((s) => s.state === "failed") ?? stars[0]!
   const cutouts = useMemo(() => ({ fitted: (kind: Parameters<typeof renderCutout>[2]) => renderCutout(field, stars[0]!, kind), failed: (kind: Parameters<typeof renderCutout>[2]) => renderCutout(field, failed, kind) }), [field, stars, failed])
@@ -211,7 +213,7 @@ function ReviewVisuals() {
         <Specimen caption={d.catalogue_domain_corners()}>
           <div className="flex h-96 w-full">
             {/* eslint-disable-next-line pv/no-user-string -- a sample file name */}
-            <CornerGrid image={image} measure={measure} stretch="auto" overlay={{ fwhm: true, eccentricity: true }} label="Light_0001.fits" />
+            <CornerGrid image={image} stats={cornerStats} stretch="auto" overlay={{ fwhm: true, eccentricity: true }} label="Light_0001.fits" />
           </div>
         </Specimen>
         <Specimen caption={d.catalogue_domain_filmstrip()}>
@@ -249,14 +251,26 @@ function NightVisuals() {
     return { here, north, high: skyOf(UTRECHT, autumn, 11.5, 82), low: skyOf(UTRECHT, autumn, 5, 14), polar: skyOf(TROMSO, midsummer, 16, 70) }
   }, [])
   type Night = typeof nights.here
+  const limits = { ...MOON_PENALTY_THRESHOLDS }
+  // One sample per grid step: the multiplier rises across the night and the last stretch is not possible.
+  const penalties = useMemo(() => {
+    const n = nights.here.grid.samples.length
+    return nights.here.grid.samples.map((_, i): PenaltySample => ({ multiplier: 1 + (i / n) * 17, hardStop: i / n > 0.85, assumed: false, separationDeg: 90 - (i / n) * 80, altitudeDeg: 30 }))
+  }, [nights])
   const spark = (at: Night, sky: typeof nights.high) => <AltitudeSpark night={at.grid} sky={sky} darkness={at.darkness} minAltitudeDeg={at.site.minAltitudeDeg} timeZone={at.site.timeZone} />
   return (
-    <ComponentSection components={["MoonLine", "DarkLine", "AltitudeSpark"]} description={d.catalogue_domain_night_desc()} level={3}>
+    <ComponentSection components={["MoonLine", "DarkLine", "AltitudeSpark", "MoonMultiplier", "MoonPenaltyLegend", "MoonPenaltyStrip"]} description={d.catalogue_domain_night_desc()} level={3}>
       <div className="space-y-3">
         <Specimen caption={d.catalogue_domain_night_window()}>
           <MoonLine moon={nights.here.moon} timeZone={UTRECHT.timeZone} />
           <DarkLine darkness={nights.here.darkness} timeZone={UTRECHT.timeZone} />
           {spark(nights.here, nights.high)}
+        </Specimen>
+        <Specimen caption={d.catalogue_domain_night_penalty()}>
+          <MoonPenaltyStrip night={nights.here.grid} penalties={penalties} darkness={nights.here.darkness} limits={limits} timeZone={UTRECHT.timeZone} />
+          <MoonMultiplier penalty={{ multiplier: 1.8, hardStop: false }} limits={limits} />
+          <MoonMultiplier penalty={{ multiplier: 18, hardStop: true }} limits={limits} />
+          <MoonPenaltyLegend limits={limits} />
         </Specimen>
         <Specimen caption={d.catalogue_domain_night_low()}>{spark(nights.here, nights.low)}</Specimen>
         <Specimen caption={d.catalogue_domain_night_no_dark()}>

@@ -52,6 +52,15 @@
   --color-selected-foreground: var(--selected-foreground);
 }
 
+/* Moon penalty ramp anchors (p274p): each theme's own success, warning and destructive, whose contrast contrast-pairs.test.mjs checks at 3:1 on the page and cards. */
+:root,
+[data-theme] {
+  --moon-ramp-low: var(--success);
+  --moon-ramp-mid: var(--warning);
+  --moon-ramp-high: var(--destructive);
+  --moon-impossible: var(--muted-foreground);
+}
+
 @layer base {
   * {
     border-color: var(--border);

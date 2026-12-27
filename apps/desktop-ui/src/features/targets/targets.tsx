@@ -42,7 +42,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { BellRing, CalendarArrowDown, CalendarClock, Check, Crosshair, MoonStar, Search, Star, Telescope } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
-import { type ActionResult, library, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
+import { type ActionResult, library, PLANNER_CATALOGUES, type ObservingWindow_Serialize, type PlanCalendarQuery_Deserialize, type PlanCalendarReview_Serialize, type PlanCriteriaValues, type PlanMoonAvoidance, type ProjectPlanning_Serialize, type Recommendation, type TargetsQuery_Deserialize, type TargetRow_Serialize, type TargetsBasis_Serialize, type TargetsPage_Serialize, type TargetsSearchResult, type TargetsSearchSource } from "@/api/ipc"
 import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -51,18 +51,19 @@ import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts
 import { ActionError, EmptyState, type PageNotice, TableSkeleton, UnknownValue } from "@/components/app/feedback"
 import type { FacetPatch } from "@/components/app/filter-bar"
 import { NightPicker, SitePicker } from "@/components/app/pickers"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, readFailureText } from "@/components/app/run-result"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
-import { AltitudeSpark, DarkLine, MoonLine, type Darkness } from "@/components/domain/sky-lines"
+import { MOON_LIMITS } from "@/components/domain/moon-penalty"
+import { AltitudeSpark, DarkLine, MoonLine, MoonPenaltyLegend, MoonPenaltyNight, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
 import { DetailPage } from "@/components/templates/detail-page"
 import { formatCount, formatDecimal, formatDegrees, formatList } from "@/lib/format"
 import { WhyGuidance } from "@/components/domain/why-guidance"
 import type { Messages } from "@/lib/i18n"
 import { suitableFacet } from "./good-tonight"
-import { favouriteAction, planAction, readFailure, RecommendationBadge, Unknown } from "./parts"
+import { favouriteAction, planAction, RecommendationBadge, Unknown } from "./parts"
 import { PlannedCalendar, plannedNights } from "./planned-calendar"
 import { ExportPlanCalendarDialog, PlanRemindersDialog, usePlanNotificationsNotice } from "./planned-tools"
 import { equipmentQuery, libraryQueryWhen, PLAN_NIGHTS, presetsQuery, sitesQuery, targetsWrite, useEffectiveCriteria } from "./queries"
@@ -71,7 +72,6 @@ import { useResultAction } from "./search"
 import { darknessTonight, moonTonight, sparkNight, sparkOf } from "./sky-tonight"
 import {
   bandGrades,
-  CATALOGUES,
   capturedText,
   catalogueName,
   fitText,
@@ -219,7 +219,7 @@ export function TargetsPage() {
   }
 
   const facets: Facet[] = []
-  facets.push({ id: "cat", label: m.targets_catalogues(), kind: "multi", value: state.catalogues, options: CATALOGUES.map((c) => ({ value: c, label: catalogueName(c) })) })
+  facets.push({ id: "cat", label: m.targets_catalogues(), kind: "multi", value: state.catalogues, options: PLANNER_CATALOGUES.map((c) => ({ value: c, label: catalogueName(c) })) })
   // Suitable filters stays in the bar without graded bands; it then has nothing to pick.
   facets.push(suitableFacet(m, data?.bands ?? [], state.suitableBands))
   // The Planned view has no Favourite filter (PLAN-TGT-FR-18).
@@ -282,6 +282,7 @@ export function TargetsPage() {
       ) : null}
       {basis ? <DarkLine darkness={darkness} timeZone={basis.timeZone} /> : null}
       {moon && basis ? <MoonLine moon={moon} timeZone={basis.timeZone} /> : null}
+      {basis ? <MoonPenaltyLegend limits={MOON_LIMITS} /> : null}
     </>
   )
 
@@ -306,7 +307,7 @@ export function TargetsPage() {
   const planRows = planWindows(plan.data).filter((r) => !kept || kept.has(r.targetId))
   if (planned) {
     const why = (action: string, reason: string): Action["unavailable"] => ({ action: m.actions_blocked({ action }), reason, blockers: [] })
-    const waiting = plan.error ? readFailure(m, plan.error) : page.error ? readFailure(m, page.error) : m.common_loading()
+    const waiting = plan.error ? readFailureText(m, plan.error) : page.error ? readFailureText(m, page.error) : m.common_loading()
     const exportLabel = m.plan_export_calendar()
     const notifyLabel = m.targets_enable_notifications()
     actions.push(
@@ -405,7 +406,7 @@ export function TargetsPage() {
             onRowClick: (h) => void result.act(hitResult(h)),
             rowLabel: (h) => h.candidate.designation,
             loading: cone.isLoading,
-            error: cone.error ? { message: readFailure(m, cone.error), onRetry: () => void cone.refetch() } : undefined,
+            error: cone.error ? { message: readFailureText(m, cone.error), onRetry: () => void cone.refetch() } : undefined,
             toolbar: { matchCount: hits.length },
             empty: named ? <EmptyState icon={Crosshair} title={m.targets_coordinates_none({ radius: formatDegrees(named.radiusDeg, 2) })} action={null} /> : <EmptyState icon={Crosshair} title={m.targets_coordinates()} action={null} />,
             columnsId: "targets-coordinates",
@@ -432,7 +433,7 @@ export function TargetsPage() {
             rowLabel: (r) => r.target.designation,
             rowActions: (r) => [{ id: r.inMyTargets ? "open" : "favourite-add", label: r.inMyTargets ? m.verb_open() : m.targets_favourite_add(), run: () => result.act(r) }],
             loading: results.isLoading,
-            error: results.error ? { message: readFailure(m, results.error), onRetry: () => void results.refetch() } : undefined,
+            error: results.error ? { message: readFailureText(m, results.error), onRetry: () => void results.refetch() } : undefined,
             toolbar: { matchCount: found.length },
             empty: <EmptyState icon={Search} title={m.targets_no_match({ query })} action={null} />,
             columnsId: "targets-search",
@@ -453,7 +454,7 @@ export function TargetsPage() {
     const emptyTitle = (review: PlanCalendarReview_Serialize) =>
       review.planned.length === 0 ? m.targets_planned_empty() : m.targets_none_suitable()
     const plannedBody = planError ? (
-      <ActionError message={readFailure(m, planError)} onRetry={retry} />
+      <ActionError message={readFailureText(m, planError)} onRetry={retry} />
     ) : pending || !plan.data || !nights ? (
       <TableSkeleton rows={2} columns={PLAN_NIGHTS} label={m.common_loading()} />
     ) : plan.data.planned.length === 0 || (kept && nights.every((n) => n.lines.length === 0)) ? (
@@ -502,7 +503,7 @@ export function TargetsPage() {
             if (column) setParams({ sort: sortParam({ column, descending: next.direction === "desc" }), saved: undefined })
           },
           loading: page.isLoading,
-          error: page.error ? { message: readFailure(m, page.error), onRetry: () => void page.refetch() } : undefined,
+          error: page.error ? { message: readFailureText(m, page.error), onRetry: () => void page.refetch() } : undefined,
           toolbar: {
             select: {
               label: m.targets_rig(),
@@ -695,7 +696,13 @@ function altitudeCell(basis: TargetsBasis_Serialize | null, limit: number | null
   const grid = sparkNight(basis, row.altitudeSamplesDeg.length)
   const sky = sparkOf(grid, darkness, row)
   if (!sky || limit === null) return unknown
-  return <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
+  return (
+    <>
+      <AltitudeSpark night={grid} sky={sky} darkness={darkness} minAltitudeDeg={limit} timeZone={basis.timeZone} />
+      <br />
+      <MoonPenaltyNight series={row.moonPenalty} darkness={darkness} timeZone={basis.timeZone} />
+    </>
+  )
 }
 
 /** Why this guidance first, then each band graded for the night and the library's recommendation, which opens its explanation; unknown with the row's reason. The strip clips at its end, so the trigger leads, as an icon that fits the narrowest Filters column at 1280 px. */

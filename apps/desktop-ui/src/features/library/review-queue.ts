@@ -38,6 +38,11 @@ export async function readReviewQueue(client: QueryClient): Promise<string[]> {
   return (await readQueue(client)).ids
 }
 
+/** The queue with the summaries it was read from, for a step that names the session it opens (Finish review). */
+export async function readReviewQueueSessions(client: QueryClient): Promise<{ sessions: SessionSummary[]; ids: string[] }> {
+  return readQueue(client)
+}
+
 /** The next session after `finished` in the queue, else null: an empty queue goes back to the list. */
 export function nextInQueue(ids: readonly string[], finished: string): string | null {
   return ids.find((id) => id !== finished) ?? null
