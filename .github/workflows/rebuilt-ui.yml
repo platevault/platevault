@@ -75,7 +75,7 @@ jobs:
       - name: Build the rebuilt frontend
         env:
           VITE_PV_E2E: "1"
-        run: pnpm --filter @platevault/desktop-ui build
+        run: pnpm --filter @platevault/desktop-ui build --target safari15
 
       # tauri-build wants the other configured frontendDist to exist.
       - name: Stub the legacy frontend dist for tauri-build
