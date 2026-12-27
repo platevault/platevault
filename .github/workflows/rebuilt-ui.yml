@@ -96,6 +96,17 @@ jobs:
           echo "::error::the frontend did not answer on $PV_LIBRARY_FRONTEND_URL"
           exit 1
 
+      - name: Debug the served frontend
+        run: |
+          echo "--- bridge marker in dist"
+          grep -l "__PV_E2E__" apps/desktop-ui/dist/assets/*.js || echo "NO __PV_E2E__ in dist"
+          echo "--- served index"
+          curl -fsS "$PV_LIBRARY_FRONTEND_URL" | head -40
+          echo "--- asset status"
+          for a in $(curl -fsS "$PV_LIBRARY_FRONTEND_URL" | grep -oE '(src|href)="[^"]+\.(js|css)"' | sed -E 's/^(src|href)="//; s/"$//'); do
+            curl -s -o /dev/null -w "%{http_code} %{content_type} $a\n" "$PV_LIBRARY_FRONTEND_URL$a"
+          done
+
       - name: Run library_rebuild_journeys (xvfb)
         run: >-
           xvfb-run -s "-screen 0 1600x1200x24" -a
