@@ -13,7 +13,6 @@
     "test": "cargo test --workspace && pnpm -r --if-present test",
     "lint": "task lint",
     "typecheck": "pnpm -r --if-present typecheck",
-    "contracts:build": "pnpm --filter @astro-plan/contracts build",
     "desktop:dev": "pnpm --filter @astro-plan/desktop dev",
     "fixtures:check": "echo \"Fixture checks pending fixture implementation\"",
     "lint:tests": "biome check tests"

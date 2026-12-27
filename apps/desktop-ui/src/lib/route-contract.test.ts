@@ -9,7 +9,7 @@ import { defaultParseSearch } from "@tanstack/react-router"
 import { INTAKE_STEPS } from "@/features/library/session-intake"
 import { PROJECT_TABS } from "@/features/projects/project-page"
 import { BUILTIN_PRESETS } from "@/api/ipc"
-import { IMPORT_STEP_VALUES, INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeLink, routeSearch, searchValidator, stringifySearch, stringSearch } from "./route-contract"
+import { IMPORT_STEP_VALUES, INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeSearch, searchValidator, stringifySearch, stringSearch } from "./route-contract"
 
 describe("route search validators", () => {
   it("drops a key the route does not declare and keeps a typed key", () => {
@@ -90,22 +90,10 @@ describe("the contract's allow-lists follow the pages", () => {
   })
 })
 
-describe("typed links", () => {
-  it("builds a link with params and a typed search", () => {
-    expect(routeLink("/sessions/$sessionId", { params: { sessionId: "s1" }, search: { step: "review" } })).toEqual({ to: "/sessions/$sessionId", params: { sessionId: "s1" }, search: { step: "review" } })
-    expect(routeLink("/targets", { search: { q: "m31", site: undefined } })).toEqual({ to: "/targets", search: { q: "m31" } })
-    expect(routeLink("/activity")).toEqual({ to: "/activity" })
-  })
-
+describe("typed route search", () => {
   it("types each route's keys", () => {
     expectTypeOf<RouteSearch<"/sessions/$sessionId">>().toEqualTypeOf<{ step?: "target" | "rig" | "review" }>()
     expectTypeOf<RouteSearch<"/settings/locations">>().toEqualTypeOf<{ locationId?: string; issues?: "with-issues" | "dismissed"; add?: "captures" }>()
-    // @ts-expect-error an unknown key does not compile
-    routeLink("/activity", { search: { q: "x" } })
-    // @ts-expect-error a value outside the allow-list does not compile
-    routeLink("/sessions/$sessionId", { params: { sessionId: "s1" }, search: { step: "bogus" } })
-    // @ts-expect-error a path with params needs them
-    routeLink("/projects/$projectId", { search: { stage: "view" } })
   })
 })
 

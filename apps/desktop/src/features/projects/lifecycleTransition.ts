@@ -8,7 +8,7 @@
  * `@/api/commands` wrapper onto the generated `commands.lifecycleTransitionApply`
  * binding (FR-004: the behaviour is moved, not dropped). The wire shape is the
  * canonical FLAT discriminated envelope from the source-of-truth contract
- * (`packages/contracts/src/generated/lifecycle.transition.d.ts`): `entityType`
+ * (`specs/002-data-lifecycle-state-model/contracts/lifecycle.transition.json`): `entityType`
  * is the serde tag on the backend's `TransitionRequest` and the remaining
  * fields sit beside it — there is NO `{ project: {...} }` wrapper (issue #423:
  * the previous wrapped payload was rejected by the backend with

@@ -3,7 +3,7 @@
 
 //! Regression tests for issue #423: `TransitionRequest` must accept the
 //! canonical flat discriminated envelope from the source-of-truth contract
-//! (`packages/contracts/src/generated/lifecycle.transition.d.ts`) and must
+//! (`specs/002-data-lifecycle-state-model/contracts/lifecycle.transition.json`) and must
 //! round-trip its own serialization.
 //!
 //! A previously duplicated `entity_type` field inside each variant struct
