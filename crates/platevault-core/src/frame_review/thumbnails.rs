@@ -24,7 +24,7 @@ use crate::library::{blocking, InventoryProbe};
 use crate::{
     availability_reason, Availability, FrameThumbnail, LibraryError, LibraryErrorCode,
     MeasurementFailureParameters, ObservationFingerprint, PreviewTile, Stretch, ThumbnailEntry,
-    ThumbnailState,
+    ThumbnailState, THUMBNAIL_PIPELINE,
 };
 
 /// Thumbnails decoded at once; each holds one decoded frame in memory.
@@ -296,20 +296,38 @@ async fn decode_thumbnail(
             .first()
             .ok_or_else(|| LibraryError::MetadataUnreadable("the image has no plane".into()))?;
         let statistics = display::statistics(plane);
-        display::render_thumbnail(plane, &statistics, &pixel_stretch(stretch)).map_err(pixel_error)
+        let stretch = pixel_stretch(stretch);
+        // A CFA mosaic with a recorded pattern is cached as the colour tile.
+        if display::colour_grid(plane, 0).is_some() {
+            let tile = display::render_colour_thumbnail(plane, &statistics, &stretch)
+                .map_err(pixel_error)?;
+            return Ok((
+                tile.applied,
+                tile.level,
+                tile.region,
+                tile.channels,
+                tile.data,
+                tile.masks,
+            ));
+        }
+        let tile = display::render_thumbnail(plane, &statistics, &stretch).map_err(pixel_error)?;
+        Ok((tile.applied, tile.level, tile.region, 1, tile.gray, tile.mask))
     })
     .await?;
+    let (applied, level, region, channels, data, masks) = tile;
     let thumbnail = StoredThumbnail {
         asset_id: decode.asset_id,
         sha256,
         fingerprint,
-        stretch: applied_stretch(tile.applied),
+        stretch: applied_stretch(applied),
         plane: 0,
-        level: tile.level,
-        width: tile.region.width,
-        height: tile.region.height,
-        gray: tile.gray,
-        mask: tile.mask,
+        level,
+        width: region.width,
+        height: region.height,
+        channels,
+        data,
+        masks,
+        pipeline: THUMBNAIL_PIPELINE,
         decoded_at: now()?,
     };
     // A source that changed after the read stores nothing; the next request
@@ -333,8 +351,9 @@ fn frame_thumbnail(stored: StoredThumbnail) -> FrameThumbnail {
             width: stored.width,
             height: stored.height,
             applied_stretch: stored.stretch,
-            gray: BASE64.encode(&stored.gray),
-            mask: stored.mask.map(|mask| BASE64.encode(mask)),
+            channels: stored.channels,
+            data: BASE64.encode(&stored.data),
+            masks: stored.masks.map(|masks| BASE64.encode(masks)),
         },
         decoded_at: stored.decoded_at,
     }

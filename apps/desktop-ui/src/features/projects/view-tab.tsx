@@ -21,16 +21,17 @@ import { Pencil, X } from "lucide-react"
 import { useState } from "react"
 import { type ApplyReport_Serialize, type GroupKeywords_Serialize, library, type LibraryFailure, type NativePathWire, type ProjectViewSettings_Serialize, type ViewDrift, type ViewMode } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
+import { useLocateApplication } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Blocker, Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { Notice, toast } from "@/components/app/feedback"
 import { SegmentedField, SelectField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog } from "@/components/app/form-dialog"
+import { FormDialog } from "@/components/app/form-dialog"
 import { BoxTable } from "@/components/app/box"
 import { Refusal } from "@/components/app/refusal"
-import { failureMessage, readFailureMessage } from "@/components/app/run-result"
+import { failureMessage, isConflict, readFailureMessage } from "@/components/app/run-result"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -96,7 +97,7 @@ export function ViewTab({ header, chrome, search, developerMode }: ProjectTabPro
               reason={openRefused.reason}
               blockers={openRefused.blockers}
               listLabel={m.view_open_changed_entries()}
-              actions={openRefused.locate ? <Link to="/settings/applications">{m.settings_locate_named({ name: openRefused.locate })}</Link> : undefined}
+              actions={openRefused.locate ? <LocateApplication profileId={openRefused.locate.profileId} name={openRefused.locate.name} /> : undefined}
             />
           ) : null}
           {opened ? <p>{m.view_open_opened({ name: opened })}</p> : null}
@@ -261,7 +262,7 @@ interface OpenRefusal {
   reason: string
   blockers: Blocker[]
   /** The application whose executable may be missing: the refusal then offers Settings › Applications to locate it. */
-  locate?: string
+  locate?: { profileId: string; name: string }
 }
 
 /**
@@ -277,7 +278,7 @@ interface OpenRefusal {
 function openRefusal(m: Messages, failure: LibraryFailure, projectId: string, profileId: string | null, name: string): Omit<OpenRefusal, "action"> | null {
   if (failure.source !== "library") return null
   const { code, identity, drift } = failure.error
-  if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [], locate: name }
+  if (code === "source_unavailable" && identity !== null && identity === profileId) return { reason: m.view_open_launch_fails({ name }), blockers: [], locate: { profileId, name } }
   if (code !== "identity_conflict" || identity !== projectId) return null
   if (!drift || drift.entries.length === 0) return { reason: m.view_open_not_confirmed({ name }), blockers: [] }
   return driftWords(m, drift)
@@ -315,7 +316,11 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
     if (!KEYWORD.test(name)) return m.settings_keyword_invalid({ name: name || "–" })
     return name.toLowerCase() === other.trim().toLowerCase() ? m.settings_keyword_same({ kind: keywordText(m, kind === "group" ? "panel" : "group"), name }) : undefined
   }
-  const errors = { ...(current ? { group: keywordError("group", group, panel), panel: keywordError("panel", panel, group) } : {}), folder: folder.error ?? (folder.blocked ? m.common_loading() : undefined) }
+  const errors = current ? { group: keywordError("group", group, panel), panel: keywordError("panel", panel, group) } : {}
+  // Both keyword problems sit on their own field (FR-046); Save stays enabled and focuses the first.
+  // An unusable or still-probing folder has no single control to focus, so it stays standing beside Save.
+  const folderBlock = folder.error ?? (folder.blocked ? m.common_loading() : undefined)
+  const blockers: Blocker[] = [...(["group", "panel"] as const).flatMap((field) => (errors[field] ? [{ field, label: errors[field] }] : [])), ...(folderBlock ? [{ label: folderBlock }] : [])]
   const choose = async () => {
     const result = await library.libraryPickFolder()
     if (!result.ok) setPickFailed(failureMessage(m, result.failure))
@@ -328,13 +333,12 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
     id: "save-view-settings",
     label: m.settings_save(),
     kind: "primary",
-    unavailable: blockedByErrors(m, m.settings_save(), errors),
     run: async () => {
       const result = await projectWrite(client, () =>
         library.projectSetViewSettings(projectId, revision, { mode, profileId: profileId === "" ? null : profileId, parent, keywords: current ? { group: group.trim(), panel: panel.trim() } : settings.keywords }),
       )
       // A stale draft is never sent again on the new revision: the dialog closes on the re-read and says why.
-      if (!result.ok && result.failure.source === "library" && result.failure.error.code === "conflict") {
+      if (isConflict(result)) {
         toast({ message: failureMessage(m, result.failure) })
         onClose()
       }
@@ -342,7 +346,7 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
     },
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_view_settings()} size="md" confirm={save}>
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_view_settings()} size="md" confirm={save} blockers={blockers}>
       <SelectField
         label={m.apps_col_application()}
         value={profileId}
@@ -363,10 +367,17 @@ function ViewSettingsDialog({ projectId, opened, keywords, onClose }: { projectI
       />
       {current ? (
         <>
-          <TextField label={keywordText(m, "group")} mono value={group} onChange={setGroup} error={errors.group} />
-          <TextField label={keywordText(m, "panel")} mono value={panel} onChange={setPanel} error={errors.panel} />
+          <TextField label={keywordText(m, "group")} mono field="group" value={group} onChange={setGroup} error={errors.group} />
+          <TextField label={keywordText(m, "panel")} mono field="panel" value={panel} onChange={setPanel} error={errors.panel} />
         </>
       ) : null}
     </FormDialog>
   )
+}
+
+/** Locate the application over the View tab, or the Settings page where the shell supplies no overlay. */
+function LocateApplication({ profileId, name }: { profileId: string; name: string }) {
+  const m = useMessages()
+  const Overlay = useLocateApplication()
+  return Overlay ? <Overlay profileId={profileId} name={name} /> : <Link to="/settings/applications">{m.settings_locate_named({ name })}</Link>
 }

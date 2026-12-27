@@ -106,6 +106,14 @@ pub struct CfaModulation {
     pub gains: [f64; 4],
 }
 
+/// A linear background gradient: the change in value across the full width
+/// and across the full height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gradient {
+    pub across_x: f64,
+    pub across_y: f64,
+}
+
 /// A seeded synthetic frame in physical units.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyntheticFrame {
@@ -122,6 +130,8 @@ pub struct SyntheticFrame {
     /// Every value is clipped to this level, as a saturated sensor does.
     pub clip: Option<f64>,
     pub cfa: Option<CfaModulation>,
+    /// Added to the background before the noise.
+    pub gradient: Option<Gradient>,
     /// Values set last, after clipping: NaN and the infinities.
     pub overrides: Vec<(u32, u32, f64)>,
 }
@@ -147,6 +157,7 @@ impl SyntheticFrame {
             plateaus: Vec::new(),
             clip: None,
             cfa: None,
+            gradient: None,
             overrides: Vec::new(),
         }
     }
@@ -171,6 +182,14 @@ impl SyntheticFrame {
                 for x in x0..=x1 {
                     values[self.index(x, y)] += star.value_at(f64::from(x), f64::from(y));
                 }
+            }
+        }
+        if let Some(gradient) = self.gradient {
+            let span = |size: u32| f64::from(size.saturating_sub(1).max(1));
+            for (index, value) in values.iter_mut().enumerate() {
+                let (x, y) = ((index % width) as f64, (index / width) as f64);
+                *value += gradient.across_x * x / span(self.width)
+                    + gradient.across_y * y / span(self.height);
             }
         }
         let mut rng = SeededRng::new(self.seed);

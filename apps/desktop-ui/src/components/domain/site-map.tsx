@@ -15,11 +15,9 @@ import L from "leaflet"
 import "leaflet/dist/leaflet.css"
 import { useEffect, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
+import { OSM_COPYRIGHT_URL, OSM_TILE_URL } from "@/lib/external"
 import { roundCoordinate as round, validLatLon } from "./coordinates"
 
-/** OpenStreetMap's standard tiles; their usage policy asks for the attribution below. */
-const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-const COPYRIGHT_URL = "https://www.openstreetmap.org/copyright"
 /** World view before any coordinates are set; the zoom a chosen position opens at. */
 const WORLD: L.LatLngTuple = [20, 10]
 const WORLD_ZOOM = 1
@@ -71,7 +69,7 @@ export function SiteMap({ latitude, longitude, onPick, onUnavailable, disabled =
       return
     }
     let failures = 0
-    const tiles = L.tileLayer(TILE_URL, { maxZoom: 19 })
+    const tiles = L.tileLayer(OSM_TILE_URL, { maxZoom: 19 })
     tiles.on("tileerror", () => {
       failures += 1
       if (failures === TILE_ERROR_LIMIT) latest.current.onUnavailable()
@@ -94,7 +92,7 @@ export function SiteMap({ latitude, longitude, onPick, onUnavailable, disabled =
   // The controls name themselves in the reader's language.
   const zoomIn = m.picker_map_zoom_in()
   const zoomOut = m.picker_map_zoom_out()
-  const attribution = `<a href="${COPYRIGHT_URL}" target="_blank" rel="noreferrer">${escapeHtml(m.picker_map_attribution())}</a>`
+  const attribution = `<a href="${OSM_COPYRIGHT_URL}" target="_blank" rel="noreferrer">${escapeHtml(m.picker_map_attribution())}</a>`
   useEffect(() => {
     const instance = map.current
     if (!instance) return

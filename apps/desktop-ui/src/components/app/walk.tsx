@@ -22,6 +22,7 @@
 import { X } from "lucide-react"
 import { createPortal } from "react-dom"
 import { type CSSProperties, type KeyboardEvent, type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { matches } from "@/app/hotkeys-runtime"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -229,7 +230,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const place = shown ? placeCard(box, cardSize, { width: window.innerWidth, height: window.innerHeight }) : null
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
+    if (matches("close", event)) {
       event.preventDefault()
       event.stopPropagation()
       end("skipped")

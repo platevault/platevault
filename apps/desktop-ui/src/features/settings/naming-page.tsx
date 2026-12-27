@@ -22,14 +22,15 @@ import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { PathText } from "@/components/app/data"
 import { type TemplateToken, TextField, TokenTable } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { blockedByErrors, fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { undoable } from "@/components/app/reversible"
 import { SettingsSection } from "@/components/app/settings"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import type { Messages } from "@/lib/i18n"
 import { KEYWORD, type Keyword, keywordText } from "@/lib/keywords"
-import { Read, readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
+import { Read } from "./parts"
 import { invalidateSettingsReads, namingQuery, settingsWrite, workflowQuery } from "./queries"
 
 function frameTypeText(m: Messages, type: NamingFrameType): string {
@@ -77,7 +78,7 @@ function templateError(m: Messages, error: unknown): string {
     names_no_folder: m.naming_template_error_names_no_folder(),
   }
   const reason = field?.startsWith("template.") ? reasons[field.slice("template.".length)] : undefined
-  return reason ?? readError(m, error)
+  return reason ?? readFailureText(m, error)
 }
 
 interface KeywordRow {
@@ -226,6 +227,7 @@ function KeywordDialog({ keyword, record, open, onOpenChange }: { keyword: Keywo
   }
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.settings_edit_title({ name: kind })}
@@ -233,11 +235,10 @@ function KeywordDialog({ keyword, record, open, onOpenChange }: { keyword: Keywo
         id: "save-keywords",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, keywords: { ...record.settings.keywords, [keyword]: name } }, record.revision)),
       }}
     >
-      <TextField label={kind} mono value={values.name} onChange={(next) => set({ name: next })} error={shown(errors, "name")} autoFocus />
+      <TextField label={kind} mono value={values.name} onChange={(next) => set({ name: next })} field="name" error={shown(errors, "name")} autoFocus />
     </FormDialog>
   )
 }

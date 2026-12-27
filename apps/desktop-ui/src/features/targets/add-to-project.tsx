@@ -37,7 +37,7 @@ import { AddToProjectShell, additionItems, previewRead, projectOptions } from "@
 import { sessionLabel } from "@/components/domain/session-label"
 import type { Messages } from "@/lib/i18n"
 import { coverageSessions } from "./coverage"
-import { readFailure } from "./parts"
+import { isRefusal, readFailureText } from "@/components/app/run-result"
 
 /**
  * Commit the previewed additions in one call, each session on this page's
@@ -56,7 +56,7 @@ async function addAll(
     [first, ...rest].map((a) => ({ sessionId: a.session.sessionId, expected: null, decisionRevision: a.session.decisionRevision, targetId })),
     null,
   )
-  const conflict = !result.ok && result.failure.source === "library" && (result.failure.error.code === "conflict" || result.failure.error.code === "source_unavailable")
+  const conflict = isRefusal(result, "conflict", "source_unavailable")
   if (result.ok || conflict) await client.invalidateQueries({ queryKey: ["library"] })
   return result
 }
@@ -122,7 +122,7 @@ export function AddToProjectDialog({
   const offlineOnly = [...unavailableIds].every((id) => listed.get(id)?.disabled === true)
   const reason =
     choices.state === "failed"
-      ? readFailure(m, choices.error)
+      ? readFailureText(m, choices.error)
       : choices.state === "reading"
         ? m.home_reading()
         : !project
@@ -137,12 +137,12 @@ export function AddToProjectDialog({
                 ? m.target_no_available_session()
                 : subjectOnly
                   ? record.error
-                    ? readFailure(m, record.error)
+                    ? readFailureText(m, record.error)
                     : isSubject
                       ? m.target_select_session()
                       : m.home_reading()
                   : previewError
-                    ? readFailure(m, previewError)
+                    ? readFailureText(m, previewError)
                     : m.home_reading()
   const unavailable = !ready && !busy ? { action: m.actions_blocked({ action: label }), reason, blockers: [] } : undefined
   // Every chosen session stays a row the user can clear; an unavailable one is marked.
@@ -196,7 +196,7 @@ export function AddToProjectDialog({
         selectAll={m.menu_select_all()}
         onChange={(next) => dispatch({ type: "choose", chosen: next.map((id) => ({ id, label: model.chosen.find((c) => c.id === id)?.label ?? listed.get(id)?.label ?? id })) })}
       />
-      {choices.state === "failed" ? <ActionError message={readFailure(m, choices.error)} onRetry={choices.retry} /> : null}
+      {choices.state === "failed" ? <ActionError message={readFailureText(m, choices.error)} onRetry={choices.retry} /> : null}
       {state.state === "blocked" && (state.reason === "mixed" || state.reason === "failed") ? <ActionButton action={{ id: "refresh-previews", label: m.target_refresh_previews(), run: rereadAll }} /> : null}
       {ready ? <KeyValueList items={subjectOnly ? [{ label: m.home_adds(), value: m.home_adds_target_subject() }] : additionItems(m, chosenIds.map((id) => previewOf.get(id)!.data!))} /> : null}
     </AddToProjectShell>

@@ -118,13 +118,7 @@ async fn calibration_raw_flats_are_inputs_not_masters() -> Result<()> {
         bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
     }
     let app = E2eApp::launch().await?;
-    let dir = match std::env::var("PV_E2E_FIXTURE_DIR") {
-        Ok(base) => {
-            std::fs::create_dir_all(&base)?;
-            tempfile::tempdir_in(base)?
-        }
-        Err(_) => tempfile::tempdir()?,
-    };
+    let dir = common::library::fixture_dir(&app)?;
     let calibration = dir.path().join("Calibration");
     for i in 0..4 {
         write_flat(&calibration, &format!("f{i:02}.fits"), "Ha", "2026-08-02", 18)?;

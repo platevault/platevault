@@ -59,7 +59,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Messages } from "@/lib/i18n"
-import { MOD_LABEL, PALETTE_SHORTCUT, PROCEED_SHORTCUT } from "./fixtures/keys"
+import { PALETTE_SHORTCUT, PROCEED_SHORTCUT, sampleChord } from "./fixtures/keys"
 import { OPERATION_LINES, stopRun } from "./fixtures/operations"
 import { SUCCEEDED } from "./fixtures/results"
 import { ComponentSection, Specimen } from "./specimen"
@@ -553,7 +553,7 @@ function Display() {
         <Specimen caption={d.catalogue_primitives_kbd_caption()}>
           <Kbd>{PALETTE_SHORTCUT}</Kbd>
           <KbdGroup>
-            <Kbd>{MOD_LABEL}</Kbd>
+            <Kbd>{sampleChord("Mod")}</Kbd>
             <Kbd>↩</Kbd>
           </KbdGroup>
         </Specimen>

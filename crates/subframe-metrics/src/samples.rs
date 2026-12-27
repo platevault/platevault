@@ -156,7 +156,7 @@ pub trait Samples {
     fn value_at(&self, index: usize) -> (f64, Category);
 }
 
-/// Every constant of method `platevault.stars` version 1. `Default` holds the
+/// Every constant of method `platevault.stars` version 2. `Default` holds the
 /// published values, so a default run is bit-identical to the constants; the
 /// algorithms read these fields only.
 #[derive(Clone, Copy, Debug, PartialEq)]

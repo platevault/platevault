@@ -16,6 +16,7 @@ import { type ActionRunner, actionCommand, useAction } from "@/components/app/ac
 import type { Action, PaletteCommand } from "@/components/app/contracts"
 import { CommandPalette as PaletteDialog, type PaletteGroup } from "@/components/app/palette"
 import { SHELLS } from "./contributions"
+import { hotkeyLabel } from "./hotkeys"
 import { ALL_NAV_ITEMS, STATIC_DESTINATIONS, useRoutable } from "./navigation"
 import { setSingleKeyShortcuts, useMessages, usePreferences } from "./preferences"
 import { THEMES } from "./themes"
@@ -44,8 +45,8 @@ export function useAppActions(): Action[] {
   const theme: Action = { id: "theme", label: m.shell_theme(), icon: Palette, opensDialog: true, run: () => router.history.push("/settings/appearance") }
   return [
     ...(routable("/settings/appearance") ? [theme] : []),
-    { id: "toggle-sidebar", label: m.palette_toggle_sidebar(), icon: PanelLeft, shortcut: "[", run: () => toggleSidebar() },
-    { id: "shortcuts", label: m.shortcuts_show(), icon: Keyboard, shortcut: "?", run: () => openPanel("shortcuts") },
+    { id: "toggle-sidebar", label: m.palette_toggle_sidebar(), icon: PanelLeft, shortcut: hotkeyLabel("toggle-sidebar", m), run: () => toggleSidebar() },
+    { id: "shortcuts", label: m.shortcuts_show(), icon: Keyboard, shortcut: hotkeyLabel("help", m), run: () => openPanel("shortcuts") },
     singleKeyShortcuts
       ? { id: "single-keys", label: m.palette_single_key_off(), icon: Keyboard, run: () => setSingleKeyShortcuts(false) }
       : { id: "single-keys", label: m.palette_single_key_on(), icon: Keyboard, run: () => setSingleKeyShortcuts(true) },

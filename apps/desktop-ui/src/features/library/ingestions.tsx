@@ -30,7 +30,7 @@ import { useFollowLink } from "@/components/app/links"
 import { StatusBadge } from "@/components/app/status"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { homeWrite, importListQuery, importWrite, lastScanQuery, locationsQuery, newCapturesQuery, PENDING_IMPORT_STATES } from "./queries"
 import { pathText } from "@/lib/path-text"
 
@@ -217,7 +217,7 @@ export function IngestionsTable({ ingestions }: { ingestions: ReturnType<typeof 
       ]}
       onRowClick={open}
       loading={loading}
-      error={error ? { message: readError(m, error), onRetry: refetch } : undefined}
+      error={error ? { message: readFailureText(m, error), onRetry: refetch } : undefined}
       empty={empty}
     />
   )

@@ -11,18 +11,17 @@
  * own click-to-zoom; anywhere else the plate pans and zooms as before. The
  * frame inspector names the stars and steps through them by keyboard.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { failureOf, type ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionError, UnknownValue } from "@/components/app/feedback"
 import { readFailureMessage } from "@/components/app/run-result"
-import { CornerGrid, type CornerOverlay, type RegionRect } from "@/components/domain/corner-grid"
+import { CornerGrid, type CornerOverlay, cornerZones } from "@/components/domain/corner-grid"
 import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
 import { Plate, type PlateLayer, type PlateView, type ViewWindow } from "@/components/domain/plate"
 import { availabilityWord } from "./columns"
 import { integerSamples, planeBasisWord, planeHistogram } from "./plate-evidence"
-import { zoneStats } from "./pixels"
-import { useFramePixels, useFrameStars } from "./queries"
+import { useFramePixels, useFrameStars, useFrameTiles } from "./queries"
 import { drawStars, hitStar } from "./stars"
 
 export interface FramePlateProps {
@@ -47,9 +46,12 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
   const [shown, setShown] = useState<ViewWindow | null>(null)
   const readable = frame.state.availability === "available"
   const pixels = useFramePixels(readable ? frame.asset : null, view.stretch, { window: view.zoom === "fit" ? null : shown, corners })
-  const stars = useFrameStars(frame, readable && (corners ? overlay.fwhm || overlay.eccentricity : starsOn))
+  const stars = useFrameStars(frame, readable && !corners && starsOn)
   const recorded = stars.data?.stars
-  const measure = useCallback((zone: RegionRect) => zoneStats(recorded ?? [], zone), [recorded])
+  const width = pixels.image?.width
+  const height = pixels.image?.height
+  const zones = useMemo(() => (width === undefined || height === undefined ? [] : cornerZones({ width, height })), [width, height])
+  const cornerStats = useFrameTiles(frame, zones, readable && corners && (overlay.fwhm || overlay.eccentricity))
   // The host passes a fresh callback each render; a ref keeps the layer, and so its drawing, to real changes.
   const pickRef = useRef(onStar)
   useEffect(() => {
@@ -80,7 +82,7 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
   }
   if (!pixels.image) return <UnknownValue label={m.status_pending()} />
   const surface = corners ? (
-    <CornerGrid image={pixels.image} measure={measure} stretch={view.stretch} overlay={overlay} label={label} />
+    <CornerGrid image={pixels.image} stats={cornerStats} stretch={view.stretch} overlay={overlay} label={label} />
   ) : (
     <Plate image={pixels.image} view={view} onView={onView} label={label} onWindow={setShown} layer={starsOn ? layer : undefined} />
   )

@@ -13,7 +13,7 @@ import { type LibraryFailure, library, type PresetFilters, type SavedPreset, typ
 import { useMessages } from "@/app/preferences"
 import type { Preset } from "@/components/app/contracts"
 import { TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import type { Messages } from "@/lib/i18n"
 import { targetsWrite } from "./queries"
 import { presetName } from "./targets-model"
@@ -78,6 +78,7 @@ export function RenamePresetDialog({ preset, open, onOpenChange }: { preset: Sav
   const errors = values.name.trim() === "" ? { name: m.project_name_required() } : {}
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.common_rename_title({ name: preset.name })}
@@ -86,11 +87,10 @@ export function RenamePresetDialog({ preset, open, onOpenChange }: { preset: Sav
         id: "rename-preset",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => targetsWrite(client, () => library.targetsPresetRename({ kind: "saved", id: preset.id }, values.name.trim(), preset.revision)),
       }}
     >
-      <TextField label={m.filter_bar_preset_name()} value={values.name} onChange={(name) => set({ name })} autoFocus error={shown(errors, "name")} />
+      <TextField label={m.filter_bar_preset_name()} value={values.name} onChange={(name) => set({ name })} autoFocus field="name" error={shown(errors, "name")} />
     </FormDialog>
   )
 }

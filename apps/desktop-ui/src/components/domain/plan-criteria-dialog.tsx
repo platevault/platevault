@@ -9,7 +9,7 @@
  */
 import type { ActionResult, LibraryPlanCriteria, PlanCriteriaValues } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
-import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { type CriteriaDraft, type CriteriaField, criteriaErrors, criteriaOf, homeDraftOf } from "@/components/domain/plan-criteria"
 import { PlanCriteriaFields } from "@/components/domain/plan-criteria-fields"
 
@@ -35,6 +35,7 @@ export function PlanCriteriaDialog({ record, open, onOpenChange, save }: PlanCri
   const label = m.home_save_criteria()
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.home_criteria_title()}
@@ -42,7 +43,6 @@ export function PlanCriteriaDialog({ record, open, onOpenChange, save }: PlanCri
         id: "save-home-criteria",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: async () => {
           const edited = criteriaOf(values)
           if (!edited) return

@@ -7,11 +7,12 @@
 //! never from the filter list. Each filter names the FITS FILTER values it
 //! matches and the bands it passes.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::passband::{derive_bands, legacy_passbands, validate_passbands, Passband};
 use crate::{comparison_key as filter_key, Equipment, LibraryError, Revision};
 
 /// Whether a camera captures through a colour filter array.
@@ -39,8 +40,42 @@ pub enum Band {
     Oiii,
 }
 
+impl Band {
+    /// Every band, in the order the Filters strip lists them.
+    pub const ALL: [Self; 7] =
+        [Self::L, Self::R, Self::G, Self::B, Self::Ha, Self::Sii, Self::Oiii];
+
+    /// The row of [`Self::ALL`] that holds this band. No wildcard arm: a new
+    /// variant fails to compile here until it is placed.
+    const fn index(self) -> usize {
+        match self {
+            Self::L => 0,
+            Self::R => 1,
+            Self::G => 2,
+            Self::B => 3,
+            Self::Ha => 4,
+            Self::Sii => 5,
+            Self::Oiii => 6,
+        }
+    }
+
+    /// Whether the band is a narrowband line (Ha, SII or OIII).
+    #[must_use]
+    pub const fn is_narrowband(self) -> bool {
+        matches!(self, Self::Ha | Self::Sii | Self::Oiii)
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < Band::ALL.len() {
+        assert!(Band::ALL[i].index() == i);
+        i += 1;
+    }
+};
+
 /// One filter on a rig's list.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct RigFilter {
@@ -49,7 +84,12 @@ pub struct RigFilter {
     /// FITS FILTER values this filter matches, compared trimmed, NFC-normalized
     /// and case-insensitively.
     pub match_values: Vec<String>,
-    /// Bands the filter passes, at least one, in [`Band`] order.
+    /// The filter's top-hat passbands, 1 to 8 (spec 047 FR-010c). The only
+    /// stored description of what the filter passes.
+    #[serde(default)]
+    pub passbands: Vec<Passband>,
+    /// Bands derived from the passbands, in [`Band`] order; may be empty
+    /// (`ArIII`). On input with no passbands, the legacy bands to migrate.
     pub bands: Vec<Band>,
 }
 
@@ -60,10 +100,17 @@ impl RigFilter {
     pub fn matches(&self, value: &str) -> bool {
         self.match_values.iter().any(|candidate| crate::same_filter(value, candidate))
     }
+
+    /// As [`Self::matches`], also counting the user's own aliases of the
+    /// built-in filters.
+    #[must_use]
+    pub fn matches_in(&self, aliases: &crate::FilterAliases, value: &str) -> bool {
+        self.match_values.iter().any(|candidate| aliases.same(value, candidate))
+    }
 }
 
 /// A rig's durable filter list. `revision` is 0 until the list is first saved.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct RigFilters {
@@ -142,7 +189,8 @@ pub const MAX_FILTER_NAME_CHARS: usize = 24;
 ///
 /// # Errors
 /// `InvalidInput` for an empty name, a name longer than
-/// [`MAX_FILTER_NAME_CHARS`], an empty match value, a filter passing no band,
+/// [`MAX_FILTER_NAME_CHARS`], an empty match value, a filter with no passband
+/// (field `passbands`) or an invalid one (`passbands.<i>.centreNm`),
 /// a repeated filter id, or a FILTER value that two filters both list.
 pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, LibraryError> {
     let mut ids = HashSet::new();
@@ -165,10 +213,25 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
         if !ids.insert(filter.id) {
             return invalid("id", format!("filter {} is listed twice", filter.id));
         }
-        let bands: BTreeSet<Band> = filter.bands.iter().copied().collect();
-        if bands.is_empty() {
-            return invalid("bands", format!("filter {name} passes no band"));
+        // A filter written before passbands carries bands only: it takes the
+        // named passbands of those bands (FR-010c migration, nothing invented).
+        let passbands = if filter.passbands.is_empty() {
+            legacy_passbands(&filter.bands)
+        } else {
+            filter.passbands.clone()
+        };
+        if passbands.is_empty() {
+            return invalid("passbands", format!("filter {name} has no passband"));
         }
+        if let Err(error) = validate_passbands(&passbands) {
+            return match error {
+                LibraryError::InvalidField { field, message } => {
+                    invalid(&field.to_string(), format!("filter {name}: {message}"))
+                }
+                other => Err(other),
+            };
+        }
+        let bands = derive_bands(&passbands);
         let mut match_values = Vec::with_capacity(filter.match_values.len());
         let mut own = HashSet::new();
         for (value_index, value) in filter.match_values.iter().enumerate() {
@@ -192,7 +255,8 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
             id: filter.id,
             name: name.to_owned(),
             match_values,
-            bands: bands.into_iter().collect(),
+            passbands,
+            bands,
         });
     }
     Ok(normalized)
@@ -218,6 +282,7 @@ mod filter_aliases {
             id: uuid::Uuid::new_v4(),
             name: name.into(),
             match_values: vec![name.into()],
+            passbands: vec![],
             bands,
         }
     }
@@ -239,6 +304,9 @@ mod filter_aliases {
         // A user's own value stays exact: no alias joins it to anything else.
         let own = filter("Ha 3nm", vec![Band::Ha]);
         assert!(own.matches("ha 3nm") && !own.matches("Ha"));
+        let aliases = crate::FilterAliases::new([("Lumi 2", "L")]);
+        assert!(l.matches_in(&aliases, "lumi 2") && !l.matches(" lumi 2"));
+        assert!(!ha.matches_in(&aliases, "Lumi 2"));
     }
 
     /// F-33: a filter name is at most `MAX_FILTER_NAME_CHARS` characters,

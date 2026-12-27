@@ -33,7 +33,7 @@ import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ComboboxField, NumberField, TextField } from "@/components/app/fields"
-import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
@@ -225,6 +225,7 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
       : null
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={site ? m.settings_edit_title({ name: site.name }) : m.tonight_add_site()}
@@ -232,11 +233,10 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
         id: "save-site",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => (input === null ? undefined : refusing(settingsWrite(client, () => library.planningSaveSite(site?.id ?? null, site?.revision ?? null, input)).then((r) => (r.ok && onSaved?.(), r)), SITE_PATHS)),
       }}
     >
-      <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
+      <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} autoFocus />
       <SiteLocationField
         value={{ latitude: values.latitudeDeg, longitude: values.longitudeDeg, elevation: values.elevationM }}
         onChange={(next) => {
@@ -249,7 +249,7 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
         }}
         errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
       />
-      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} error={shown(errors, "obstructionFloorDeg")} />
+      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} field="obstructionFloorDeg" error={shown(errors, "obstructionFloorDeg")} />
       <ComboboxField
         label={m.site_time_zone()}
         tip={m.site_time_zone_tip()}
@@ -261,7 +261,7 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
           set({ timeZone: timeZone ?? "" })
         }}
         groups={zoneGroups}
-        error={shown(errors, "timeZone")}
+        field="timeZone" error={shown(errors, "timeZone")}
         required
       />
     </FormDialog>

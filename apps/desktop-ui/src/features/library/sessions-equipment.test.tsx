@@ -536,7 +536,7 @@ describe("Sessions › nothing is cut at 500 or lost from Trashed (r3)", () => {
   const count = { id: "needs-target", fingerprint: "fp-needs-target", kind: "needs-target", severity: "warning", count: 501, bytes: null, name: null, owner: { kind: "library" }, page: { kind: "sessions" }, dismissable: true }
 
   it("offers Restore on member 501 of a dismissed Library issue", async () => {
-    library(MANY, undefined, (command) => (command === "library_issues" ? { issues: [], dismissed: [count], counts: { danger: 0, warning: 0, info: 0 }, pages: [] } : undefined))
+    library(MANY, undefined, (command) => (command === "library_issues" ? { issues: [], dismissed: [count], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] } : undefined))
     const { user } = renderAt(`/sessions?issues=dismissed&q=${uuid(501)}`)
     await waitFor(() => expect(dataRows()).toHaveLength(1))
     await rowMenu(user)

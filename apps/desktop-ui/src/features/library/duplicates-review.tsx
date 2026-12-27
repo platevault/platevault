@@ -22,7 +22,7 @@ import { sessionLabel } from "@/components/domain/session-label"
 import { DetailPage, type DetailSection } from "@/components/templates/detail-page"
 import { formatBytes } from "@/lib/format"
 import { nameText, pathText } from "@/lib/path-text"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { locationsQuery, sessionDuplicatesQuery, sessionQuery } from "./queries"
 
 export function DuplicatesReviewPage() {
@@ -36,7 +36,7 @@ export function DuplicatesReviewPage() {
     const failure = failureOf(session.error ?? groups.error)
     if (failure?.source === "library" && failure.error.code === "not_found") return <EmptyState icon={Copy} title={m.session_missing_title()} titleAs="h1" action={null} />
     const error = session.error ?? groups.error
-    if (error) return <EmptyState icon={Copy} title={readError(m, error)} titleAs="h1" action={<ActionButton action={{ id: "retry", label: m.verb_retry(), run: retry }} />} />
+    if (error) return <EmptyState icon={Copy} title={readFailureText(m, error)} titleAs="h1" action={<ActionButton action={{ id: "retry", label: m.verb_retry(), run: retry }} />} />
     return <DetailSkeleton label={m.common_loading()} />
   }
   const summary = session.data.detail.summary
@@ -60,7 +60,7 @@ export function DuplicatesReviewPage() {
         { label: sessionLabel(m, summary.session), link: { to: "/sessions/$sessionId", params: { sessionId: summary.session.id } } },
       ]}
       title={m.duplicates_review_page()}
-      statusFeedback={error ? <ActionError message={readError(m, error)} onRetry={retry} /> : null}
+      statusFeedback={error ? <ActionError message={readFailureText(m, error)} onRetry={retry} /> : null}
       sections={sections}
     />
   )

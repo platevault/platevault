@@ -386,7 +386,7 @@ CREATE TABLE calibration_master (
     id TEXT PRIMARY KEY NOT NULL,
     source_session_id TEXT NOT NULL REFERENCES calibration_session(id),
     artifact_id TEXT NOT NULL,  -- FK → processing_artifact; deferred FK to avoid ordering issue
-    kind TEXT NOT NULL CHECK (kind IN ('master_dark', 'master_flat', 'master_bias', 'master_flat_dark')),
+    kind TEXT NOT NULL CHECK (kind IN ('master_dark', 'master_flat', 'master_bias')),
     reuse_match_key TEXT NOT NULL,
     expires_at TEXT,
     created_at TEXT NOT NULL
@@ -420,7 +420,7 @@ CREATE TABLE calibration_session (
     id TEXT PRIMARY KEY NOT NULL,
     session_key TEXT NOT NULL,
     frame_ids TEXT NOT NULL DEFAULT '[]',
-    kind TEXT NOT NULL CHECK (kind IN ('dark', 'flat', 'bias', 'flat_dark')),
+    kind TEXT NOT NULL CHECK (kind IN ('dark', 'flat', 'bias')),
     created_at TEXT NOT NULL
 , root_id TEXT REFERENCES library_root(id), source_inbox_item_id TEXT, notes TEXT, archived_at TEXT, archived_via_plan_id TEXT);
 
@@ -971,7 +971,7 @@ CREATE TABLE inbox_classification_breakdown (
     inbox_item_id       TEXT        NOT NULL
                             REFERENCES inbox_items(id) ON DELETE CASCADE,
     kind                TEXT        NOT NULL
-                            CHECK (kind IN ('light','dark','bias','flat','dark_flat')),
+                            CHECK (kind IN ('light','dark','bias','flat')),
     count               INTEGER     NOT NULL DEFAULT 0,
     destination_preview TEXT,                        -- preview path from active pattern (spec 015)
     sample_files        TEXT        NOT NULL DEFAULT '[]'  -- JSON array of up to 10 filenames
@@ -983,7 +983,7 @@ CREATE TABLE "inbox_classification_evidence" (
                             REFERENCES inbox_items(id) ON DELETE CASCADE,
     relative_file_path  TEXT        NOT NULL,
     frame_type          TEXT
-                            CHECK (frame_type IN ('light','dark','bias','flat','dark_flat')),
+                            CHECK (frame_type IN ('light','dark','bias','flat')),
     evidence_source     TEXT        NOT NULL DEFAULT 'none'
                             CHECK (evidence_source IN (
                                 'imagetyp_header',
@@ -997,7 +997,7 @@ CREATE TABLE "inbox_classification_evidence" (
     -- until T068 (field-agnostic reclassify) lands. After T068, the frameType
     -- override in inbox_file_overrides supersedes this column.
     manual_override     TEXT
-                            CHECK (manual_override IN ('light','dark','bias','flat','dark_flat')),
+                            CHECK (manual_override IN ('light','dark','bias','flat')),
     -- from migration 0042
     is_master           INTEGER     NOT NULL DEFAULT 0  CHECK (is_master IN (0,1)),
     master_detector     TEXT,
@@ -1011,7 +1011,7 @@ CREATE TABLE "inbox_classifications" (
     result                  TEXT        NOT NULL
                                 CHECK (result IN ('classified', 'unclassified')),
     frame_type              TEXT
-                                CHECK (frame_type IN ('light','dark','bias','flat','dark_flat')),
+                                CHECK (frame_type IN ('light','dark','bias','flat')),
     computed_at             TEXT        NOT NULL,
     content_signature       TEXT        NOT NULL,
     unclassified_file_count INTEGER     NOT NULL DEFAULT 0
@@ -1072,7 +1072,7 @@ CREATE TABLE "inbox_items" (
     group_key           TEXT        NOT NULL DEFAULT '',  -- empty sentinel for legacy rows
     group_label         TEXT,
     frame_type          TEXT
-                            CHECK (frame_type IN ('light','dark','bias','flat','dark_flat')),
+                            CHECK (frame_type IN ('light','dark','bias','flat')),
     file_count          INTEGER     NOT NULL DEFAULT 0,
     discovered_at       TEXT        NOT NULL,
     last_scanned_at     TEXT        NOT NULL,

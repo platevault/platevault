@@ -125,6 +125,16 @@ impl DeviceWatch {
     /// Start polling this host's mount table. Call it inside a Tokio runtime.
     #[must_use]
     pub fn start() -> Self {
+        // An e2e host with a volume table lists the table's devices instead of
+        // the host's mounts (`inventory::e2e_volumes`).
+        #[cfg(feature = "e2e-volumes")]
+        if crate::inventory::e2e_volumes::active() {
+            return Self::start_with(
+                Arc::new(crate::inventory::e2e_volumes::Mounts),
+                Arc::new(OsVolumes),
+                POLL,
+            );
+        }
         Self::start_with(Arc::new(OsMounts::default()), Arc::new(OsVolumes), POLL)
     }
 

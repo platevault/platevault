@@ -1,0 +1,41 @@
+/* Iteration 9C: Calibration. Kind chips (one hue and shape per kind), coverage status icons, wizard. */
+.ck { display: inline-grid; place-items: center; min-width: 22px; height: 22px; font: 700 12px/1 var(--font-ui); color: var(--ckf); background: var(--ckb); flex: none; }
+.ck-d { --ckb: light-dark(#4b3f73, #b9a9f0); --ckf: light-dark(#fff, #1c1533); border-radius: 4px; }
+.ck-f { --ckb: light-dark(#0f6b78, #6cc6d3); --ckf: light-dark(#fff, #07272c); border-radius: 50%; }
+.ck-b { --ckb: light-dark(#6b4a1c, #d9b072); --ckf: light-dark(#fff, #2a1a05); clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%); min-width: 26px; }
+.cst { display: inline-grid; place-items: center; width: 20px; height: 20px; }
+.st-ok { color: light-dark(#2d7650, #52a97f); } .st-warn { color: var(--color-warn); } .st-no { color: var(--color-danger); } .st-none, .st-na { color: var(--color-text-3); }
+.status-raw { color: light-dark(#1d4a8f, #b3d0fa); }
+.frn { display: inline-flex; align-items: center; gap: 4px; } .frn svg { color: var(--color-text-3); }
+.c-st { text-align: center; } th.c-st { text-align: center; }
+.kcell { display: inline-flex; align-items: center; gap: 4px; justify-content: center; min-width: 60px; padding: 2px 4px; border-radius: 6px; border: 0; background: none; cursor: pointer; }
+button.kcell:hover { background: var(--color-selected); } .kcell.dis { cursor: default; opacity: .8; }
+.cov td.notes { text-align: left; } .cov th:last-child { text-align: left; }
+.nts { display: flex; flex-wrap: wrap; gap: 4px 12px; } .nt { display: inline-flex; align-items: center; gap: 6px; font: var(--typography-meta); color: var(--color-text-2); } .nt .ck { min-width: 18px; height: 18px; font-size: 11px; }
+.flbs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.flb .gno { font-style: normal; display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 7px; background: var(--color-ink); color: var(--color-raised); font: 600 10px/1 var(--font-ui); margin-right: 4px; }
+.fbar3 .fbwrap { flex: 1; min-width: 240px; }
+.calpick .menu-item .cst { margin-right: 2px; }
+.calleg .row3 { margin: 4px 0; gap: 8px; }
+.cfl { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.wb3 .gnode { flex-direction: row; align-items: center; gap: 8px; } .wb3 .gnode .cnt3 { margin-left: auto; }
+.mcards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; } .mcards .icard { gap: 8px; }
+.mcards .ic-h .kw { margin-left: auto; }
+.km th, .km td { padding: 4px 8px; }
+.wbgrid.g2 { grid-template-columns: minmax(0, 300px) minmax(0, 1fr); }
+.gtw { max-height: 300px; } .gt .unkeyed { color: var(--color-text-3); }
+.toks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tokc { border: 1px solid var(--color-edge); background: var(--color-raised); border-radius: 10px; height: 22px; padding: 0 8px; font: 12px/1 var(--font-mono, monospace); color: var(--color-text); cursor: pointer; } .tokc:hover { border-color: var(--color-ink); }
+.field.is-invalid .input { border-color: var(--color-danger); box-shadow: 0 0 0 1px var(--color-danger); }
+.ferr { display: inline-flex; align-items: center; gap: 4px; color: var(--color-danger); font: var(--typography-meta); margin-top: 4px; }
+.scriptp { margin-top: 12px; display: grid; gap: 6px; }
+.script { margin: 0; max-height: 170px; overflow: auto; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-sunken, var(--color-selected)); font-size: 12px; line-height: 1.45; white-space: pre; }
+.script.log { max-height: 80px; }
+.chip3 { font: 12px/1 var(--font-mono, monospace); color: var(--color-text-3); }
+.rsteps { display: inline-flex; gap: 10px; flex-wrap: wrap; } .rs { display: inline-flex; align-items: center; gap: 4px; font: var(--typography-meta); } .rs-todo { color: var(--color-text-3); } .rs-done svg { color: light-dark(#2d7650, #52a97f); }
+.cal3p .selbar3 { flex: none; }
+.gt { table-layout: auto; width: max-content; min-width: 100%; } .gt th, .gt td { white-space: nowrap; }
+.cov { width: 100%; } .cov td.notes { min-width: 220px; white-space: normal; }
+.cal3t td { height: 34px; }
+.cal3t { width: 100%; } .cal3t td.c-menu, .cal3t th.c-menu { width: 40px; overflow: visible; text-overflow: clip; }
+.km td:first-child { white-space: nowrap; min-width: 96px; }

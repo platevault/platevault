@@ -13,7 +13,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { Copy, Eye, FolderKanban, PackageCheck, Pencil, Plus } from "lucide-react"
 import { useEffect, useState } from "react"
-import { failureOf, type ProjectLifecycle, type ProjectRow, type ProjectSummary } from "@/api/ipc"
+import { failureOf, PROJECT_LIFECYCLES, type ProjectLifecycle, type ProjectRow, type ProjectSummary } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
@@ -32,7 +32,7 @@ import { isLocked, projectRowsQuery } from "./queries"
 import type { Subject } from "./subjects-field"
 
 /** The State facet's values: Closing reads with Closed, since both are locked and wait on nothing the user does. */
-const STATES = ["open", "closed", "archived"] as const
+export const STATES = PROJECT_LIFECYCLES.filter((lifecycle): lifecycle is Exclude<ProjectLifecycle, "closing"> => lifecycle !== "closing")
 type StateFilter = (typeof STATES)[number] | ""
 
 function stateOf(lifecycle: ProjectLifecycle): (typeof STATES)[number] {

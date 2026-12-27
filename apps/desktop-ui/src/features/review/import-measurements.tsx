@@ -24,7 +24,7 @@ import { DataTable } from "@/components/app/data-table"
 import { ActionError, toast } from "@/components/app/feedback"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
-import { failureMessage } from "@/components/app/run-result"
+import { failureMessage, isConflict } from "@/components/app/run-result"
 import { EMPTY, formatCount, formatExposure, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import type { useReviewWrites } from "./queries"
@@ -183,7 +183,7 @@ export function ImportMeasurementsDialog({ open, onOpenChange, frames, writes, h
     run: async () => {
       const result = await writes.confirmImport(review!.reviewId, resolutions)
       if (result.ok) toast({ message: m.importdlg_attached_summary({ count: result.data.attached.length }), href })
-      else if (result.failure.source === "library" && result.failure.error.code === "conflict") {
+      else if (isConflict(result)) {
         const asset = result.failure.error.identity
         if (asset !== null && rows.some((row) => row.assetId === asset || row.candidates.includes(asset))) setChanged((current) => new Set([...current, asset]))
       }

@@ -17,6 +17,7 @@
  */
 import { type QueryClient, type QueryKey, queryOptions, skipToken, useQuery } from "@tanstack/react-query"
 import { type ActionResult, data, libraryReads, type LibraryArgs, type LibraryCommand, type PlanCriteriaValues, type PlanMoonAvoidance, type RigSelection, type TargetsQuery_Deserialize } from "@/api/ipc"
+import { isConflict } from "@/components/app/run-result"
 import { libraryQuery } from "@/api/query"
 
 /** `libraryQuery` while its arguments are known; until then the query waits and reads nothing. */
@@ -99,11 +100,6 @@ function isTargetRead(key: QueryKey): boolean {
 /** Refresh every read a Targets write can change. */
 export function invalidateTargetReads(client: QueryClient): Promise<void> {
   return client.invalidateQueries({ predicate: (query) => isTargetRead(query.queryKey) })
-}
-
-/** True for the library's stale-revision answer. */
-function isConflict(result: ActionResult<unknown>): boolean {
-  return !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 }
 
 /**

@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use platevault_model::{AppliedStretch, Asset, Availability, LibraryError, ObservationFingerprint};
+use platevault_model::{
+    AppliedStretch, Asset, Availability, LibraryError, ObservationFingerprint, THUMBNAIL_PIPELINE,
+};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 use uuid::Uuid;
@@ -21,8 +23,10 @@ use super::{
     Catalog, Result,
 };
 
-/// A decoded thumbnail as the catalog stores it: 8-bit gray values and, when
-/// any block is fully masked, its mask codes, row-major.
+/// A decoded thumbnail as the catalog stores it: 8-bit `data` (interleaved
+/// when `channels` is 3) and, when any output pixel carries a code, one mask
+/// code per pixel, row-major. `pipeline` is the render pipeline version that
+/// made it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredThumbnail {
     pub asset_id: Uuid,
@@ -34,8 +38,10 @@ pub struct StoredThumbnail {
     pub level: u8,
     pub width: u32,
     pub height: u32,
-    pub gray: Vec<u8>,
-    pub mask: Option<Vec<u8>>,
+    pub channels: u8,
+    pub data: Vec<u8>,
+    pub masks: Option<Vec<u8>>,
+    pub pipeline: u32,
     pub decoded_at: String,
 }
 
@@ -94,7 +100,8 @@ impl Catalog {
     /// one and the asset is neither Retired nor Trashed. Returns whether it was
     /// stored: a source that changed after it was read stores nothing, and a
     /// current row for the same digest and stretch is kept as written by its
-    /// first decode; one under another stretch is replaced.
+    /// first decode; one under another stretch or an earlier render pipeline is
+    /// replaced.
     ///
     /// # Errors
     /// `NotFound` for an unknown asset; `PersistenceFailure`.
@@ -104,8 +111,8 @@ impl Catalog {
         let asset_id = thumbnail.asset_id.to_string();
         let stored = write_txn!(self, |conn| {
             let asset = load_asset(conn, thumbnail.asset_id).await?;
-            let existing: Option<(String, String)> = sqlx::query_as(
-                "SELECT fingerprint, stretch FROM frame_thumbnails \
+            let existing: Option<(String, String, i64)> = sqlx::query_as(
+                "SELECT fingerprint, stretch, pipeline FROM frame_thumbnails \
                  WHERE asset_id = ?1 AND sha256 = ?2",
             )
             .bind(&asset_id)
@@ -113,8 +120,9 @@ impl Catalog {
             .fetch_optional(&mut *conn)
             .await?;
             let kept = match existing {
-                Some((recorded, rendered)) => {
-                    fingerprint_matches(&asset.fingerprint, &from_json(&recorded)?)
+                Some((recorded, rendered, pipeline)) => {
+                    pipeline == i64::from(THUMBNAIL_PIPELINE)
+                        && fingerprint_matches(&asset.fingerprint, &from_json(&recorded)?)
                         && from_json::<AppliedStretch>(&rendered)?
                             .shows(&thumbnail.stretch.request())
                 }
@@ -128,8 +136,9 @@ impl Catalog {
                     .await?;
                 sqlx::query(
                     "INSERT OR REPLACE INTO frame_thumbnails (asset_id, sha256, fingerprint, \
-                     stretch, plane, level, width, height, gray, mask, decoded_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     stretch, plane, level, width, height, channels, data, masks, pipeline, \
+                     decoded_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 )
                 .bind(&asset_id)
                 .bind(&thumbnail.sha256)
@@ -139,8 +148,10 @@ impl Catalog {
                 .bind(i64::from(thumbnail.level))
                 .bind(i64::from(thumbnail.width))
                 .bind(i64::from(thumbnail.height))
-                .bind(thumbnail.gray.as_slice())
-                .bind(thumbnail.mask.as_deref())
+                .bind(i64::from(thumbnail.channels))
+                .bind(thumbnail.data.as_slice())
+                .bind(thumbnail.masks.as_deref())
+                .bind(i64::from(thumbnail.pipeline))
                 .bind(&thumbnail.decoded_at)
                 .execute(&mut *conn)
                 .await?;
@@ -153,9 +164,12 @@ impl Catalog {
     }
 }
 
-/// The thumbnail applies to the asset as recorded now.
+/// The thumbnail applies to the asset as recorded now: its observation is the
+/// recorded one and the current render pipeline made it, so a thumbnail from
+/// an earlier pipeline reads as absent and is decoded again.
 fn current(asset: &Asset, thumbnail: &StoredThumbnail) -> bool {
     !matches!(asset.availability, Availability::Retired | Availability::Trashed)
+        && thumbnail.pipeline == THUMBNAIL_PIPELINE
         && fingerprint_matches(&asset.fingerprint, &thumbnail.fingerprint)
 }
 
@@ -172,8 +186,10 @@ fn thumbnail_from_row(row: &SqliteRow) -> Result<StoredThumbnail> {
         level: u8::try_from(number("level")?).map_err(|_| out_of_range("level"))?,
         width: u32::try_from(number("width")?).map_err(|_| out_of_range("width"))?,
         height: u32::try_from(number("height")?).map_err(|_| out_of_range("height"))?,
-        gray: row.try_get("gray")?,
-        mask: row.try_get("mask")?,
+        channels: u8::try_from(number("channels")?).map_err(|_| out_of_range("channels"))?,
+        data: row.try_get("data")?,
+        masks: row.try_get("masks")?,
+        pipeline: u32::try_from(number("pipeline")?).map_err(|_| out_of_range("pipeline"))?,
         decoded_at: row.try_get("decoded_at")?,
     })
 }

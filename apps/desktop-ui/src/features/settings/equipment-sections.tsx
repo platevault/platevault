@@ -10,14 +10,14 @@
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query"
 import { Inbox } from "lucide-react"
 import { useId } from "react"
-import { type ActionResult, type Band, type FilterRecord, library, type Reducer, type Rig, type Telescope } from "@/api/ipc"
+import { type ActionResult, type Band, BANDS, type FilterRecord, library, type Reducer, type Rig, type Telescope } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { EmptyState } from "@/components/app/feedback"
 import { Section } from "@/components/app/page"
 import { ChoiceListField, NumberField, TextField } from "@/components/app/fields"
-import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { UsedByPreview } from "@/components/app/previews"
 import { ListSection } from "@/components/templates/settings-page"
 import { formatList, numberText, orEmpty } from "@/lib/format"
@@ -28,7 +28,9 @@ import { settingsWrite } from "./queries"
 import { formatValues, parseValues } from "./rig-filter-text"
 import { rigLink } from "./rig-history"
 
-const BANDS: readonly Band[] = ["L", "R", "G", "B", "Ha", "SII", "OIII"]
+/** The most characters a filter's name takes: the library refuses a longer one (`MAX_FILTER_NAME_CHARS`). */
+export const FILTER_NAME_MAX = 24
+
 
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
 
@@ -165,14 +167,15 @@ export function TelescopeDialog({ record, gone, open, onOpenChange }: DialogProp
     )
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={record ? m.settings_edit_title({ name: record.name }) : m.equipment_add_telescope()}
-      confirm={{ id: "save-telescope", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), TELESCOPE_PATHS) }}
+      confirm={{ id: "save-telescope", label, kind: "primary", run: () => refusing(save(), TELESCOPE_PATHS) }}
     >
       {gone && record ? <DeletedElsewhere name={record.name} /> : null}
-      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
-      <NumberField label={m.equipment_native_focal_length()} min={1} step={1} value={values.focalLengthMm} onChange={(focalLengthMm) => set({ focalLengthMm })} error={shown(errors, "focalLengthMm")} />
+      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} autoFocus />
+      <NumberField label={m.equipment_native_focal_length()} min={1} step={1} value={values.focalLengthMm} onChange={(focalLengthMm) => set({ focalLengthMm })} field="focalLengthMm" error={shown(errors, "focalLengthMm")} />
     </FormDialog>
   )
 }
@@ -227,14 +230,15 @@ export function ReducerDialog({ record, gone, open, onOpenChange }: DialogProps<
     )
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={record ? m.settings_edit_title({ name: record.name }) : m.equipment_add_reducer()}
-      confirm={{ id: "save-reducer", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), REDUCER_PATHS) }}
+      confirm={{ id: "save-reducer", label, kind: "primary", run: () => refusing(save(), REDUCER_PATHS) }}
     >
       {gone && record ? <DeletedElsewhere name={record.name} /> : null}
-      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
-      <NumberField label={m.equipment_reducer_field()} min={0.2} max={3} step={0.01} value={values.factor} onChange={(factor) => set({ factor })} error={shown(errors, "factor")} />
+      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} autoFocus />
+      <NumberField label={m.equipment_reducer_field()} min={0.2} max={3} step={0.01} value={values.factor} onChange={(factor) => set({ factor })} field="factor" error={shown(errors, "factor")} />
     </FormDialog>
   )
 }
@@ -260,12 +264,18 @@ interface FilterDraft {
 const FILTER_FIELDS = ["name", "matchValues", "bands"] as const satisfies readonly (keyof FilterDraft)[]
 const FILTER_PATHS: FieldPaths<keyof FilterDraft> = { name: "name", matchValues: "matchValues", bands: "bands" }
 
-const filterDraftOf = (f: FilterRecord | null): FilterDraft => ({ createId: f ? null : crypto.randomUUID(), name: f?.name ?? "", matchValues: f ? formatValues(f.matchValues) : "", bands: f ? [...f.bands] : [] })
+/** A new filter may start from a FILTER value the user is mapping: its name and matched value. */
+const filterDraftOf = (f: FilterRecord | null, from?: string): FilterDraft => ({
+  createId: f ? null : crypto.randomUUID(),
+  name: f?.name ?? from?.slice(0, FILTER_NAME_MAX) ?? "",
+  matchValues: f ? formatValues(f.matchValues) : from ? formatValues([from]) : "",
+  bands: f ? [...f.bands] : [],
+})
 
-export function FilterDialog({ record, gone, open, onOpenChange }: DialogProps<FilterRecord>) {
+export function FilterDialog({ record, gone, open, onOpenChange, from }: DialogProps<FilterRecord> & { from?: string }) {
   const m = useMessages()
   const client = useQueryClient()
-  const { values, set, shown, refusing } = useDialogForm<FilterDraft>(open, () => filterDraftOf(record))
+  const { values, set, shown, refusing } = useDialogForm<FilterDraft>(open, () => filterDraftOf(record, from))
   const held = useHeldSave<FilterDraft, RecordAt, FilterRecord>(() => ({ draft: values, at: { id: record?.id ?? values.createId, revision: record?.revision ?? null } }))
   const label = m.settings_save()
   const errors = { name: values.name.trim() ? undefined : m.settings_name_required(), bands: values.bands.length > 0 ? undefined : m.equipment_pick_band() }
@@ -291,15 +301,16 @@ export function FilterDialog({ record, gone, open, onOpenChange }: DialogProps<F
     )
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={record ? m.settings_edit_title({ name: record.name }) : m.equipment_add_filter()}
-      confirm={{ id: "save-filter", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), FILTER_PATHS) }}
+      confirm={{ id: "save-filter", label, kind: "primary", run: () => refusing(save(), FILTER_PATHS) }}
     >
       {gone && record ? <DeletedElsewhere name={record.name} /> : null}
-      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
-      <TextField label={m.equipment_matches_filter()} placeholder={m.equipment_matches_example()} value={values.matchValues} onChange={(matchValues) => set({ matchValues })} error={shown(errors, "matchValues")} />
-      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} onChange={(bands) => set({ bands })} error={shown(errors, "bands")} />
+      <TextField label={m.equipment_name()} value={values.name} onChange={(name) => set({ name })} maxLength={FILTER_NAME_MAX} field="name" error={shown(errors, "name")} autoFocus />
+      <TextField label={m.equipment_matches_filter()} placeholder={m.equipment_matches_example()} value={values.matchValues} onChange={(matchValues) => set({ matchValues })} field="matchValues" error={shown(errors, "matchValues")} />
+      <ChoiceListField<Band> label={m.equipment_bands()} value={values.bands} options={BANDS.map((band) => ({ value: band, label: band }))} onChange={(bands) => set({ bands })} field="bands" error={shown(errors, "bands")} />
     </FormDialog>
   )
 }

@@ -13,6 +13,7 @@ import type {
   ErrorResponse,
   FramePreview_Serialize,
   FrameStars_Serialize,
+  FrameZone,
   ImportedValue,
   ImportReview_Serialize,
   ImportRow_Serialize,
@@ -74,6 +75,8 @@ export function asset(n: number, quality: Quality): Asset_Serialize {
     mechanicalRotationDeg: null,
     focalLengthMm: 530,
     pixelSizeUm: 3.76,
+    // The first frame's gain came from its file name (keyword matching), not its header.
+    pathSourced: n === 1 ? ["gain" as const] : [],
   }
   return {
     id: `asset-${n}`,
@@ -126,7 +129,12 @@ function frame(a: Asset_Serialize, fwhm: number | null): ReviewFrame_Serialize {
   }
 }
 
-function tile(level: number, x: number, y: number, width: number, height: number): PreviewTile {
+function tile(level: number, x: number, y: number, width: number, height: number, colour = false): PreviewTile {
+  if (colour) {
+    // Interleaved R, G, B; the first pixel carries the saturated code.
+    const rgb = btoa("\u0060\u0040\u0020".repeat(width * height))
+    return { ...tile(level, x, y, width, height), channels: 3, data: rgb, masks: btoa(`\u0005${"\u0000".repeat(width * height - 1)}`) }
+  }
   const gray = btoa("\u0060".repeat(width * height))
   return {
     plane: 0,
@@ -136,8 +144,9 @@ function tile(level: number, x: number, y: number, width: number, height: number
     width,
     height,
     appliedStretch: { kind: "auto", black: 0, white: 65535, shadows: 0.02, midtones: 0.2, highlights: 1 },
-    gray,
-    mask: null,
+    channels: 1,
+    data: gray,
+    masks: null,
   }
 }
 
@@ -289,6 +298,8 @@ export interface ReviewHost {
   finishRun: () => void
   /** What `library_pick_file` answers: the chosen file, or null when the user cancels the picker. */
   picked: NativePathWire | null
+  /** While true, every frame is an RGGB mosaic and tiles come back as colour tiles on the half-size colour grid. */
+  colour: boolean
   /** The proposal `pix_review_import` stores and answers, built from the scope it is asked about unless a test sets it. */
   importReview: ImportReview_Serialize | null
   /** While set, `pix_review_import` answers once it settles, as a slow read of the export would. */
@@ -337,6 +348,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
           ? host.openHold.then(() => answer(command, payload))
           : answer(command, payload),
     picked: wirePath(IMPORT_CSV),
+    colour: false,
     importReview: null,
     importHold: null,
   }
@@ -426,7 +438,7 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         return assets.map((assetId): ThumbnailEntry_Serialize => {
           const f = host.frames.find((x) => x.asset.id === assetId)!
           if (f.asset.availability !== "available") return { assetId, state: "unavailable", reason: f.asset.availability }
-          return { assetId, state: "ready", thumbnail: { assetId, sha256: f.asset.fingerprint.contentSha256!, fingerprint: f.asset.fingerprint, image: tile(3, 0, 0, 4, 3), decodedAt: "2026-10-13T08:00:00Z" } }
+          return { assetId, state: "ready", thumbnail: { assetId, sha256: f.asset.fingerprint.contentSha256!, fingerprint: f.asset.fingerprint, image: tile(3, 0, 0, 4, 3, host.colour), decodedAt: "2026-10-13T08:00:00Z" } }
         })
       }
       case "pix_open_frame": {
@@ -442,14 +454,14 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
           scaling: { zero: 32768, scale: 1 },
           blank: null,
           saturation: { level: 65535, source: "type_maximum" },
-          planes: [{ index: 0, basis: { kind: "mono" }, masks: { nan: 3, posInf: 0, negInf: 0, blank: 5, saturated: 12 }, statistics: { valid: 1079980, min: 0, max: 60000, median: 1500, mad: 200, histogram: [900,5000,40000,200000,500000,300000,30000,4000,900,80,20,5] } }],
+          planes: [{ index: 0, basis: host.colour ? { kind: "cfa_mosaic", pattern: "RGGB", xOffset: null, yOffset: null, rowOrder: null, source: "bayerpat_keyword" } : { kind: "mono" }, masks: { nan: 3, posInf: 0, negInf: 0, blank: 5, saturated: 12 }, statistics: { valid: 1079980, min: 0, max: 60000, median: 1500, mad: 200, histogram: [900,5000,40000,200000,500000,300000,30000,4000,900,80,20,5] } }],
           matchesRecord: true,
         }
         return preview
       }
       case "pix_preview_tile": {
         const { level, x, y, width, height } = args as { level: number; x: number; y: number; width: number; height: number }
-        return tile(level, x, y, width, height)
+        return tile(level, x, y, width, height, host.colour)
       }
       case "pix_frame_stars": {
         const { assetId } = args as { assetId: string }
@@ -457,6 +469,12 @@ export function reviewHost({ count = 6, marked = 0 }: { count?: number; marked?:
         const measured = state.state === "cached"
         const stars: FrameStars_Serialize = { assetId, state, measurementId: measured ? `measurement-${assetId}` : null, stars: measured ? structuredClone(host.stars) : [] }
         return Promise.resolve(host.starsHold).then(() => stars)
+      }
+      case "pix_frame_tiles": {
+        // The corner grid's zone summaries; this host keeps none, so every zone reads no stars.
+        const { assetId, zones } = args as { assetId: string; zones: FrameZone[] }
+        const tiles = zones.map((zone) => ({ zone, stars: [], fittedCount: 0, fwhmPx: null, eccentricity: null, hfrPx: null, background: null, angleDeg: null }))
+        return Promise.resolve({ assetId, measurementId: null, tiles })
       }
       case "pix_star_cutouts": {
         const { assetId, measurementId, star, sha256 } = args as { assetId: string; measurementId: string; star: number; sha256: string }

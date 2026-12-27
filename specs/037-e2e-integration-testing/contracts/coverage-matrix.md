@@ -789,3 +789,23 @@ legacy files, 42 tests). Each row's "Preserve" flips to "Superseded by
 `<journey>`" in the PR that adds the replacing journey, with the journey name
 and the legacy test it covers; `qnv6v` may delete a legacy suite only when its row
 says so.
+
+## After the cutover (ADR 0013) — 2026-12-24
+
+[ADR 0013](../../../docs/adr/0013-drop-legacy-app.md) fixes the order: the default
+application switches to the rebuilt shell, at least one release candidate ships
+with it, and only then are the legacy frontend and Rust deleted. This matrix
+follows that order.
+
+- Until the switch, the dispositions in "Rebuild cutover dispositions" stand.
+- A legacy suite is deleted only when its row reads "Superseded by `<journey>`".
+  A row that still reads Preserve blocks the delete of that suite.
+- The re-homing beads are astro_plan-jpak2.4 to astro_plan-jpak2.7. Each flips the
+  rows of the suites it covers in the PR that adds the replacing journey.
+- Infrastructure rows move with the harness. They are not re-homed as product
+  requirements.
+- After the delete, `crates/e2e-tests/tests/library_rebuild_journeys.rs` and the
+  other rebuilt-surface tests are the only real-UI journeys. The legacy rows stay
+  in this file as history, marked Superseded or Infrastructure.
+- `docs/development/frontend-requirement-map.md` maps the UI requirements of specs
+  063 to 072 to their surfaces and validators.

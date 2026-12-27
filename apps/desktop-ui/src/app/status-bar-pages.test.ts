@@ -24,7 +24,7 @@ const view = (issues: Issue[], rows = 0): IssueView => {
     if (hit) hit.count += 1
     else pages.push({ severity: i.severity, page: i.page, count: 1, rows })
   }
-  return { issues, dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages }
+  return { issues, dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages, pageRows: [] }
 }
 
 describe("counterPages on the Sessions page", () => {
@@ -44,6 +44,12 @@ describe("counterPages on the Sessions page", () => {
     expect(pages.map((p) => p.link.search)).toEqual([{ issues: "with-issues", severity: "warning", library: "1" }, { filter: "needs-target" }, { filter: "needs-calibration" }])
     expect(pages[0]?.label).toBe(m.status_bar_issue_page({ page: m.nav_sessions(), count: "6" }))
     expect(pages[1]?.label).toBe(m.status_bar_issue_page({ page: m.status_bar_page_in({ area: m.nav_sessions(), page: m.sessions_filter_needs_target() }), count: "2" }))
+  })
+
+  it("opens the Duplicates filter for the library's Duplicates issue, not an issues list no session is on (F-35)", () => {
+    const v = view([library("duplicates", "warning", 3)])
+    const pages = counterPages(m, v, "warning", () => true)
+    expect(pages.map((p) => p.link)).toEqual([{ to: "/sessions", search: { filter: "duplicates" } }])
   })
 
   it("offers the combined entry and per-severity fallback links when library and session issues share Sessions (J38 S2)", () => {

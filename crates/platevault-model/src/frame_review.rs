@@ -21,6 +21,11 @@ use crate::{
 pub const MAX_TILE_SIDE: u32 = 1024;
 /// Largest preview level; level k averages 2^k blocks.
 pub const MAX_TILE_LEVEL: u8 = 8;
+/// Longest side of a thumbnail, in rendered samples.
+pub const THUMBNAIL_SIDE: u32 = 256;
+/// Version of the thumbnail render pipeline. A cached thumbnail made by an
+/// earlier version is decoded again once (PIX-FR-30): 2 added the colour tile.
+pub const THUMBNAIL_PIPELINE: u32 = 2;
 /// Largest sample readout side.
 pub const MAX_SAMPLE_SIDE: u32 = 64;
 /// Smallest comparison region side.
@@ -160,6 +165,8 @@ impl<'de> Deserialize<'de> for StoredNumber {
 /// Unavailable-value and failure reasons used on the wire.
 pub mod reasons {
     pub const NO_FITTED_STARS: &str = "no_fitted_stars";
+    /// On a measured star count: more candidates were found than were kept, so the count is a floor.
+    pub const STARS_CAPPED: &str = "stars_capped";
     pub const CFA_STAR_METRICS_UNQUALIFIED: &str = "cfa_star_metrics_unqualified";
     pub const MULTICHANNEL_UNQUALIFIED: &str = "multichannel_unqualified";
     pub const UNSUPPORTED_FORMAT: &str = "unsupported_format";

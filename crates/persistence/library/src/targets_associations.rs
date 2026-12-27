@@ -3,18 +3,20 @@
 
 //! Targets, equipment and session associations.
 
+use platevault_model::ActivitySubject;
 use sqlx::Connection;
 
+use super::settings_activity::insert_created;
+
 use super::{
-    check_expected_sessions, confirm_one, import, load_association, load_equipment,
+    check_expected_sessions, confirm_one, import, kind_text, load_association, load_equipment,
     load_session_row, load_target, member_basis, next_counter, next_revision, now, parse_uuid,
-    record_suggestion, regroup_sessions, require_subject, revision, rigs, settings_audit,
-    targets_in_cone, to_json, upsert_association, upsert_equipment, upsert_target, user_owned,
-    validate_equipment, validate_target, Association, AssociationKind, AssociationState, BTreeMap,
-    BTreeSet, Catalog, Cause, Equipment, EvidenceItem, ExpectedSession, Grouping, LibraryError,
-    Provenance, Result, Revision, SessionLineage, SessionWrite, SqliteConnection,
-    SuggestedAssociation, TargetCandidate, TargetCone, TargetRecord, Uuid,
-    ASSESSMENT_CONFLICT_RULE, MAX_PAGE,
+    record_suggestion, regroup_sessions, revision, rigs, settings_audit, targets_in_cone, to_json,
+    upsert_association, upsert_equipment, upsert_target, user_owned, validate_equipment,
+    validate_target, Association, AssociationKind, AssociationState, BTreeMap, BTreeSet, Catalog,
+    Cause, Equipment, EvidenceItem, ExpectedSession, Grouping, LibraryError, Provenance, Result,
+    Revision, SessionLineage, SessionWrite, SqliteConnection, SuggestedAssociation,
+    TargetCandidate, TargetCone, TargetRecord, Uuid, ASSESSMENT_CONFLICT_RULE, MAX_PAGE,
 };
 
 impl Catalog {
@@ -378,7 +380,14 @@ impl Catalog {
         write: SessionWrite<'_>,
     ) -> Result<Vec<Association>> {
         let confirmed = write_txn!(self, |conn| {
-            require_subject(conn, kind, subject).await?;
+            let (action, label) = match kind {
+                AssociationKind::Target => {
+                    ("target_confirm", load_target(conn, subject).await?.candidate.designation)
+                }
+                AssociationKind::Equipment => {
+                    ("rig_confirm", load_equipment(conn, subject).await?.name)
+                }
+            };
             let sessions = check_expected_sessions(conn, expected).await?;
             for session in expected {
                 import::guard_session_write(conn, session.session_id, write).await?;
@@ -388,8 +397,17 @@ impl Catalog {
             for session in &sessions {
                 confirmed.push(confirm_one(conn, session, kind, subject, &updated_at).await?);
             }
-            confirmed
+            // One row per decision (FR-130), written with it.
+            let row = insert_created(
+                conn,
+                action,
+                ActivitySubject { kind: kind_text(kind).into(), id: Some(subject), label },
+            )
+            .await?;
+            (confirmed, row)
         });
+        let (confirmed, row) = confirmed;
+        self.announce_edit(Some(&row));
         Ok(confirmed)
     }
 }

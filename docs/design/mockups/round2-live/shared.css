@@ -1,0 +1,72 @@
+/* Iteration 9A: shared menu, Target selector, filter bar */
+.shmenu .menu-item .lbl { flex: 1; text-align: left; }
+.shmenu .menu-item .meta { display: inline-flex; align-items: center; }
+.shmenu .menu-label { display: flex; align-items: center; gap: 6px; }
+.shk { font: var(--typography-data); min-width: 18px; }
+.shkl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; align-items: center; }
+.shkl dt { margin: 0; } .shkl dd { margin: 0; }
+.tsel { position: relative; display: block; min-width: 0; }
+.tsel-field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: var(--size-control); height: auto; padding-top: 2px; padding-bottom: 2px; }
+.tsel-field input { flex: 1; min-width: 90px; border: 0; background: none; outline: none; color: inherit; font: inherit; }
+.tsel-pop, .fbpop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 45; min-width: 280px; padding: 4px; border: 1px solid var(--color-line); border-radius: var(--rounded-lg); background: var(--color-raised); box-shadow: var(--shadow-pop); }
+.tres-grp { padding: 6px 8px 2px; font: var(--typography-label); color: var(--color-text-3); }
+.tres.active { background: var(--color-selected); }
+.pvfb { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fbwrap { position: relative; flex: 1 1 320px; min-width: 240px; max-width: 640px; }
+.fbfield { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: var(--size-control); height: auto; padding-top: 2px; padding-bottom: 2px; }
+.fbfield input { flex: 1; min-width: 120px; border: 0; background: none; outline: none; color: inherit; font: inherit; }
+.fbpop .tres { grid-template-columns: minmax(0, 1fr) auto; }
+.tsel .tres { grid-template-columns: 90px minmax(0, 1fr) auto; }
+.tok-pend { border-style: dashed; padding-right: 8px; }
+.tok-text { cursor: pointer; }
+.tres[aria-disabled="true"] { opacity: .5; }
+
+/* ONE table alignment rule (9A): text left, numbers right, icons and status centred in fixed-width columns, no centred free text.
+   Classes: .num = number (right). .c-ico = icon or status glyph column (centred, give it a width). Everything else is left. */
+.tbl th, .tbl td { text-align: left; }
+.tbl th.num, .tbl td.num { text-align: right; }
+.tbl th.c-ico, .tbl td.c-ico, .tbl th.c-check, .tbl td.c-check, .tbl th.c-menu, .tbl td.c-menu { text-align: center; }
+.tbl td.c-ico > *, .tbl td.c-ico .row-flex { justify-content: center; }
+.tbl th.c-ico { width: 56px; }
+.tbl .c-ev, .tbl .c-ev .evs { text-align: left; }
+.tbl.mx td, .tbl.mx th, .mx td, .mx th, .mx3 th.num, .mx3 td.num { text-align: left; }
+.mx td.num, .mx th.num, .mx3 th.num, .mx3 td.num { text-align: right; }
+.mx td.c-ico, .mx th.c-ico { text-align: center; }
+/* Session detail (9A) */
+.stepper9 { display: flex; align-items: center; gap: 12px; padding: 8px 24px; border-bottom: 1px solid var(--color-line); flex-wrap: wrap; }
+.stepper9 ol { display: flex; gap: 0; margin: 0; padding: 0; list-style: none; flex: 1; min-width: 0; flex-wrap: wrap; }
+.stepper9 li { display: flex; align-items: center; }
+.stepper9 li + li::before { content: ''; width: 24px; height: 1px; background: var(--color-edge); margin: 0 6px; }
+.stepper9 li button { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 6px; border-radius: 6px; cursor: pointer; color: var(--color-text); text-align: left; }
+.stepper9 li button:hover { background: var(--color-hover); }
+.stepper9 .dot { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--color-edge); font: var(--typography-label); flex: none; }
+.stepper9 .st-ok .dot { background: var(--color-ink); color: var(--color-on-ink); border-color: var(--color-ink); }
+.stepper9 .st-bad .dot, .stepper9 .st-warn .dot { border-color: var(--color-warn); color: var(--color-warn); }
+.stepper9 .lb { display: flex; flex-direction: column; line-height: 1.2; }
+.stepper9 .lb .t-meta { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpick9 { margin-top: 8px; max-width: 360px; }
+.warn-t { color: var(--color-warn); }
+.chip-n { font: var(--typography-label); color: var(--color-text-3); }
+.fview9 { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 16px; margin: 6px 0 8px; align-items: start; }
+.fbig { position: relative; border: 1px solid var(--color-line); border-radius: 6px; overflow: hidden; background: #0c1018; aspect-ratio: 3 / 2; }
+.fbig .ftile { width: 100%; height: 100%; display: block; }
+.fbadge { position: absolute; left: 8px; top: 8px; display: inline-flex; gap: 4px; align-items: center; padding: 2px 8px; border-radius: 10px; background: rgba(12,16,24,.8); color: #e8eefc; font: var(--typography-label); }
+.fbadge.bad { color: #ffb067; }
+.fdet { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fstrip9 { display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px 8px; }
+.fth { position: relative; flex: none; width: 68px; height: 48px; padding: 1px; border: 2px solid transparent; border-radius: 6px; background: none; cursor: pointer; overflow: hidden; }
+.fth .ftile { width: 100%; height: 100%; display: block; border-radius: 4px; }
+.fth.on { border-color: var(--color-ink); }
+.fth.bad .ftile { opacity: .55; }
+.fth .fn { position: absolute; left: 4px; bottom: 2px; font: var(--typography-meta); color: #e8eefc; text-shadow: 0 0 3px #000; }
+.fth .fx { position: absolute; right: 3px; top: 3px; color: #ffb067; display: inline-flex; }
+.flist9 { margin-top: 4px; } .flist9 summary { cursor: pointer; display: inline-flex; gap: 6px; align-items: center; font: var(--typography-label); color: var(--color-text-2); padding: 2px 0; }
+.dkw > span { max-width: 100%; }
+/* session rows */
+.src-ico { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--color-text-3); }
+.src-ico.warn { color: var(--color-warn); }
+.tcell { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.gwarn { display: inline-flex; align-items: center; gap: 4px; color: var(--color-warn); font: var(--typography-label); }
+/* iteration 11: a shared-menu item with a second line (details under the name) grows to fit instead of overlapping the next item */
+.shmenu .menu-item { height: auto; min-height: var(--size-control); padding-top: 4px; padding-bottom: 4px; }
+.shmenu .menu-item .lbl { min-width: 0; line-height: 16px; }

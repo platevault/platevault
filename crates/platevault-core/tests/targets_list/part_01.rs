@@ -781,6 +781,7 @@ async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let esprit = rig(&library).await;
     let ha = RigFilter {
+        passbands: vec![],
         id: Uuid::new_v4(),
         name: "Ha".into(),
         match_values: vec!["Ha".into()],
@@ -964,6 +965,12 @@ async fn rows_carry_altitude_samples_across_the_night() {
     assert!((2.8..=3.9).contains(&lowest), "{lowest}");
     assert!(row(&page, andromeda).max_altitude_deg.unwrap() <= highest + 0.1);
     assert_eq!(row(&page, unknown).altitude_samples_deg, Vec::<f64>::new());
+    // The Moon penalty series sits on the same instants as the altitude samples.
+    let series = row(&page, andromeda).moon_penalty.as_ref().unwrap();
+    assert_eq!(series.samples.len(), ALTITUDE_SAMPLES);
+    assert_eq!(series.night_start_utc, basis.night_start_utc);
+    assert_eq!(series.night_end_utc, basis.night_end_utc);
+    assert!(row(&page, unknown).moon_penalty.is_none());
 }
 
 /// PLAN-TGT-FR-07: the page carries the night's darkness window at the

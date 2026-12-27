@@ -1,0 +1,13 @@
+import { createRequire } from 'module';
+const require = createRequire('/local/home/sjors/.cache/development/npm/_npx/b49c9934802ea985/node_modules/');
+const { chromium } = require('playwright-core');
+const browser = await chromium.launch({ executablePath: '/home/sjors/.kiro/crew/browser-harness/chromium/154.0.8037.0/chrome-linux-arm64/chrome', args: ['--no-sandbox'] });
+const p = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+p.on('pageerror', (e) => console.log('pageerror', e.message));
+await p.goto('http://127.0.0.1:5189/#/session/condensed/s1'); await p.waitForTimeout(500);
+const st = () => p.evaluate(() => ({ sel: document.querySelectorAll('#sec-frames tbody tr.is-selected').length, act: document.activeElement.tagName + '.' + document.activeElement.className, tab: document.querySelector('[role=tab][aria-selected=true]').innerText, fr: document.querySelector('.fdh b').innerText }));
+await p.locator('#sec-frames tbody tr:nth-child(1)').focus(); console.log(await st());
+await p.keyboard.press(' '); console.log('after space', await st());
+await p.click('[data-a=s11tab][data-arg=graphs]'); await p.locator('.cpt >> nth=1').dispatchEvent('click'); await p.click('[data-a=s11tab][data-arg=details]'); await p.locator('#sec-frames tbody tr:nth-child(1)').focus(); await p.keyboard.press(' '); await p.keyboard.press(' '); console.log('after space 2', await st());
+await p.evaluate(() => document.addEventListener('dblclick', (e) => console.log('DBL', e.target.tagName, e.target.isConnected, !!e.target.closest('[data-open]')), true)); p.on('console', (m) => console.log(m.text())); await p.dblclick('#sec-frames tbody tr:nth-child(4) td:nth-child(2)'); await p.waitForTimeout(300); console.log('after dbl', await st());
+await browser.close();

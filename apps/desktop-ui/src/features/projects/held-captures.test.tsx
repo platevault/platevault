@@ -81,7 +81,7 @@ function host(opts: { failTargets?: boolean; failSetFrames?: (n: number) => bool
     calls.push({ command, args: fields })
     switch (command) {
       case "library_issues":
-        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [] }
+        return { issues: [], dismissed: [], counts: { danger: 0, warning: 0, info: 0 }, pages: [], pageRows: [] }
       case "library_list_locations":
       case "library_list_operations":
       case "project_previous_items":

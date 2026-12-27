@@ -19,7 +19,7 @@ import { Section } from "@/components/app/page"
 import { formatDate } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { nameText, pathText } from "@/lib/path-text"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 
 /** The capture day of a version as `YYYY-MM-DD`, or null when it records none. */
 function captureDay(version: AdoptedMaster_Serialize): string | null {
@@ -57,7 +57,7 @@ export function MasterVersions({ masterId }: { masterId: string }) {
         getRowId={(v) => v.id}
         rowLabel={(v) => nameText(v.relativePath)}
         loading={versions.isPending}
-        error={versions.error ? { message: readError(m, versions.error), onRetry: () => void versions.refetch() } : undefined}
+        error={versions.error ? { message: readFailureText(m, versions.error), onRetry: () => void versions.refetch() } : undefined}
         empty={m.calibration_versions_empty()}
       />
     </Section>

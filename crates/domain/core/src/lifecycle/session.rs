@@ -18,27 +18,7 @@ use specta::Type;
 use crate::ids::{EntityId, Timestamp};
 use crate::lifecycle::provenance::ProvenancedValue;
 
-/// Calibration frame kind.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    Type,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum CalibrationKind {
-    Dark,
-    Flat,
-    Bias,
-}
+pub use metadata_core::CalibrationKind;
 
 /// Geographic observer location at acquisition time. Carried as
 /// `ProvenancedValue<ObserverLocation>` on `AcquisitionSession` (R-Obs).
