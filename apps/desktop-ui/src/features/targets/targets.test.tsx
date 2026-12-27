@@ -1167,3 +1167,42 @@ describe("Targets planning site", () => {
     TEST_MS,
   )
 })
+
+describe("Targets add-site overlay (ge420, F-19)", () => {
+  const addSiteName = `${m.tonight_add_site()}…`
+  const noSites = { sites: [], defaultSiteId: null, settingsRevision: 5 }
+
+  it(
+    "opens the add-site overlay from the empty planning-site control, staying on /targets",
+    async () => {
+      const user = userEvent.setup()
+      host({ planning_target_rows: () => targetsPage([row(M31)]), planning_list_sites: () => noSites })
+      const { history } = renderAt("/targets")
+      await user.click(await screen.findByRole("button", { name: addSiteName }))
+      expect(await screen.findByRole("dialog", { name: m.tonight_add_site() })).toBeInTheDocument()
+      expect(history.location.pathname).toBe("/targets")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens the add-site overlay from the plan reminders notice (no default site), staying on /targets",
+    async () => {
+      const user = userEvent.setup()
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_list_sites: () => ({ sites: [saved], defaultSiteId: null, settingsRevision: 5 }),
+        planning_review_plan_calendar_export: () => planReview([{ targetId: "t-m31", designation: "M 31" }], [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])]),
+        planning_review_reminders: (args) => reminderReview((args.reminder as { targetId: string }).targetId),
+      })
+      const { history } = renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+      await user.click(await within(dialog).findByRole("button", { name: addSiteName }))
+      expect(await screen.findByRole("dialog", { name: m.tonight_add_site() })).toBeInTheDocument()
+      expect(history.location.pathname).toBe("/targets")
+    },
+    TEST_MS,
+  )
+})
