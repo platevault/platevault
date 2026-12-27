@@ -320,11 +320,37 @@ jobs:
           path: ${{ runner.temp }}/eslintcache
           key: eslint-v1-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/eslint.config.js', 'apps/desktop/eslint-rules/**', 'apps/desktop/tsconfig*.json', 'scripts/check-eslint-baseline.mjs') }}-${{ github.run_id }}
 
+  # Spec 073 EQB-SC-01 (astro_plan-5rohm): 5 000 sessions browse in under 500 ms.
+  # The budget is for a release build, so the test is #[ignore]d under
+  # debug_assertions (crates/persistence/library/src/sessions_browse/tests.rs) and
+  # no debug lane measures it. `--no-tests=fail` makes a renamed test fail the job
+  # instead of passing with nothing run; `--retries 0` keeps a slow run from being
+  # retried into a pass.
+  browse-timing:
+    name: Release browse timing (EQB-SC-01)
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-browse-timing-v1
+          tools: nextest
+      - name: five_thousand_sessions_browse_within_500_ms (release)
+        run: >-
+          cargo nextest run --release -p persistence_library
+          --profile ci --retries 0 --no-tests=fail --no-capture
+          -E 'test(five_thousand_sessions_browse_within_500_ms)'
+
   # The one gate of the tier. It fails unless every job above succeeded; only
   # the smoke call may be skipped, and only when the caller turned it off.
   heavy-gate:
     if: ${{ always() }}
-    needs: [release-check, mcp-bridge, perf-gate, clippy-full, exhaustive-tests, eslint-full, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke]
+    needs: [release-check, mcp-bridge, perf-gate, clippy-full, exhaustive-tests, eslint-full, ui-e2e, ui-e2e-desktop-ui, real-ui-smoke, browse-timing]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

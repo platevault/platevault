@@ -243,37 +243,60 @@ where
 pub async fn session_quality_states(
     conn: &mut SqliteConnection,
 ) -> Result<(HashMap<Uuid, HashSet<Quality>>, HashMap<Uuid, HashSet<Quality>>)> {
+    // The briefs `load_copies` would read, in one pass with their session. Only
+    // a capture with several copies, a decision or a measurement record needs a
+    // full read; any other is Unreviewed (see `copy_ids_needing_quality`).
     let rows = sqlx::query(
-        "SELECT id, session_id FROM assets WHERE session_id IS NOT NULL \
-         AND availability <> 'retired'",
+        "SELECT a.id, a.location_id, a.availability, a.content_sha256, a.last_observed_at, \
+         a.session_id, l.availability AS location_availability, \
+         l.lifecycle AS location_lifecycle \
+         FROM assets a JOIN locations l ON l.id = a.location_id \
+         WHERE a.session_id IS NOT NULL AND a.availability <> 'retired' ORDER BY a.id",
     )
     .fetch_all(&mut *conn)
     .await?;
     let mut session_of = HashMap::with_capacity(rows.len());
+    let mut briefs: Vec<CopyBrief> = Vec::with_capacity(rows.len());
     for row in &rows {
-        let id = parse_uuid(&row.try_get::<String, _>("id")?)?;
-        session_of.insert(id, parse_uuid(&row.try_get::<String, _>("session_id")?)?);
+        let brief = CopyBrief::from_row(row)?;
+        session_of.insert(brief.id, parse_uuid(&row.try_get::<String, _>("session_id")?)?);
+        briefs.push(brief);
     }
-    let ids: BTreeSet<Uuid> = session_of.keys().copied().collect();
-    let assets: Vec<Asset> = load_copies(conn, &ids).await?;
-    let (key_of, copies) = logical_captures(conn, &assets).await?;
+    let (key_of, copies) = logical_captures(conn, &briefs).await?;
+    let view =
+        CaptureView { key_of, copies, candidates: BTreeSet::new(), provisional: HashMap::new() };
+    let needed = view.copy_ids_needing_quality(conn).await?;
+    let full: HashMap<Uuid, Asset> = load_copies::<Asset>(conn, &needed)
+        .await?
+        .into_iter()
+        .map(|asset| (asset.id, asset))
+        .collect();
     let mut quality_of: HashMap<&str, ApplicableQuality> = HashMap::new();
     let (mut live, mut trashed): (HashMap<Uuid, HashSet<Quality>>, HashMap<_, _>) =
         (HashMap::new(), HashMap::new());
-    for asset in &assets {
-        let key = key_of.get(&asset.id).map_or("", String::as_str);
+    for brief in &briefs {
+        let key = view.key(brief);
         let quality = *quality_of.entry(key).or_insert_with(|| {
-            capture_quality(
-                &copies.get(key).map_or_default(|found| found.iter().collect::<Vec<_>>()),
-            )
+            let found: Vec<&Asset> = view
+                .copies
+                .get(key)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| full.get(&c.id))
+                .collect();
+            if found.is_empty() {
+                ApplicableQuality::Unreviewed
+            } else {
+                capture_quality(&found)
+            }
         });
         let (Some(state), Some(session)) =
-            (session_quality::counted_state(quality), session_of.get(&asset.id))
+            (session_quality::counted_state(quality), session_of.get(&brief.id))
         else {
             continue;
         };
         let held =
-            if asset.availability == Availability::Trashed { &mut trashed } else { &mut live };
+            if brief.availability == Availability::Trashed { &mut trashed } else { &mut live };
         held.entry(*session).or_default().insert(state);
     }
     Ok((live, trashed))
