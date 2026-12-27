@@ -75,7 +75,7 @@ jobs:
       - name: Build the rebuilt frontend
         env:
           VITE_PV_E2E: "1"
-        run: pnpm --filter @platevault/desktop-ui build --target safari15
+        run: pnpm --filter @platevault/desktop-ui build
 
       # tauri-build wants the other configured frontendDist to exist.
       - name: Stub the legacy frontend dist for tauri-build
@@ -104,7 +104,7 @@ jobs:
           curl -fsS "$PV_LIBRARY_FRONTEND_URL" | head -40
           echo "--- asset status"
           for a in $(curl -fsS "$PV_LIBRARY_FRONTEND_URL" | grep -oE '(src|href)="[^"]+\.(js|css)"' | sed -E 's/^(src|href)="//; s/"$//'); do
-            curl -s -o /dev/null -w "%{http_code} %{content_type} $a\n" "$PV_LIBRARY_FRONTEND_URL$a"
+            curl -s -o /dev/null -w "%{http_code} %{content_type} $a\n" "$PV_LIBRARY_FRONTEND_URL/${a#./}" || true
           done
 
       - name: Run library_rebuild_journeys (xvfb)
