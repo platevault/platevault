@@ -502,12 +502,14 @@ mod quality_decisions;
 mod session_filters;
 mod session_quality;
 mod sessions_browse;
+mod sessions_txn;
 mod targets_associations;
 pub use session_quality::{MeasurementColumn, QualityCounts, SessionMeasurements};
 pub use sessions_browse::{
     GroupTotal, QualityFacet, RigCount, RigFacet, SessionBrowse, SessionBrowseQuery, SessionFacets,
     SessionGroup, SessionRig, SessionSort, SessionSortColumn, StatusCounts,
 };
+pub use sessions_txn::SessionsTxn;
 mod storage;
 mod storage_overview;
 pub use storage_overview::{ArchiveOwner, DuplicateCopy, SessionDuplicates, VerifiedTransfer};
@@ -562,7 +564,9 @@ pub use held_frames::read_held_frames;
 #[doc(hidden)]
 pub use project_inputs::read_desired;
 mod project_inputs;
-pub use project_inputs::{NewGroup, ProjectConsequence, ProjectOutcome, SessionAdd};
+pub use project_inputs::{
+    ConfirmableCandidate, NewGroup, ProjectConsequence, ProjectOutcome, SessionAdd,
+};
 // The F4 workflow settings: read by intake and matching, saved by Settings.
 mod lookup_provider;
 pub use lookup_provider::LOOKUP_PROVIDER_ID;
