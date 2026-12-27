@@ -105,11 +105,15 @@ fn float_noise_is_within_1_percent_of_sigma() {
 
 #[test]
 fn integer_noise_is_within_3_percent_and_never_zero() {
-    // Measured error of the spec's bin interpolation on seeded 512x512 frames
-    // (PIX-AC-24 asks 3% to be confirmed by this run): 1.5% at 0.5, 8% at 1,
-    // 0.7% at 3, 0.1% at 10. Rounding adds 1/12 to the variance of every
-    // sample, which is 4% of sigma 1; the rest is the bin's non-uniform density.
-    for (sigma, tolerance) in [(0.3, 0.10), (0.5, 0.03), (1.0, 0.10), (3.0, 0.03), (10.0, 0.03)] {
+    // PIX-AC-24: 3% from sigma 0.5 up. Rounding to integers adds 1/12 to the
+    // variance and bends the density inside a bin, so the plain interpolated
+    // median reads 8% high at sigma 1 and 14% at 0.7; the estimator inverts a
+    // model of the rounding above a median of 0.75 steps. Below that the
+    // background's position between two integers decides what the median
+    // reads, so sigma 0.3 keeps the loose bound.
+    for (sigma, tolerance) in
+        [(0.3, 0.10), (0.5, 0.03), (0.7, 0.03), (1.0, 0.03), (2.0, 0.03), (3.0, 0.03), (10.0, 0.03)]
+    {
         let frame = SyntheticFrame::new(512, 512, 32, 1000.0, sigma);
         let measured = noise(&Plane::u16(&frame));
         assert!(measured.is_some_and(|noise| noise > 0.0), "u16 sigma {sigma}: {measured:?}");
