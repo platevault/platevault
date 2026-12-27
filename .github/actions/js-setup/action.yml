@@ -15,7 +15,7 @@ runs:
     - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       if: runner.environment != 'self-hosted'
       with:
-        version: 11.29.1
+        version: 11.17.0
 
     # The gh-runner-pool image has Node but no npm, and pnpm/action-setup always
     # installs its bootstrap pnpm through npm, even with `standalone: true`
