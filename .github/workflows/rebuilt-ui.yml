@@ -18,9 +18,15 @@
 name: Rebuilt UI journeys
 
 on:
-  # Manual only until the lane is green: on ubuntu-latest the webview loads the
-  # served page but the app never mounts (no __PV_E2E__ bridge), even with a
-  # safari15 build target. Restore the pull_request paths filter once fixed (sq6d7).
+  pull_request:
+    paths:
+      - 'apps/desktop-ui/**'
+      - 'apps/desktop/src-tauri/**'
+      - 'crates/e2e-tests/**'
+      - 'crates/platevault-core/**'
+      - 'crates/persistence/**'
+      - '.config/nextest.toml'
+      - '.github/workflows/rebuilt-ui.yml'
   workflow_dispatch:
 
 permissions:
@@ -90,16 +96,46 @@ jobs:
           echo "::error::the frontend did not answer on $PV_LIBRARY_FRONTEND_URL"
           exit 1
 
-      - name: Debug the served frontend
+      # Webview console capture (p3trs): an inline script in the served page posts
+      # window errors, unhandled rejections and console output to a local collector
+      # that writes them to a file, uploaded below. Edits dist only, never source.
+      - name: Capture the webview console
         run: |
-          echo "--- bridge marker in dist"
-          grep -l "__PV_E2E__" apps/desktop-ui/dist/assets/*.js || echo "NO __PV_E2E__ in dist"
-          echo "--- served index"
-          curl -fsS "$PV_LIBRARY_FRONTEND_URL" | head -40
-          echo "--- asset status"
-          for a in $(curl -fsS "$PV_LIBRARY_FRONTEND_URL" | grep -oE '(src|href)="[^"]+\.(js|css)"' | sed -E 's/^(src|href)="//; s/"$//'); do
-            curl -s -o /dev/null -w "%{http_code} %{content_type} $a\n" "$PV_LIBRARY_FRONTEND_URL/${a#./}" || true
-          done
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/console"
+          cat > "$RUNNER_TEMP/collector.mjs" <<'EOF'
+          import { createServer } from "node:http"
+          import { appendFileSync } from "node:fs"
+          const out = process.argv[2]
+          createServer((req, res) => {
+            res.setHeader("Access-Control-Allow-Origin", "*")
+            res.setHeader("Access-Control-Allow-Headers", "*")
+            if (req.method !== "POST") { res.end(); return }
+            let b = ""
+            req.on("data", (c) => (b += c))
+            req.on("end", () => { appendFileSync(out, new Date().toISOString() + " " + b + "\n"); res.end("ok") })
+          }).listen(5181, "127.0.0.1")
+          EOF
+          nohup node "$RUNNER_TEMP/collector.mjs" "$RUNNER_TEMP/console/webview.log" > "$RUNNER_TEMP/console/collector.out" 2>&1 &
+          cat > "$RUNNER_TEMP/capture.js" <<'EOF'
+          (function () {
+            var u = "http://127.0.0.1:5181/";
+            function send(k, m) { try { fetch(u, { method: "POST", body: k + " " + m, mode: "cors" }); } catch (e) {} }
+            send("boot", navigator.userAgent + " | " + location.href);
+            window.addEventListener("error", function (e) { send("error", e.message + " @" + e.filename + ":" + e.lineno + ":" + e.colno + " " + (e.error && e.error.stack || "")); }, true);
+            window.addEventListener("unhandledrejection", function (e) { send("rejection", String(e.reason && e.reason.stack || e.reason)); });
+            var n = 0;
+            setInterval(function () { if (n++ > 40) return; var r = document.getElementById("root"); send("state", JSON.stringify({ rs: document.readyState, bridge: typeof window.__PV_E2E__, root: r ? r.innerHTML.length : -1, hash: location.hash, body: document.body ? document.body.innerText.slice(0, 160) : null })); }, 3000);
+            ["log", "warn", "error"].forEach(function (l) { var o = console[l]; console[l] = function () { send("console." + l, Array.prototype.map.call(arguments, String).join(" ")); return o.apply(console, arguments); }; });
+          })();
+          EOF
+          node -e '
+            const fs = require("fs"), f = "apps/desktop-ui/dist/index.html";
+            const s = fs.readFileSync(f, "utf8"), c = fs.readFileSync(process.env.RUNNER_TEMP + "/capture.js", "utf8");
+            if (!s.includes("<head>")) throw new Error("no <head> in dist index.html");
+            fs.writeFileSync(f, s.replace("<head>", "<head><script>" + c + "</script>"));
+          '
+          grep -c "127.0.0.1:5181" apps/desktop-ui/dist/index.html
 
       - name: Run library_rebuild_journeys (xvfb)
         run: >-
@@ -107,3 +143,11 @@ jobs:
           cargo nextest run -p e2e_tests --profile e2e
           --run-ignored all --ignore-default-filter --no-tests=fail
           -E 'binary(library_rebuild_journeys)'
+
+      - name: Upload the webview console
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rebuilt-ui-webview-console
+          path: ${{ runner.temp }}/console/
+          if-no-files-found: warn
