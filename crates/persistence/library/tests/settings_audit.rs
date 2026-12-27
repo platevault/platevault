@@ -465,6 +465,7 @@ async fn the_archive_default_edit_names_the_old_and_new_location() {
 /// scan and apply state, Project and session data. A table added to the
 /// schema must be named here or in `SETTINGS_TABLES`.
 const NOT_SETTINGS: &[&str] = &[
+    "retired_results_notices",
     "activity_records",
     "duplicate_scans",
     "adopted_master_versions",
