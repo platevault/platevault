@@ -6,7 +6,7 @@
 
 ## 0. Stack & framing
 
-- **Tauri** (Rust backend) + **React** (front-end) + **Base UI** primitives (`@base-ui-components/react`)
+- **Tauri** (Rust backend) + **React** (front-end) + **Base UI** primitives (`@base-ui/react`)
   - Base UI + a CSS-variable token layer **supersedes** the earlier Mantine-first
     direction (spec 022; the design pass rejected Mantine to keep the token system
     and `alm-` CSS canonical). Historical "Mantine" references resolve here.
@@ -144,7 +144,7 @@ never hardcode `--alm-ink` (or a hex value) directly in component CSS.
   in component CSS/inline styles, so components repaint correctly across all
   four themes without per-theme overrides.
 - **Headless-library policy**: interactive primitives wrap a headless library —
-  Base UI (`@base-ui-components/react`) for menu/dialog/tooltip/select/switch,
+  Base UI (`@base-ui/react`) for menu/dialog/tooltip/select/switch,
   `cmdk` for the command palette, `react-resizable-panels` for docked drawers,
   `@tanstack/react-table` for data tables. Primitives own the `alm-` visual
   layer only; accessibility/interaction comes from the headless library.

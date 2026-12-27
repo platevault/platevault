@@ -14,7 +14,7 @@
  * 6. Overlay closes when onClose is fired (Esc / ✕).
  * 7. When plans.length drops to 0 (all applied) the overlay auto-closes.
  *
- * The overlay uses @base-ui-components/react/dialog which provides a focus
+ * The overlay uses @base-ui/react/dialog which provides a focus
  * trap + Portal. In jsdom tests the Portal renders into document.body so
  * queries still work.
  */

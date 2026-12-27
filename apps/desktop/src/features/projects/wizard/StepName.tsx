@@ -5,8 +5,8 @@ import { useEffect } from 'react';
 import { m } from '@/lib/i18n';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { RadioGroup } from '@base-ui-components/react/radio-group';
-import { Radio } from '@base-ui-components/react/radio';
+import { RadioGroup } from '@base-ui/react/radio-group';
+import { Radio } from '@base-ui/react/radio';
 import { Btn, Pill } from '@/ui';
 import { TargetSearch } from '@/components';
 import {
