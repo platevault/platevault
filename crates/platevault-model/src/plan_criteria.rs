@@ -79,6 +79,32 @@ impl PlanCriteriaValues {
     }
 }
 
+/// The ranges the criteria form offers, exported as `PLAN_CRITERIA_LIMITS` so
+/// the TypeScript form keeps no copy. The library's own checks
+/// ([`crate::PlanCriteria::validate`]) accept the open intervals around them:
+/// an altitude below 90, a separation above 0 and below 180.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanCriteriaLimits {
+    pub altitude_min_deg: f64,
+    pub altitude_max_deg: f64,
+    pub minutes_min: u32,
+    pub minutes_max: u32,
+    pub separation_min_deg: f64,
+    pub separation_max_deg: f64,
+}
+
+impl PlanCriteriaLimits {
+    pub const LIMITS: Self = Self {
+        altitude_min_deg: 0.0,
+        altitude_max_deg: 89.9,
+        minutes_min: 1,
+        minutes_max: crate::MAX_MINUTES,
+        separation_min_deg: 1.0,
+        separation_max_deg: 179.0,
+    };
+}
+
 /// The bands a Project overrides; a band left out inherits the library's curve.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]

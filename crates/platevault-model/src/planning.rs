@@ -394,6 +394,13 @@ impl Darkness {
         }
     }
 
+    /// How far below the horizon the Sun must be, in positive degrees (6, 12
+    /// or 18): the number the labels and the TypeScript side show.
+    #[must_use]
+    pub const fn sun_angle_deg(self) -> f64 {
+        -self.sun_altitude_deg()
+    }
+
     /// The Sun's geometric altitude limit in degrees.
     #[must_use]
     pub const fn sun_altitude_deg(self) -> f64 {

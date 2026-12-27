@@ -4,10 +4,10 @@
  * setup's Index step and Settings › Sites edit the same `CriteriaDraft`
  * (plan-criteria.ts) through them; no field starts with a value.
  */
-import { DARKNESS_LEVELS, type Darkness } from "@/api/ipc"
+import { DARKNESS_LEVELS, PLAN_CRITERIA_LIMITS as LIMITS } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { NumberField, SelectField } from "@/components/app/fields"
-import type { CriteriaDraft, CriteriaField, MoonKind } from "./plan-criteria"
+import { type CriteriaDraft, type CriteriaField, darknessLabels, type MoonKind } from "./plan-criteria"
 
 const MOON: readonly Exclude<MoonKind, "">[] = ["none", "below_horizon", "min_separation"]
 
@@ -29,12 +29,12 @@ export interface PlanCriteriaFieldsProps {
 export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: showMoon = true }: PlanCriteriaFieldsProps) {
   const m = useMessages()
   const problem = (field: CriteriaField) => (quiet ? { field, invalid: errorOf(field) !== undefined } : { field, error: errorOf(field) })
-  const darkness: Record<Darkness, string> = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }
+  const darkness = darknessLabels(m)
   const moon: Record<Exclude<MoonKind, "">, string> = { none: m.criteria_moon_none(), below_horizon: m.criteria_moon_below_horizon(), min_separation: m.criteria_moon_min_separation() }
   const choose = { value: "" as const, label: m.status_not_set(), disabled: true }
   return (
     <>
-      <NumberField label={m.criteria_min_altitude()} unit={m.criteria_unit_degrees()} min={0} max={89.9} step={1} value={values.minAltitudeDeg} onChange={(minAltitudeDeg) => set({ minAltitudeDeg })} {...problem("minAltitudeDeg")} />
+      <NumberField label={m.criteria_min_altitude()} unit={m.criteria_unit_degrees()} min={LIMITS.altitudeMinDeg} max={LIMITS.altitudeMaxDeg} step={1} value={values.minAltitudeDeg} onChange={(minAltitudeDeg) => set({ minAltitudeDeg })} {...problem("minAltitudeDeg")} />
       <SelectField
         label={m.criteria_darkness()}
         value={values.darkness}
@@ -52,9 +52,9 @@ export function PlanCriteriaFields({ values, set, errorOf, quiet = false, moon: 
       />
       ) : null}
       {showMoon && values.moon === "min_separation" ? (
-        <NumberField label={m.criteria_min_separation()} unit={m.criteria_unit_degrees()} min={1} max={179} step={1} value={values.minSeparationDeg} onChange={(minSeparationDeg) => set({ minSeparationDeg })} {...problem("minSeparationDeg")} />
+        <NumberField label={m.criteria_min_separation()} unit={m.criteria_unit_degrees()} min={LIMITS.separationMinDeg} max={LIMITS.separationMaxDeg} step={1} value={values.minSeparationDeg} onChange={(minSeparationDeg) => set({ minSeparationDeg })} {...problem("minSeparationDeg")} />
       ) : null}
-      <NumberField label={m.criteria_min_duration()} unit={m.criteria_unit_minutes()} min={1} max={1440} step={5} value={values.minDurationMinutes} onChange={(minDurationMinutes) => set({ minDurationMinutes })} {...problem("minDurationMinutes")} />
+      <NumberField label={m.criteria_min_duration()} unit={m.criteria_unit_minutes()} min={LIMITS.minutesMin} max={LIMITS.minutesMax} step={5} value={values.minDurationMinutes} onChange={(minDurationMinutes) => set({ minDurationMinutes })} {...problem("minDurationMinutes")} />
     </>
   )
 }

@@ -37,7 +37,7 @@ import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/com
 import { Section } from "@/components/app/page"
 import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
-import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
+import { darknessLabels, homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
 import { SkyDarknessField, sqmOverrideError } from "@/components/domain/sky-darkness-field"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
@@ -93,7 +93,7 @@ function makeDefaultSummary(m: Messages, data: PlanningSites, site: ObservingSit
 }
 
 function criteriaItems(m: Messages, criteria: PlanCriteriaValues) {
-  const darkness = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }[criteria.darkness]
+  const darkness = darknessLabels(m)[criteria.darkness]
   return [
     { label: m.criteria_min_altitude(), value: criteria.minAltitudeDeg === null ? "–" : m.site_degrees_value({ degrees: numberText(criteria.minAltitudeDeg) }) },
     { label: m.criteria_darkness(), value: darkness },

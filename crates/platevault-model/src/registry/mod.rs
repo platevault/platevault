@@ -23,10 +23,26 @@ use crate::registry::moon_avoidance::{
     MOON_AVOIDANCE_DEFAULTS, MOON_AVOIDANCE_RANGES, SYNODIC_DAYS,
 };
 use crate::Band;
-use crate::{BuiltinPreset, Catalogue, Darkness, ProjectLifecycle};
+use crate::{
+    BuiltinPreset, Catalogue, Darkness, PlanCriteriaLimits, PlanCriteriaValues, ProjectLifecycle,
+};
 
 fn value<T: Serialize + ?Sized>(constant: &T) -> Value {
     serde_json::to_value(constant).expect("a registry constant serialises")
+}
+
+/// Each darkness level's Sun angle below the horizon, keyed by its wire name.
+fn darkness_sun_angles() -> Value {
+    Value::Object(
+        Darkness::ALL
+            .iter()
+            .map(|level| {
+                let name =
+                    value(level).as_str().expect("a level serialises as a string").to_owned();
+                (name, json!(level.sun_angle_deg()))
+            })
+            .collect(),
+    )
 }
 
 /// Every exported constant as (TypeScript name, JSON value), in a fixed order.
@@ -61,6 +77,9 @@ pub fn exports() -> Vec<(&'static str, Value)> {
         ("BANDS", value(&Band::ALL)),
         ("PROJECT_LIFECYCLES", value(&ProjectLifecycle::ALL)),
         ("DARKNESS_LEVELS", value(&Darkness::ALL)),
+        ("DARKNESS_SUN_ANGLES", darkness_sun_angles()),
+        ("PLAN_CRITERIA_LIMITS", value(&PlanCriteriaLimits::LIMITS)),
+        ("PLAN_CRITERIA_SEED", value(&PlanCriteriaValues::SEED)),
         ("BUILTIN_PRESETS", value(&BuiltinPreset::ALL)),
         ("PLANNER_CATALOGUES", value(&Catalogue::ALL)),
         ("MOON_AVOIDANCE_DEFAULTS", value(&MOON_AVOIDANCE_DEFAULTS)),
@@ -96,6 +115,15 @@ mod tests {
         assert_eq!(find("DARKNESS_LEVELS"), json!(["civil", "nautical", "astronomical"]));
         assert_eq!(find("PLANNER_CATALOGUES")[0], "messier");
         assert_eq!(find("BUILTIN_PRESETS")[6], "fits_nicely");
+        assert_eq!(
+            find("DARKNESS_SUN_ANGLES"),
+            json!({"civil": 6.0, "nautical": 12.0, "astronomical": 18.0})
+        );
+        assert_eq!(find("PLAN_CRITERIA_LIMITS")["altitudeMaxDeg"], 89.9);
+        let seed = find("PLAN_CRITERIA_SEED");
+        assert_eq!(seed["minAltitudeDeg"], 30.0);
+        assert_eq!(seed["minDurationMinutes"], 60);
+        assert_eq!(seed["moon"]["Ha"]["distanceDeg"], 50.0);
         let moon = &all.iter().find(|(n, _)| *n == "MOON_AVOIDANCE_DEFAULTS").unwrap().1;
         assert_eq!(
             moon[3],
