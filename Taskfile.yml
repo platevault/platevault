@@ -248,11 +248,6 @@ tasks:
       - task: ts-install
       - pnpm -r --if-present test
 
-  contracts-build:
-    desc: Generate contract TypeScript declarations from JSON Schema.
-    cmds:
-      - pnpm --filter @astro-plan/contracts build
-
   # Fails with a diff if themes.css.ts has drifted.
   ve-themes-check:
     desc: Verify the vanilla-extract theme contract file is up to date with the DTCG token sources in tokens/.
@@ -271,7 +266,6 @@ tasks:
       - cargo run -q -p contracts_core --bin generate-contracts
       - cargo test -q -p desktop_shell --features dev-tools --test bindings
       - cargo run -q -p desktop_shell --features dev-tools --example library_bindings
-      - pnpm --filter @astro-plan/contracts build
       - task: tokens-types
       - bash scripts/check-generated-drift.sh
 
@@ -292,11 +286,10 @@ tasks:
 
   # For a change that touches the schemas or a spec contract but no Rust.
   check-contracts-ts:
-    desc: The declaration half of check-generated, without the cargo steps.
+    desc: The token declaration half of check-generated, without the cargo steps.
     cmds:
-      - pnpm --filter @astro-plan/contracts build
       - task: tokens-types
-      - bash scripts/check-generated-drift.sh packages/contracts/src/generated/ apps/desktop/src/styles/tokens.d.ts apps/desktop/src/styles/tokens.scale.ts
+      - bash scripts/check-generated-drift.sh apps/desktop/src/styles/tokens.d.ts apps/desktop/src/styles/tokens.scale.ts
 
   # lint, tests, typecheck, generated-artifact drift and the DB / dead-caller /
   # hot-read / lifecycle-strings / test-targets / pv-selector boundary ratchets and

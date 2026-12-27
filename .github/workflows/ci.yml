@@ -981,10 +981,11 @@ jobs:
       - uses: ./.github/actions/js-setup
       - run: task check-generated
 
-  # The declaration generator also reads `packages/contracts/schemas/` and
-  # `specs/*/contracts/`, neither of which sets the `rust` filter. This job
-  # covers them without the Rust toolchain, system webkit, or cargo cache that a
-  # frontend-only change does not need.
+  # The token declarations (`task tokens-types`) are generated from the
+  # `frontend` inputs, which do not set the `rust` filter. This job covers them
+  # without the Rust toolchain, system webkit, or cargo cache that a
+  # frontend-only change does not need. (The contract TS declarations in
+  # `packages/contracts/src` were deleted at the ADR 0002 cutover.)
   contracts-drift:
     name: Contract declaration drift (no Rust)
     needs: changes

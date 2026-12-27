@@ -25,16 +25,6 @@ fn envelope_schema() -> Value {
     serde_json::from_str(&contents).expect("envelope schema should be valid JSON")
 }
 
-fn generated_typescript() -> String {
-    let path = repo_root().join("packages/contracts/src/generated/envelope.d.ts");
-    fs::read_to_string(&path).unwrap_or_else(|error| {
-        panic!(
-            "failed to read generated TypeScript declarations at {}: {error}; run pnpm --filter @astro-plan/contracts build",
-            path.display()
-        );
-    })
-}
-
 fn enum_values(schema: &Value, definition_name: &str) -> BTreeSet<String> {
     schema["$defs"][definition_name]["enum"]
         .as_array()
@@ -108,27 +98,6 @@ fn rust_enum_serialization_matches_json_schema_enums() {
         BTreeSet::from(["ok".to_owned(), "error".to_owned()]),
         serialized_values(&[ResponseStatus::Ok, ResponseStatus::Error])
     );
-}
-
-#[test]
-fn generated_typescript_exposes_schema_contract_names() {
-    let declarations = generated_typescript();
-
-    for expected in [
-        "export interface RequestEnvelope",
-        "export interface OkResponseEnvelope",
-        "export interface ErrorResponseEnvelope",
-        "export interface OperationHandle",
-        "export interface OperationEvent",
-        "export interface ContractError",
-        "export type ErrorSeverity = \"info\" | \"warning\" | \"blocking\" | \"fatal\";",
-        "export type OperationStatus = \"queued\" | \"running\" | \"cancelling\" | \"cancelled\" | \"completed\" | \"failed\";",
-    ] {
-        assert!(
-            declarations.contains(expected),
-            "generated TypeScript declaration missing expected fragment: {expected}"
-        );
-    }
 }
 
 /// Spec 006 T001 copied its two contracts into `packages/contracts/schemas/` as

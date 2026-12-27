@@ -10,9 +10,6 @@
  * so its keys (`OVERLAY_SEARCH`) sit on the root route and every route keeps
  * them. The router parses `?q=42` as a number and `?flag=true` as a
  * boolean; a text key takes those back as the string the page reads.
- *
- * `routeLink` builds a link whose search keys are checked against the
- * destination route at compile time.
  */
 import { BANDS, BUILTIN_PRESETS, PLANNER_CATALOGUES, type TargetsColumn } from "@/api/ipc"
 import { defaultStringifySearch } from "@tanstack/react-router"
@@ -189,17 +186,4 @@ export function stringSearch(search: Record<string, unknown>): Record<string, st
     if (read !== undefined) out[key] = read
   }
   return out
-}
-
-type ParamsOf<P extends string> = P extends `${string}$${infer Name}/${infer Rest}` ? Name | ParamsOf<Rest> : P extends `${string}$${infer Name}` ? Name : never
-
-/** A link to `to` whose search keys and values are checked against that route; `params` when its path has any. */
-export function routeLink<P extends RoutePath>(
-  to: P,
-  ...[options]: ParamsOf<P> extends never ? [options?: { search?: RouteSearch<P> }] : [options: { params: Record<ParamsOf<P>, string>; search?: RouteSearch<P> }]
-): { to: P; params?: Record<string, string>; search?: Record<string, string> } {
-  const link: { to: P; params?: Record<string, string>; search?: Record<string, string> } = { to }
-  if (options && "params" in options) link.params = options.params
-  if (options?.search) link.search = stringSearch(options.search)
-  return link
 }
