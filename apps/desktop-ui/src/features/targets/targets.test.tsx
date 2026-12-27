@@ -938,6 +938,11 @@ describe("Targets list", () => {
       const dialog = await screen.findByRole("dialog")
       const name = within(dialog).getByRole("textbox", { name: m.filter_bar_preset_name() })
       await user.clear(name)
+      // FR-046: Rename stays available with the name empty; pressed, it focuses the name and sends nothing.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_rename() }))
+      expect(name).toHaveFocus()
+      expect(name).toBeInvalid()
+      expect(lib.sent("targets_preset_rename")).toEqual([])
       await user.type(name, "Spring galaxies")
       await user.click(within(dialog).getByRole("button", { name: m.equipment_rename() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
@@ -1163,6 +1168,45 @@ describe("Targets planning site", () => {
       await waitFor(() => expect(lib.sent("targets_get").length).toBeGreaterThan(0))
       expect(lib.sent("targets_get")[0]?.args).toMatchObject({ context: { siteId: "remote" } })
       act(() => pickPlanningSite(null))
+    },
+    TEST_MS,
+  )
+})
+
+describe("Targets add-site overlay (ge420, F-19)", () => {
+  const addSiteName = `${m.tonight_add_site()}…`
+  const noSites = { sites: [], defaultSiteId: null, settingsRevision: 5 }
+
+  it(
+    "opens the add-site overlay from the empty planning-site control, staying on /targets",
+    async () => {
+      const user = userEvent.setup()
+      host({ planning_target_rows: () => targetsPage([row(M31)]), planning_list_sites: () => noSites })
+      const { history } = renderAt("/targets")
+      await user.click(await screen.findByRole("button", { name: addSiteName }))
+      expect(await screen.findByRole("dialog", { name: m.tonight_add_site() })).toBeInTheDocument()
+      expect(history.location.pathname).toBe("/targets")
+    },
+    TEST_MS,
+  )
+
+  it(
+    "opens the add-site overlay from the plan reminders notice (no default site), staying on /targets",
+    async () => {
+      const user = userEvent.setup()
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      host({
+        planning_target_rows: () => targetsPage([row(M31), row(M33)]),
+        planning_list_sites: () => ({ sites: [saved], defaultSiteId: null, settingsRevision: 5 }),
+        planning_review_plan_calendar_export: () => planReview([{ targetId: "t-m31", designation: "M 31" }], [snapshot("t-m31", "M 31", [planWindow("t-m31", NIGHT, "2026-10-29T19:40:00Z", "2026-10-30T00:30:00Z")])]),
+        planning_review_reminders: (args) => reminderReview((args.reminder as { targetId: string }).targetId),
+      })
+      const { history } = renderAt("/targets?view=planned")
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog", { name: m.targets_plan_notifications_title() })
+      await user.click(await within(dialog).findByRole("button", { name: addSiteName }))
+      expect(await screen.findByRole("dialog", { name: m.tonight_add_site() })).toBeInTheDocument()
+      expect(history.location.pathname).toBe("/targets")
     },
     TEST_MS,
   )

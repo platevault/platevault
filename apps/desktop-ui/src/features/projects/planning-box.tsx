@@ -20,6 +20,7 @@ import { Telescope } from "lucide-react"
 import { useEffect } from "react"
 import { type GoalGap, type NoWindowReason, type ObservingWindow_Serialize, type SubjectPlanning_Serialize } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
+import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable, Box } from "@/components/app/box"
@@ -99,6 +100,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
   const m = useMessages()
   const sites = useQuery(libraryQuery("planningListSites"))
   const navigate = useNavigate()
+  const AddSite = useAddPrerequisite("site")
   const manage = () => void navigate({ to: "/settings/sites" })
   // The site row keeps its place, and the picker its node, through every state, so focus stays on it after a pick.
   const site = sites.error ? (
@@ -110,6 +112,7 @@ function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader;
       defaultSiteId={sites.data.defaultSiteId}
       onChange={(next) => onPick(next === sites.data.defaultSiteId ? null : next)}
       onManage={manage}
+      addSite={AddSite ? <AddSite /> : undefined}
     />
   ) : null
   const goals = useQuery(progressQuery(header.id)).data?.goals ?? []
