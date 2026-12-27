@@ -8073,7 +8073,7 @@
   "developer_mode_links_can": "Can be made",
   "developer_mode_links_cannot": "Can't be made",
   "developer_mode_links_not_applicable": "Not applicable here",
-  "developer_mode_links_note": "Reported only. A View never holds a junction or a hard link.",
+  "developer_mode_links_note": "Reported only. This list shows the junctions and hard links found in your folder.",
   "moon_penalty_tip": "{time}, {multiplier}, Moon {separation}° away, {altitude}° high",
   "moon_penalty_tip_hard_stop": "{time}, not possible, {multiplier}, Moon {separation}° away, {altitude}° high",
   "moon_penalty_tip_assumed": "{tip}. Sky darkness assumed",

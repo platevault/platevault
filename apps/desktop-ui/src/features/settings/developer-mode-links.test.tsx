@@ -57,7 +57,7 @@ describe("Settings › Developer mode › Project folder links", () => {
     await waitFor(() => expect(calls).toContain("project_folder_link_report"), SETTLE)
     await screen.findByText("Can be made", undefined, SETTLE)
     expect(screen.getByText("Can't be made")).toBeTruthy()
-    expect(screen.getByText("Reported only. A View never holds a junction or a hard link.")).toBeTruthy()
+    expect(screen.getByText("Reported only. This list shows the junctions and hard links found in your folder.")).toBeTruthy()
   })
 
   it("asks for a Project folder first when none is saved", async () => {
