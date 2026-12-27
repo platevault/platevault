@@ -938,6 +938,11 @@ describe("Targets list", () => {
       const dialog = await screen.findByRole("dialog")
       const name = within(dialog).getByRole("textbox", { name: m.filter_bar_preset_name() })
       await user.clear(name)
+      // FR-046: Rename stays available with the name empty; pressed, it focuses the name and sends nothing.
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_rename() }))
+      expect(name).toHaveFocus()
+      expect(name).toBeInvalid()
+      expect(lib.sent("targets_preset_rename")).toEqual([])
       await user.type(name, "Spring galaxies")
       await user.click(within(dialog).getByRole("button", { name: m.equipment_rename() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()

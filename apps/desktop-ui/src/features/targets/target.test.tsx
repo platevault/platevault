@@ -277,6 +277,11 @@ describe("Target page", () => {
       await user.clear(amount)
       await user.type(amount, "8")
       expect(await within(dialog).findByText(m.plan_reason_lead_out_of_range())).toBeInTheDocument()
+      // FR-046: Enable stays available; pressed, it focuses the amount and enables nothing.
+      await user.click(within(dialog).getByRole("button", { name: m.targets_enable_notifications() }))
+      expect(amount).toHaveFocus()
+      expect(amount).toBeInvalid()
+      expect(lib.sent("planning_enable_reminders")).toEqual([])
       await user.clear(amount)
       await user.type(amount, "7")
       expect(await within(dialog).findByText(m.plan_lead_days({ count: 7 }))).toBeInTheDocument()
