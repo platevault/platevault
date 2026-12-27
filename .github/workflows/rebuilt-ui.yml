@@ -101,9 +101,56 @@ jobs:
             curl -s -o /dev/null -w "%{http_code} %{content_type} $a\n" "$PV_LIBRARY_FRONTEND_URL/${a#./}" || true
           done
 
+      # Webview console capture (p3trs): an inline script in the served page posts
+      # window errors, unhandled rejections and console output to a local collector
+      # that writes them to a file, uploaded below. Edits dist only, never source.
+      - name: Capture the webview console
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/console"
+          cat > "$RUNNER_TEMP/collector.mjs" <<'EOF'
+          import { createServer } from "node:http"
+          import { appendFileSync } from "node:fs"
+          const out = process.argv[2]
+          createServer((req, res) => {
+            res.setHeader("Access-Control-Allow-Origin", "*")
+            res.setHeader("Access-Control-Allow-Headers", "*")
+            if (req.method !== "POST") { res.end(); return }
+            let b = ""
+            req.on("data", (c) => (b += c))
+            req.on("end", () => { appendFileSync(out, new Date().toISOString() + " " + b + "\n"); res.end("ok") })
+          }).listen(5181, "127.0.0.1")
+          EOF
+          nohup node "$RUNNER_TEMP/collector.mjs" "$RUNNER_TEMP/console/webview.log" > "$RUNNER_TEMP/console/collector.out" 2>&1 &
+          cat > "$RUNNER_TEMP/capture.js" <<'EOF'
+          (function () {
+            var u = "http://127.0.0.1:5181/";
+            function send(k, m) { try { fetch(u, { method: "POST", body: k + " " + m, mode: "cors" }); } catch (e) {} }
+            send("boot", navigator.userAgent + " | " + location.href);
+            window.addEventListener("error", function (e) { send("error", e.message + " @" + e.filename + ":" + e.lineno + ":" + e.colno + " " + (e.error && e.error.stack || "")); }, true);
+            window.addEventListener("unhandledrejection", function (e) { send("rejection", String(e.reason && e.reason.stack || e.reason)); });
+            ["log", "warn", "error"].forEach(function (l) { var o = console[l]; console[l] = function () { send("console." + l, Array.prototype.map.call(arguments, String).join(" ")); return o.apply(console, arguments); }; });
+          })();
+          EOF
+          node -e '
+            const fs = require("fs"), f = "apps/desktop-ui/dist/index.html";
+            const s = fs.readFileSync(f, "utf8"), c = fs.readFileSync(process.env.RUNNER_TEMP + "/capture.js", "utf8");
+            if (!s.includes("<head>")) throw new Error("no <head> in dist index.html");
+            fs.writeFileSync(f, s.replace("<head>", "<head><script>" + c + "</script>"));
+          '
+          grep -c "127.0.0.1:5181" apps/desktop-ui/dist/index.html
+
       - name: Run library_rebuild_journeys (xvfb)
         run: >-
           xvfb-run -s "-screen 0 1600x1200x24" -a
           cargo nextest run -p e2e_tests --profile e2e
           --run-ignored all --ignore-default-filter --no-tests=fail
           -E 'binary(library_rebuild_journeys)'
+
+      - name: Upload the webview console
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rebuilt-ui-webview-console
+          path: ${{ runner.temp }}/console/
+          if-no-files-found: warn
