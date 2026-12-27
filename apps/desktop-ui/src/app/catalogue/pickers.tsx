@@ -8,6 +8,7 @@
  * short wait.
  */
 import { type ReactNode, useEffect, useState } from "react"
+import { ActionButton } from "@/components/app/actions"
 import { useMessages } from "@/app/preferences"
 import { DisplayMenu, type DisplayGroup } from "@/components/app/display-menu"
 import { NightPicker, type SiteLocation, SiteLocationField, SitePicker, type TargetOption, TargetPicker, type TargetResultGroup } from "@/components/app/pickers"
@@ -76,6 +77,10 @@ function SitePickers() {
         </Specimen>
         <Specimen caption={d.catalogue_pickers_state_empty()}>
           <SitePicker value={null} onChange={setSite} sites={[]} defaultSiteId={null} onManage={manage} />
+        </Specimen>
+        <Specimen caption={d.catalogue_pickers_site_overlay()}>
+          <SitePicker value={null} onChange={setSite} sites={[]} defaultSiteId={null} onManage={manage} addSite={<ActionButton action={{ id: "add-site", label: m.tonight_add_site(), run: () => setLast(m.tonight_add_site()) }} />} />
+          <Last action={last} />
         </Specimen>
         <Specimen caption={d.catalogue_pickers_site_missing()}>
           <SitePicker value="site_removed" onChange={setSite} sites={SITES} defaultSiteId={SITES[0]!.id} onManage={manage} />

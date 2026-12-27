@@ -278,6 +278,7 @@ export function TargetsPage() {
             setParams({ site: picked ?? undefined })
           }}
           onManage={() => void navigate({ to: "/settings/sites" })}
+          addSite={AddSite ? <AddSite /> : undefined}
         />
       ) : null}
       {basis ? <DarkLine darkness={darkness} timeZone={basis.timeZone} /> : null}
@@ -385,6 +386,7 @@ export function TargetsPage() {
           open={dialog === "plan-reminders"}
           onOpenChange={(open) => setDialog(open ? "plan-reminders" : null)}
           onManageSites={() => void navigate({ to: "/settings/sites" })}
+          addSite={AddSite ? <AddSite /> : undefined}
         />
       ) : null}
     </>

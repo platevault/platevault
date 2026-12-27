@@ -150,6 +150,25 @@ describe("SitePicker", () => {
     expect(screen.getByRole("combobox", { name: m.plan_site() })).toHaveTextContent("La Palma")
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
   })
+
+  it("with no site shows the caller's add-site control instead of its own button, and never calls onManage", async () => {
+    const user = userEvent.setup()
+    const onManage = vi.fn()
+    const onAdd = vi.fn()
+    render(<SitePicker value={null} sites={[]} defaultSiteId={null} onManage={onManage} onChange={() => {}} addSite={<button onClick={onAdd}>Overlay add</button>} />)
+    expect(screen.getAllByRole("button")).toHaveLength(1)
+    await user.click(screen.getByRole("button", { name: "Overlay add" }))
+    expect(onAdd).toHaveBeenCalledOnce()
+    expect(onManage).not.toHaveBeenCalled()
+  })
+
+  it("with no site and no add-site control falls back to its button, which calls onManage", async () => {
+    const user = userEvent.setup()
+    const onManage = vi.fn()
+    render(<SitePicker value={null} sites={[]} defaultSiteId={null} onManage={onManage} onChange={() => {}} />)
+    await user.click(screen.getByRole("button", { name: m.tonight_add_site() }))
+    expect(onManage).toHaveBeenCalledOnce()
+  })
 })
 
 describe("NightPicker", () => {
