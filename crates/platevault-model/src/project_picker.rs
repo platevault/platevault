@@ -89,16 +89,20 @@ pub struct ProjectPicker {
     pub confirmable: Vec<ConfirmableSession>,
 }
 
-/// A session whose suggested rig is on the Project's list and whose Target is
-/// a subject; confirming that rig makes it Ready (F-26).
+/// A session whose suggested Target is a subject of the Project, or whose
+/// suggested rig is on its list, and that lacks nothing else; confirming
+/// what is suggested makes it Ready (F-26).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct ConfirmableSession {
     pub session_id: Uuid,
     pub target_id: Uuid,
-    pub rig_id: Uuid,
-    pub rig_name: String,
+    /// The Target is only suggested, and confirming it is part of the action.
+    pub confirms_target: bool,
+    /// The suggested rig the action confirms, with its name; `None` when the session's rig is confirmed already.
+    pub rig_id: Option<Uuid>,
+    pub rig_name: Option<String>,
     pub date_basis: Option<String>,
 }
 

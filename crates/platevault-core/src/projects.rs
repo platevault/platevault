@@ -39,7 +39,7 @@ use crate::{
     FieldOfView, FramingEvidence, GroupKeywords, GroupName, GroupOrigin, HeldFrame, LeftOut,
     LibraryError, OpticsSignature, PendingChange, Project, ProjectAdded, ProjectDesired,
     ProjectGroup, ProjectInput, ProjectSuggestion, ProjectViewSettings, ReferenceKind, Revision,
-    SessionPlacement,
+    Session, SessionPlacement,
 };
 
 /// One session to add, at the admission basis the user saw (`None` takes
@@ -493,7 +493,9 @@ impl Library {
     /// is refused before any rig is confirmed. Confirming a rig regroups the
     /// session on that rig's field (PRJ-FR-31), and a regrouped session needs
     /// its review and calibration again, so such a session is confirmed but
-    /// left out, with its blockers named.
+    /// left out, with its blockers named. A suggested Target is confirmed
+    /// first. Each confirmation is its own write: if a later one fails, the
+    /// earlier ones stay and nothing is added.
     ///
     /// shortcut: the rig confirmations and the add are separate writes (VSEL-FR-22). Move
     /// both into one catalog transaction when rig confirmation gains one.
@@ -521,13 +523,23 @@ impl Library {
                     "session {session_id} is not one step from the Project: its Target or suggested rig changed"
                 ))
             })?;
-            let session = catalog.session(*session_id).await?.summary.session;
-            let expected = ExpectedSession {
+            let expected = |session: Session| ExpectedSession {
                 session_id: session.id,
                 grouping_revision: session.grouping_revision,
                 decision_revision: session.decision_revision,
             };
-            let (_, standing) = self.confirm_equipment_regrouped(&[expected], found.rig_id).await?;
+            if found.confirms_target {
+                let session = catalog.session(*session_id).await?.summary.session;
+                catalog.associate_target(&[expected(session)], found.target_id).await?;
+            }
+            // Read again: confirming the Target moves the session's revisions.
+            let standing = match found.rig_id {
+                Some(rig_id) => {
+                    let session = catalog.session(*session_id).await?.summary.session;
+                    self.confirm_equipment_regrouped(&[expected(session)], rig_id).await?.1
+                }
+                None => vec![*session_id],
+            };
             for stands in standing {
                 let admission = catalog.session_admission(stands).await?;
                 if admission.blockers.is_empty() {
