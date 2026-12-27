@@ -67,7 +67,7 @@ jobs:
       # actions: read and contents: read). Unused while Windows signing is off.
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Tauri's desktop_shell crate needs system webview libs to build AND
       # bundle (deb/rpm/AppImage) on Linux. patchelf is additionally required
@@ -80,15 +80,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "release-${{ matrix.os }}"
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 11.17.0
+          version: 11.29.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -237,7 +237,7 @@ jobs:
         if: >-
           (runner.os != 'macOS' || vars.ENABLE_MACOS_SIGNING != 'true')
           && (runner.os != 'Windows' || vars.ENABLE_WINDOWS_SIGNING != 'true')
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -250,7 +250,7 @@ jobs:
       - name: Build and sign Tauri bundles (macOS code signing)
         id: tauri-macos-signed
         if: runner.os == 'macOS' && vars.ENABLE_MACOS_SIGNING == 'true'
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -428,7 +428,7 @@ jobs:
 
       - name: Attest build provenance
         if: ${{ steps.subjects.outputs.paths != '' }}
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ steps.subjects.outputs.paths }}
 
@@ -534,7 +534,7 @@ jobs:
       - name: Upload the app executables for signing
         id: app-artifact
         if: runner.os == 'Windows' && vars.ENABLE_WINDOWS_SIGNING == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-app-for-signing
           path: app-to-sign/
@@ -608,7 +608,7 @@ jobs:
       - name: Upload the installers for signing
         id: installer-artifact
         if: runner.os == 'Windows' && vars.ENABLE_WINDOWS_SIGNING == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-installers-for-signing
           path: installers-to-sign/
@@ -694,7 +694,7 @@ jobs:
       # Provenance for the bytes the release carries, made after signing.
       - name: Attest the signed installers
         if: runner.os == 'Windows' && vars.ENABLE_WINDOWS_SIGNING == 'true'
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             installers-signed/*.exe
@@ -716,7 +716,7 @@ jobs:
       # Each leg's staged assets, for the publish job. overwrite: a re-run of a
       # failed leg stages under the same name again.
       - name: Keep the staged release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets-${{ matrix.os }}
           path: ${{ runner.temp }}/release-assets/
@@ -745,7 +745,7 @@ jobs:
     permissions:
       contents: write # upload the release assets
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -763,21 +763,21 @@ jobs:
 
       - name: Download the Linux leg's assets
         if: steps.state.outputs.draft == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-assets-ubuntu-latest
           path: ${{ runner.temp }}/release-assets/linux
 
       - name: Download the macOS leg's assets
         if: steps.state.outputs.draft == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-assets-macos-latest
           path: ${{ runner.temp }}/release-assets/darwin
 
       - name: Download the Windows leg's assets
         if: steps.state.outputs.draft == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-assets-windows-latest
           path: ${{ runner.temp }}/release-assets/windows

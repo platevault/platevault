@@ -12,10 +12,10 @@ runs:
   using: composite
   steps:
     # GitHub-hosted runners: unchanged.
-    - uses: pnpm/action-setup@v6
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       if: runner.environment != 'self-hosted'
       with:
-        version: 11.17.0
+        version: 11.29.1
 
     # The gh-runner-pool image has Node but no npm, and pnpm/action-setup always
     # installs its bootstrap pnpm through npm, even with `standalone: true`
@@ -42,7 +42,7 @@ runs:
         echo "$dest" >> "$GITHUB_PATH"
         "$dest/pnpm" --version
 
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 24
         cache: pnpm
@@ -58,7 +58,7 @@ runs:
     # testTimeout and fails unrelated tests, which is why this exists.
     - name: Cache Vite transform/deps output
       if: inputs.vite-cache == 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: apps/desktop/node_modules/.vite
         key: vite-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/desktop/vite.config.ts', 'apps/desktop/vitest.config.ts') }}
