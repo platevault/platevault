@@ -78,6 +78,8 @@ impl Shell {
                 desktop_shell::commands::library::library_save_target,
                 desktop_shell::commands::library::library_associate_target,
                 desktop_shell::commands::library::library_save_equipment,
+                desktop_shell::commands::rigs::library_save_camera,
+                desktop_shell::commands::rigs::library_save_telescope,
                 desktop_shell::commands::library::library_confirm_equipment,
                 desktop_shell::commands::calibration_inputs::calibration_list_inputs,
                 desktop_shell::commands::session_calibration::calibration_reassign,
@@ -420,19 +422,37 @@ fn intake(shell: &Shell, layout: &Layout) -> Intake {
         "library_associate_target",
         &json!({ "expected": [shell.expected_session(&captures, &session)], "targetId": target }),
     );
+    // A rig is made of saved parts: its camera and telescope are records first.
+    let camera = shell.call(
+        "library_save_camera",
+        &json!({
+            "input": {
+                "id": null, "model": "ASI2600MM", "alias": null, "noDarks": false,
+                "noBias": false, "colorKind": "mono", "pixelSizeUm": 3.76,
+                "sensorWidthPx": 6248, "sensorHeightPx": 4176,
+            },
+            "expectedRevision": null,
+            "submissionId": uuid::Uuid::new_v4(),
+        }),
+    );
+    let telescope = shell.call(
+        "library_save_telescope",
+        &json!({
+            "input": { "id": null, "name": "RedCat 51", "focalLengthMm": 250.0 },
+            "expectedRevision": null,
+            "submissionId": uuid::Uuid::new_v4(),
+        }),
+    );
     let rig = shell.call(
         "library_save_equipment",
         &json!({
             "equipment": {
                 "id": null,
                 "name": "RedCat 51",
-                "camera": "ASI2600MM",
-                "telescope": "RedCat 51",
+                "cameraId": camera["id"],
+                "telescopeId": telescope["id"],
+                "reducerId": null,
                 "focalLengthMm": 250.0,
-                "pixelSizeUm": 3.76,
-                "sensorWidthPx": 6248,
-                "sensorHeightPx": 4176,
-                "colorKind": "mono",
             },
             "expectedRevision": null,
             "submissionId": uuid::Uuid::new_v4(),

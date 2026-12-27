@@ -307,7 +307,7 @@ describe("Settings › Equipment sections", () => {
       expect(from).toHaveFocus()
       expect(host.sent("library_save_equipment")).toEqual([])
       expect(saved.versions).toEqual([])
-      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "RedCat 51", focalLengthMm: 250 })
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "William Optics RedCat 51", focalLengthMm: 250 })
     },
     TEST_MS,
   )
@@ -327,7 +327,7 @@ describe("Settings › Equipment sections", () => {
       expect(await within(dialog).findByText(m.action_failure_invalid_input())).toBeInTheDocument()
       // The rig was saved, then put back once its version was refused.
       expect(host.sent("library_save_equipment")).toHaveLength(2)
-      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "RedCat 51" })
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ telescope: "William Optics RedCat 51" })
       const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
       await user.clear(name)
       await user.type(name, "RedCat B")
@@ -418,13 +418,13 @@ describe("Settings › Equipment sections", () => {
       expect(await within(dialog).findByText(m.action_failure_persistence_failure())).toBeInTheDocument()
       // Another editor saves RedCat 51 after this write committed.
       const [rig] = host.state.rigs
-      if (rig) host.state.rigs = [{ ...rig, equipment: { ...rig.equipment, telescope: "RedCat 51", focalLengthMm: 250, decisionRevision: rig.equipment.decisionRevision + 1 } }]
+      if (rig) host.state.rigs = [{ ...rig, equipment: { ...rig.equipment, telescope: "William Optics RedCat 51", focalLengthMm: 250, decisionRevision: rig.equipment.decisionRevision + 1 } }]
       const name = within(dialog).getByRole("textbox", { name: m.equipment_rig_name() })
       await user.clear(name)
       await user.type(name, "RedCat B")
       await user.click(within(dialog).getByRole("button", { name: new RegExp(`^(${m.settings_save()}|${m.verb_retry()})$`) }))
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
-      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat B", telescope: "RedCat 51", focalLengthMm: 250 })
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat B", telescope: "William Optics RedCat 51", focalLengthMm: 250 })
       expect(saved.versions.map((v) => [v.validFrom, v.optics.telescopeId, v.optics.focalLengthMm])).toEqual([["2026-11-02", "tel-esprit", "550"]])
     },
     TEST_MS,
@@ -446,7 +446,7 @@ describe("Settings › Equipment sections", () => {
       await user.click(within(dialog).getByRole("button", { name: m.verb_cancel() }))
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
       expect(saved.versions).toEqual([])
-      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat 51", telescope: "RedCat 51", focalLengthMm: 250 })
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ name: "RedCat 51", telescope: "William Optics RedCat 51", focalLengthMm: 250 })
     },
     TEST_MS,
   )

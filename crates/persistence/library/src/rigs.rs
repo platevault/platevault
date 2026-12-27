@@ -15,6 +15,7 @@ pub mod aliases;
 pub mod cameras;
 mod hidden;
 mod inventory;
+mod parts;
 mod records;
 pub mod versions;
 

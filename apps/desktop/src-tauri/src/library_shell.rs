@@ -155,6 +155,7 @@ macro_rules! library_commands {
             ipc::library_save_target,
             ipc::library_associate_target,
             ipc::library_save_equipment,
+            ipc::library_list_unlinked_rigs,
             ipc::library_list_equipment,
             ipc::library_delete_equipment,
             ipc::library_confirm_equipment,

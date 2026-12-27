@@ -70,6 +70,8 @@ impl Shell {
                 desktop_shell::commands::library::library_search_targets,
                 desktop_shell::commands::library::library_associate_target,
                 desktop_shell::commands::library::library_save_equipment,
+                desktop_shell::commands::rigs::library_save_camera,
+                desktop_shell::commands::rigs::library_save_telescope,
                 desktop_shell::commands::library::library_confirm_equipment,
                 desktop_shell::commands::library::library_target_coverage,
                 desktop_shell::commands::library::library_reselect_location,
@@ -326,19 +328,37 @@ fn save_target(shell: &Shell) -> Value {
 }
 
 fn save_rig(shell: &Shell) -> Value {
+    // A rig is made of saved parts: its camera and telescope are records first.
+    let camera = shell.call(
+        "library_save_camera",
+        &json!({
+            "input": {
+                "id": null, "model": "ASI2600MM", "alias": null, "noDarks": false,
+                "noBias": false, "colorKind": "mono", "pixelSizeUm": 3.76,
+                "sensorWidthPx": 6248, "sensorHeightPx": 4176,
+            },
+            "expectedRevision": null,
+            "submissionId": Uuid::new_v4(),
+        }),
+    );
+    let telescope = shell.call(
+        "library_save_telescope",
+        &json!({
+            "input": { "id": null, "name": "RedCat 51", "focalLengthMm": 250.0 },
+            "expectedRevision": null,
+            "submissionId": Uuid::new_v4(),
+        }),
+    );
     shell.call(
         "library_save_equipment",
         &json!({
             "equipment": {
                 "id": null,
                 "name": "RedCat 51",
-                "camera": "ASI2600MM",
-                "telescope": "RedCat 51",
+                "cameraId": camera["id"],
+                "telescopeId": telescope["id"],
+                "reducerId": null,
                 "focalLengthMm": 250.0,
-                "pixelSizeUm": 3.76,
-                "sensorWidthPx": 6248,
-                "sensorHeightPx": 4176,
-                "colorKind": "mono",
             },
             "expectedRevision": null,
             "submissionId": Uuid::new_v4(),

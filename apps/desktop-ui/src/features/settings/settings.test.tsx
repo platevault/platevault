@@ -243,7 +243,9 @@ describe("Settings", () => {
       await user.type(name, "RedCat 51 b")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(host.sent("library_save_equipment")).toHaveLength(1))
-      expect(host.sent("library_save_equipment")[0]?.equipment).toMatchObject({ colorKind: "osc", pixelSizeUm: 2.9, sensorWidthPx: 4144, sensorHeightPx: 2822 })
+      // The write names the camera by id; the library derives its Mono or OSC and sensor size from the record.
+      expect(host.sent("library_save_equipment")[0]?.equipment).toMatchObject({ cameraId: "cam-1" })
+      expect(host.state.rigs[0]?.equipment).toMatchObject({ colorKind: "osc", pixelSizeUm: 2.9, sensorWidthPx: 4144, sensorHeightPx: 2822 })
     },
     TEST_MS,
   )
@@ -613,7 +615,7 @@ describe("Settings", () => {
       const host = loseFirstReply("library_save_equipment", (host) => {
         const rig = host.state.rigs[0]
         if (!rig) throw new Error("the first save committed")
-        host.handler("library_save_equipment", { equipment: { ...rig.equipment, name: "Theirs" }, expectedRevision: rig.equipment.decisionRevision, submissionId: crypto.randomUUID() })
+        host.handler("library_save_equipment", { equipment: { id: rig.equipment.id, name: "Theirs", cameraId: "cam-1", telescopeId: "tel-redcat", reducerId: null, focalLengthMm: rig.equipment.focalLengthMm }, expectedRevision: rig.equipment.decisionRevision, submissionId: crypto.randomUUID() })
       })
       const { user, client } = renderAt("/settings/equipment")
       const row = (await screen.findByRole("rowheader", { name: "RedCat 51" })).closest("tr") as HTMLElement

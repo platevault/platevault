@@ -103,8 +103,10 @@ function draftOf(rig: Rig | null, version: RigVersion_Serialize | undefined, com
 }
 
 /** A saved rig as the write that puts it back. */
-function recordInput(e: Equipment): EquipmentInput {
-  return { id: e.id, name: e.name, camera: e.camera, telescope: e.telescope, focalLengthMm: e.focalLengthMm, pixelSizeUm: e.pixelSizeUm, sensorWidthPx: e.sensorWidthPx, sensorHeightPx: e.sensorHeightPx, colorKind: e.colorKind }
+function recordInput(e: Equipment, version: RigVersion_Serialize | undefined, components: Components): EquipmentInput {
+  // The write takes records by id and derives the names and the camera's kind and sensor: the picks are the version's records, else the records the saved names match. A name no record has sends none, which the backend refuses (see UnlinkedRig).
+  const picks = draftOf({ equipment: e } as Rig, version, components)
+  return { id: e.id, name: e.name, cameraId: e.camera ? idOf(picks.cameraId) : null, telescopeId: e.telescope ? idOf(picks.telescopeId) : null, reducerId: idOf(picks.reducerId), focalLengthMm: e.focalLengthMm }
 }
 
 /** The fields of a saved rig an undo can put back. */
@@ -123,20 +125,15 @@ function picksNamed(saved: Rig, version: RigVersion_Serialize | undefined, compo
   }
 }
 
-function inputOf(id: string | null, draft: RigDraft, rig: Rig | null, components: Components): EquipmentInput {
-  const camera = components.cameras.find((c) => c.id === draft.cameraId)
-  const telescope = components.telescopes.find((t) => t.id === draft.telescopeId)
+function inputOf(id: string | null, draft: RigDraft): EquipmentInput {
   return {
     id,
     name: draft.name.trim(),
-    camera: draft.cameraId === KEPT ? (rig?.equipment.camera ?? null) : camera ? camera.model : null,
-    telescope: draft.telescopeId === KEPT ? (rig?.equipment.telescope ?? null) : (telescope?.name ?? null),
+    // The backend derives the names, Mono or OSC and the sensor geometry from the records (PLAN-EQ-FR-01). A KEPT pick names no record, so it sends none and the backend refuses an update that would erase it; the follow-up UI change removes KEPT.
+    cameraId: idOf(draft.cameraId),
+    telescopeId: idOf(draft.telescopeId),
+    reducerId: idOf(draft.reducerId),
     focalLengthMm: draft.focalLengthMm,
-    // The camera record owns Mono or OSC and the sensor geometry (PLAN-EQ-FR-01): a picked record's values are the rig's, and a value the record lacks keeps what the rig had.
-    pixelSizeUm: camera?.pixelSizeUm ?? draft.pixelSizeUm,
-    sensorWidthPx: camera?.sensorWidthPx ?? draft.sensorWidthPx,
-    sensorHeightPx: camera?.sensorHeightPx ?? draft.sensorHeightPx,
-    colorKind: camera?.colorKind ?? (draft.colorKind === "unknown" ? null : draft.colorKind),
   }
 }
 
@@ -261,7 +258,7 @@ export function RigDialog({
           fields: RIG_FIELDS,
           same: sameValue,
           send: (draft, at) => {
-            const input = inputOf(at.id, draft, rig, components)
+            const input = inputOf(at.id, draft)
             sentDraft.current = draft
             over.current = base.current
             return (id) => library.librarySaveEquipment(input, at.revision, id)
@@ -371,7 +368,7 @@ export function RigDialog({
     }
     track(afterRead(own.current, RECORD_FIELDS, now))
     if (Object.keys(own.current).length === 0) return done(now)
-    const undo = await settingsWrite(client, () => library.librarySaveEquipment(recordInput(undoOf(own.current, RECORD_FIELDS, now)), now.decisionRevision, crypto.randomUUID()))
+    const undo = await settingsWrite(client, () => library.librarySaveEquipment(recordInput(undoOf(own.current, RECORD_FIELDS, now), current, components), now.decisionRevision, crypto.randomUUID()))
     if (!undo.ok) {
       markAhead(true)
       return false

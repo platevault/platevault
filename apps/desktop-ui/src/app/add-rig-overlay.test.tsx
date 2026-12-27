@@ -45,7 +45,9 @@ it("adds a rig in an overlay over New Project, keeps the draft, and ticks the ne
       case "library_list_equipment":
         return rigs
       case "library_save_equipment": {
-        const input = (args as { equipment: Partial<Equipment> }).equipment
+        // As in the library: the camera's model, kind and sensor and the telescope's name come from the records the ids name.
+        const request = (args as { equipment: { id: string; name: string; cameraId: string | null; telescopeId: string | null; focalLengthMm: number | null } }).equipment
+        const input = { id: request.id, name: request.name, focalLengthMm: request.focalLengthMm, camera: request.cameraId ? "ASI2600MM" : null, telescope: request.telescopeId ? "Esprit 100" : null, colorKind: request.cameraId ? "mono" : null, pixelSizeUm: request.cameraId ? 3.76 : null, sensorWidthPx: request.cameraId ? 6248 : null, sensorHeightPx: request.cameraId ? 4176 : null }
         rigs = [{ ...input, decisionRevision: 1, state: "confirmed", provenance: { source: "user" } } as Equipment]
         return rigs[0]
       }

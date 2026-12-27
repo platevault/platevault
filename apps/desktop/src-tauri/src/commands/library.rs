@@ -27,10 +27,10 @@ use platevault_core::new_captures::CaptureWatch;
 use platevault_core::storage::DuplicateCandidate;
 use platevault_core::targets::{user_target, TargetQuery, TargetSearchHit, UserTargetInput};
 use platevault_core::{
-    ActivityOperation, ActivityRecordInput, Asset, Association, AssociationState, ColorKind,
-    CorrectionInput, Equipment, ErrorResponse, ExpectedAsset, ExpectedSession, LibraryError,
-    Location, LocationRole, NativePath, Provenance, Quality, RemapReview, RetireReview, Revision,
-    ScanOperation, TargetCandidate, TargetCone, TargetCoverage, TargetRecord,
+    ActivityOperation, ActivityRecordInput, Asset, Association, AssociationState, CorrectionInput,
+    Equipment, ErrorResponse, ExpectedAsset, ExpectedSession, LibraryError, Location, LocationRole,
+    NativePath, Provenance, Quality, RemapReview, RetireReview, Revision, ScanOperation,
+    TargetCandidate, TargetCone, TargetCoverage, TargetRecord,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -86,20 +86,20 @@ pub enum TargetInput {
     Provider { query: String },
 }
 
-/// Explicit camera/optical-train fields. `id` is absent on create.
+/// A rig's fields. Its parts are saved records named by id: the camera's
+/// model, the telescope's name, and the camera's Mono/OSC kind and sensor
+/// geometry are derived from them, never taken from the caller (rc.4 F-20).
+/// `id` is absent on create.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(specta::Type)]
 pub struct EquipmentInput {
     pub id: Option<Uuid>,
     pub name: String,
-    pub camera: Option<String>,
-    pub telescope: Option<String>,
+    pub camera_id: Option<Uuid>,
+    pub telescope_id: Option<Uuid>,
+    pub reducer_id: Option<Uuid>,
     pub focal_length_mm: Option<f64>,
-    pub pixel_size_um: Option<f64>,
-    pub sensor_width_px: Option<u32>,
-    pub sensor_height_px: Option<u32>,
-    pub color_kind: Option<ColorKind>,
 }
 
 /// Register a read-only location; nothing is scanned or modified.
@@ -481,16 +481,27 @@ pub async fn library_save_equipment(
             ))
         }
     };
+    let catalog = library.catalog();
+    let (camera, telescope) = catalog
+        .rig_parts(
+            id,
+            equipment.id.is_some(),
+            equipment.camera_id,
+            equipment.telescope_id,
+            equipment.reducer_id,
+        )
+        .await
+        .map_err(fail(Some(id)))?;
     let record = Equipment {
         id,
         name: equipment.name,
-        camera: equipment.camera,
-        telescope: equipment.telescope,
+        camera: camera.as_ref().map(|camera| camera.model.clone()),
+        telescope: telescope.map(|telescope| telescope.name),
         focal_length_mm: equipment.focal_length_mm,
-        pixel_size_um: equipment.pixel_size_um,
-        sensor_width_px: equipment.sensor_width_px,
-        sensor_height_px: equipment.sensor_height_px,
-        color_kind: equipment.color_kind,
+        pixel_size_um: camera.as_ref().and_then(|camera| camera.pixel_size_um),
+        sensor_width_px: camera.as_ref().and_then(|camera| camera.sensor_width_px),
+        sensor_height_px: camera.as_ref().and_then(|camera| camera.sensor_height_px),
+        color_kind: camera.as_ref().and_then(|camera| camera.color_kind),
         decision_revision: expected_revision.unwrap_or_default(),
         state: AssociationState::Confirmed,
         provenance: Provenance::User,
@@ -500,6 +511,19 @@ pub async fn library_save_equipment(
         .save_equipment_as(&record, expected_revision, Some(&submission))
         .await
         .map_err(fail(Some(id)))
+}
+
+/// Rigs saved with a camera or telescope name that matches no record, for
+/// the UI to flag. Nothing is changed or created.
+///
+/// # Errors
+/// A retryable `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_list_unlinked_rigs(
+    library: State<'_, Arc<Library>>,
+) -> Reply<Vec<platevault_core::UnlinkedRig>> {
+    library.catalog().unlinked_rigs().await.map_err(fail(None))
 }
 
 /// Every saved rig, by name: the rig pickers' list (id, name and the

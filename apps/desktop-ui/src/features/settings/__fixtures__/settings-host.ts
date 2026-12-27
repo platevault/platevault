@@ -63,7 +63,7 @@ const SEEDED_ALIASES: Record<Band, string[]> = {
 }
 
 const RIG: Rig = {
-  equipment: { id: "rig-1", name: "RedCat 51", camera: "ASI2600MM", telescope: "RedCat 51", focalLengthMm: 250, pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176, colorKind: "mono", decisionRevision: 4, state: "confirmed", provenance: { source: "user" } },
+  equipment: { id: "rig-1", name: "RedCat 51", camera: "ASI2600MM", telescope: "William Optics RedCat 51", focalLengthMm: 250, pixelSizeUm: 3.76, sensorWidthPx: 6248, sensorHeightPx: 4176, colorKind: "mono", decisionRevision: 4, state: "confirmed", provenance: { source: "user" } },
   filters: { equipmentId: "rig-1", revision: 2, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }], bands: ["Ha"] }] },
   bands: ["Ha"],
   fieldOfView: null,
@@ -422,7 +422,22 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
       case "library_list_equipment":
         return state.rigs.map((r) => r.equipment)
       case "library_save_equipment": {
-        const input = a.equipment as Rig["equipment"]
+        const request = a.equipment as { id: string | null; name: string; cameraId: string | null; telescopeId: string | null; reducerId: string | null; focalLengthMm: number | null }
+        // As in the library: parts are records named by id, an unknown one is refused, and the names, kind and sensor are derived from them.
+        const camera = request.cameraId === null ? undefined : state.cameras.find((c) => c.id === request.cameraId)
+        const telescope = request.telescopeId === null ? undefined : TELESCOPES.find((t) => t.id === request.telescopeId)
+        if ((request.cameraId !== null && !camera) || (request.telescopeId !== null && !telescope) || (request.reducerId !== null && !REDUCERS.some((r) => r.id === request.reducerId))) throw refusal("not_found", "none")
+        const input = {
+          id: request.id,
+          name: request.name,
+          focalLengthMm: request.focalLengthMm,
+          camera: camera?.model ?? null,
+          telescope: telescope?.name ?? null,
+          pixelSizeUm: camera?.pixelSizeUm ?? null,
+          sensorWidthPx: camera?.sensorWidthPx ?? null,
+          sensorHeightPx: camera?.sensorHeightPx ?? null,
+          colorKind: camera?.colorKind ?? null,
+        } as Rig["equipment"]
         const old = state.rigs.find((r) => r.equipment.id === input.id)
         // As in the library: an edit of a rig deleted since it was read is a conflict, never a create.
         if (!old && a.expectedRevision !== null) throw refusal("conflict", "review", 0)
