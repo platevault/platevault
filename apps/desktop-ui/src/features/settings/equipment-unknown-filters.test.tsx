@@ -16,7 +16,8 @@ import { AppRoot } from "@/app/root"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
 import { catalog, refusal, settingsHost } from "./__fixtures__/settings-host"
-import { guessBands } from "./equipment-unknown-filters"
+import type { BuiltInFilter } from "@/api/ipc"
+import { guessPassbands, resolvePassbands } from "@/lib/passbands"
 
 const TEST_MS = 30_000
 const SESSION = "sess-halpha"
@@ -25,7 +26,7 @@ const SESSION = "sess-halpha"
 function serve(opts: { hiddenGate?: Promise<void>; failUnknown?: () => boolean } = {}) {
   const base = catalog()
   const rig = base.rigs[0] as Rig
-  base.rigs = [{ ...rig, filters: { ...rig.filters, filters: [...rig.filters.filters, { id: "f-oiii", name: "OIII", matchValues: ["OIII"], bands: ["OIII"] }] } }]
+  base.rigs = [{ ...rig, filters: { ...rig.filters, filters: [...rig.filters.filters, { id: "f-oiii", name: "OIII", matchValues: ["OIII"], passbands: [{ centreNm: 500.7, fwhmNm: 7 }], bands: ["OIII"] }] } }]
   const host = settingsHost(base)
   let hidden: RigHiddenFilter[] = opts.hiddenGate ? [{ equipmentId: "rig-1", value: "Halpha" }] : []
   const unknown = (): RigFilterValues[] =>
@@ -85,42 +86,43 @@ afterEach(() => {
   act(() => setLocale(DEFAULT_LOCALE))
 })
 
-describe("guessBands", () => {
-  it("starts a header value from the bands its name names", () => {
-    expect(guessBands("Halpha")).toEqual(["Ha"])
-    expect(guessBands("L-eXtreme")).toEqual(["Ha", "OIII"])
-    expect(guessBands("S2")).toEqual(["SII"])
-    expect(guessBands("Lum")).toEqual(["L"])
-    expect(guessBands("Clear")).toEqual([])
+/** The built-in filters as the library seeds them: the aliases the pre-selection reads. */
+const BUILT_IN: BuiltInFilter[] = [
+  { name: "L", seededAliases: ["l", "lum", "luminance", "clear"], userAliases: [] },
+  { name: "R", seededAliases: ["r", "red"], userAliases: [] },
+  { name: "Ha", seededAliases: ["ha", "h-alpha", "halpha", "h", "h-a", "hydrogen alpha"], userAliases: [] },
+  { name: "SII", seededAliases: ["sii", "s2", "s-ii", "s"], userAliases: [] },
+  { name: "OIII", seededAliases: ["oiii", "o3", "o-iii", "o"], userAliases: [] },
+]
+const lines = (value: string, builtIn = BUILT_IN) => resolvePassbands(guessPassbands(value, builtIn), m).passbands.map((p) => [p.centreNm, p.fwhmNm])
+
+describe("guessPassbands", () => {
+  it("starts a header value from the passbands of the filter whose alias it is", () => {
+    expect(lines("Halpha")).toEqual([[656.3, 7]])
+    expect(lines("L-eXtreme")).toEqual([
+      [656.3, 7],
+      [500.7, 7],
+    ])
+    expect(lines("S2")).toEqual([[672.4, 7]])
+    expect(lines("Lum")).toEqual([[550, 300]])
+    expect(lines("Duo band")).toEqual([
+      [656.3, 15],
+      [500.7, 35],
+    ])
+    expect(guessPassbands("L-eXtreme", BUILT_IN).standard).toBe("L_EXTREME")
+    expect(guessPassbands("Halpha", BUILT_IN).standard).toBe("custom")
   })
 
-  it("matches whole words only, not substrings", () => {
-    expect(guessBands("Sharpstar L")).toEqual(["L"])
-    expect(guessBands("Alpha")).toEqual([])
-    expect(guessBands("Shared")).toEqual([])
-    expect(guessBands("Antlia 3nm Ha")).toEqual(["Ha"])
-    expect(guessBands("H-alpha 7nm")).toEqual(["Ha"])
-    expect(guessBands("Baader O-III")).toEqual(["OIII"])
-    expect(guessBands("Red")).toEqual(["R"])
+  it("matches the whole alias only, not a substring or a near miss", () => {
+    for (const value of ["Sharpstar L", "Alpha", "Shared", "Hb", "Lumen", "Redshift", "Antlia 3nm Ha", "Clear Sky"]) expect(lines(value)).toEqual([])
   })
 
-  it("treats digits and underscores as separators, not word characters", () => {
-    expect(guessBands("Ha7nm")).toEqual(["Ha"])
-    expect(guessBands("Ha_7nm")).toEqual(["Ha"])
-    expect(guessBands("Ha3nm")).toEqual(["Ha"])
-    expect(guessBands("OIII_3nm")).toEqual(["OIII"])
-    expect(guessBands("SII_3nm")).toEqual(["SII"])
+  it("reads an alias the user added to a built-in filter", () => {
+    expect(lines("Lumi 2", [{ name: "L", seededAliases: ["l"], userAliases: ["lumi 2"] }])).toEqual([[550, 300]])
   })
 
-  it("keeps near-misses out", () => {
-    expect(guessBands("Halpha")).toEqual(["Ha"])
-    expect(guessBands("Luminance")).toEqual(["L"])
-    expect(guessBands("OIII")).toEqual(["OIII"])
-    expect(guessBands("Hb")).toEqual([])
-    expect(guessBands("Alpha")).toEqual([])
-    expect(guessBands("Lumen")).toEqual([])
-    expect(guessBands("Redshift")).toEqual([])
-    expect(guessBands("Shared")).toEqual([])
+  it("compares trimmed and case-insensitively", () => {
+    expect(lines("  HALPHA ")).toEqual([[656.3, 7]])
   })
 })
 
@@ -148,26 +150,25 @@ describe("Settings › Equipment unknown filters", () => {
   )
 
   it(
-    "keeps Save available with no band ticked: it focuses the bands field, says why and saves nothing (FR-046)",
+    "keeps Save available with no passband: it focuses the passbands field, says why and saves nothing (FR-046)",
     async () => {
       const host = serve()
       const user = renderAt("/settings/equipment")
       await user.click(within(await notice()).getByRole("button", { name: new RegExp(`^${m.equipment_add_value_to_rig({ value: "Halpha", rig: "RedCat 51" })}…?$`) }))
       const dialog = await screen.findByRole("dialog", { name: m.equipment_add_value({ value: "Halpha" }) })
-      const bands = within(dialog).getByRole("group", { name: m.equipment_bands() })
-      await user.click(within(bands).getByRole("checkbox", { name: "Ha" }))
+      const passbands = within(dialog).getByRole("group", { name: m.equipment_passbands() })
+      await user.click(within(dialog).getByRole("button", { name: m.equipment_passband_remove({ n: 1 }) }))
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
-      // A group is no tab stop: focus goes to its first checkbox.
-      expect(within(bands).getAllByRole("checkbox")[0]).toHaveFocus()
-      expect(bands).toBeInvalid()
-      expect(bands).toHaveAccessibleDescription(m.equipment_pick_band())
+      expect(passbands).toHaveFocus()
+      expect(passbands).toBeInvalid()
+      expect(passbands).toHaveAccessibleDescription(m.equipment_passband_error_none())
       expect(host.sent("rig_filters_save")).toEqual([])
     },
     TEST_MS,
   )
 
   it(
-    "Add filter fixes the name, preselects Ha and appends Halpha to the rig's list",
+    "Add filter fixes the name, preselects the Ha passband and appends Halpha to the rig's list",
     async () => {
       const host = serve()
       const user = renderAt("/settings/equipment")
@@ -176,18 +177,20 @@ describe("Settings › Equipment unknown filters", () => {
       const name = within(dialog).getByRole("textbox", { name: m.equipment_name() })
       expect(name).toHaveValue("Halpha")
       expect(name).toHaveAttribute("maxlength", "24")
-      const bands = within(dialog).getByRole("group", { name: m.equipment_bands() })
-      expect(within(bands).getByRole("checkbox", { name: "Ha" })).toBeChecked()
-      expect(within(bands).getByRole("checkbox", { name: "OIII" })).not.toBeChecked()
+      const row = within(dialog).getByRole("group", { name: m.equipment_passband_row({ n: 1 }) })
+      expect(within(row).getByRole("combobox", { name: m.equipment_passband_line() })).toHaveTextContent(m.equipment_passband_line_option({ name: "Ha", centre: "656.3" }))
+      expect(within(row).getByRole("combobox", { name: m.equipment_passband_width() })).toHaveTextContent(m.equipment_passband_nm({ value: "7" }))
+      expect(within(dialog).queryByRole("group", { name: m.equipment_passband_row({ n: 2 }) })).toBeNull()
+      expect(within(dialog).getByRole("status")).toHaveTextContent("Ha 7 nm")
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       await waitFor(() => expect(host.sent("rig_filters_save")).toHaveLength(1))
       expect(host.sent("rig_filters_save")[0]).toEqual({
         equipmentId: "rig-1",
         expectedRevision: 2,
         filters: [
-          { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
-          { id: "f-oiii", createId: null, name: "OIII", matchValues: ["OIII"], bands: ["OIII"] },
-          { id: null, createId: expect.any(String), name: "Halpha", matchValues: ["Halpha"], bands: ["Ha"] },
+          { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }], bands: ["Ha"] },
+          { id: "f-oiii", createId: null, name: "OIII", matchValues: ["OIII"], passbands: [{ centreNm: 500.7, fwhmNm: 7 }], bands: ["OIII"] },
+          { id: null, createId: expect.any(String), name: "Halpha", matchValues: ["Halpha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }], bands: [] },
         ],
         edits: [],
         removed: [],
@@ -233,7 +236,7 @@ describe("Settings › Equipment unknown filters", () => {
   )
 
   it(
-    "while a lost save's outcome is unknown the bands are locked, and Retry after a rig refresh resends it unchanged",
+    "while a lost save's outcome is unknown the passbands are locked, and Retry after a rig refresh resends it unchanged",
     async () => {
       const host = serve()
       let lost = false
@@ -258,10 +261,11 @@ describe("Settings › Equipment unknown filters", () => {
       const before = reads()
       await act(() => client.invalidateQueries())
       await waitFor(() => expect(reads()).toBeGreaterThan(before))
-      const oiii = within(within(dialog).getByRole("group", { name: m.equipment_bands() })).getByRole("checkbox", { name: "OIII" })
-      expect(oiii).toHaveAttribute("aria-disabled", "true")
-      await user.click(oiii)
-      expect(oiii).not.toBeChecked()
+      const remove = within(dialog).getByRole("button", { name: m.equipment_passband_remove({ n: 1 }) })
+      expect(remove).toBeDisabled()
+      expect(within(dialog).getByRole("button", { name: m.equipment_passband_add() })).toBeDisabled()
+      await user.click(remove)
+      expect(within(dialog).getByRole("group", { name: m.equipment_passband_row({ n: 1 }) })).toBeVisible()
       expect(within(dialog).getByRole("button", { name: m.verb_cancel() })).toBeEnabled()
       await user.click(save())
       await waitFor(() => expect(host.sent("rig_filters_save")).toHaveLength(2))

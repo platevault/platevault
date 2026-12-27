@@ -152,7 +152,7 @@ function MapDialog({ value, open, onOpenChange }: { value: string; open: boolean
       const record = records.data?.find((f) => f.id === id)
       // A record deleted since the list was read is saved at revision 0, which the library answers with a conflict.
       if (!record) return library.librarySaveFilter({ id, name: value, matchValues: [value], bands: ["L"] }, 0, crypto.randomUUID())
-      const input = { id: record.id, name: record.name, matchValues: [...record.matchValues, value], bands: record.bands }
+      const input = { id: record.id, name: record.name, matchValues: [...record.matchValues, value], passbands: record.passbands, bands: record.bands }
       return library.librarySaveFilter(input, record.revision, crypto.randomUUID())
     })
   return (
