@@ -33,3 +33,15 @@ pub use path_gate::resolve_and_validate;
 pub use trash_op::trash_file;
 pub use volume_check::{available_space_bytes, recheck_disk_space, recheck_volume_available};
 pub use write_manifest_op::write_marker;
+
+/// Set a file's modification time (std replacement for the deprecated
+/// `filetime::set_file_mtime`). Needs write access to the file.
+pub(crate) fn set_mtime(
+    path: &camino::Utf8Path,
+    mtime: std::time::SystemTime,
+) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_times(std::fs::FileTimes::new().set_modified(mtime))
+}

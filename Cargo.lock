@@ -115,7 +115,6 @@ dependencies = [
  "desktop_services",
  "domain_core",
  "dunce",
- "filetime",
  "fs_executor",
  "fs_inventory",
  "fs_pathsafe",
@@ -2328,7 +2327,6 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "domain_core",
- "filetime",
  "fs4",
  "fs_pathsafe",
  "hex",
