@@ -888,6 +888,9 @@ pub(super) fn reset_webview_storage(vars: &[(&'static str, String)]) {
                     .join("Library/WebKit/dev.astro-plan.astro-library-manager/WebsiteData"),
             );
         }
+        // The app keys its store by `PV_DATA_DIR`, so a fresh data dir starts
+        // empty; drop a leftover (same path reused) all the same.
+        candidates.extend(macos_keyed_store(vars));
     } else if let Some(dir) = app_data_dir(vars) {
         // WebKitGTK stores localStorage / IndexedDB inside the app data dir.
         candidates.push(dir.join("localstorage"));
@@ -898,6 +901,32 @@ pub(super) fn reset_webview_storage(vars: &[(&'static str, String)]) {
     }
 }
 
+/// Same namespace as `library_shell::WEBVIEW_STORE_NAMESPACE`; the two must
+/// match, or the harness copies a store the app never opens.
+const WEBVIEW_STORE_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x8c3e_6a1f_2b4d_4e7a_9f10_3c5b_7d2e_0a61);
+
+/// Where WKWebView keeps the store the app keys by `data_dir`:
+/// `<home>/Library/WebKit/<exe name>/WebsiteDataStore/<uuid v5 of the
+/// canonical data dir>`. The directory must already exist.
+pub(super) fn keyed_store_path(
+    home: &Path,
+    exe_name: &std::ffi::OsStr,
+    data_dir: &Path,
+) -> std::io::Result<PathBuf> {
+    let canonical = std::fs::canonicalize(data_dir)?;
+    let id = uuid::Uuid::new_v5(&WEBVIEW_STORE_NAMESPACE, canonical.as_os_str().as_encoded_bytes());
+    Ok(home.join("Library/WebKit").join(exe_name).join("WebsiteDataStore").join(id.to_string()))
+}
+
+/// This instance's keyed macOS store, or `None` when it cannot be named (no
+/// real home, or the data dir is missing).
+fn macos_keyed_store(vars: &[(&'static str, String)]) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let exe = app_binary_path().ok()?.file_name()?.to_owned();
+    keyed_store_path(Path::new(&home), &exe, &app_data_dir(vars)?).ok()
+}
+
 /// The directories that hold an instance's webview storage, in a fixed
 /// order, so two instances' lists pair up: what a preserving restart copies
 /// into its new profile.
@@ -906,7 +935,11 @@ pub(super) fn webview_storage_dirs(vars: &[(&'static str, String)]) -> Vec<PathB
     if cfg!(target_os = "windows") {
         dirs.extend(lookup(vars, "WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from));
     } else if cfg!(target_os = "macos") {
-        dirs.extend(lookup(vars, "HOME").map(|home| PathBuf::from(home).join("Library/WebKit")));
+        // The store the app keys by its data dir (`library_shell::
+        // webview_store_id`). WKWebView writes it under the REAL home, never
+        // the isolated `HOME`, so only this path carries state across a
+        // restart that gets a new data dir (astro_plan-hdccc).
+        dirs.extend(macos_keyed_store(vars));
     } else {
         // WebKitGTK keeps website data under `XDG_DATA_HOME`; the app data
         // dir's `localstorage`/`storage` are where `reset_webview_storage`
@@ -1270,7 +1303,40 @@ pub(super) fn describe_stores(stores: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod window_state_tests {
-    use super::{reset_window_state, window_state_path};
+    use super::{keyed_store_path, reset_window_state, window_state_path};
+
+    /// One data dir names one store under the exe name; another names another.
+    #[test]
+    fn keyed_store_is_per_data_dir_under_the_exe_name() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let home = std::path::Path::new("/h");
+        let exe = std::ffi::OsStr::new("desktop_shell");
+        let first = keyed_store_path(home, exe, a.path()).unwrap();
+        assert_eq!(first, keyed_store_path(home, exe, &a.path().join(".")).unwrap());
+        assert_ne!(first, keyed_store_path(home, exe, b.path()).unwrap());
+        assert!(first.starts_with("/h/Library/WebKit/desktop_shell/WebsiteDataStore"));
+        assert!(keyed_store_path(home, exe, &a.path().join("missing")).is_err());
+    }
+
+    /// Pins the namespace and derivation. The same literal is asserted in
+    /// `library_shell`'s `each_data_directory_names_its_own_webview_store`, so
+    /// drift on either side fails a Linux test.
+    #[test]
+    #[cfg(unix)] // `/` canonicalizes to a drive-letter path on Windows; the store is macOS-only.
+    fn keyed_store_uuid_is_pinned_for_a_fixed_data_dir() {
+        let path = keyed_store_path(
+            std::path::Path::new("/h"),
+            std::ffi::OsStr::new("desktop_shell"),
+            std::path::Path::new("/"),
+        )
+        .unwrap();
+        assert_eq!(
+            path,
+            std::path::Path::new(
+                "/h/Library/WebKit/desktop_shell/WebsiteDataStore/ce90c542-9e57-57e9-802d-0b8b1c6b3536"
+            )
+        );
+    }
 
     #[test]
     fn reset_removes_only_the_instance_window_state_file() {

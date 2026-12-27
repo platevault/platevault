@@ -10,6 +10,7 @@
 //! the request's week. Each night also lists the Targets in its own plan
 //! (D-W151, PLAN-TGT-FR-18), in schedule order. Read-only.
 
+use crate::goal_grades::PLANNED_MODEL;
 use serde::{Deserialize, Serialize};
 use time::Date;
 use uuid::Uuid;
@@ -165,7 +166,7 @@ impl Library {
                     night = next_night(night)?;
                 }
                 let context = NightContext::new(&site, night, &flat)?;
-                let graded = grade_night(&goals, &site, &context, &avoidance)?;
+                let graded = grade_night(&goals, &site, &context, &avoidance, PLANNED_MODEL)?;
                 let targets = planned.remove(&night).unwrap_or_default();
                 listed.push(calendar_night(
                     &site, &context, night, flat, graded, targets, &avoidance,
@@ -263,6 +264,8 @@ mod tests {
         let library = Library::open(&temp.path().join("library.sqlite"), None).await.unwrap();
         let catalog = library.catalog();
         let site = SiteInput {
+            bortle_class: None,
+            sqm_override: None,
             name: "Backyard".into(),
             latitude_deg: 52.09,
             longitude_deg: 5.12,

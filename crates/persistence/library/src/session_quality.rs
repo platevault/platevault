@@ -110,6 +110,9 @@ pub async fn session_measurements(
     conn: &mut SqliteConnection,
     copies: &[&Asset],
 ) -> Result<SessionMeasurements> {
+    if copies.is_empty() {
+        return Ok(SessionMeasurements::default());
+    }
     let by_id: HashMap<Uuid, &Asset> = copies.iter().map(|copy| (copy.id, *copy)).collect();
     let ids: BTreeSet<Uuid> = by_id.keys().copied().collect();
     let identities = crate::measurements::identities(conn, &ids).await?;

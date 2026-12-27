@@ -15,6 +15,14 @@ export function orEmpty<T>(value: T | null | undefined, fmt: (value: T) => strin
   return value === null || value === undefined ? EMPTY : fmt(value)
 }
 
+/** A date formatter in UTC: a night is a calendar date, so no zone shifts it. */
+export function dateFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(getLocale(), { ...options, timeZone: "UTC" })
+}
+
+/** A night (`YYYY-MM-DD`) as noon UTC, which every UTC date format reads as that date. */
+export const atNoon = (night: string) => new Date(`${night}T12:00:00Z`)
+
 const numberFormats = new Map<string, Intl.NumberFormat>()
 
 function numberFormat(minDigits: number, maxDigits = minDigits): Intl.NumberFormat {

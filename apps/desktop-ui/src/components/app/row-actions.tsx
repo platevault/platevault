@@ -24,6 +24,7 @@
  */
 import { MoreHorizontal } from "lucide-react"
 import type { KeyboardEvent, ReactElement } from "react"
+import { matches } from "@/app/hotkeys-runtime"
 import { useMessages } from "@/app/preferences"
 import { Button } from "@/components/ui/button"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
@@ -130,7 +131,7 @@ export function menuRowAt(target: EventTarget | null, keyAttribute: string): Men
  * menu, which React bubbles through its portal, are not the row's).
  */
 export function openMenuFromKeyboard(event: KeyboardEvent, keyAttribute?: string): void {
-  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return
+  if (event.key !== "ContextMenu" && !matches("context-menu", event)) return
   const target = event.target
   if (!(target instanceof HTMLElement)) return
   const inRow = keyAttribute === undefined ? event.currentTarget instanceof Node && event.currentTarget.contains(target) : target.closest(`[${keyAttribute}]`) !== null

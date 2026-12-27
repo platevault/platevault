@@ -11,18 +11,16 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type ActionResult, type ErrorResponse, type LibraryFailure, library } from "@/api/ipc"
+import { type ActionResult, type LibraryFailure, library } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import type { Action } from "@/components/app/contracts"
 import { formatBytes } from "@/lib/format"
 import { pathText } from "@/lib/path-text"
-import { readError } from "./parts"
+import { conflictError, readFailureText } from "@/components/app/run-result"
 import { homeWrite, invalidateLibraryReads } from "./queries"
 
-/** The review moved since it was shown: reviewed again, nothing written. */
-export const CHANGED_ELSEWHERE: ErrorResponse = { code: "conflict", identity: null, scope: null, retry: "retry", currentRevision: null, successors: [], window: null, correction: null, field: null, drift: null, identityReason: null, masterRefusal: null, refused: [] }
 
 export function OwnCopyTrash({ operationId, onTrashed }: { operationId: string; onTrashed: () => void }) {
   const m = useMessages()
@@ -35,8 +33,8 @@ export function OwnCopyTrash({ operationId, onTrashed }: { operationId: string; 
     ? {
         id: "trash-own-copy",
         label,
-        run: async () => ({ ok: false, failure: { source: "library", command: "calibrationReviewOwnCopyTrash", error: CHANGED_ELSEWHERE } }),
-        unavailable: { action: label, reason: review.error ? readError(m, review.error) : m.common_loading(), blockers: [] },
+        run: async () => ({ ok: false, failure: { source: "library", command: "calibrationReviewOwnCopyTrash", error: conflictError() } }),
+        unavailable: { action: label, reason: review.error ? readFailureText(m, review.error) : m.common_loading(), blockers: [] },
       }
     : {
         id: "trash-own-copy",
@@ -46,7 +44,7 @@ export function OwnCopyTrash({ operationId, onTrashed }: { operationId: string; 
           const fresh = await client.fetchQuery({ ...libraryQuery("calibrationReviewOwnCopyTrash", operationId), staleTime: 0 })
           if (fresh.digest !== read.digest) {
             await invalidateLibraryReads(client)
-            return { ok: false, failure: { source: "library", command: "calibrationReviewOwnCopyTrash", error: CHANGED_ELSEWHERE } }
+            return { ok: false, failure: { source: "library", command: "calibrationReviewOwnCopyTrash", error: conflictError() } }
           }
           const result = await homeWrite(client, () => library.calibrationTrashOwnCopy(operationId, read.digest))
           // A refused or failed move is an answer, not a transport failure: the copy stayed, so the review stays too.

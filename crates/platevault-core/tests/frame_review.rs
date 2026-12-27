@@ -310,7 +310,7 @@ fn counters(requested: u64, already_cached: u64, measured: u64, remaining: u64) 
 }
 
 fn built_in() -> ValueSource {
-    ValueSource::BuiltIn { method: "platevault.stars".into(), version: 1 }
+    ValueSource::BuiltIn { method: "platevault.stars".into(), version: 2 }
 }
 
 fn value(values: &[MetricValue], metric: MetricId) -> &MetricValue {

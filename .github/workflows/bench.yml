@@ -119,11 +119,11 @@ jobs:
         .github/workflows/bench.yml
 
   # Header parsers, session clustering, import answer planning and the
-  # in-memory SQLite query layer: the `benches/` targets of five crates.
+  # in-memory SQLite query layer: the `benches/` targets of six crates.
   rust:
     needs: affected
     # Every event but a pull request runs the set. A pull request runs it when the selection names
-    # one of the five crates built below, selects everything, or is missing (the job failed).
+    # one of the six crates built below, selects everything, or is missing (the job failed).
     if: >-
       ${{ !cancelled()
       && (github.event_name != 'pull_request'
@@ -133,7 +133,8 @@ jobs:
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'metadata_xisf')
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'sessions')
       || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'platevault_core')
-      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'persistence_core')) }}
+      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'persistence_core')
+      || contains(fromJSON(needs.affected.outputs.rust || '{"packages": []}').packages, 'platevault_pixels')) }}
     uses: sjors-agentic/ci-workflows/.github/workflows/codspeed.yml@9f86604649a5cad272cb04a3dac973af9d42e1a5 # v3.1.0
     permissions:
       contents: read
@@ -148,7 +149,7 @@ jobs:
       build: >-
         rustup toolchain install --profile minimal &&
         cargo codspeed build -m simulation -m memory
-        -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core
+        -p metadata_fits -p metadata_xisf -p sessions -p platevault_core -p persistence_core -p platevault_pixels
       command: cargo codspeed run
       # Walltime runs only catalog_queries (persistence_core), whose justification sits above its
       # benchmarks. Everything else stays on simulation and Memory. Never on a pull request.

@@ -121,68 +121,6 @@ pub fn detect_master(input: &DetectInput<'_>) -> Option<MasterDetection> {
     fallback
 }
 
-// ── Shared base-frame-type parser ─────────────────────────────────────────────
-
-/// What one string says about the frame type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reading {
-    /// The string names this frame type.
-    Kind(FrameType),
-    /// The string names both a dark and a flat. PlateVault has no kind for
-    /// that, so the string reads Unknown rather than Dark or Flat.
-    Unknown,
-    /// The string names no frame type.
-    NoKind,
-}
-
-/// Read one string (an `IMAGETYP` value, a file name, or a single folder
-/// segment, never a joined path) for a frame type.
-///
-/// Rules (case-insensitive, whole tokens only, after removing "master" and
-/// "frame"):
-/// - the fused token (`dark` + `flat`, optional plural `s`), or the adjacent
-///   tokens `dark` and `flat` in either order → [`Reading::Unknown`]
-/// - token `dark`                                 → `Dark`
-/// - token `bias` or `offset`                     → `Bias`
-/// - token `flat`                                 → `Flat`
-/// - token `light`, `science` or `object`          → `Light`
-pub(crate) fn read_frame_type(raw: &str) -> Reading {
-    let normalised =
-        raw.to_ascii_lowercase().replace("master", "").replace("frame", "").replace("frames", "");
-    let tokens: Vec<&str> =
-        normalised.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
-
-    let is_word = |token: &str, word: &str| token.strip_suffix('s').unwrap_or(token) == word;
-    if tokens.iter().any(|t| is_word(t, "darkflat"))
-        || tokens.windows(2).any(|w| {
-            (is_word(w[0], "dark") && is_word(w[1], "flat"))
-                || (is_word(w[0], "flat") && is_word(w[1], "dark"))
-        })
-    {
-        return Reading::Unknown;
-    }
-    for token in &tokens {
-        match *token {
-            "dark" => return Reading::Kind(FrameType::Dark),
-            "bias" | "offset" => return Reading::Kind(FrameType::Bias),
-            "flat" => return Reading::Kind(FrameType::Flat),
-            "light" | "science" | "object" => return Reading::Kind(FrameType::Light),
-            _ => {}
-        }
-    }
-    Reading::NoKind
-}
-
-/// Parse a raw `IMAGETYP` string into a [`FrameType`]; `None` when it names no
-/// kind or reads Unknown (see [`read_frame_type`]).
-#[must_use]
-pub fn parse_frame_type(raw: &str) -> Option<FrameType> {
-    match read_frame_type(raw) {
-        Reading::Kind(kind) => Some(kind),
-        Reading::Unknown | Reading::NoKind => None,
-    }
-}
-
 /// Return `true` if the lowercased path or file name suggests a master.
 ///
 /// Matches a delimiter-bounded token that is `master` itself, or `master`
@@ -220,42 +158,6 @@ fn is_master_token(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_frame_type_dark_variants() {
-        assert_eq!(parse_frame_type("DARK"), Some(FrameType::Dark));
-        assert_eq!(parse_frame_type("Dark Frame"), Some(FrameType::Dark));
-        assert_eq!(parse_frame_type("dark frames"), Some(FrameType::Dark));
-        assert_eq!(parse_frame_type("Master Dark"), Some(FrameType::Dark));
-    }
-
-    #[test]
-    fn parse_frame_type_bias_and_offset() {
-        assert_eq!(parse_frame_type("BIAS"), Some(FrameType::Bias));
-        assert_eq!(parse_frame_type("Bias Frame"), Some(FrameType::Bias));
-        assert_eq!(parse_frame_type("OFFSET"), Some(FrameType::Bias));
-        assert_eq!(parse_frame_type("Offset Frame"), Some(FrameType::Bias));
-    }
-
-    #[test]
-    fn parse_frame_type_flat_variants() {
-        assert_eq!(parse_frame_type("FLAT"), Some(FrameType::Flat));
-        assert_eq!(parse_frame_type("Flat Frame"), Some(FrameType::Flat));
-        assert_eq!(parse_frame_type("Master Flat"), Some(FrameType::Flat));
-    }
-
-    #[test]
-    fn parse_frame_type_light_variants() {
-        assert_eq!(parse_frame_type("Light Frame"), Some(FrameType::Light));
-        assert_eq!(parse_frame_type("LIGHT"), Some(FrameType::Light));
-        assert_eq!(parse_frame_type("science"), Some(FrameType::Light));
-    }
-
-    #[test]
-    fn parse_frame_type_unknown_returns_none() {
-        assert_eq!(parse_frame_type(""), None);
-        assert_eq!(parse_frame_type("UNKNOWN"), None);
-    }
 
     #[test]
     fn path_looks_like_master_positive() {
@@ -308,35 +210,6 @@ mod tests {
         assert!(path_looks_like_master("wbpp_masterDark.xisf", ""));
         assert!(path_looks_like_master("cal-masterFlat.xisf", ""));
         assert!(!path_looks_like_master("grandmasterDark.xisf", ""));
-    }
-
-    /// CAL-AC-34: a string that names both a dark and a flat reads Unknown;
-    /// no other pair changes the result.
-    #[test]
-    fn a_dark_flat_in_any_spelling_reads_unknown() {
-        for raw in [
-            "Dark Flat",
-            "Flat Dark",
-            "DarkFlat",
-            "dark_flat",
-            "dark-flat",
-            "Dark Flats",
-            "Master DarkFlat Frame",
-        ] {
-            assert_eq!(parse_frame_type(raw), None, "{raw:?} must read Unknown");
-        }
-        assert_eq!(parse_frame_type("Dark Frame"), Some(FrameType::Dark));
-        assert_eq!(parse_frame_type("Flat"), Some(FrameType::Flat));
-        assert_eq!(parse_frame_type("Flat Frame"), Some(FrameType::Flat));
-    }
-
-    /// Whole-token matching: a frame word embedded in a longer word is not a
-    /// frame type.
-    #[test]
-    fn an_embedded_frame_word_does_not_classify() {
-        assert_eq!(parse_frame_type("darkroom"), None);
-        assert_eq!(parse_frame_type("flatfield"), None);
-        assert_eq!(parse_frame_type("biased"), None);
     }
 
     /// A present header count is authoritative for every detector, so the

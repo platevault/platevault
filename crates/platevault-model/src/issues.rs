@@ -305,6 +305,17 @@ pub struct IssuePageCount {
     pub rows: u64,
 }
 
+/// How many rows of one page hold an issue not dismissed, whatever the
+/// severity: what the source list's badge reads. A session with issues of two
+/// severities is one row here and one in each severity's counter.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct IssuePageRows {
+    pub page: IssuePage,
+    pub rows: u64,
+}
+
 /// The status-bar counters: the rows holding issues not dismissed, by
 /// severity (a session with two issues is one row).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -329,6 +340,21 @@ pub struct IssueView {
     /// Per severity, each page with how many of its issues count, in the
     /// order the issues first name it.
     pub pages: Vec<IssuePageCount>,
+    /// Per page, the rows holding any issue not dismissed, in the order the
+    /// issues first name the page. The one count the source list's badges
+    /// read, so they agree with the counters (J38 S1).
+    pub page_rows: Vec<IssuePageRows>,
+}
+
+/// The rows `count` issues on `page` hold: on Sessions each of `seen` once,
+/// even with several issues; on any other page, or while no issue names its
+/// sessions, one row per issue.
+fn rows_on(page: IssuePage, seen: &BTreeSet<Uuid>, count: u64) -> u64 {
+    if page == IssuePage::Sessions && !seen.is_empty() {
+        u64::try_from(seen.len()).unwrap_or(u64::MAX)
+    } else {
+        count
+    }
 }
 
 impl IssueView {
@@ -338,6 +364,8 @@ impl IssueView {
     pub fn split(issues: Vec<Issue>, dismissed: &BTreeSet<String>) -> Self {
         let mut view = Self::default();
         let mut sessions: Vec<BTreeSet<Uuid>> = Vec::new();
+        // Every severity of a page together: its sessions, and its issue count.
+        let mut page_sessions: Vec<(IssuePage, BTreeSet<Uuid>, u64)> = Vec::new();
         for issue in issues {
             if issue.dismissable && dismissed.contains(&issue.fingerprint) {
                 view.dismissed.push(issue);
@@ -362,15 +390,27 @@ impl IssueView {
             if let IssueOwner::Session { id } = issue.owner {
                 sessions[at].insert(id);
             }
+            let whole = page_sessions
+                .iter()
+                .position(|(page, ..)| *page == issue.page)
+                .unwrap_or_else(|| {
+                    page_sessions.push((issue.page, BTreeSet::new(), 0));
+                    page_sessions.len() - 1
+                });
+            page_sessions[whole].2 += 1;
+            page_sessions[whole].1.extend(issue.sessions.iter().copied());
+            if let IssueOwner::Session { id } = issue.owner {
+                page_sessions[whole].1.insert(id);
+            }
             view.issues.push(issue);
         }
         for (page, seen) in view.pages.iter_mut().zip(&sessions) {
-            page.rows = if page.page == IssuePage::Sessions && !seen.is_empty() {
-                u64::try_from(seen.len()).unwrap_or(u64::MAX)
-            } else {
-                page.count
-            };
+            page.rows = rows_on(page.page, seen, page.count);
         }
+        view.page_rows = page_sessions
+            .into_iter()
+            .map(|(page, seen, count)| IssuePageRows { page, rows: rows_on(page, &seen, count) })
+            .collect();
         // A counter reads the rows its menu opens (J38 S2), so a session with
         // two issues counts once, as the Sessions entry does.
         view.counts = IssueCounts::default();
@@ -475,6 +515,40 @@ mod tests {
             view.counts.warning, 2,
             "the counter counts rows, as the Sessions entry does: {view:#?}"
         );
+    }
+
+    /// One rule for every count (F-35): a page's badge, its severities' counters
+    /// and the issues themselves name the same rows.
+    #[test]
+    fn the_badge_and_the_counters_count_the_same_rows() {
+        let (one, two) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let view = IssueView::split(
+            vec![
+                library(IssueKind::NeedsTarget, 2, None).covering(vec![one, two]),
+                library(IssueKind::NotInProject, 2, None).covering(vec![one, two]),
+                Issue::new(
+                    IssueKind::PinDrift,
+                    IssueOwner::Session { id: one },
+                    Some(one),
+                    1,
+                    None,
+                    None,
+                ),
+            ],
+            &BTreeSet::new(),
+        );
+        // Session one holds a danger, a warning and an info issue: one row each time;
+        // session two a warning and an info.
+        assert_eq!(view.counts, IssueCounts { danger: 1, warning: 2, info: 2 }, "{view:#?}");
+        assert_eq!(
+            view.page_rows,
+            [IssuePageRows { page: IssuePage::Sessions, rows: 2 }],
+            "3 issues, 2 sessions"
+        );
+        let badge = view.page_rows[0].rows;
+        let largest = view.pages.iter().map(|page| page.rows).max().unwrap();
+        let sum: u64 = view.pages.iter().map(|page| page.rows).sum();
+        assert!(largest <= badge && badge <= sum, "{view:#?}");
     }
 
     #[test]

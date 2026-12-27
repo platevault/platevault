@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824" role="img" aria-label="PlateVault">
+<!-- Real app icon (apps/desktop/src-tauri/icons/src/pv-mark.svg) on the warm tile of generate-app-icons.mjs (#2c2620 to #17140f, frame #f4efe6, constellation #e0913f), in the OF-1 squircle that fills the 824 px grid. -->
+<defs><radialGradient id="pv-tile" cx="512" cy="512" r="560" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2c2620"/><stop offset="1" stop-color="#17140f"/></radialGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#pv-tile)"/>
+<g transform="translate(244 244) scale(8.37)"><g transform="rotate(-9 32 32)"><path d="M20 10 H50 A5 5 0 0 1 54 14 V50 A5 5 0 0 1 50 54 H14 A5 5 0 0 1 10 50 V20 Z" fill="none" stroke="#f4efe6" stroke-width="3" stroke-linejoin="round"/><path d="M22 24 L31 33 L42 25 L46 42 M31 33 L27 46" fill="none" stroke="#e0913f" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><g fill="#e0913f"><path d="M31 27.6 l1.7 4.3 4.3 1.7 -4.3 1.7 -1.7 4.3 -1.7 -4.3 -4.3 -1.7 4.3 -1.7 z"/><circle cx="22" cy="24" r="2.2"/><circle cx="42" cy="25" r="1.9"/><circle cx="46" cy="42" r="1.9"/><circle cx="27" cy="46" r="1.8"/></g></g></g>
+</svg>

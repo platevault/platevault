@@ -1,7 +1,7 @@
 // Copyright (C) 2024-2026 Sjors Robroek
 // SPDX-License-Identifier: MPL-2.0
 
-//! Qualification of method `platevault.stars` version 1 on generated planes
+//! Qualification of method `platevault.stars` version 2 on generated planes
 //! (R7-R11, PIX-FR-05, PIX-FR-06, PIX-FR-09, PIX-AC-03, PIX-AC-08, PIX-AC-09).
 //!
 //! Signal-to-noise is the star's peak above background over the noise sigma.
@@ -190,7 +190,7 @@ fn on_a_noiseless_background_hot_pixels_lack_support_and_stars_keep_it() {
     for maximum in [255.0, 65535.0] {
         let measurement = measured(&plane_of(&frame, maximum));
         assert_eq!(measurement.background_median, Some(100.0), "{maximum}");
-        assert_eq!(measurement.background_noise, Some(0.0), "{maximum}");
+        assert_eq!(measurement.background_noise, None, "{maximum}");
         let (star_count, ..) = star_metrics(&measurement);
         assert_eq!(star_count, 1, "{maximum}: {:?}", measurement.stars);
         assert!(nearest(&measurement.stars, star.x, star.y, 1.5).is_some(), "{maximum}");
@@ -401,8 +401,8 @@ fn measurement_is_deterministic_cancelable_and_its_method_is_recorded() {
     assert_eq!(format!("{first:?}"), format!("{second:?}"));
     assert_eq!(first, second);
     assert_eq!(measure(&plane, &Params::default(), &AtomicBool::new(true)), Err(Canceled));
-    assert_eq!((METHOD.name, METHOD.version), ("platevault.stars", 1));
-    // Version 1 records every result-affecting constant with its value; a
+    assert_eq!((METHOD.name, METHOD.version), ("platevault.stars", 2));
+    // Version 2 records every result-affecting constant with its value; a
     // changed value or a new constant needs a new version.
     let mut recorded = PARAMETERS.to_vec();
     recorded.sort_by(|a, b| a.0.cmp(b.0));

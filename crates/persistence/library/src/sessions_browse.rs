@@ -18,7 +18,7 @@ use sqlx::{Connection, Row};
 use uuid::Uuid;
 
 use super::{
-    admission, calibration, from_json, issues, listed_sessions, load_session_row, parse_uuid,
+    admission, calibration, from_json, issues, listed_sessions, load_session_rows, parse_uuid,
     session_filters, session_quality_states, summarize_rows, Catalog, Members, ReplyBudget, Result,
     SessionFilter, SessionSummary, SourceProbe, MAX_PAGE,
 };
@@ -519,10 +519,7 @@ async fn summarize(
     ids: &[Uuid],
     members: Members,
 ) -> Result<HashMap<Uuid, SessionSummary>> {
-    let mut rows = Vec::with_capacity(ids.len());
-    for id in ids {
-        rows.push(load_session_row(conn, *id).await?);
-    }
+    let rows = load_session_rows(conn, ids).await?;
     let summaries = summarize_rows(conn, rows, members).await?;
     Ok(summaries.into_iter().map(|summary| (summary.session.id, summary)).collect())
 }

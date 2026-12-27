@@ -1844,6 +1844,8 @@ impl Shell {
                 elevation_m: None,
                 time_zone: "Europe/Amsterdam".into(),
                 obstruction_floor_deg: None,
+                bortle_class: None,
+                sqm_override: None,
             };
             let site = library.save_site(None, None, &input).await.expect("site").site;
             let revision = library.catalog().list_sites().await.expect("sites").settings_revision;

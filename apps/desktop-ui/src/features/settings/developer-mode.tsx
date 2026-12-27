@@ -1,8 +1,7 @@
 /**
  * Windows Developer Mode (J18 S1 and S7a, PREP-FR-15, PREP-AC-08): whether
  * PlateVault can make the symlinks a Symlinks View needs, checked on the
- * registered processing location (`library_check_symlinks`): the Results
- * location, else the Captures one. Setup's Locations step and Settings ›
+ * first Captures location (`library_check_symlinks`). Setup's Locations step and Settings ›
  * Applications show the same row, on Windows only. Copies always work, so
  * nothing waits for it. When Off, Open Windows settings starts the OS settings page.
  *
@@ -21,7 +20,8 @@ import type { Action } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { Section } from "@/components/app/page"
 import { StatusBadge } from "@/components/app/status"
-import { readError } from "./parts"
+import { ProjectFolderLinkReport } from "./developer-mode-links"
+import { readFailureText } from "@/components/app/run-result"
 import { locationsQuery } from "./queries"
 
 /**
@@ -71,7 +71,7 @@ export function DeveloperModeCheck({ rows, refusal }: { rows: { state: LocationS
   // The registry says whether the switch is on; the folder probe says only whether a link can be made
   // there (a process with symlink privileges can link with the switch off), so neither replaces the other.
   const setting = status.isError
-    ? readError(m, status.error)
+    ? readFailureText(m, status.error)
     : status.isPending
       ? m.common_loading()
       : read === true
@@ -90,7 +90,7 @@ export function DeveloperModeCheck({ rows, refusal }: { rows: { state: LocationS
         : result === "unsupported"
           ? m.location_links_none()
           : checked.isError
-            ? readError(m, checked.error)
+            ? readFailureText(m, checked.error)
             : m.common_loading()
   const actions = [...(off ? [openSettings] : []), recheck, ...(path === null ? [] : [check])]
   return (
@@ -114,7 +114,14 @@ export function DeveloperModeSection() {
   const windows = onWindows()
   const locations = useQuery({ ...locationsQuery(), enabled: windows })
   if (!windows) return null
-  if (locations.data && !locations.isError) return <DeveloperModeCheck rows={locations.data.filter((state) => state.location.lifecycle === "active").map((state) => ({ state }))} />
+  if (locations.data && !locations.isError) {
+    return (
+      <>
+        <DeveloperModeCheck rows={locations.data.filter((state) => state.location.lifecycle === "active").map((state) => ({ state }))} />
+        <ProjectFolderLinkReport />
+      </>
+    )
+  }
   const again: Action = { id: "check-locations", label: m.apps_check_again(), run: () => void locations.refetch() }
   return (
     <Section
@@ -122,7 +129,7 @@ export function DeveloperModeSection() {
       title={m.settings_developer_mode()}
       actions={locations.isError ? <ActionBar actions={[again]} /> : undefined}
     >
-      <KeyValueList items={[{ label: m.location_link_symlinks(), value: locations.isError ? readError(m, locations.error) : m.common_loading() }]} />
+      <KeyValueList items={[{ label: m.location_link_symlinks(), value: locations.isError ? readFailureText(m, locations.error) : m.common_loading() }]} />
     </Section>
   )
 }

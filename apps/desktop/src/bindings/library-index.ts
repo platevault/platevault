@@ -317,6 +317,22 @@ export const commands = {
 	 */
 	libraryLocationFootprints: () => typedError<LocationFootprint[], ErrorResponse>(__TAURI_INVOKE("library_location_footprints")),
 	/**
+	 *  The notices for Results locations the catalog retired, not yet dismissed:
+	 *  each names the location and the master candidates in it that no adoption
+	 *  took in (LIB-FR-32, LIB-AC-48). Read-only.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` when the catalog cannot be read.
+	 */
+	libraryRetiredResultsNotices: () => typedError<RetiredResultsNotice[], ErrorResponse>(__TAURI_INVOKE("library_retired_results_notices")),
+	/**
+	 *  Dismiss one retired Results location's notice; it does not come back.
+	 * 
+	 *  # Errors
+	 *  `NotFound` when the location has no notice.
+	 */
+	libraryDismissRetiredResultsNotice: (locationId: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_dismiss_retired_results_notice", { locationId })),
+	/**
 	 *  The folders of one location no finished scan has read since they failed,
 	 *  newest failure first, the root left out (LIB-FR-06).
 	 * 
@@ -656,6 +672,67 @@ export const commands = {
 	 */
 	projectSavePlanCriteria: (projectId: string, override: PlanCriteriaOverride, expectedRevision: number) => typedError<ProjectPlanCriteria, ErrorResponse>(__TAURI_INVOKE("project_save_plan_criteria", { projectId, override, expectedRevision })),
 	/**
+	 *  The library's Moon settings at their revision (0 and the registry defaults
+	 *  before a first save).
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure`.
+	 */
+	planningLibraryMoonSettings: () => typedError<LibraryMoonSettings, ErrorResponse>(__TAURI_INVOKE("planning_library_moon_settings")),
+	/**
+	 *  Save the library's Moon settings over `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming the field; `Conflict` for a stale revision. Nothing
+	 *  is stored on either.
+	 */
+	planningSaveLibraryMoonSettings: (settings: MoonPenaltySettings, expectedRevision: number) => typedError<LibraryMoonSettings, ErrorResponse>(__TAURI_INVOKE("planning_save_library_moon_settings", { settings, expectedRevision })),
+	/**
+	 *  Restore the registry defaults, every curve override off, over
+	 *  `expected_revision`.
+	 * 
+	 *  # Errors
+	 *  `Conflict` for a stale revision; nothing is stored.
+	 */
+	planningResetLibraryMoonSettings: (expectedRevision: number) => typedError<LibraryMoonSettings, ErrorResponse>(__TAURI_INVOKE("planning_reset_library_moon_settings", { expectedRevision })),
+	/**
+	 *  A Project's Moon override, its revision (0 until a first save) and its
+	 *  effective settings with each field's source.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown Project; `PersistenceFailure`.
+	 */
+	projectMoonSettings: (projectId: string) => typedError<ProjectMoonSettings, ErrorResponse>(__TAURI_INVOKE("project_moon_settings", { projectId })),
+	/**
+	 *  Replace a Project's whole Moon override over `expected_revision`: a field
+	 *  sent as `null` or left out inherits the library value from then on.
+	 * 
+	 *  # Errors
+	 *  `NotFound`; `InvalidInput` naming the field, or `projectId` for a Project
+	 *  that is not Open; `Conflict` for a stale revision. Nothing is stored on
+	 *  failure.
+	 */
+	projectSaveMoonSettings: (projectId: string, override: MoonPenaltyOverride, expectedRevision: number) => typedError<ProjectMoonSettings, ErrorResponse>(__TAURI_INVOKE("project_save_moon_settings", { projectId, override, expectedRevision })),
+	/**
+	 *  Fit `(distance, width)` per band to the physical model at the red stop for
+	 *  `site_id`'s darkness. The red stop is the Project's effective one when
+	 *  `project_id` is given, else the library's. Stores nothing.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown site or Project; `PersistenceFailure`.
+	 */
+	planningExportMoonFit: (siteId: string, projectId: string | null) => typedError<MoonFitExport, ErrorResponse>(__TAURI_INVOKE("planning_export_moon_fit", { siteId, projectId })),
+	/**
+	 *  Keep an imported curve as `band`'s curve in the library criteria and turn
+	 *  that band's curve override on, and nothing else.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` naming `curve.distanceDeg` or `curve.widthDays`; `Conflict`
+	 *  naming the criteria or the Moon settings for a stale revision. Nothing is
+	 *  stored on failure.
+	 */
+	planningImportMoonCurve: (band: Band, curve: MoonAvoidanceCurve, format: MoonCurveFormat, expectedCriteriaRevision: number, expectedMoonRevision: number) => typedError<ImportedMoonCurve, ErrorResponse>(__TAURI_INVOKE("planning_import_moon_curve", { band, curve, format, expectedCriteriaRevision, expectedMoonRevision })),
+	/**
 	 *  The Project's goal progress, in goal order, and its warnings. Read-only.
 	 * 
 	 *  # Errors
@@ -765,6 +842,17 @@ export const commands = {
 	 */
 	projectRenameGroup: (projectId: string, expectedRevision: number, groupId: string, name: string) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_rename_group", { projectId, expectedRevision, groupId, name })),
 	/**
+	 *  The keys each candidate group name is compared by (PRJ-FR-27), in the
+	 *  order given: `None` for a name the Library would refuse (blank, a control
+	 *  character, no folder name left, a Windows device name). A client that offers
+	 *  a default name skips the `None` ones and the ones whose keys a group already
+	 *  holds, so it never ports the normaliser.
+	 * 
+	 *  # Errors
+	 *  This read has no runtime failure; a refused name is `None`.
+	 */
+	projectGroupNameKeys: (names: string[]) => __TAURI_INVOKE<(GroupNameKeys | null)[]>("project_group_name_keys", { names }),
+	/**
 	 *  Mark a group a mosaic panel, or not. Marking names it `name`, or by
 	 *  default "Panel N" from its sessions' capture name; unmarking keeps the
 	 *  name unless one is given.
@@ -806,6 +894,62 @@ export const commands = {
 	 *  relative processing location, which is not stored.
 	 */
 	projectSetViewSettings: (projectId: string, expectedRevision: number, settings: ProjectViewSettings_Deserialize) => typedError<ProjectDesired_Serialize, ErrorResponse>(__TAURI_INVOKE("project_set_view_settings", { projectId, expectedRevision, settings })),
+	/**
+	 *  The Project folder default for the picker's pre-fill (PREP-FR-22).
+	 *  Read-only.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	projectFolderDefault: () => typedError<ProjectFolderDefault, ErrorResponse>(__TAURI_INVOKE("project_folder_default")),
+	/**
+	 *  Why the guard refuses `parent` as a Project folder, or `null` when it
+	 *  passes (PREP-FR-22). Advisory for the field; saving and Apply run the
+	 *  same guard again and stay the authority.
+	 * 
+	 *  # Errors
+	 *  `PersistenceFailure` for an unreadable catalog.
+	 */
+	projectFolderCheck: (parent: NativePathWire) => typedError<
+/**
+ *  The folder is inside, is, or contains a registered library location,
+ *  whatever its role. `location` is that location's name.
+ */
+{ reason: "overlaps_location"; location: string } | 
+/**  A filesystem root or a drive root. */
+{ reason: "volume_root" } | 
+/**  The user's home folder itself; a folder inside it is accepted. */
+{ reason: "home_folder" } | 
+/**  An operating-system folder or a folder inside one. */
+{ reason: "system_folder" } | 
+/**  The folder is on a read-only volume, or `PlateVault` cannot write to it. */
+{ reason: "not_writable" } | 
+/**
+ *  The path cannot be reduced to one the guard can compare, so it is
+ *  refused rather than guessed at.
+ */
+{ reason: "unresolvable_path"; cause: UnresolvableReason } | null, ErrorResponse>(__TAURI_INVOKE("project_folder_check", { parent })),
+	/**
+	 *  The Link or Copy preselection and its one-word chip for `parent`
+	 *  (PREP-FR-23). The guard runs first, so a refused folder is never probed.
+	 *  `project_id` is `null` at New Project; `profile_id` names the application
+	 *  (a Siril Project follows the symlink test only, PREP-FR-17).
+	 * 
+	 *  # Errors
+	 *  `InvalidField` naming `parent` when the guard refuses it; `NotFound` for an
+	 *  unknown Project or profile; the OS error when `parent` cannot hold a file.
+	 */
+	projectFolderLinkRecommendation: (projectId: string | null, parent: NativePathWire, profileId: string | null) => typedError<LinkRecommendation, ErrorResponse>(__TAURI_INVOKE("project_folder_link_recommendation", { projectId, parent, profileId })),
+	/**
+	 *  What a symlink, a junction and a hard link could do in the Project folder
+	 *  `parent`, as reported only (PREP-AC-48): no View is built with a junction or
+	 *  a hard link. The guard runs first, so a refused folder is never probed.
+	 * 
+	 *  # Errors
+	 *  `InvalidField` naming `parent` when the guard refuses it; the OS error when
+	 *  `parent` cannot hold a file.
+	 */
+	projectFolderLinkReport: (parent: NativePathWire) => typedError<LinkProbe, ErrorResponse>(__TAURI_INVOKE("project_folder_link_report", { parent })),
 	/**
 	 *  The Apply sheet: the new View as a folder tree, every reason Apply can't
 	 *  run, the files `PlateVault` didn't place, the copies a tool changed and
@@ -1259,6 +1403,16 @@ export const commands = {
 	 *  `NotFound` for an unknown asset.
 	 */
 	pixFrameStars: (assetId: string) => typedError<FrameStars_Serialize, ErrorResponse>(__TAURI_INVOKE("pix_frame_stars", { assetId })),
+	/**
+	 *  Per-zone summaries of the valid record's stars: count, median FWHM,
+	 *  eccentricity, HFR and background, and mean angle, null below three fitted
+	 *  stars.
+	 * 
+	 *  # Errors
+	 *  `NotFound` for an unknown asset; `InvalidInput` for too many zones or a
+	 *  zone that is not finite or has no area.
+	 */
+	pixFrameTiles: (assetId: string, zones: FrameZone[]) => typedError<FrameTiles, ErrorResponse>(__TAURI_INVOKE("pix_frame_tiles", { assetId, zones })),
 	/**
 	 *  Observed, fitted and residual arrays of one recorded star.
 	 * 
@@ -2197,7 +2351,7 @@ export const commands = {
 	 *  `PersistenceFailure` when the save did not commit; the previous list then
 	 *  stays in effect.
 	 */
-	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput[], removed: RigFilterRemovalInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, removed, submissionId })),
+	rigFiltersSave: (equipmentId: string, filters: RigFilterInput_Deserialize[], expectedRevision: number, edits: RigFilterEditInput_Deserialize[], removed: RigFilterRemovalInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, removed, submissionId })),
 	/**
 	 *  FILTER values on sessions confirmed to a rig that none of its filters
 	 *  match, for one rig or, without `equipment_id`, every rig.
@@ -2206,6 +2360,42 @@ export const commands = {
 	 *  `NotFound` for an unknown `equipment_id`.
 	 */
 	rigUnknownFilters: (equipmentId: string | null) => typedError<RigFilterValues[], ErrorResponse>(__TAURI_INVOKE("rig_unknown_filters", { equipmentId })),
+	/**
+	 *  The built-in filters with their seeded aliases and the user's own.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListBuiltInFilters: () => typedError<BuiltInFilter[], ErrorResponse>(__TAURI_INVOKE("library_list_built_in_filters")),
+	/**
+	 *  Add the user's own alias to a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter, or a blank, too long or taken alias.
+	 */
+	libraryAddBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_add_built_in_alias", { filter, alias })),
+	/**
+	 *  Remove one of the user's own aliases of a built-in filter.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryRemoveBuiltInAlias: (filter: string, alias: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_remove_built_in_alias", { filter, alias })),
+	/**
+	 *  Clear the user's own aliases of a built-in filter; the seeded ones stay.
+	 * 
+	 *  # Errors
+	 *  `InvalidInput` for an unknown filter.
+	 */
+	libraryResetBuiltInAliases: (filter: string) => typedError<null, ErrorResponse>(__TAURI_INVOKE("library_reset_built_in_aliases", { filter })),
+	/**
+	 *  FILTER values on confirmed sessions that no built-in, alias or filter
+	 *  record claims.
+	 * 
+	 *  # Errors
+	 *  Persistence failures.
+	 */
+	libraryUnmappedFilterValues: () => typedError<RigFilterValue[], ErrorResponse>(__TAURI_INVOKE("library_unmapped_filter_values")),
 	/**
 	 *  FILTER values a rig's Not now hid from Settings → Equipment, every rig
 	 *  (PLAN-EQ-FR-04, PLAN-EQ-AC-04).
@@ -2364,7 +2554,7 @@ export const commands = {
 	 *  without an id; `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown filter.
 	 */
-	librarySaveFilter: (input: FilterRecordSaveInput, expectedRevision: number | null, submissionId: string) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision, submissionId })),
+	librarySaveFilter: (input: FilterRecordSaveInput_Deserialize, expectedRevision: number | null, submissionId: string) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a filter record no rig selects; nothing cascades.
 	 * 
@@ -2389,7 +2579,7 @@ export const commands = {
 	 *  `InvalidInput` for invalid fields or a zone outside the bundled database;
 	 *  `NotFound` for an unknown site; `Conflict` for a stale revision.
 	 */
-	planningSaveSite: (siteId: string | null, expectedRevision: number | null, site: SiteInput) => typedError<SiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_save_site", { siteId, expectedRevision, site })),
+	planningSaveSite: (siteId: string | null, expectedRevision: number | null, site: SiteInput_Deserialize) => typedError<SiteSaved, ErrorResponse>(__TAURI_INVOKE("planning_save_site", { siteId, expectedRevision, site })),
 	/**
 	 *  Set or clear the default site; affected subscriptions need reconfirmation
 	 *  and are named.
@@ -3000,27 +3190,95 @@ export const ACTIVITY_RECORDED_EVENT = "activity_recorded" as const;
 
 export const APPLY_WAITING_EVENT = "project_apply_waiting" as const;
 
+export const ASSUMED_BORTLE_CLASS = 5 as const;
+
+export const BANDS = ["L","R","G","B","Ha","SII","OIII"] as const;
+
+export const BAYER_RESPONSE = [{"centreNm":610.0,"id":"R","pixelShare":1.0,"sigmaNm":50.0,"verified":false},{"centreNm":535.0,"id":"G","pixelShare":2.0,"sigmaNm":40.0,"verified":false},{"centreNm":465.0,"id":"B","pixelShare":1.0,"sigmaNm":35.0,"verified":false}] as const;
+
 export const BOOT_READY_EVENT = "library_boot_ready" as const;
 
+export const BORTLE_CLASSES = [{"class":1,"hintKey":"bortle.1.hint","labelKey":"bortle.1.label","representativeSqm":21.9,"sqmMax":22.0,"sqmMin":21.75},{"class":2,"hintKey":"bortle.2.hint","labelKey":"bortle.2.label","representativeSqm":21.7,"sqmMax":21.75,"sqmMin":21.6},{"class":3,"hintKey":"bortle.3.hint","labelKey":"bortle.3.label","representativeSqm":21.45,"sqmMax":21.6,"sqmMin":21.3},{"class":4,"hintKey":"bortle.4.hint","labelKey":"bortle.4.label","representativeSqm":20.8,"sqmMax":21.3,"sqmMin":20.3},{"class":5,"hintKey":"bortle.5.hint","labelKey":"bortle.5.label","representativeSqm":20.0,"sqmMax":20.3,"sqmMin":19.25},{"class":6,"hintKey":"bortle.6.hint","labelKey":"bortle.6.label","representativeSqm":18.9,"sqmMax":19.25,"sqmMin":18.5},{"class":7,"hintKey":"bortle.7.hint","labelKey":"bortle.7.label","representativeSqm":18.25,"sqmMax":18.5,"sqmMin":18.0},{"class":8,"hintKey":"bortle.8.hint","labelKey":"bortle.8.label","representativeSqm":17.5,"sqmMax":18.0,"sqmMin":null},{"class":9,"hintKey":"bortle.9.hint","labelKey":"bortle.9.label","representativeSqm":16.5,"sqmMax":18.0,"sqmMin":null}] as const;
+
+export const BUILTIN_PRESETS = ["best_tonight_broadband","narrowband_moon_up","emission_nebulae_ha","galaxies_dark_sky","planetary_nebulae_oiii","mosaic_candidates","fits_nicely"] as const;
+
 export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
+
+export const DARKNESS_LEVELS = ["civil","nautical","astronomical"] as const;
+
+export const DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN = 5.0 as const;
+
+export const DEFAULT_SPLIT_ROTATION_DEG = 5.0 as const;
 
 export const IMPORT_DEVICES_EVENT = "import_devices" as const;
 
 export const IMPORT_HASHING_EVENT = "import_hashing" as const;
 
+export const INTEGRATION_STEP_NM = 5.0 as const;
+
+export const MAX_LEAD_MINUTES = 10080 as const;
+
+export const MAX_SAMPLE_SIDE = 64 as const;
+
+export const MAX_TILE_LEVEL = 8 as const;
+
+export const MAX_TILE_SIDE = 1024 as const;
+
 export const MEASUREMENT_PROGRESS_EVENT = "pix_measurement_progress" as const;
+
+export const MIN_LEAD_MINUTES = 31 as const;
+
+export const MOON_AVOIDANCE_DEFAULTS = [{"band":"L","distanceDeg":100.0,"widthDays":14.0},{"band":"R","distanceDeg":60.0,"widthDays":10.0},{"band":"G","distanceDeg":100.0,"widthDays":14.0},{"band":"B","distanceDeg":160.0,"widthDays":16.0},{"band":"Ha","distanceDeg":50.0,"widthDays":4.0},{"band":"SII","distanceDeg":55.0,"widthDays":4.0},{"band":"OIII","distanceDeg":80.0,"widthDays":4.0}] as const;
+
+export const MOON_AVOIDANCE_RANGES = {"distanceDeg":{"max":180.0,"min":0.0},"widthDays":{"max":30.0,"min":0.5}} as const;
+
+export const MOON_MODEL_DEFAULT = "physics" as const;
+
+export const MOON_PENALTY_RANGES = {"lowConfidenceAltitudeDeg":{"max":30.0,"min":0.0},"lowConfidenceSeparationDeg":{"max":60.0,"min":0.0},"notPossibleMax":100.0,"notPossibleSeparationDeg":{"max":30.0,"min":0.0},"sampleIntervalMin":{"max":60.0,"min":1.0}} as const;
+
+export const MOON_PENALTY_THRESHOLDS = {"failing":3.0,"good":1.5,"notPossible":10.0,"notPossibleSeparationDeg":5.0} as const;
+
+export const MOON_SAMPLE_INTERVAL_MIN = 10.0 as const;
+
+export const NAMED_PASSBANDS = [{"broadband":true,"id":"L","name":"L","passband":{"centreNm":550.0,"fwhmNm":300.0},"verified":false},{"broadband":true,"id":"R","name":"R","passband":{"centreNm":645.0,"fwhmNm":110.0},"verified":false},{"broadband":true,"id":"G","name":"G","passband":{"centreNm":545.0,"fwhmNm":90.0},"verified":false},{"broadband":true,"id":"B","name":"B","passband":{"centreNm":450.0,"fwhmNm":100.0},"verified":false},{"broadband":false,"id":"HA","name":"Ha","passband":{"centreNm":656.3,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"SII","name":"SII","passband":{"centreNm":672.4,"fwhmNm":7.0},"verified":false},{"broadband":false,"id":"OIII","name":"OIII","passband":{"centreNm":500.7,"fwhmNm":7.0},"verified":false}] as const;
 
 export const NATIVE_QUIT_CONFIRM_EVENT = "native_quit_confirm" as const;
 
 export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 
+export const PASSBAND_LIMITS = {"centreMaxNm":1100.0,"centreMinNm":300.0,"fwhmMaxNm":400.0,"fwhmMinNm":0.5,"maxPassbands":8,"modelTunedCentreMaxNm":750.0,"modelTunedCentreMinNm":400.0} as const;
+
+export const PLANNER_CATALOGUES = ["messier","ngc","ic","caldwell","sharpless","lbn","ldn","barnard"] as const;
+
+export const PREVIEW_MAX_TILE_LEVEL = 8 as const;
+
+export const PREVIEW_MAX_TILE_SIDE = 1024 as const;
+
+export const PREVIEW_THUMBNAIL_SIDE = 256 as const;
+
+export const PROJECT_LIFECYCLES = ["open","closing","closed","archived"] as const;
+
 export const REMINDER_OPEN_EVENT = "reminder_open" as const;
 
 export const SCAN_PROGRESS_EVENT = "library_scan_progress" as const;
 
+export const SQM_OVERRIDE_RANGE = {"max":22.5,"min":16.0} as const;
+
+export const STANDARD_FILTERS = [{"aliases":["l-extreme","lextreme","l extreme"],"id":"L_EXTREME","name":"L-eXtreme","passbands":[{"centreNm":656.3,"fwhmNm":7.0},{"centreNm":500.7,"fwhmNm":7.0}],"verified":true},{"aliases":["l-ultimate","lultimate","l ultimate"],"id":"L_ULTIMATE","name":"L-Ultimate","passbands":[{"centreNm":656.3,"fwhmNm":3.0},{"centreNm":500.7,"fwhmNm":3.0}],"verified":false},{"aliases":["l-enhance","lenhance","l enhance"],"id":"L_ENHANCE","name":"L-eNhance","passbands":[{"centreNm":656.3,"fwhmNm":10.0},{"centreNm":500.7,"fwhmNm":24.0},{"centreNm":486.1,"fwhmNm":24.0}],"verified":false},{"aliases":["alp-t","alpt","alp-t 5nm","alp-t 5 nm"],"id":"ALP_T_5","name":"ALP-T 5 nm","passbands":[{"centreNm":656.3,"fwhmNm":5.0},{"centreNm":500.7,"fwhmNm":5.0}],"verified":false},{"aliases":["alp-t 3nm","alp-t 3 nm"],"id":"ALP_T_3","name":"ALP-T 3 nm","passbands":[{"centreNm":656.3,"fwhmNm":3.0},{"centreNm":500.7,"fwhmNm":3.0}],"verified":true},{"aliases":["duo-band","duoband","duo band"],"id":"DUO_BAND","name":"Duo-band","passbands":[{"centreNm":656.3,"fwhmNm":15.0},{"centreNm":500.7,"fwhmNm":35.0}],"verified":true},{"aliases":["triad","triad ultra","triad-ultra"],"id":"TRIAD","name":"Triad Ultra","passbands":[{"centreNm":486.1,"fwhmNm":5.0},{"centreNm":500.7,"fwhmNm":4.0},{"centreNm":656.3,"fwhmNm":4.0},{"centreNm":672.4,"fwhmNm":4.0}],"verified":false}] as const;
+
+export const STANDARD_LINES = [{"centreNm":468.6,"id":"HEII_468_6","name":"HeII"},{"centreNm":486.1,"id":"HBETA_486_1","name":"Hβ"},{"centreNm":495.9,"id":"OIII_495_9","name":"OIII"},{"centreNm":500.7,"id":"OIII_500_7","name":"OIII"},{"centreNm":589.3,"id":"NAD_589_3","name":"Na D"},{"centreNm":630.0,"id":"OI_630_0","name":"OI"},{"centreNm":654.8,"id":"NII_654_8","name":"NII"},{"centreNm":656.3,"id":"HA_656_3","name":"Ha"},{"centreNm":658.4,"id":"NII_658_4","name":"NII"},{"centreNm":671.6,"id":"SII_671_6","name":"SII"},{"centreNm":672.4,"id":"SII_672_4","name":"SII"},{"centreNm":673.1,"id":"SII_673_1","name":"SII"},{"centreNm":713.6,"id":"ARIII_713_6","name":"ArIII"}] as const;
+
+export const STANDARD_WIDTHS_NM = [3.0,4.0,5.0,6.0,7.0,8.5,10.0,12.0,15.0,18.0,24.0,35.0] as const;
+
 export const STARTUP_STATUS_EVENT = "library_startup_status" as const;
 
 export const STARTUP_STATUS_REQUEST_EVENT = "library_startup_status_request" as const;
+
+export const SYNODIC_DAYS = 29.530589 as const;
+
+export const UPDATE_OFFER_EVENT = "update:offer" as const;
+
+export const UPDATE_STATUS_EVENT = "update:status" as const;
 
 /* Types */
 /**  Who performed a recorded action: the user, or the app on its own. */
@@ -3058,6 +3316,11 @@ export type ActivityKind = "scan" | "project_apply" | "project_copy_to_output" |
 "view_repoint" | 
 /**  A settings save that committed a changed value. */
 "settings_edit" | 
+/**
+ *  A record the user made: a Project created, a Target or rig confirmed
+ *  for sessions (FR-130). It has no before and after value.
+ */
+"created" | 
 /**  The library-wide duplicate scan after an index or an Import (LIB-AC-43). */
 "duplicate_scan";
 
@@ -4326,6 +4589,23 @@ export type BalanceUnit = "seconds" | "frames";
 /**  A band a filter passes, in the order the Targets Filters strip lists them. */
 export type Band = "L" | "R" | "G" | "B" | "Ha" | "SII" | "OIII";
 
+/**  One band's fitted curve, as export writes it. */
+export type BandCurveFit = {
+	band: Band,
+	distanceDeg: number,
+	widthDays: number,
+	/**
+	 *  The root-mean-square gap between the fitted curve and the physical
+	 *  contour, in degrees; absent when the contour saturated.
+	 */
+	fitErrorDeg: number | null,
+	/**
+	 *  The contour at full Moon is too wide to fit: the curve is the registry's
+	 *  saturated curve, and the dialog says so.
+	 */
+	saturated: boolean,
+};
+
 /**
  *  How well a night suits a band under its Moon-avoidance curve
  *  (PLAN-FR-02, PLAN-FR-11, PLAN-TGT-FR-06), by R10-MOON-MODEL.md §3: good
@@ -4521,6 +4801,18 @@ export type BasisSession_Serialize = {
 	calibration: SettledCalibration_Serialize,
 };
 
+/**  One Bayer channel: a Gaussian response with peak 1 and its pixel share. */
+export type BayerChannel = {
+	/**  "R", "G", "B". */
+	id: string,
+	centreNm: number,
+	sigmaNm: number,
+	/**  Pixels of this channel per RGGB cell (the two greens are one channel). */
+	pixelShare: number,
+	/**  False: Gaussian proxies of the design note, no measured sensor curve. */
+	verified: boolean,
+};
+
 /**  The span of a row's best window. */
 export type BestWindow = BestWindow_Serialize | BestWindow_Deserialize;
 
@@ -4576,6 +4868,17 @@ export type BlockReason = "permission_denied" | "permission_not_determined" | "u
 export type BuildIdentity = {
 	gitSha: string,
 	devBuild: boolean,
+};
+
+/**
+ *  A built-in filter as Settings shows it: the aliases it ships with (kept,
+ *  never edited) and the user's own (added, edited and removed by the user,
+ *  and cleared by a reset).
+ */
+export type BuiltInFilter = {
+	name: string,
+	seededAliases: string[],
+	userAliases: string[],
 };
 
 /**
@@ -5145,6 +5448,12 @@ export type CaptureMetadata = {
 	 *  merges or splits sessions.
 	 */
 	framingLabel?: string | null,
+	/**
+	 *  Fields read from the file name, not the header (lower confidence): the
+	 *  keyword matching setting filled them. Empty when every value is from
+	 *  the file's own metadata.
+	 */
+	pathSourced?: MatchField[],
 };
 
 /**  A catalogue the Targets page can browse. */
@@ -5938,6 +6247,13 @@ export type DefaultSiteSaved = {
 	needsReconfirmation: string[],
 };
 
+/**  Why the Project folder default cannot be used. */
+export type DefaultUnavailable = 
+/**  The folder is gone, offline or not a folder. */
+{ cause: "missing" } | 
+/**  The folder no longer passes the Project folder guard. */
+{ cause: "refused"; refusal: ProjectFolderRefusal };
+
 /**
  *  What became of a claimed window identity. No state says delivered: an OS
  *  acceptance does not prove the user saw the notice.
@@ -6061,6 +6377,15 @@ export type EarlierMeasurement = {
 	measuredAt: string,
 	/**  The SHA-256 of the bytes it measured; its basis. */
 	sha256: string | null,
+};
+
+/**  The settings a read used, with the source of each field. */
+export type EffectiveMoonSettings = {
+	values: MoonPenaltySettings,
+	sources: { [key in string]: CriteriaSource },
+	libraryRevision: number,
+	projectId: string | null,
+	overrideRevision: number | null,
 };
 
 /**  The criteria a read used, with the source of each field. */
@@ -6350,15 +6675,34 @@ export type FilterRecord = {
 	id: string,
 	name: string,
 	matchValues: string[],
+	/**  1 to 8 top-hat passbands (FR-010c); the stored description. */
+	passbands?: Passband[],
+	/**
+	 *  Derived from the passbands on save; legacy input with no passbands
+	 *  migrates to the named passbands of these bands.
+	 */
 	bands: Band[],
 	revision: number,
 };
 
 /**  Editable fields for one filter record create or update. */
-export type FilterRecordSaveInput = {
+export type FilterRecordSaveInput = FilterRecordSaveInput_Serialize | FilterRecordSaveInput_Deserialize;
+
+/**  Editable fields for one filter record create or update. */
+export type FilterRecordSaveInput_Deserialize = {
 	id: string | null,
 	name: string,
 	matchValues: string[],
+	passbands?: Passband[] | null,
+	bands: Band[],
+};
+
+/**  Editable fields for one filter record create or update. */
+export type FilterRecordSaveInput_Serialize = {
+	id: string | null,
+	name: string,
+	matchValues: string[],
+	passbands?: Passband[] | null,
 	bands: Band[],
 };
 
@@ -6749,6 +7093,16 @@ export type FrameThumbnail_Serialize = {
 	decodedAt: string,
 };
 
+/**
+ *  Per-zone summaries of a frame's valid record, in the order of the zones
+ *  asked for; empty zones when the frame has no valid record.
+ */
+export type FrameTiles = {
+	assetId: string,
+	measurementId: string | null,
+	tiles: ZoneSummary[],
+};
+
 /**  The user's explicit accept of one frame's suggested type (FR-007). */
 export type FrameTypeChoice = {
 	assetId: string,
@@ -6756,6 +7110,14 @@ export type FrameTypeChoice = {
 	frameType: SuggestedFrameType,
 	/**  The user knowingly replaces the type the frame already records (FR-007). */
 	replaceRecorded: boolean,
+};
+
+/**  A half-open pixel rectangle of a frame, in storage pixels. */
+export type FrameZone = {
+	x0: number | null,
+	y0: number | null,
+	width: number | null,
+	height: number | null,
 };
 
 /**
@@ -6848,6 +7210,17 @@ export type GoalGrade_Deserialize = {
 	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Deserialize | null,
+	/**
+	 *  The Moon's multiplier and yield over `window`; present only when the
+	 *  physics model graded the goal and left a window.
+	 */
+	moon: MoonSummary | null,
+	/**
+	 *  The night's Moon penalty per sample for the goal's band (spec 047 FR-022), the
+	 *  strip's data; Tonight fills it, the calendar leaves it absent. Absent too
+	 *  for an ungraded goal.
+	 */
+	moonPenalty: MoonPenaltySeries_Deserialize | null,
 };
 
 /**  One unfinished goal graded for one night. */
@@ -6879,6 +7252,17 @@ export type GoalGrade_Serialize = {
 	moonSeparationDeg: number | null,
 	/**  The subject's deadline seen from the graded night (PRJ-FR-23). */
 	deadline: DeadlineProgress_Serialize | null,
+	/**
+	 *  The Moon's multiplier and yield over `window`; present only when the
+	 *  physics model graded the goal and left a window.
+	 */
+	moon: MoonSummary | null,
+	/**
+	 *  The night's Moon penalty per sample for the goal's band (spec 047 FR-022), the
+	 *  strip's data; Tonight fills it, the calendar leaves it absent. Absent too
+	 *  for an ungraded goal.
+	 */
+	moonPenalty: MoonPenaltySeries_Serialize | null,
 };
 
 /**
@@ -7029,6 +7413,20 @@ export type GroupKeywords_Serialize = {
  *  the layout's, and a rename changes the folder only on the next Apply.
  */
 export type GroupName = string;
+
+/**
+ *  What two group names of one Project are compared by: the name itself and
+ *  the folder it becomes.
+ */
+export type GroupNameKeys = {
+	/**  [`GroupName::key`], the key the Library refuses a duplicate name by. */
+	nameKey: string,
+	/**
+	 *  The lowercased [`folder_token`], the key two folders on a
+	 *  case-insensitive volume clash by.
+	 */
+	folderKey: string,
+};
 
 /**
  *  Whether framing made a group or the user did (create or split). Framing
@@ -8173,6 +8571,15 @@ export type ImportTargetChoice = { kind: "unclassified" } | { kind: "target"; ta
 export type ImportVerification = "unverified";
 
 /**
+ *  What an import changed: the library criteria (the band's curve) and the
+ *  library Moon settings (the band's override turned on), both committed.
+ */
+export type ImportedMoonCurve = {
+	criteria: LibraryPlanCriteria,
+	moonSettings: LibraryMoonSettings,
+};
+
+/**
  *  A picked file a review read (CAL-FR-13): the folder it lies in, with the
  *  identity that folder had at review, so a confirmation reads the same
  *  folder or refuses.
@@ -8438,6 +8845,16 @@ export type IssuePageCount = {
 	rows: number,
 };
 
+/**
+ *  How many rows of one page hold an issue not dismissed, whatever the
+ *  severity: what the source list's badge reads. A session with issues of two
+ *  severities is one row here and one in each severity's counter.
+ */
+export type IssuePageRows = {
+	page: IssuePage,
+	rows: number,
+};
+
 /**  A status-bar counter. */
 export type IssueSeverity = "danger" | "warning" | "info";
 
@@ -8453,6 +8870,12 @@ export type IssueView = {
 	 *  order the issues first name it.
 	 */
 	pages: IssuePageCount[],
+	/**
+	 *  Per page, the rows holding any issue not dismissed, in the order the
+	 *  issues first name the page. The one count the source list's badges
+	 *  read, so they agree with the counters (J38 S1).
+	 */
+	pageRows: IssuePageRows[],
 };
 
 /**  Durable progress of one item. */
@@ -8508,9 +8931,33 @@ export type KeptViewLink = {
 	link: NativePathWire,
 };
 
+/**  The keyword-to-meaning mapping, with seeded defaults. */
+export type KeywordMatching = {
+	/**
+	 *  Let a file-name value replace a header value (WBPP "smart naming
+	 *  override"). Off by default: the header is the better source.
+	 */
+	pathOverridesHeader: boolean,
+	/**
+	 *  Read a bare `<number>C` token (`44C`) as the sensor temperature, the
+	 *  way Dwarf names its raw masters.
+	 */
+	bareCelsiusToken: boolean,
+	rules: KeywordRule[],
+};
+
 export type KeywordNames = {
 	group: GroupKeyword,
 	panel: GroupKeyword,
+};
+
+/**
+ *  Ordered keys that locate one field in a file name. Matching is
+ *  case-insensitive; the last matching token wins, as in WBPP.
+ */
+export type KeywordRule = {
+	field: MatchField,
+	keys: string[],
 };
 
 /**  A language the app's message catalogues cover. */
@@ -8660,6 +9107,15 @@ export type LibraryErrorCode = "invalid_input" | "not_found" | "conflict" | "ide
  */
 "own_copy";
 
+/**
+ *  The library's stored settings at their revision; revision 0 is the
+ *  registry defaults before any save.
+ */
+export type LibraryMoonSettings = {
+	settings: MoonPenaltySettings,
+	revision: number,
+};
+
 /**  The library's stored criteria at their revision. */
 export type LibraryPlanCriteria = {
 	criteria: PlanCriteriaValues,
@@ -8698,6 +9154,71 @@ export type LifecycleTransition = {
 	trigger: TransitionTrigger | null,
 	/**  Why it can't happen now; `None` when it can. */
 	refusal: TransitionRefusal | null,
+};
+
+/**  The one-word reason beside the preselected mode. */
+export type LinkChip = 
+/**  Links work and nothing marks the volume: Link is preselected. */
+"ready" | 
+/**
+ *  A fixed local second disk where a symlink can be made: Link stays
+ *  preselected.
+ */
+"other_volume" | 
+/**
+ *  A removable volume: Copy is preselected (Link, where it works, stays
+ *  selectable).
+ */
+"removable" | 
+/**  A network volume: Copy is preselected. */
+"network" | 
+/**  No symlink right: Windows Developer Mode is off. */
+"privilege" | 
+/**  A filesystem that holds no symlinks, such as FAT or exFAT. */
+"filesystem";
+
+/**  What the probe found about the Project folder's volume (PREP-FR-23 a to f). */
+export type LinkProbe = {
+	/**  The kind of volume the Project folder is on. */
+	volumeKind: VolumeKind,
+	/**  Some source location is on another volume than the Project folder. */
+	otherVolume: boolean,
+	/**  Every source is on a volume of the Project folder's kind. */
+	sameKindAsSources: boolean,
+	/**
+	 *  Whether a file symlink was created, read back and removed there; on
+	 *  Windows without the right, `DeveloperModeOff`.
+	 */
+	symlink: SymlinkCapability,
+	/**
+	 *  Whether a directory junction can be made there. Windows only, and
+	 *  reported only: a View holds none. `None` where it is not applicable.
+	 */
+	junction: boolean | null,
+	/**
+	 *  Whether a hard link can be made there. Reported only: a View holds
+	 *  none.
+	 */
+	hardLink: boolean,
+	/**
+	 *  Whether a copy of a source would be a copy-on-write clone: the folder
+	 *  shares a volume with a source and its filesystem clones.
+	 */
+	clones: boolean,
+};
+
+/**  The mode the probe preselects, with its chip (PREP-FR-23). */
+export type LinkRecommendation = {
+	preselected: ViewMode,
+	chip: LinkChip,
+	/**  Link (Symlinks mode) can be chosen: the symlink test passed. */
+	linkSelectable: boolean,
+	/**
+	 *  Copy can be chosen. A Siril Project is not offered Copy where the
+	 *  symlink test fails, because its working sets are symlinks in either
+	 *  mode (PREP-FR-17).
+	 */
+	copyOffered: boolean,
 };
 
 export type Location = {
@@ -9094,6 +9615,25 @@ export type MatchCaution =
 /**  Another input ranks the same: no single top input. */
 { caution: "ranking_tie" };
 
+/**  A capture value that may come from a file-name token. */
+export type MatchField = 
+/**  Frame kind. Keys are words (`dark`), the value is the matched word. */
+"image_type" | 
+/**  Exposure in seconds. */
+"exposure" | 
+/**  Camera gain setting. */
+"gain" | 
+/**  Camera offset. */
+"offset" | 
+/**  Target (set) sensor temperature, Celsius. */
+"set_temp" | 
+/**  Measured sensor temperature, Celsius. */
+"ccd_temp" | 
+/**  Square binning factor. */
+"binning" | 
+/**  Filter name. */
+"filter";
+
 /**  One input offered for a kind: the target a pin or suggestion records. */
 export type MatchOffer = MatchOffer_Serialize | MatchOffer_Deserialize;
 
@@ -9233,13 +9773,149 @@ export type ModeIncompatible = {
 };
 
 /**
+ *  One band's Moon-avoidance curve (PLAN-FR-02, D-W88): the Lorentzian of
+ *  ACP and Target Scheduler, so the separation it requires from the Moon is
+ *  `distance` at full Moon and shrinks with `width` as the Moon dims.
+ */
+export type MoonAvoidanceCurve = {
+	/**  The separation required at full Moon, in [0, 180] degrees. */
+	distanceDeg: number | null,
+	/**  The half width in days from full Moon, in [0.5, 30]. */
+	widthDays: number | null,
+};
+
+/**
  *  The Moon limit: none, the Moon's center below the geometric horizon, or a
  *  least separation whenever the Moon is up.
  */
 export type MoonCriterion = { kind: "none" } | { kind: "below_horizon" } | { kind: "min_separation"; minSeparationDeg: number | null };
 
+/**
+ *  The tool a Moon curve was exported from. All three use the Lorentzian of
+ *  `MoonAvoidanceCurve`; the format only sets the range the tool allows.
+ */
+export type MoonCurveFormat = 
+/**  Target Scheduler Classic: Separation 0 to 180, Width 1 to 14. */
+"target_scheduler" | 
+/**  ACP `MoonAvoid`: distance and width. */
+"acp" | 
+/**  Voyager Lorentzian. */
+"voyager";
+
+/**  The fit of every band for one site at one red stop. */
+export type MoonFitExport = {
+	siteId: string,
+	/**  The SQM the fit read: the site's own, its class's or the assumed one. */
+	sqm: number,
+	sqmSource: SqmSource,
+	/**  The red stop (`failing`) the contour was taken at. */
+	failing: number,
+	bands: BandCurveFit[],
+};
+
+/**  A Project's Moon penalty settings: `None` inherits the library's value. */
+export type MoonPenaltyOverride = {
+	good?: number | null,
+	failing?: number | null,
+	notPossible?: number | null,
+	notPossibleSeparationDeg?: number | null,
+	usableLimit?: number | null,
+	lowConfidenceSeparationDeg?: number | null,
+	lowConfidenceMoonAltitudeDeg?: number | null,
+	sampleIntervalMin?: number | null,
+	oppositionSurge?: boolean | null,
+	assumedBortleClass?: number | null,
+	/**  Only the bands the Project sets, on or off; a band left out inherits. */
+	curveOverride?: Partial<{ [key in Band]: boolean }>,
+};
+
+/**
+ *  One night sample of a Moon penalty series: the penalty with what the
+ *  strip's tooltip states about the instant.
+ */
+export type MoonPenaltySample = {
+	multiplier: number,
+	hardStop: boolean,
+	assumed: boolean,
+	/**  Topocentric Moon to Target separation, degrees. */
+	separationDeg: number | null,
+	/**  The Target's geometric altitude, degrees. */
+	altitudeDeg: number | null,
+};
+
+/**
+ *  A night's Moon penalty per sample for one Target and filter: the samples
+ *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+ *  instants of the altitude samples. Empty when the Target has no position.
+ */
+export type MoonPenaltySeries = MoonPenaltySeries_Serialize | MoonPenaltySeries_Deserialize;
+
+/**
+ *  A night's Moon penalty per sample for one Target and filter: the samples
+ *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+ *  instants of the altitude samples. Empty when the Target has no position.
+ */
+export type MoonPenaltySeries_Deserialize = {
+	nightStartUtc: string,
+	nightEndUtc: string,
+	samples: MoonPenaltySample[],
+};
+
+/**
+ *  A night's Moon penalty per sample for one Target and filter: the samples
+ *  sit evenly from `night_start_utc` to `night_end_utc`, both included, the
+ *  instants of the altitude samples. Empty when the Target has no position.
+ */
+export type MoonPenaltySeries_Serialize = {
+	nightStartUtc: string,
+	nightEndUtc: string,
+	samples: MoonPenaltySample[],
+};
+
+/**  The library's Moon penalty settings, or the effective set after a merge. */
+export type MoonPenaltySettings = {
+	/**  The amber stop of the ramp. */
+	good: number,
+	/**  The red stop of the ramp. */
+	failing: number,
+	notPossible: number,
+	notPossibleSeparationDeg: number,
+	/**  The largest `M` a sample may have and still be usable. */
+	usableLimit: number,
+	lowConfidenceSeparationDeg: number,
+	lowConfidenceMoonAltitudeDeg: number,
+	sampleIntervalMin: number,
+	oppositionSurge: boolean,
+	/**  The Bortle class a site without its own darkness is assumed to have. */
+	assumedBortleClass: number,
+	/**  The bands graded by their curve instead of the physical model. */
+	curveOverride: Band[],
+};
+
 /**  The Moon's phase in eight named sectors of 45 degrees of Sun-Moon elongation. */
 export type MoonPhase = "new" | "waxing_crescent" | "first_quarter" | "waxing_gibbous" | "full" | "waning_gibbous" | "last_quarter" | "waning_crescent";
+
+/**
+ *  The Moon numbers of a goal's usable window (spec 047 FR-022, FR-023): the
+ *  multiplier over the window's samples and the share of the Moon-free
+ *  exposure rate the Moon leaves. Numbers only; the UI colours them with
+ *  [`MOON_PENALTY_THRESHOLDS`].
+ */
+export type MoonSummary = {
+	/**  The largest `M` of the window's samples. */
+	worstMultiplier: number,
+	/**  The smallest `M` of the window's samples. */
+	bestMultiplier: number,
+	/**  The median `M` of the window's samples. */
+	medianMultiplier: number,
+	/**  Moon yield `sum(dt / M) / sum(dt)` over the window, 1 with no Moon. */
+	moonYield: number,
+	/**
+	 *  Minutes of the Moon-free window the Moon makes not possible (a hard
+	 *  stop, or `M` above the failing limit); they are outside the window.
+	 */
+	notPossibleMinutes: number,
+};
 
 /**  How frame names read (PIX-FR-16): display only, never a rename. */
 export type NameTemplate = 
@@ -9247,6 +9923,20 @@ export type NameTemplate =
 { kind: "file_name" } | 
 /**  A naming-token template resolved with its fallbacks (STO-IMP-FR-07). */
 { kind: "tokens"; template: string };
+
+/**
+ *  A named single passband (FR-010b(c)). `verified` is false for every row:
+ *  no maker publishes edges for them, so they are conventions.
+ */
+export type NamedPassband = {
+	id: string,
+	/**  Display name: "L", "Ha". */
+	name: string,
+	passband: Passband,
+	/**  Shown as edges ("L 400 to 700 nm") rather than as a width. */
+	broadband: boolean,
+	verified: boolean,
+};
 
 /**  A token that resolved to its fallback because the metadata lacked it. */
 export type NamingFallback = {
@@ -9599,6 +10289,13 @@ export type ObservingSite = {
 	 *  saved before the floor existed.
 	 */
 	obstructionFloorDeg: number | null,
+	/**  Bortle class 1 to 9 as stored, or none (contract v5). */
+	bortleClass: number | null,
+	/**  The measured SQM as stored, or none. */
+	sqmOverride: number | null,
+	/**  The SQM the site reads under, derived on read by [`effective_sqm`]. */
+	effectiveSqm: number,
+	sqmSource: SqmSource,
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
@@ -9867,6 +10564,21 @@ export type PanelOutline = {
 	groupId: string,
 	corners: OutlineCorner[],
 	skyAngleDeg: number | null,
+};
+
+/**  One top-hat passband, in nm. Stored on the filter record as JSON. */
+export type Passband = {
+	centreNm: number,
+	fwhmNm: number,
+};
+
+/**
+ *  A passband entered as minimum and maximum edges. It converts to a
+ *  [`Passband`] on input and is never stored (FR-010a).
+ */
+export type PassbandEdges = {
+	minNm: number,
+	maxNm: number,
 };
 
 /**
@@ -10594,9 +11306,14 @@ export type PresetFilters = {
 export type PresetRef = { kind: "builtin"; preset: BuiltinPreset } | { kind: "saved"; id: string };
 
 /**
- *  A rendered display tile: base64 8-bit gray values and, when any sample is
- *  masked, base64 category codes (0 valid, 1 NaN, 2 +Inf, 3 -Inf, 4 BLANK,
- *  5 saturated). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
+ *  A rendered display tile (PIX-FR-30): base64 8-bit `data` and, when any
+ *  output pixel is masked, base64 category codes `masks` (0 valid, 1 NaN,
+ *  2 +Inf, 3 -Inf, 4 BLANK, 5 saturated), one per output pixel, not per
+ *  channel. `channels` is 1 for a gray tile and 3 for the display-only colour
+ *  tile of a CFA frame, whose `data` is interleaved R, G, B, so `data` holds
+ *  `width * height * channels` bytes. For a colour tile `level`, `x`, `y`,
+ *  `width` and `height` are in the colour grid (half the plane size per axis
+ *  before binning). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
  *  image is cached.
  */
 export type PreviewTile = {
@@ -10607,8 +11324,9 @@ export type PreviewTile = {
 	width: number,
 	height: number,
 	appliedStretch: AppliedStretch,
-	gray: string,
-	mask: string | null,
+	channels: number,
+	data: string,
+	masks: string | null,
 };
 
 /**
@@ -11020,6 +11738,48 @@ export type ProjectDesired_Serialize = {
 	captures: ProjectCapture_Serialize[],
 };
 
+/**
+ *  The Project folder default as New Project's Location step reads it
+ *  (PREP-FR-22, PREP-AC-41).
+ */
+export type ProjectFolderDefault = 
+/**
+ *  No Project has saved a parent yet: nothing is pre-filled and there is
+ *  no assumed root.
+ */
+{ state: "not_set" } | 
+/**  The last parent used, in use as the pre-fill. */
+{ state: "available"; parent: NativePathWire } | 
+/**
+ *  The last parent used, which cannot be used now. It is shown as
+ *  unavailable, nothing is pre-filled and no other drive is substituted.
+ */
+{ state: "unavailable"; parent: NativePathWire; cause: DefaultUnavailable };
+
+/**
+ *  Why a folder is refused as a Project's parent. The desktop words each
+ *  reason from its tag; `describe` is the English diagnostic for logs.
+ */
+export type ProjectFolderRefusal = 
+/**
+ *  The folder is inside, is, or contains a registered library location,
+ *  whatever its role. `location` is that location's name.
+ */
+{ reason: "overlaps_location"; location: string } | 
+/**  A filesystem root or a drive root. */
+{ reason: "volume_root" } | 
+/**  The user's home folder itself; a folder inside it is accepted. */
+{ reason: "home_folder" } | 
+/**  An operating-system folder or a folder inside one. */
+{ reason: "system_folder" } | 
+/**  The folder is on a read-only volume, or `PlateVault` cannot write to it. */
+{ reason: "not_writable" } | 
+/**
+ *  The path cannot be reduced to one the guard can compare, so it is
+ *  refused rather than guessed at.
+ */
+{ reason: "unresolvable_path"; cause: UnresolvableReason };
+
 /**  One open Project's gaps for a Target in its Plan area. */
 export type ProjectGaps = {
 	projectId: string,
@@ -11119,6 +11879,17 @@ export type ProjectInputs_Serialize = {
 export type ProjectLifecycle = "open" | 
 /**  Close was confirmed and its archive transfer is running. */
 "closing" | "closed" | "archived";
+
+/**
+ *  A Project's stored override, its revision (0 before a first save) and the
+ *  settings it plans under.
+ */
+export type ProjectMoonSettings = {
+	projectId: string,
+	override: MoonPenaltyOverride,
+	revision: number,
+	effective: EffectiveMoonSettings,
+};
 
 /**
  *  The durable record that holds a Project for one operation (PREP-FR-19):
@@ -12132,6 +12903,13 @@ export type RetireSession = {
 	assetIds: string[],
 };
 
+/**  A retired Results location with its notice still showing. */
+export type RetiredResultsNotice = {
+	locationId: string,
+	name: string,
+	mastersNotAdopted: number,
+};
+
 /**
  *  Why a process's raw frames cannot go to the OS Trash as they stand
  *  (CAL-FR-27; astro_plan-pq6ad). A code, worded by the client.
@@ -12462,25 +13240,61 @@ export type RigFilter = {
 	 *  and case-insensitively.
 	 */
 	matchValues: string[],
-	/**  Bands the filter passes, at least one, in [`Band`] order. */
+	/**
+	 *  The filter's top-hat passbands, 1 to 8 (spec 047 FR-010c). The only
+	 *  stored description of what the filter passes.
+	 */
+	passbands?: Passband[],
+	/**
+	 *  Bands derived from the passbands, in [`Band`] order; may be empty
+	 *  (`ArIII`). On input with no passbands, the legacy bands to migrate.
+	 */
 	bands: Band[],
 };
 
 /**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
-export type RigFilterEditInput = {
+export type RigFilterEditInput = RigFilterEditInput_Serialize | RigFilterEditInput_Deserialize;
+
+/**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
+export type RigFilterEditInput_Deserialize = {
 	id: string,
 	revision: number,
 	name: string | null,
 	matchValues: string[] | null,
+	passbands?: Passband[] | null,
+	bands: Band[] | null,
+};
+
+/**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
+export type RigFilterEditInput_Serialize = {
+	id: string,
+	revision: number,
+	name: string | null,
+	matchValues: string[] | null,
+	passbands?: Passband[] | null,
 	bands: Band[] | null,
 };
 
 /**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
-export type RigFilterInput = {
+export type RigFilterInput = RigFilterInput_Serialize | RigFilterInput_Deserialize;
+
+/**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
+export type RigFilterInput_Deserialize = {
 	id: string | null,
 	createId: string | null,
 	name: string,
 	matchValues: string[],
+	passbands?: Passband[] | null,
+	bands: Band[],
+};
+
+/**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
+export type RigFilterInput_Serialize = {
+	id: string | null,
+	createId: string | null,
+	name: string,
+	matchValues: string[],
+	passbands?: Passband[] | null,
 	bands: Band[],
 };
 
@@ -13328,13 +14142,27 @@ export type SiteBasis = {
 	elevationM: number | null,
 	/**  The obstruction floor the basis was computed under. */
 	obstructionFloorDeg: number | null,
+	/**
+	 *  The sky darkness the basis was computed under, so a changed assumed
+	 *  class changes the basis (contract v5).
+	 */
+	bortleClass: number | null,
+	sqmOverride: number | null,
+	effectiveSqm: number,
+	sqmSource: SqmSource,
 };
 
 /**
  *  A saved observing site as the user enters it. The time zone is an IANA name
  *  the user chooses; it is never derived from the coordinates.
  */
-export type SiteInput = {
+export type SiteInput = SiteInput_Serialize | SiteInput_Deserialize;
+
+/**
+ *  A saved observing site as the user enters it. The time zone is an IANA name
+ *  the user chooses; it is never derived from the coordinates.
+ */
+export type SiteInput_Deserialize = {
 	name: string,
 	latitudeDeg: number,
 	/**  East-positive. */
@@ -13347,6 +14175,49 @@ export type SiteInput = {
 	 *  floor on an edit and saves 0 for a new site.
 	 */
 	obstructionFloorDeg?: number | null,
+	/**
+	 *  Bortle class, an integer 1 to 9 (contract v5). Left out keeps the
+	 *  stored class on an edit and saves none on a create; `null` clears it.
+	 *  A number, not an integer type, so 5.5 is `InvalidInput` and not a
+	 *  transport error.
+	 */
+	bortleClass?: number | null,
+	/**
+	 *  Measured SQM overriding the class, within `SQM_OVERRIDE_RANGE`. Left
+	 *  out, `null` and a value act as for `bortle_class`.
+	 */
+	sqmOverride?: number | null,
+};
+
+/**
+ *  A saved observing site as the user enters it. The time zone is an IANA name
+ *  the user chooses; it is never derived from the coordinates.
+ */
+export type SiteInput_Serialize = {
+	name: string,
+	latitudeDeg: number,
+	/**  East-positive. */
+	longitudeDeg: number,
+	elevationM: number | null,
+	timeZone: string,
+	/**
+	 *  Degrees above the horizon a Target must clear to count as visible or
+	 *  rising (contract `plan-criteria-ipc.md` v3). Absent keeps the stored
+	 *  floor on an edit and saves 0 for a new site.
+	 */
+	obstructionFloorDeg: number | null,
+	/**
+	 *  Bortle class, an integer 1 to 9 (contract v5). Left out keeps the
+	 *  stored class on an edit and saves none on a create; `null` clears it.
+	 *  A number, not an integer type, so 5.5 is `InvalidInput` and not a
+	 *  transport error.
+	 */
+	bortleClass?: number | null,
+	/**
+	 *  Measured SQM overriding the class, within `SQM_OVERRIDE_RANGE`. Left
+	 *  out, `null` and a value act as for `bortle_class`.
+	 */
+	sqmOverride?: number | null,
 };
 
 /**
@@ -13413,6 +14284,41 @@ export type SplitLimits = {
 	 *  same framing.
 	 */
 	maxRotationDeg: number | null,
+};
+
+/**  Where a site's effective SQM comes from (contract v5). */
+export type SqmSource = 
+/**  The site's own measured SQM. */
+"override" | 
+/**  The representative SQM of the site's Bortle class. */
+"bortle" | 
+/**  The representative SQM of the library's assumed class. */
+"assumed";
+
+/**
+ *  A standard multi-band filter (FR-010b(d)). `aliases` are FITS FILTER
+ *  comparison keys (trimmed, NFC, lowercase) that pre-select the constant in
+ *  the unknown-filter dialog. They are data for a UI step and never a model
+ *  input.
+ */
+export type StandardFilter = {
+	id: string,
+	name: string,
+	passbands: Passband[],
+	aliases: string[],
+	/**
+	 *  True only for a width read on the maker's page and a centre at or
+	 *  better than nominal.
+	 */
+	verified: boolean,
+};
+
+/**  A standard emission or airglow line (FR-010b(a)). */
+export type StandardLine = {
+	id: string,
+	/**  Display name: "Ha", "OIII". */
+	name: string,
+	centreNm: number,
 };
 
 /**
@@ -13849,6 +14755,11 @@ export type TargetRow_Deserialize = {
 	 *  the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
 	 */
 	altitudeSamplesDeg: (number | null)[],
+	/**
+	 *  The night's Moon penalty (spec 047 FR-022) at the same instants, for
+	 *  the band that gives Img time; absent when `unknownReason` is set.
+	 */
+	moonPenalty: MoonPenaltySeries_Deserialize | null,
 	recommendation: Recommendation | null,
 	nextOpposition: string | null,
 	unknownReason: PlanningUnknownReason | null,
@@ -13901,6 +14812,11 @@ export type TargetRow_Serialize = {
 	 *  the basis's `nightStartUtc` to its `nightEndUtc`; empty when unknown.
 	 */
 	altitudeSamplesDeg: (number | null)[],
+	/**
+	 *  The night's Moon penalty (spec 047 FR-022) at the same instants, for
+	 *  the band that gives Img time; absent when `unknownReason` is set.
+	 */
+	moonPenalty: MoonPenaltySeries_Serialize | null,
 	recommendation: Recommendation | null,
 	nextOpposition: string | null,
 	unknownReason: PlanningUnknownReason | null,
@@ -14738,6 +15654,16 @@ export type UnknownFilter = {
 	value: string,
 };
 
+/**  Why a path that does not exist yet cannot be normalised. */
+export type UnresolvableReason = 
+/**  A Windows device path (`\\.\...`) that is not a drive. */
+"device_path" | 
+/**
+ *  A Windows 8.3 short name (`PROGRA~1`), which names a folder the guard
+ *  cannot see by text.
+ */
+"short_name";
+
 /**
  *  A held, included capture the build can't place, with the last path of its
  *  copy (VSEL-FR-09, VSEL-FR-15).
@@ -15153,6 +16079,12 @@ export type WorkflowSettings_Deserialize = {
 	storage?: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve?: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching?: KeywordMatching,
 };
 
 /**  The library's F4 workflow settings: one document under one revision. */
@@ -15172,6 +16104,12 @@ export type WorkflowSettings_Serialize = {
 	storage: StorageSettings,
 	/**  A catalog row saved before plate solving existed reads the defaults. */
 	plateSolve: PlateSolveSettings,
+	/**
+	 *  Which file-name tokens fill capture values a header omits, the way
+	 *  WBPP reads names. A catalog row saved before it existed
+	 *  reads the seeded rules.
+	 */
+	keywordMatching: KeywordMatching,
 };
 
 /**  Why Wrap up doesn't open, or one of its steps can't run now. */
@@ -15230,6 +16168,34 @@ export type Writability = { state: "writable" } | { state: "not_writable"; detai
  *  failed write still blocks only its item.
  */
 { state: "unknown"; detail: string };
+
+/**  One detected star inside a zone. */
+export type ZoneStar = {
+	index: number,
+	x: number | null,
+	y: number | null,
+	state: StarState,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	angleDeg: number | null,
+};
+
+/**
+ *  The summary of one zone. Every median and the mean angle are null below
+ *  three fitted stars. There is no noise value: the stars carry none.
+ */
+export type ZoneSummary = {
+	zone: FrameZone,
+	/**  Fitted and failed stars inside the zone. */
+	stars: ZoneStar[],
+	fittedCount: number,
+	fwhmPx: number | null,
+	eccentricity: number | null,
+	hfrPx: number | null,
+	background: number | null,
+	/**  Mean major-axis angle in `[0, 180)`. */
+	angleDeg: number | null,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

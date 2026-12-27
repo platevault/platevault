@@ -73,8 +73,7 @@ pub async fn seed_light_session(
 /// master.
 ///
 /// `kind` must be one of `dark`, `flat`, `bias` (the `calibration_fingerprint`
-/// CHECK constraint); `calibration_session` additionally accepts `flat_dark`,
-/// which has no fingerprint representation.
+/// CHECK constraint); `calibration_session` accepts the same three.
 ///
 /// # Errors
 /// Returns [`persistence_core::DbError::Database`] on constraint or connection failure.

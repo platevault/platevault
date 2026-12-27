@@ -33,12 +33,13 @@ import { ActionButton } from "@/components/app/actions"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { ComboboxField, NumberField, TextField } from "@/components/app/fields"
-import { blockedByErrors, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, type FieldPaths, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import { SiteLocationField } from "@/components/app/pickers"
 import { StatusBadge } from "@/components/app/status"
 import { homeCriteriaQuery } from "@/components/domain/plan-criteria"
 import { PlanCriteriaDialog } from "@/components/domain/plan-criteria-dialog"
+import { SkyDarknessField, sqmOverrideError } from "@/components/domain/sky-darkness-field"
 import { ListSection, SettingsPage } from "@/components/templates/settings-page"
 import { numberText } from "@/lib/format"
 import { suggestZone, zoneIds } from "@/lib/time-zone"
@@ -184,6 +185,8 @@ interface SiteDraft {
   elevationM: number | null
   obstructionFloorDeg: number | null
   timeZone: string
+  bortleClass: number | null
+  sqmOverride: number | null
 }
 const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
   name: "name",
@@ -192,6 +195,8 @@ const SITE_PATHS: FieldPaths<keyof SiteDraft> = {
   elevationM: "elevationM",
   obstructionFloorDeg: "obstructionFloorDeg",
   timeZone: "timeZone",
+  bortleClass: "bortleClass",
+  sqmOverride: "sqmOverride",
 }
 
 
@@ -205,6 +210,8 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
     elevationM: site?.elevationM ?? null,
     obstructionFloorDeg: site?.obstructionFloorDeg ?? null,
     timeZone: site?.timeZone ?? "",
+    bortleClass: site?.bortleClass ?? null,
+    sqmOverride: site?.sqmOverride ?? null,
   }))
   const suggested = useRef<string | null>(null)
   const zoneGroups = useMemo(() => zoneGroupsFor(values.timeZone, m.site_time_zone_group_other()), [values.timeZone, m])
@@ -217,14 +224,16 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
     elevationM: values.elevationM === null || Number.isFinite(values.elevationM) ? undefined : m.site_error_elevation(),
     obstructionFloorDeg: values.obstructionFloorDeg === null || (Number.isFinite(values.obstructionFloorDeg) && values.obstructionFloorDeg >= 0 && values.obstructionFloorDeg < 90) ? undefined : m.site_error_obstruction_floor(),
     timeZone: values.timeZone.trim() ? undefined : m.site_error_time_zone_empty(),
+    sqmOverride: sqmOverrideError(m, values.sqmOverride),
   }
   // Built only once both coordinates are set: Save is unavailable until then (`errors`).
   const input: SiteInput | null =
     values.latitudeDeg !== null && values.longitudeDeg !== null
-      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, obstructionFloorDeg: values.obstructionFloorDeg, timeZone: values.timeZone.trim() }
+      ? { name: values.name.trim(), latitudeDeg: values.latitudeDeg, longitudeDeg: values.longitudeDeg, elevationM: values.elevationM, obstructionFloorDeg: values.obstructionFloorDeg, timeZone: values.timeZone.trim(), bortleClass: values.bortleClass, sqmOverride: values.sqmOverride }
       : null
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={site ? m.settings_edit_title({ name: site.name }) : m.tonight_add_site()}
@@ -232,11 +241,10 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
         id: "save-site",
         label,
         kind: "primary",
-        unavailable: blockedByErrors(m, label, errors),
         run: () => (input === null ? undefined : refusing(settingsWrite(client, () => library.planningSaveSite(site?.id ?? null, site?.revision ?? null, input)).then((r) => (r.ok && onSaved?.(), r)), SITE_PATHS)),
       }}
     >
-      <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} error={shown(errors, "name")} autoFocus />
+      <TextField label={m.site_name()} placeholder={m.site_name_placeholder()} value={values.name} onChange={(name) => set({ name })} field="name" error={shown(errors, "name")} autoFocus />
       <SiteLocationField
         value={{ latitude: values.latitudeDeg, longitude: values.longitudeDeg, elevation: values.elevationM }}
         onChange={(next) => {
@@ -249,7 +257,7 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
         }}
         errors={{ latitude: shown(errors, "latitudeDeg"), longitude: shown(errors, "longitudeDeg"), elevation: shown(errors, "elevationM") }}
       />
-      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} error={shown(errors, "obstructionFloorDeg")} />
+      <NumberField label={m.site_obstruction_floor_field()} value={values.obstructionFloorDeg} onChange={(obstructionFloorDeg) => set({ obstructionFloorDeg })} min={0} max={89} step={1} field="obstructionFloorDeg" error={shown(errors, "obstructionFloorDeg")} />
       <ComboboxField
         label={m.site_time_zone()}
         tip={m.site_time_zone_tip()}
@@ -261,8 +269,16 @@ export function SiteDialog({ site, sites, open, onOpenChange, onSaved }: { site:
           set({ timeZone: timeZone ?? "" })
         }}
         groups={zoneGroups}
-        error={shown(errors, "timeZone")}
+        field="timeZone" error={shown(errors, "timeZone")}
         required
+      />
+      <SkyDarknessField
+        bortleClass={values.bortleClass}
+        sqmOverride={values.sqmOverride}
+        onChange={set}
+        latitude={values.latitudeDeg}
+        longitude={values.longitudeDeg}
+        sqmError={shown(errors, "sqmOverride")}
       />
     </FormDialog>
   )

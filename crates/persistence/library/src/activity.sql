@@ -5,12 +5,13 @@
 -- Each row is a finished fact: what was attempted, what it affected and either
 -- why it did not happen (a refusal or failed save, with the command that
 -- repeats it) or what a committed settings edit changed (its value before and
--- after, as JSON text). A save that left the value as it was has no row.
+-- after, as JSON text) or the record a user decision created (a Project, a
+-- confirmed Target or rig; no values). A save that left the value as it was has no row.
 
 CREATE TABLE IF NOT EXISTS activity_records (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save', 'settings_edit')),
+    kind TEXT NOT NULL CHECK (kind IN ('refusal', 'failed_save', 'settings_edit', 'created')),
     action TEXT NOT NULL CHECK (trim(action) <> ''),
     subject_kind TEXT NOT NULL CHECK (trim(subject_kind) <> ''),
     subject_id TEXT,

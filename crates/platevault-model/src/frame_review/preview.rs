@@ -216,9 +216,14 @@ pub struct CutoutRequest {
     pub sha256: String,
 }
 
-/// A rendered display tile: base64 8-bit gray values and, when any sample is
-/// masked, base64 category codes (0 valid, 1 NaN, 2 +Inf, 3 -Inf, 4 BLANK,
-/// 5 saturated). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
+/// A rendered display tile (PIX-FR-30): base64 8-bit `data` and, when any
+/// output pixel is masked, base64 category codes `masks` (0 valid, 1 NaN,
+/// 2 +Inf, 3 -Inf, 4 BLANK, 5 saturated), one per output pixel, not per
+/// channel. `channels` is 1 for a gray tile and 3 for the display-only colour
+/// tile of a CFA frame, whose `data` is interleaved R, G, B, so `data` holds
+/// `width * height * channels` bytes. For a colour tile `level`, `x`, `y`,
+/// `width` and `height` are in the colour grid (half the plane size per axis
+/// before binning). Preview tiles are memory-only; only a [`FrameThumbnail`]'s
 /// image is cached.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,8 +236,9 @@ pub struct PreviewTile {
     pub width: u32,
     pub height: u32,
     pub applied_stretch: AppliedStretch,
-    pub gray: String,
-    pub mask: Option<String>,
+    pub channels: u8,
+    pub data: String,
+    pub masks: Option<String>,
 }
 
 /// Valid-sample statistics of one plane in plane units.
@@ -378,6 +384,60 @@ pub struct FrameStars {
     pub state: FrameState,
     pub measurement_id: Option<Uuid>,
     pub stars: Vec<StarRecord>,
+}
+
+/// A half-open pixel rectangle of a frame, in storage pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct FrameZone {
+    pub x0: f64,
+    pub y0: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One detected star inside a zone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ZoneStar {
+    pub index: u32,
+    pub x: f64,
+    pub y: f64,
+    pub state: StarState,
+    pub fwhm_px: Option<f64>,
+    pub eccentricity: Option<f64>,
+    pub angle_deg: Option<f64>,
+}
+
+/// The summary of one zone. Every median and the mean angle are null below
+/// three fitted stars. There is no noise value: the stars carry none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct ZoneSummary {
+    pub zone: FrameZone,
+    /// Fitted and failed stars inside the zone.
+    pub stars: Vec<ZoneStar>,
+    pub fitted_count: u64,
+    pub fwhm_px: Option<f64>,
+    pub eccentricity: Option<f64>,
+    pub hfr_px: Option<f64>,
+    pub background: Option<f64>,
+    /// Mean major-axis angle in `[0, 180)`.
+    pub angle_deg: Option<f64>,
+}
+
+/// Per-zone summaries of a frame's valid record, in the order of the zones
+/// asked for; empty zones when the frame has no valid record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct FrameTiles {
+    pub asset_id: Uuid,
+    pub measurement_id: Option<Uuid>,
+    pub tiles: Vec<ZoneSummary>,
 }
 
 /// Disclosure of one frame: identity, header evidence, the built-in record

@@ -1,0 +1,39 @@
+/* Iteration 8B: Sessions filter chips, Import tables, Rig and Filters dialogs. */
+button.fl.ffchip { border: 0; cursor: pointer; font-family: inherit; }
+button.fl.ffchip.off { background: transparent; color: var(--color-text-2); box-shadow: inset 0 0 0 1px var(--color-edge); text-decoration: line-through; opacity: .85; }
+button.fl.ffchip:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.filterbar.ffrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 0; }
+.showret { white-space: nowrap; }
+
+/* Import */
+.imp-dest { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: 6px; font-size: 12px; }
+.imp-dest .row-flex { gap: 8px; }
+.imp-tbl select.input, .imp-tbl .combo-btn { height: 26px; min-width: 0; width: 100%; font-size: 12px; }
+.imp-tbl td { vertical-align: middle; }
+.imp-tbl .combo { position: relative; }
+.combo-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-field); color: inherit; cursor: pointer; text-align: left; }
+.combo-list { position: absolute; z-index: 20; left: 0; top: 30px; min-width: 240px; max-height: 220px; overflow: auto; padding: 4px; border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-raised); box-shadow: 0 6px 20px rgba(0, 0, 0, .18); }
+.combo-list .menu-item { width: 100%; }
+.combo-list label.input { margin: 2px 2px 6px; }
+.plproj-wrap { min-height: 300px; }
+.calchips { display: inline-flex; gap: 4px; }
+.calchips .cchip { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; height: 20px; border-radius: 4px; font-size: 11px; border: 1px solid var(--color-line); }
+.calchips .cchip.no { color: var(--color-warn); border-color: currentColor; }
+.calchips .cchip.na { color: var(--color-text-3); }
+
+/* Rig and Filters */
+.rigbox { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+.rigbox select.input { width: 100%; }
+table.ftbl { table-layout: fixed; width: 100%; }
+table.ftbl td, table.ftbl th { overflow: hidden; }
+table.ftbl .swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+.detected { padding: 10px 12px; border: 1px solid var(--color-warn); border-radius: 8px; background: color-mix(in srgb, var(--color-warn) 12%, transparent); margin-bottom: 12px; }
+.detected h3 { margin: 0 0 6px; font-size: 13px; }
+
+/* Sessions table: fits 1024 px. Integr. hides below 1150 px, Night is dropped when grouped by night. */
+#sess { table-layout: fixed; width: 100%; }
+#sess th, #sess td { padding-left: 6px; padding-right: 6px; }
+#sess td .row-flex { flex-wrap: wrap; row-gap: 2px; }
+#sess tr.group .group-action .row-flex { flex-wrap: nowrap; }
+.s3wrap .table-wrap { overflow-x: auto; }
+

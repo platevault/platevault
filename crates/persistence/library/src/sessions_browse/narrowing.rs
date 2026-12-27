@@ -310,6 +310,34 @@ pub async fn session_rig(
     .transpose()
 }
 
+/// [`session_rig`] for each of `session_ids` in one query; a session with no
+/// confirmed rig is absent.
+pub async fn session_rigs(
+    conn: &mut SqliteConnection,
+    session_ids: &[Uuid],
+) -> Result<HashMap<Uuid, SessionRig>> {
+    let rows = sqlx::query(
+        "SELECT a.session_id, e.id, e.name FROM associations a \
+         JOIN equipment e ON e.id = a.equipment_id \
+         WHERE a.session_id IN (SELECT value FROM json_each(?1)) \
+         AND a.kind = 'equipment' AND a.state = 'confirmed'",
+    )
+    .bind(crate::to_json(&session_ids.iter().map(ToString::to_string).collect::<Vec<_>>())?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut rigs = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        rigs.insert(
+            parse_uuid(&row.try_get::<String, _>("session_id")?)?,
+            SessionRig {
+                equipment_id: parse_uuid(&row.try_get::<String, _>("id")?)?,
+                name: row.try_get("name")?,
+            },
+        );
+    }
+    Ok(rigs)
+}
+
 /// The capture-key parts sorting and grouping read.
 pub(super) struct KeyParts {
     pub(super) night: Option<String>,

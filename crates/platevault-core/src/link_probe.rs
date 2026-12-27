@@ -18,7 +18,8 @@ use uuid::Uuid;
 use crate::apply::files::{probe_clone, probe_symlinks};
 use crate::library::{blocking, Library};
 use crate::{
-    inventory, LibraryError, LinkProbe, Location, NativePath, VolumeKind, LINK_PROBE_PREFIX,
+    inventory, LibraryError, LinkProbe, LinkRecommendation, Location, NativePath, VolumeKind,
+    LINK_PROBE_PREFIX,
 };
 
 /// Probe `parent` against the volumes of `sources`.
@@ -119,6 +120,46 @@ impl Library {
             locations.push(self.catalog().location(*id).await?);
         }
         blocking(move || probe(&parent, &locations)).await
+    }
+}
+
+impl Library {
+    /// The Link or Copy preselection for the folder `parent` the user is
+    /// picking (PREP-FR-23). The probe writes a temporary folder inside
+    /// `parent`, so the Project folder guard runs first and a refused parent
+    /// is never written to. `project` names the Project whose sources the
+    /// folder is compared with; `None` (New Project) compares with none.
+    ///
+    /// # Errors
+    /// `InvalidField` naming `parent` when the guard refuses it; otherwise as
+    /// [`Self::probe_project_links`].
+    pub async fn project_link_recommendation(
+        &self,
+        project: Option<Uuid>,
+        parent: &NativePath,
+        siril: bool,
+    ) -> Result<LinkRecommendation, LibraryError> {
+        self.check_project_parent(parent).await?;
+        let sources = match project {
+            Some(id) => self.catalog().project_source_location_ids(id).await?,
+            None => Vec::new(),
+        };
+        Ok(self.probe_project_links(parent, &sources).await?.recommend(siril))
+    }
+
+    /// The raw probe of the Project folder `parent` for Settings > Developer
+    /// mode (PREP-AC-48): what a symlink, a junction and a hard link could do
+    /// there, as reported only. The guard runs first, as for the
+    /// recommendation, and no source is compared.
+    ///
+    /// # Errors
+    /// As [`Self::project_link_recommendation`].
+    pub async fn project_link_report(
+        &self,
+        parent: &NativePath,
+    ) -> Result<LinkProbe, LibraryError> {
+        self.check_project_parent(parent).await?;
+        self.probe_project_links(parent, &[]).await
     }
 }
 

@@ -13,15 +13,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use platevault_model::{
     builtin_goal_templates, validate_balance_band, validate_goals, validate_project_name,
-    validate_rigs, validate_subjects, ApplicableQuality, Asset, AssetReference, Availability,
-    CaptureInclusion, CaptureMetadata, ColorKind, DeadlineRule, DuplicateRequest, EntrySource,
-    ExclusionBasis, GoalIdentity, GoalInput, GoalProgress, GoalSpec, GoalTally, GoalTemplate,
-    GoalTemplateInput, HoldingProject, InclusionBasis, LibraryError, MeasurementMethod,
-    MeasurementOutcome, MeasurementRecord, MetricId, MetricState, MetricValue, Microseconds,
-    Project, ProjectCandidate, ProjectDesired, ProjectGoal, ProjectInput, ProjectQuery,
-    ProjectSubject, ProjectSuggestion, ProjectSummary, ProjectViewSettings, QualityCriterion,
-    RecordValidity, ReferenceEntry, ReferenceKind, Revision, SubjectDeadline, SubjectInput, Units,
-    DEFAULT_BALANCE_BAND_PERCENT,
+    validate_rigs, validate_subjects, ActivityOperation, ActivitySubject, ApplicableQuality, Asset,
+    AssetReference, Availability, CaptureInclusion, CaptureMetadata, ColorKind, DeadlineRule,
+    DuplicateRequest, EntrySource, ExclusionBasis, GoalIdentity, GoalInput, GoalProgress, GoalSpec,
+    GoalTally, GoalTemplate, GoalTemplateInput, HoldingProject, InclusionBasis, LibraryError,
+    MeasurementMethod, MeasurementOutcome, MeasurementRecord, MetricId, MetricState, MetricValue,
+    Microseconds, Project, ProjectCandidate, ProjectDesired, ProjectGoal, ProjectInput,
+    ProjectQuery, ProjectSubject, ProjectSuggestion, ProjectSummary, ProjectViewSettings,
+    QualityCriterion, RecordValidity, ReferenceEntry, ReferenceKind, Revision, SubjectDeadline,
+    SubjectInput, Units, DEFAULT_BALANCE_BAND_PERCENT,
 };
 
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -32,6 +32,7 @@ use uuid::Uuid;
 use super::admission;
 use super::project_inputs::{self, NewGroup};
 use super::rigs::cameras::load_session_camera;
+use super::settings_activity::insert_created;
 use super::{
     capture_quality, db_revision, from_json, from_text, json_ids, load_assets, load_equipment,
     load_target, measurements, next_revision, now, parse_uuid, require_revision, revision, to_json,
@@ -70,10 +71,13 @@ impl Catalog {
         input: &ProjectInput,
         template_id: Option<Uuid>,
     ) -> Result<Project> {
-        let project = write_txn!(self, |conn| {
+        let (project, row) = write_txn!(self, |conn| {
             let id = insert_project_from_template(conn, input, template_id).await?;
-            load_project(conn, id).await?
+            let project = load_project(conn, id).await?;
+            let row = insert_project_created(conn, &project).await?;
+            (project, row)
         });
+        self.announce_edit(Some(&row));
         Ok(project)
     }
 
@@ -618,7 +622,7 @@ mod tests {
         let progress = |goal: GoalSpec| {
             let goal =
                 ProjectGoal { id: Uuid::new_v4(), subject_id: subject, group_id: None, goal };
-            super::goal_progress(&goal, &frames)
+            super::goal_progress(&goal, &frames, &platevault_model::FilterAliases::default())
         };
         let builtin = |name: &str| {
             builtin_goal_templates()
@@ -630,7 +634,8 @@ mod tests {
         let osc = progress(builtin("OSC broadband"));
         assert_eq!((osc.captured.frames, osc.in_project.frames), (1, 1));
         let mono = [frame(true)];
-        let none = super::goal_progress(&osc.goal, &mono);
+        let none =
+            super::goal_progress(&osc.goal, &mono, &platevault_model::FilterAliases::default());
         assert_eq!((none.captured.frames, none.in_project.frames), (0, 0), "mono");
         let ha = GoalSpec::Integration {
             channel: Some("Ha".into()),
@@ -679,12 +684,36 @@ mod tests {
                     quality_bars: vec![QualityCriterion::UsableOnly],
                 },
             };
-            super::goal_progress(&goal, &frames).in_project.frames
+            super::goal_progress(&goal, &frames, &platevault_model::FilterAliases::default())
+                .in_project
+                .frames
         };
         assert_eq!(counted("L"), 2, "LUM and Luminance are L");
         assert_eq!(counted("Ha"), 1, "H-alpha is Ha");
         assert_eq!(counted("R"), 1, "RED is R");
         assert_eq!(counted("G"), 0, "no frame is G");
+
+        // The user's own alias of L joins a goal on L, and only that goal.
+        let own = platevault_model::FilterAliases::new([("Lumi 2", "L")]);
+        let frames = [frame("Lumi 2"), frame("LUM")];
+        let goal = |channel: &str| ProjectGoal {
+            id: Uuid::new_v4(),
+            subject_id: subject,
+            group_id: None,
+            goal: GoalSpec::Integration {
+                channel: Some(channel.into()),
+                goal_seconds: 3600,
+                quality_bars: vec![QualityCriterion::UsableOnly],
+            },
+        };
+        assert_eq!(super::goal_progress(&goal("L"), &frames, &own).in_project.frames, 2);
+        assert_eq!(super::goal_progress(&goal("R"), &frames, &own).in_project.frames, 0);
+        assert_eq!(
+            super::goal_progress(&goal("L"), &frames, &platevault_model::FilterAliases::default())
+                .in_project
+                .frames,
+            1
+        );
     }
 
     /// A disposable `max_page_count` catalog forces `SQLITE_FULL` on a Project

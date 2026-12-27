@@ -1,0 +1,14 @@
+{
+  "pathOverridesHeader": false,
+  "bareCelsiusToken": true,
+  "rules": [
+    { "field": "image_type", "keys": [] },
+    { "field": "exposure", "keys": ["EXPOSURE", "EXPTIME", "EXP"] },
+    { "field": "gain", "keys": ["GAIN"] },
+    { "field": "offset", "keys": ["OFFSET"] },
+    { "field": "set_temp", "keys": ["SET-TEMP", "SETTEMP", "TEMPERATURE", "TEMP"] },
+    { "field": "ccd_temp", "keys": ["CCD-TEMP"] },
+    { "field": "binning", "keys": ["BINNING", "XBINNING", "BIN"] },
+    { "field": "filter", "keys": ["FILTER"] }
+  ]
+}

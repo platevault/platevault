@@ -30,6 +30,7 @@ import {
   type SessionSummary,
 } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
+import { ISSUES_QUERY, issueBadgeCounts } from "@/app/status-bar"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem, StepLink } from "@/components/app/contracts"
@@ -49,7 +50,7 @@ import { IngestionsTable, ROWS, useIngestions } from "./ingestions"
 import { HomeCalendar, TonightGoals } from "./home-planning"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { useHomeArrangement } from "./home-order"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 import { byDeadline } from "./open-work-sort"
 import { PENDING_KINDS, type PendingKind, pendingWithCalibration, pendingWork, type WorkRow } from "./pending-work"
 import { allSessionsBrowseQuery, dashboardQuery, homeWrite, locationsQuery } from "./queries"
@@ -81,9 +82,12 @@ export function HomePage() {
   const editCriteria = record ? () => setEditing(true) : undefined
 
   const dashboardBody = (body: (data: HomeDashboard_Serialize) => ReactNode) =>
-    dashboard.error ? <ActionError message={readError(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
+    dashboard.error ? <ActionError message={readFailureText(m, dashboard.error)} onRetry={() => void dashboard.refetch()} /> : data ? body(data) : null
   const calibration = useQuery({ ...allSessionsBrowseQuery({ status: "needs_calibration" }), enabled: (data?.topLine.needsCalibration ?? 0) > 0 })
   const work = data ? pendingWork(data) : []
+  // The one count the status bar and the source list read: the Sessions holding any issue, each once (F-35).
+  const issues = useQuery(ISSUES_QUERY)
+  const sessionsWithIssues = issues.data ? issueBadgeCounts(issues.data).sessions : undefined
   const pendingRows = pendingWithCalibration(work, calibration.data?.rows ?? [])
   const jobs = data ? data.runningWork.filter((w) => w.kind !== "import") : []
   const activeLocations = (locations.data ?? []).filter((s) => s.location.lifecycle === "active")
@@ -101,9 +105,9 @@ export function HomePage() {
     {
       id: "home-pending",
       title: m.home_pending_work(),
-      count: data ? work.length + data.topLine.needsCalibration : undefined,
+      count: sessionsWithIssues,
       flush: data !== null,
-      actions: data ? allAction(m, follow, "home-pending", work.length + data.topLine.needsCalibration, { to: "/sessions", search: { pending: "1" } }) : [],
+      actions: sessionsWithIssues !== undefined ? allAction(m, follow, "home-pending", sessionsWithIssues, { to: "/sessions", search: { issues: "with-issues", library: "1" } }) : [],
       content: dashboardBody((d) => <PendingTable dashboard={d} rows={pendingRows} calibration={calibration} follow={follow} />),
     },
     {
@@ -131,7 +135,7 @@ export function HomePage() {
       ],
       content: (
         <>
-          <LocationsTable locations={activeLocations} limit={shownLocations} loading={locations.isPending} error={locations.error ? { message: readError(m, locations.error), onRetry: () => void locations.refetch() } : undefined} follow={follow} />
+          <LocationsTable locations={activeLocations} limit={shownLocations} loading={locations.isPending} error={locations.error ? { message: readFailureText(m, locations.error), onRetry: () => void locations.refetch() } : undefined} follow={follow} />
           {data ? <JobsTable jobs={jobs} limit={shownJobs} follow={follow} /> : null}
         </>
       ),
@@ -266,7 +270,7 @@ function PendingTable({ dashboard, rows: all, calibration, follow }: { dashboard
   const calibrationUnread = dashboard.topLine.needsCalibration > 0 && all.every((w) => w.kind !== "needs-calibration")
   const firstRun = dashboard.topLine.needsTarget + dashboard.topLine.notInAnyProject + dashboard.topLine.needsCalibration === 0 && all.length === 0
   const unreadEmpty = calibrationUnread && all.length === 0
-  const calibrationError = calibration.error ? { message: readError(m, calibration.error), onRetry: () => void calibration.refetch() } : undefined
+  const calibrationError = calibration.error ? { message: readFailureText(m, calibration.error), onRetry: () => void calibration.refetch() } : undefined
   return (
     <>
       <BoxTable

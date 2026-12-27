@@ -119,6 +119,26 @@ describe("Settings › Applications", () => {
   )
 
   it(
+    "keeps Save available with the name cleared: it focuses the Name field and saves nothing (FR-046)",
+    async () => {
+      const { created } = serve({ detect: [SIRIL] })
+      const user = renderAt("/settings/applications")
+      const detected = await screen.findByRole("table", { name: m.apps_detected() })
+      const siril = within(detected).getByRole("row", { name: /Siril/ })
+      await user.click(within(siril).getAllByRole("button").at(-1)!)
+      await user.click(await screen.findByRole("menuitem", { name: named(m.apps_add()) }))
+      const dialog = await screen.findByRole("dialog", { name: m.apps_add() })
+      const name = within(dialog).getByRole("textbox", { name: m.apps_name() })
+      await user.clear(name)
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(name).toHaveFocus()
+      expect(name).toBeInvalid()
+      expect(created).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "edits the launch arguments of a detected application a profile already records, with no Add",
     async () => {
       const siril: Profile = { ...catalog().profiles[0]!, id: "prof-siril", name: "Siril", kind: "siril", executable: SIRIL.executable, args: [] }

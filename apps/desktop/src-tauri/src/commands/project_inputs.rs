@@ -20,6 +20,7 @@
 
 use std::sync::Arc;
 
+use platevault_core::layout::{group_name_keys, GroupNameKeys};
 use platevault_core::library::Library;
 use platevault_core::projects::{ProjectInputs, SessionToAdd};
 use platevault_core::{
@@ -211,6 +212,22 @@ pub async fn project_rename_group(
         .map_err(fail(Some(project_id)))
 }
 
+/// The keys each candidate group name is compared by (PRJ-FR-27), in the
+/// order given: `None` for a name the Library would refuse (blank, a control
+/// character, no folder name left, a Windows device name). A client that offers
+/// a default name skips the `None` ones and the ones whose keys a group already
+/// holds, so it never ports the normaliser.
+///
+/// # Errors
+/// This read has no runtime failure; a refused name is `None`.
+#[tauri::command]
+#[specta::specta]
+#[must_use]
+#[allow(clippy::needless_pass_by_value)] // Tauri decodes the arguments by value
+pub fn project_group_name_keys(names: Vec<String>) -> Vec<Option<GroupNameKeys>> {
+    names.iter().map(|name| group_name_keys(name).ok()).collect()
+}
+
 /// Mark a group a mosaic panel, or not. Marking names it `name`, or by
 /// default "Panel N" from its sessions' capture name; unmarking keeps the
 /// name unless one is given.
@@ -279,6 +296,76 @@ pub async fn project_remove_group(
         .map_err(fail(Some(project_id)))
 }
 
+/// The Project folder default for the picker's pre-fill (PREP-FR-22).
+/// Read-only.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_default(
+    library: State<'_, Arc<Library>>,
+) -> Reply<platevault_core::ProjectFolderDefault> {
+    library.project_folder_default().await.map_err(fail(None))
+}
+
+/// Why the guard refuses `parent` as a Project folder, or `null` when it
+/// passes (PREP-FR-22). Advisory for the field; saving and Apply run the
+/// same guard again and stay the authority.
+///
+/// # Errors
+/// `PersistenceFailure` for an unreadable catalog.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_check(
+    library: State<'_, Arc<Library>>,
+    parent: platevault_core::NativePath,
+) -> Reply<Option<platevault_core::ProjectFolderRefusal>> {
+    library.project_parent_refusal(&parent).await.map_err(fail(None))
+}
+
+/// The Link or Copy preselection and its one-word chip for `parent`
+/// (PREP-FR-23). The guard runs first, so a refused folder is never probed.
+/// `project_id` is `null` at New Project; `profile_id` names the application
+/// (a Siril Project follows the symlink test only, PREP-FR-17).
+///
+/// # Errors
+/// `InvalidField` naming `parent` when the guard refuses it; `NotFound` for an
+/// unknown Project or profile; the OS error when `parent` cannot hold a file.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_link_recommendation(
+    library: State<'_, Arc<Library>>,
+    project_id: Option<Uuid>,
+    parent: platevault_core::NativePath,
+    profile_id: Option<Uuid>,
+) -> Reply<platevault_core::LinkRecommendation> {
+    let siril = match profile_id {
+        Some(id) => {
+            library.catalog().profile(id).await.map_err(fail(project_id))?.kind
+                == platevault_core::ProfileKind::Siril
+        }
+        None => false,
+    };
+    library.project_link_recommendation(project_id, &parent, siril).await.map_err(fail(project_id))
+}
+
+/// What a symlink, a junction and a hard link could do in the Project folder
+/// `parent`, as reported only (PREP-AC-48): no View is built with a junction or
+/// a hard link. The guard runs first, so a refused folder is never probed.
+///
+/// # Errors
+/// `InvalidField` naming `parent` when the guard refuses it; the OS error when
+/// `parent` cannot hold a file.
+#[tauri::command]
+#[specta::specta]
+pub async fn project_folder_link_report(
+    library: State<'_, Arc<Library>>,
+    parent: platevault_core::NativePath,
+) -> Reply<platevault_core::LinkProbe> {
+    library.project_link_report(&parent).await.map_err(fail(None))
+}
+
 /// The View step's settings: the input mode, this Project's keyword names
 /// (`null` uses the Settings defaults), the application the View is handed
 /// to and the processing location. A mode switch reaches the View only
@@ -300,4 +387,24 @@ pub async fn project_set_view_settings(
         .set_project_view_settings(project_id, expected_revision, &settings)
         .await
         .map_err(fail(Some(project_id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_group_name_keys;
+
+    #[test]
+    fn group_name_keys_answer_each_name_in_order_and_refuse_the_unusable() {
+        let keys = project_group_name_keys(vec![
+            "Caf\u{e9} \u{b7} Framing 2".to_owned(),
+            "Cafe\u{301} \u{b7} Framing 2".to_owned(),
+            "CON".to_owned(),
+            "   ".to_owned(),
+        ]);
+        assert_eq!(keys.len(), 4);
+        assert_eq!(keys[0], keys[1], "NFC and NFD of one name share keys");
+        assert_eq!(keys[0].as_ref().unwrap().folder_key, "cafe-framing-2");
+        assert!(keys[2].is_none(), "a Windows device name is refused");
+        assert!(keys[3].is_none(), "a blank name is refused");
+    }
 }

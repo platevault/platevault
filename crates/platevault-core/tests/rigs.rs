@@ -53,6 +53,7 @@ fn esprit() -> Equipment {
 
 fn filter(name: &str, values: &[&str], bands: &[Band]) -> RigFilter {
     RigFilter {
+        passbands: platevault_model::passband::legacy_passbands(bands),
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: values.iter().map(|value| (*value).to_owned()).collect(),
@@ -288,6 +289,15 @@ async fn unmatched_filter_reads_unknown_and_add_changes_only_rig() {
     assert!(associations.iter().any(|association| association.kind == AssociationKind::Equipment
         && association.subject_id == Some(fx.redcat.id)
         && association.state == AssociationState::Confirmed));
+}
+
+/// F-33: `Halpha` is unknown on `RedCat` (not on its list) but not unmapped: a built-in filter claims it.
+#[tokio::test]
+async fn a_value_a_built_in_claims_is_unknown_on_a_rig_but_not_unmapped() {
+    let fx = HalphaTest::new().await;
+    fx.confirm_redcat().await;
+    assert_eq!(fx.library.rig_unknown_filters(None).await.unwrap(), fx.halpha_unknown_on_redcat());
+    assert_eq!(fx.library.unmapped_filter_values().await.unwrap(), []);
 }
 
 #[tokio::test]

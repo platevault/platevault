@@ -195,6 +195,8 @@ fn write_frames(root: &Path) -> Vec<(PathBuf, String)> {
 
 fn backyard_input() -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Backyard".into(),
         latitude_deg: BACKYARD.0,
         longitude_deg: BACKYARD.1,
@@ -206,6 +208,8 @@ fn backyard_input() -> SiteInput {
 
 fn athens_input() -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: "Athens".into(),
         latitude_deg: SECOND_SITE.0,
         longitude_deg: SECOND_SITE.1,
@@ -594,6 +598,8 @@ fn mutations(leaf: &serde_json::Value) -> Vec<serde_json::Value> {
                 "project",
                 "request",
                 "skymath",
+                "override",
+                "bortle",
                 "L",
                 "R",
                 "G",
