@@ -9,7 +9,7 @@
  * Portaled so it is never clipped by the detail panel's overflow.
  */
 
-import { Popover } from '@base-ui-components/react/popover';
+import { Popover } from '@base-ui/react/popover';
 import { useId, useRef, useState } from 'react';
 import { DetailLinkedGroup } from '@/components';
 import { m } from '@/lib/i18n';

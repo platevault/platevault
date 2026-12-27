@@ -6,7 +6,7 @@
  * smoke coverage.
  *
  * Rendered smoke tests (#581 review) mount the real palette with a local
- * ResizeObserver/scrollIntoView stub (cmdk + @base-ui-components/react/dialog
+ * ResizeObserver/scrollIntoView stub (cmdk + @base-ui/react/dialog
  * need both; jsdom has neither) and assert the pv-palette* class wiring,
  * the initialFocus fix, and ArrowDown+Enter keyboard navigation. Pixel-level
  * visual verification stays with Playwright (WSL constraint).

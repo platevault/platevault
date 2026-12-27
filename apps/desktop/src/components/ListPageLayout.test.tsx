@@ -25,7 +25,7 @@ import {
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ListPageLayout } from './ListPageLayout';
 import { Modal } from './Modal';
-import { Combobox } from '@base-ui-components/react/combobox';
+import { Combobox } from '@base-ui/react/combobox';
 import { resetPreferences } from '@/data/preferences';
 import { useAdaptiveDock } from '@/ui/useAdaptiveDock';
 

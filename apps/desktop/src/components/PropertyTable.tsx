@@ -16,11 +16,11 @@
  * data-model.md field-applicability matrix) states that, instead of the
  * renderer guessing from data absence (FR-135).
  *
- * Uses @base-ui-components/react/checkbox for confirm toggles.
+ * Uses @base-ui/react/checkbox for confirm toggles.
  */
 
-import { Checkbox } from '@base-ui-components/react/checkbox';
-import { Select } from '@base-ui-components/react/select';
+import { Checkbox } from '@base-ui/react/checkbox';
+import { Select } from '@base-ui/react/select';
 import { Tooltip } from '@/ui';
 import { m } from '@/lib/i18n';
 import clsx from 'clsx';

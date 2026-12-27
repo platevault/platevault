@@ -9,7 +9,7 @@
 import { useRef, useCallback, useSyncExternalStore, useState } from 'react';
 import { m } from '@/lib/i18n';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Collapsible } from '@base-ui-components/react/collapsible';
+import { Collapsible } from '@base-ui/react/collapsible';
 import { useNavigate } from '@tanstack/react-router';
 import { useLogPanel } from './LogPanelContext';
 import { subscribeLog, getLogSnapshot } from '@/data/logStore';

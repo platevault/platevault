@@ -19,7 +19,7 @@
 
 import { useState, useMemo } from 'react';
 import { m } from '@/lib/i18n';
-import { Checkbox } from '@base-ui-components/react/checkbox';
+import { Checkbox } from '@base-ui/react/checkbox';
 import { useQuery } from '@tanstack/react-query';
 import { queryKeys } from '@/data/queryKeys';
 import { commands } from '@/bindings/index';

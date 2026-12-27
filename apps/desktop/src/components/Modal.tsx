@@ -4,7 +4,7 @@
 /**
  * Modal — shared, parameterised dialog/overlay for the whole app.
  *
- * Wraps `@base-ui-components/react/dialog` (focus-trap + Escape) with the
+ * Wraps `@base-ui/react/dialog` (focus-trap + Escape) with the
  * app's standard chrome so feature code never re-implements an overlay:
  *
  *   ┌─────────────────────────────────────────────┐
@@ -28,7 +28,7 @@
  */
 
 import { useState, type ReactNode, type RefObject } from 'react';
-import { Dialog } from '@base-ui-components/react/dialog';
+import { Dialog } from '@base-ui/react/dialog';
 import { m } from '@/lib/i18n';
 import {
   backdrop as backdropCls,

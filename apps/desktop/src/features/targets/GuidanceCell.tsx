@@ -22,7 +22,7 @@
  * (FR-023).
  */
 
-import { Popover } from '@base-ui-components/react/popover';
+import { Popover } from '@base-ui/react/popover';
 import { m } from '@/lib/i18n';
 import { FilterBadges } from './FilterBadges';
 import {

@@ -50,7 +50,7 @@
  * exposing the canonical `targetId` so the caller can associate it.
  *
  * Accessibility & overlay behaviour (spec 042 / T161): the combobox is built on
- * `@base-ui-components/react/combobox`. Base UI owns the combobox/listbox/option
+ * `@base-ui/react/combobox`. Base UI owns the combobox/listbox/option
  * ARIA wiring, roving focus + arrow-key navigation, Enter-to-select,
  * Escape-to-close, and click-outside dismissal — replacing the prior hand-rolled
  * keydown / mousedown / `aria-activedescendant` glue. We drive it as a fully
@@ -70,7 +70,7 @@
  */
 
 import { useId, type Ref } from 'react';
-import { Combobox } from '@base-ui-components/react/combobox';
+import { Combobox } from '@base-ui/react/combobox';
 import type { TargetSuggestion } from '@/bindings/aliases';
 import type { TargetCatalogId, TargetObjectType } from '@/bindings/index';
 import { Pill } from '@/ui';

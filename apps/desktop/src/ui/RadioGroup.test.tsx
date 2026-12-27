@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
- * RadioGroup tests (#1464-followup): our wiring over @base-ui-components/react
+ * RadioGroup tests (#1464-followup): our wiring over @base-ui/react
  * radio-group (labelled group, checked state from `value`, onChange, options
  * shape). Roving tabindex and arrow-key behaviour belong to base-ui and are not
  * re-tested here.

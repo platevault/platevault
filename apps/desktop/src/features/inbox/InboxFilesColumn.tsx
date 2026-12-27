@@ -11,7 +11,7 @@
  * reads.
  */
 
-import { Popover } from '@base-ui-components/react/popover';
+import { Popover } from '@base-ui/react/popover';
 import { Fragment, useState } from 'react';
 import type { InboxFileMetadata_Serialize as InboxFileMetadata } from '@/bindings/index';
 import { renderValue } from '@/components';
