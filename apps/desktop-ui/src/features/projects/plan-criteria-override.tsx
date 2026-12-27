@@ -8,7 +8,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
-import { DARKNESS_LEVELS, type Darkness, library, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
+import { DARKNESS_LEVELS, library, PLAN_CRITERIA_LIMITS as LIMITS, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -19,6 +19,7 @@ import { ActionError } from "@/components/app/feedback"
 import { NumberField, SelectField } from "@/components/app/fields"
 import { isConflict, readFailureText } from "@/components/app/run-result"
 import { curveInvalid, DISTANCE, MOON_BANDS, WIDTH } from "@/components/domain/moon-curve"
+import { darknessLabels } from "@/components/domain/plan-criteria"
 import type { Messages } from "@/lib/i18n"
 
 type Band = (typeof MOON_BANDS)[number]
@@ -94,7 +95,7 @@ function CriteriaForm({ read, locked, carry, goalChannels }: { read: ProjectPlan
     return result
   }
   const invalid =
-    MOON_BANDS.some((band) => Object.values(curveInvalid(draft.moon[band])).some(Boolean)) || !(draft.minAltitudeDeg >= 0 && draft.minAltitudeDeg < 90) || !Number.isInteger(draft.minDurationMinutes) || draft.minDurationMinutes < 1 || draft.minDurationMinutes > 1440
+    MOON_BANDS.some((band) => Object.values(curveInvalid(draft.moon[band])).some(Boolean)) || !(draft.minAltitudeDeg >= LIMITS.altitudeMinDeg && draft.minAltitudeDeg <= LIMITS.altitudeMaxDeg) || !Number.isInteger(draft.minDurationMinutes) || draft.minDurationMinutes < LIMITS.minutesMin || draft.minDurationMinutes > LIMITS.minutesMax
   const dirty = JSON.stringify(draft) !== JSON.stringify(values)
   const label = m.settings_save()
   const saveAction: Action = {
@@ -116,7 +117,7 @@ function CriteriaForm({ read, locked, carry, goalChannels }: { read: ProjectPlan
     },
   })
   const curve = (band: Band, patch: Partial<PlanMoonCurve>) => setDraft({ ...draft, moon: { ...draft.moon, [band]: { ...draft.moon[band], ...patch } } })
-  const darkness: Record<Darkness, string> = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }
+  const darkness = darknessLabels(m)
   const num = (value: number) => (Number.isNaN(value) ? null : value)
   const rows: Row[] = [{ id: "minAltitudeDeg" }, { id: "darkness" }, { id: "minDurationMinutes" }, ...bandsFor(goalChannels, (band) => sources.moon[band] === "project").map((band): Row => ({ id: band }))]
   const columns: Column<Row>[] = [
@@ -127,9 +128,9 @@ function CriteriaForm({ read, locked, carry, goalChannels }: { read: ProjectPlan
       header: m.ds_value_column(),
       cell: (r) => {
         if (locked) return isBand(r.id) ? String(values.moon[r.id].distanceDeg) : r.id === "darkness" ? darkness[values.darkness] : String(values[r.id])
-        if (r.id === "minAltitudeDeg") return <NumberField hideLabel label={nameOf(m, r.id)} min={0} max={89.9} step={1} value={num(draft.minAltitudeDeg)} onChange={(v) => setDraft({ ...draft, minAltitudeDeg: v ?? Number.NaN })} />
+        if (r.id === "minAltitudeDeg") return <NumberField hideLabel label={nameOf(m, r.id)} min={LIMITS.altitudeMinDeg} max={LIMITS.altitudeMaxDeg} step={1} value={num(draft.minAltitudeDeg)} onChange={(v) => setDraft({ ...draft, minAltitudeDeg: v ?? Number.NaN })} />
         if (r.id === "darkness") return <SelectField hideLabel label={nameOf(m, r.id)} value={draft.darkness} options={DARKNESS_LEVELS.map((value) => ({ value, label: darkness[value] }))} onChange={(next) => setDraft({ ...draft, darkness: next })} />
-        if (r.id === "minDurationMinutes") return <NumberField hideLabel label={nameOf(m, r.id)} unit={m.criteria_unit_minutes()} min={1} max={1440} step={5} value={num(draft.minDurationMinutes)} onChange={(v) => setDraft({ ...draft, minDurationMinutes: v ?? Number.NaN })} />
+        if (r.id === "minDurationMinutes") return <NumberField hideLabel label={nameOf(m, r.id)} unit={m.criteria_unit_minutes()} min={LIMITS.minutesMin} max={LIMITS.minutesMax} step={5} value={num(draft.minDurationMinutes)} onChange={(v) => setDraft({ ...draft, minDurationMinutes: v ?? Number.NaN })} />
         const band = r.id
         return <NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_separation() })} unit={m.criteria_unit_degrees()} min={DISTANCE.min} max={DISTANCE.max} step={1} value={num(draft.moon[band].distanceDeg)} onChange={(v) => curve(band, { distanceDeg: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).distanceDeg} />
       },

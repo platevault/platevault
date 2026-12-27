@@ -4,6 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it } from "vitest"
+import { DARKNESS_SUN_ANGLES } from "@/api/ipc"
 import { formatCount } from "@/lib/format"
 import { m } from "@/lib/i18n"
 import { host as answers, candidate, EFFECTIVE, NIGHT, refuse, row, SITE, targetsPage } from "./__fixtures__/targets-host"
@@ -153,7 +154,7 @@ describe("Targets filter bar", () => {
       expect(within(await bar()).getByRole("button", { name: m.filters_clear() })).toBeInTheDocument()
       expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, minAltitudeDeg: 50 })
       await user.click(within(await bar()).getByRole("combobox", { name: new RegExp(m.criteria_darkness()) }))
-      await user.click(await screen.findByRole("option", { name: m.criteria_darkness_civil() }))
+      await user.click(await screen.findByRole("option", { name: m.criteria_darkness_civil({ angle: DARKNESS_SUN_ANGLES.civil }) }))
       await waitFor(() => expect(sentQuery(lib)?.criteria).toEqual({ ...EFFECTIVE.values, minAltitudeDeg: 50, darkness: "civil" }))
       expect(lib.sent("planning_save_library_criteria")).toEqual([])
       // Out of range is marked invalid with no message, and the request carries no criteria.

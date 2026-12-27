@@ -2,15 +2,13 @@
  * The library planning criteria every test host answers with: the seed, as a
  * read returns them with every field from the library.
  */
-import type { EffectivePlanCriteria, PlanCriteriaValues } from "@/api/ipc"
+import { type EffectivePlanCriteria, PLAN_CRITERIA_SEED, type PlanCriteriaValues } from "@/api/ipc"
 
-/** The spec 047 curves every library starts from. */
+/** The Moon curves are the tests' own: the specs assert these distinct numbers, not the registry's defaults. */
 const CURVE = (distanceDeg: number, widthDays: number) => ({ distanceDeg, widthDays })
 export const VALUES: PlanCriteriaValues = {
-  minAltitudeDeg: 30,
-  darkness: "astronomical",
+  ...PLAN_CRITERIA_SEED,
   moon: { L: CURVE(120, 14), R: CURVE(120, 14), G: CURVE(120, 14), B: CURVE(120, 14), Ha: CURVE(60, 7), SII: CURVE(60, 7), OIII: CURVE(110, 10) },
-  minDurationMinutes: 60,
 }
 /** The library's own criteria as a read returns them: every field from the library. */
 export const EFFECTIVE: EffectivePlanCriteria = {

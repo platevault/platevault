@@ -49,6 +49,7 @@ import { NumberField, SelectField } from "@/components/app/fields"
 import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { LEAD_PRESETS, type LeadUnit, leadAmount, leadMinutes, leadText, permissionText } from "@/components/domain/lead-time"
 import { curveText, MOON_BANDS } from "@/components/domain/moon-limits"
+import { darknessLabels } from "@/components/domain/plan-criteria"
 import { formatDateTime, formatNight, zoneAbbreviation } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 import { readFailureText } from "@/components/app/run-result"
@@ -80,7 +81,7 @@ function reviewedRevisions(c: ReminderCriteria): { libraryRevision: number; over
 }
 
 function criteriaText(m: Messages, c: CriteriaLine): string {
-  const darkness = { civil: m.criteria_darkness_civil(), nautical: m.criteria_darkness_nautical(), astronomical: m.criteria_darkness_astronomical() }[c.darkness]
+  const darkness = darknessLabels(m)[c.darkness]
   const parts = [darkness, m.tonight_criteria_duration({ minutes: c.minDurationMinutes })]
   if (c.minAltitudeDeg !== null) parts.unshift(m.tonight_criteria_altitude({ altitude: c.minAltitudeDeg }))
   return parts.join(" · ")

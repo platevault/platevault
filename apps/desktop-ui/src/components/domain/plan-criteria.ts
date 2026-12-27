@@ -8,7 +8,7 @@
  * on their field before it saves. Refusal paths are mapped by the shared
  * PlanCriteria dialog, and the dialog shows the library's named field.
  */
-import { type Darkness, MOON_AVOIDANCE_DEFAULTS, type PlanCriteria, type PlanCriteriaValues } from "@/api/ipc"
+import { DARKNESS_SUN_ANGLES, type Darkness, PLAN_CRITERIA_LIMITS as LIMITS, PLAN_CRITERIA_SEED, type PlanCriteria, type PlanCriteriaValues } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import type { FieldErrors } from "@/components/app/form-dialog"
 import type { Messages } from "@/lib/i18n"
@@ -16,14 +16,18 @@ import type { Messages } from "@/lib/i18n"
 export const homeCriteriaQuery = () => libraryQuery("planningLibraryCriteria")
 
 /**
- * The library seed (`PlanCriteriaValues::SEED`, D-W175: 30°, astronomical, spec 047's curves, 60 minutes).
+ * The library seed (`PlanCriteriaValues::SEED`, D-W175), exported by the library.
  * The editable draft that repairs a stored library row too corrupt to decode: it needs no old values.
  */
-export const SEED_CRITERIA: PlanCriteriaValues = {
-  minAltitudeDeg: 30,
-  darkness: "astronomical",
-  moon: Object.fromEntries(MOON_AVOIDANCE_DEFAULTS.map(({ band, distanceDeg, widthDays }) => [band, { distanceDeg, widthDays }])) as PlanCriteriaValues["moon"],
-  minDurationMinutes: 60,
+export const SEED_CRITERIA: PlanCriteriaValues = PLAN_CRITERIA_SEED
+
+/** The darkness labels, each naming the Sun angle the library exports (`Darkness::sun_angle_deg`). */
+export function darknessLabels(m: Messages): Record<Darkness, string> {
+  return {
+    civil: m.criteria_darkness_civil({ angle: DARKNESS_SUN_ANGLES.civil }),
+    nautical: m.criteria_darkness_nautical({ angle: DARKNESS_SUN_ANGLES.nautical }),
+    astronomical: m.criteria_darkness_astronomical({ angle: DARKNESS_SUN_ANGLES.astronomical }),
+  }
 }
 
 /** The Moon limit's kind, or `""` before the user chooses one. */
@@ -39,8 +43,6 @@ export interface CriteriaDraft {
 }
 
 export type CriteriaField = keyof CriteriaDraft
-/** The longest minimum window the library takes, in minutes (`MAX_MINUTES`). */
-const MAX_MINUTES = 1440
 
 /** The draft of stored criteria, or an empty one when none are stored. */
 export function draftOf(criteria: PlanCriteria | null): CriteriaDraft {
@@ -65,12 +67,12 @@ export function criteriaErrors(m: Messages, draft: CriteriaDraft): FieldErrors<C
   const minutes = draft.minDurationMinutes
   const separation = draft.minSeparationDeg
   return {
-    minAltitudeDeg: altitude !== null && Number.isFinite(altitude) && altitude >= 0 && altitude < 90 ? undefined : m.criteria_error_altitude(),
+    minAltitudeDeg: altitude !== null && Number.isFinite(altitude) && altitude >= LIMITS.altitudeMinDeg && altitude <= LIMITS.altitudeMaxDeg ? undefined : m.criteria_error_altitude(),
     darkness: draft.darkness === "" ? m.criteria_error_choose() : undefined,
     moon: draft.moon === "" ? m.criteria_error_choose() : undefined,
     minSeparationDeg:
-      draft.moon !== "min_separation" || (separation !== null && Number.isFinite(separation) && separation > 0 && separation < 180) ? undefined : m.criteria_error_separation(),
-    minDurationMinutes: minutes !== null && Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_MINUTES ? undefined : m.criteria_error_duration(),
+      draft.moon !== "min_separation" || (separation !== null && Number.isFinite(separation) && separation >= LIMITS.separationMinDeg && separation <= LIMITS.separationMaxDeg) ? undefined : m.criteria_error_separation(),
+    minDurationMinutes: minutes !== null && Number.isInteger(minutes) && minutes >= LIMITS.minutesMin && minutes <= LIMITS.minutesMax ? undefined : m.criteria_error_duration(),
   }
 }
 

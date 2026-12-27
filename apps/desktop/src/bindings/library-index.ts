@@ -3206,6 +3206,8 @@ export const CLEAN_UP_PROGRESS_EVENT = "project_clean_up_progress" as const;
 
 export const DARKNESS_LEVELS = ["civil","nautical","astronomical"] as const;
 
+export const DARKNESS_SUN_ANGLES = {"astronomical":18.0,"civil":6.0,"nautical":12.0} as const;
+
 export const DEFAULT_SPLIT_CENTRE_OFFSET_ARCMIN = 5.0 as const;
 
 export const DEFAULT_SPLIT_ROTATION_DEG = 5.0 as const;
@@ -3249,6 +3251,10 @@ export const NEW_CAPTURES_EVENT = "library_new_captures" as const;
 export const PASSBAND_LIMITS = {"centreMaxNm":1100.0,"centreMinNm":300.0,"fwhmMaxNm":400.0,"fwhmMinNm":0.5,"maxPassbands":8,"modelTunedCentreMaxNm":750.0,"modelTunedCentreMinNm":400.0} as const;
 
 export const PLANNER_CATALOGUES = ["messier","ngc","ic","caldwell","sharpless","lbn","ldn","barnard"] as const;
+
+export const PLAN_CRITERIA_LIMITS = {"altitudeMaxDeg":89.9,"altitudeMinDeg":0.0,"minutesMax":1440,"minutesMin":1,"separationMaxDeg":179.0,"separationMinDeg":1.0} as const;
+
+export const PLAN_CRITERIA_SEED = {"darkness":"astronomical","minAltitudeDeg":30.0,"minDurationMinutes":60,"moon":{"B":{"distanceDeg":160.0,"widthDays":16.0},"G":{"distanceDeg":100.0,"widthDays":14.0},"Ha":{"distanceDeg":50.0,"widthDays":4.0},"L":{"distanceDeg":100.0,"widthDays":14.0},"OIII":{"distanceDeg":80.0,"widthDays":4.0},"R":{"distanceDeg":60.0,"widthDays":10.0},"SII":{"distanceDeg":55.0,"widthDays":4.0}}} as const;
 
 export const PREVIEW_MAX_TILE_LEVEL = 8 as const;
 
