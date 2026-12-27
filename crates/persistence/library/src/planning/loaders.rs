@@ -293,6 +293,13 @@ pub(super) async fn load_subscription(
 }
 
 pub(super) fn site_row(row: &SqliteRow) -> Result<ObservingSite> {
+    let bortle_class = row.try_get::<Option<u8>, _>("bortle_class")?;
+    let sqm_override = row.try_get::<Option<f64>, _>("sqm_override")?;
+    // shortcut: the library's assumedBortleClass setting (astro_plan-rvv59) is not
+    // stored yet, so every read assumes the registry default; pass the setting here
+    // when it lands.
+    let (effective_sqm, sqm_source) =
+        effective_sqm(bortle_class, sqm_override, ASSUMED_BORTLE_CLASS);
     Ok(ObservingSite {
         id: parse_uuid(&row.try_get::<String, _>("id")?)?,
         name: row.try_get("name")?,
@@ -301,6 +308,10 @@ pub(super) fn site_row(row: &SqliteRow) -> Result<ObservingSite> {
         elevation_m: row.try_get("elevation_m")?,
         time_zone: row.try_get("time_zone")?,
         obstruction_floor_deg: row.try_get("obstruction_floor_deg")?,
+        bortle_class,
+        sqm_override,
+        effective_sqm,
+        sqm_source,
         revision: revision(row.try_get("revision")?)?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,

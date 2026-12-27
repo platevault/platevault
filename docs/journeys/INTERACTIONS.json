@@ -16,10 +16,10 @@
       "flowStep": "A2",
       "owner": "064-library-inventory",
       "journeyStep": "J19/S4",
-      "spec": "064-library-inventory LIB-FR-01, LIB-AC-01",
-      "action": "Add the Astro-T7/Calibration location and leave Results unset.",
-      "expect": "Onboarding continues and Results reads not set.",
-      "negative": "The unset Results role is not shown as an error, a warning or a failed setup."
+      "spec": "064-library-inventory LIB-FR-01, LIB-FR-32, LIB-AC-01",
+      "action": "Add the Astro-T7/Calibration location.",
+      "expect": "Onboarding continues and indexing is available.",
+      "negative": "Setup and Settings > Locations offer no Results section or role."
     },
     {
       "flowStep": "A3",
@@ -240,11 +240,11 @@
     {
       "flowStep": "F2",
       "owner": "069-application-handoff",
-      "journeyStep": "J24/S4, J24/S5, J24/S6, J26/S6",
-      "spec": "069-application-handoff PREP-FR-06, PREP-FR-08, PREP-AC-01, PREP-AC-02, PREP-AC-09; D-W98, D-W100",
-      "action": "Choose a processing location whose Project folder already exists, lose the selected parent, then explicitly choose Work/Processing. Later read the next Project's suggested location.",
-      "expect": "An existing Project folder and an unavailable parent each prompt another choice. The selected parent contains the Project folder with View/, Processing/ and Output/, and the next location suggestion uses the last chosen parent.",
-      "negative": "Existing folders and their contents are not reused or cleared, and no other drive or parent is substituted silently."
+      "journeyStep": "J24/S4, J24/S5, J24/S6, J24/S6a, J24/S6b, J26/S6",
+      "spec": "069-application-handoff PREP-FR-06, PREP-FR-08, PREP-FR-22, PREP-FR-23, PREP-AC-01, PREP-AC-02, PREP-AC-09, PREP-AC-41, PREP-AC-42, PREP-AC-44; D-W98, D-W100",
+      "action": "Choose a processing location whose Project folder already exists, lose the selected parent, then explicitly choose Work/Processing. Later read the next Project's suggested location, pick a registered location as the parent, and read the Link and Copy chip.",
+      "expect": "An existing Project folder and an unavailable parent each prompt another choice. The selected parent contains the Project folder with View/, Processing/ and Output/, and the next location suggestion uses the last chosen parent (the Project folder default). A parent inside or containing a registered location is refused. The probe sets the Link or Copy preselection and a one-word chip.",
+      "negative": "Existing folders and their contents are not reused or cleared, no other drive or parent is substituted silently, and the probe leaves no file behind."
     },
     {
       "flowStep": "F3",

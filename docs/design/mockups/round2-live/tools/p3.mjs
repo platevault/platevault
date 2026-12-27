@@ -1,0 +1,11 @@
+import { createRequire } from 'module';
+const require = createRequire('/local/home/sjors/.cache/development/npm/_npx/b49c9934802ea985/node_modules/');
+const { chromium } = require('playwright-core');
+const browser = await chromium.launch({ executablePath: '/home/sjors/.kiro/crew/browser-harness/chromium/154.0.8037.0/chrome-linux-arm64/chrome', args: ['--no-sandbox'] });
+const p = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+p.on('pageerror', (e) => console.log('PE', e.message)); p.on('console', (m) => console.log('C', m.text().slice(0, 200)));
+await p.goto('http://127.0.0.1:5472/#/targets/catalogue'); await p.waitForTimeout(1200);
+await p.evaluate(() => { const o = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function (...a) { console.log('focus', this.tagName, this.dataset.xc); return o.apply(this, a); }; document.addEventListener('input', (e) => console.log('input evt', e.target.dataset.xc, e.target.value), true); });
+await p.click('input[data-xc=tbalt]'); await p.keyboard.press('Control+A'); await p.keyboard.type('4'); await p.waitForTimeout(300);
+console.log(await p.evaluate(() => [document.activeElement.tagName, document.querySelectorAll('input[data-xc=tbalt]').length]));
+await browser.close();

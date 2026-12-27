@@ -54,16 +54,11 @@ export function ThresholdDialog({ open, onOpenChange, frames, metric, onSelect }
       onOpenChange={onOpenChange}
       size="sm"
       title={m.review_select_by_threshold()}
+      blockers={values.value === null ? [{ field: "value", label: m.review_threshold_value_missing() }] : result.ids.length === 0 ? [{ field: "value", label: m.review_empty_none() }] : []}
       confirm={{
         id: "select-by-threshold",
         label,
         kind: "primary",
-        unavailable:
-          values.value === null
-            ? { action: label, reason: m.review_threshold_value_missing(), blockers: [] }
-            : result.ids.length === 0
-              ? { action: label, reason: m.review_empty_none(), blockers: [] }
-              : undefined,
         run: () => {
           if (values.value === null) return
           onSelect({ metric: values.metric, direction: values.direction, value: values.value, unit, ids: result.ids })
@@ -95,6 +90,7 @@ export function ThresholdDialog({ open, onOpenChange, frames, metric, onSelect }
         label={m.review_threshold_value()}
         unit={unit === "px" ? m.review_unit_px_symbol() : unit === "arcsec" ? m.review_unit_arcsec_symbol() : undefined}
         value={values.value}
+        field="value"
         step={0.1}
         onChange={(value) => set({ value })}
       />

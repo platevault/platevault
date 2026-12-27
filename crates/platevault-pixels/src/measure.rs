@@ -68,7 +68,7 @@ fn check_canceled(canceled: &AtomicBool) -> Result<(), Canceled> {
     }
 }
 
-/// Measures `image` with method version 1. Checks `canceled` between stages
+/// Measures `image` with method version 2. Checks `canceled` between stages
 /// and returns no partial result.
 ///
 /// # Errors

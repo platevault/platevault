@@ -759,11 +759,20 @@ checkout_depth_self_test() {
 # over-stripping and hiding a real caller. A detector that reports nothing, or
 # that reports everything — the vacuous-green failure this guard exists to
 # prevent — fails here.
+#
+# The scratch dir is removed by the self_test wrapper, not a RETURN trap here:
+# collect_dead (called below) sets its own RETURN trap, which replaces this
+# one, so the dir leaked on every run (about 14 inodes each in /tmp).
 self_test() {
-    local tmp
+    local tmp rc=0
     tmp="$(mktemp -d)"
-    # shellcheck disable=SC2064  # expand $tmp now, not at trap time
-    trap "rm -rf '$tmp'" RETURN
+    self_test_body "$tmp" || rc=$?
+    rm -rf "$tmp"
+    return "$rc"
+}
+
+self_test_body() {
+    local tmp="$1"
     mkdir -p "$tmp/crates/probe/src/outofline_dir_tests"
 
     cat > "$tmp/crates/probe/src/lib.rs" <<'PROBE'

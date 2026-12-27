@@ -46,6 +46,8 @@ async fn last_action(db: &Path) -> String {
 
 fn site(name: &str) -> SiteInput {
     SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: name.into(),
         latitude_deg: 52.09,
         longitude_deg: 5.12,
@@ -191,6 +193,9 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
         "planning_criteria_save",
         catalog.reset_library_plan_criteria(library.revision)
     );
+    let mut moon = platevault_model::MoonPenaltySettings::registry_default();
+    moon.failing = 2.5;
+    saves_one!(db, seen, "planning_criteria_save", catalog.save_library_moon_settings(0, &moon));
     let settings = catalog.list_sites().await.unwrap();
     saves_one!(
         db,
@@ -269,6 +274,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
         seen,
         "library_equipment_save",
         catalog.save_filter_record(&FilterRecord {
+            passbands: vec![],
             id: Uuid::new_v4(),
             name: "Ha".into(),
             match_values: vec!["Ha".into()],
@@ -306,6 +312,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
     };
     saves_one!(db, seen, "library_equipment_save", catalog.add_rig_version(&version));
     let ha = RigFilter {
+        passbands: vec![],
         id: filter.id,
         name: "Ha".into(),
         match_values: vec!["Ha".into()],
@@ -458,6 +465,7 @@ async fn the_archive_default_edit_names_the_old_and_new_location() {
 /// scan and apply state, Project and session data. A table added to the
 /// schema must be named here or in `SETTINGS_TABLES`.
 const NOT_SETTINGS: &[&str] = &[
+    "retired_results_notices",
     "activity_records",
     "duplicate_scans",
     "adopted_master_versions",
@@ -522,6 +530,7 @@ const NOT_SETTINGS: &[&str] = &[
     "project_hidden_goals",
     "project_operations",
     "project_outputs",
+    "project_moon_settings_override",
     "project_plan_criteria_override",
     "project_rigs",
     "project_sessions",
@@ -615,6 +624,7 @@ const ROW_WRITERS: &[(&str, &str)] = &[
     ("write_hidden", "row writer under the audited hide and show of rig FILTER values"),
     ("replace_hidden_rows", "row writer under the audited Undo of a hide or show"),
     ("write_library", "row writer under the audited plan criteria saves"),
+    ("write_library_moon", "row writer under the audited Moon settings saves and curve import"),
     ("insert_location", "row writer under the audited registration"),
     ("apply_remap_rows", "row writer under the audited remap"),
     ("upsert_equipment", "row writer under the audited equipment save"),

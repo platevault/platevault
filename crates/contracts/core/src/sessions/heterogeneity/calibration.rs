@@ -15,13 +15,7 @@ use super::shared::{
 
 pub const MAX_HANDOFF_SOURCE_BYTES: u64 = 17_592_186_044_416;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CalibrationKind {
-    Dark,
-    Bias,
-    Flat,
-}
+pub use metadata_core::CalibrationKind;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", rename_all_fields = "camelCase")]

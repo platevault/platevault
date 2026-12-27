@@ -38,6 +38,8 @@ async fn open(database: &Path) -> Arc<Library> {
 
 async fn site(library: &Library, name: &str, (lat, lon): (f64, f64), zone: &str) -> Uuid {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: name.into(),
         latitude_deg: lat,
         longitude_deg: lon,

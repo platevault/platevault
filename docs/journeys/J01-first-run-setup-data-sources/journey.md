@@ -1,7 +1,7 @@
 ---
 id: J01
 title: Register data source folders and keep them current
-version: 10
+version: 11
 status: deprecated
 last_reviewed: 2026-07-14
 actors: [astrophotographer]
@@ -32,7 +32,7 @@ produces both a visible answer-back and a durable audit record.
 ## Steps
 ### S1 — Open the setup wizard {#S1}
 - **Do:** Launch the app for the first time, or run Settings → Help → Restart setup (P1) and confirm.
-- **Expect:** The wizard opens on one `Welcome to PlateVault` page with the sections Language, Captures, Calibration, Results and Scan. There is no step bar and no seven-step flow. On a restart, every registered location is pre-filled.
+- **Expect:** The wizard opens on one `Welcome to PlateVault` page with the sections Language, Captures, Calibration and Scan. There is no step bar and no seven-step flow. On a restart, every registered location is pre-filled.
 - **Expect (negative):** A first-run restart never deletes registered locations.
 - **Trace (current):** `apps/desktop-ui/src/features/settings/setup-pages.tsx:2-8`; `specs/064-library-inventory/spec.md` LIB-FR-01 (role-based locations, no workspace root assumed). Replaces the 7-step wizard, which is out of date (w1 J01 S1).
 
@@ -43,8 +43,8 @@ produces both a visible answer-back and a durable audit record.
 - **Trace (current):** `apps/desktop-ui/src/features/settings/language-field.tsx:2-7`; `specs/064-library-inventory/spec.md` (setup as a single page). Card-based language step is out of date (w1 J01 S1a).
 
 ### S2 — Add source folders (Step: Source Folders) {#S2}
-- **Do:** In the Captures, Calibration and Results sections, add folders with the native picker, one row per folder. Edit each row's display name if needed.
-- **Expect:** Captures is Required; Calibration and Results are Optional and can stay empty. Neither has a "Set up later" action. Each role takes several folders. Each row shows path, role, volume kind (local, removable, network), access state and online state.
+- **Do:** In the Captures and Calibration sections, add folders with the native picker, one row per folder. Edit each row's display name if needed.
+- **Expect:** Captures is Required; Calibration is Optional and can stay empty. Neither has a "Set up later" action. There is no Results section (LIB-FR-32). Each role takes several folders. Each row shows path, role, volume kind (local, removable, network), access state and online state.
 - **Expect:** Adding a folder records only access and indexing intent. It indexes in place and does not copy, rename, move or delete anything (LIB-FR-02). Nothing is registered until Add location in the section's dialog submits; the section's own Add button only opens that dialog.
 - **Expect:** No workspace root is assumed and no organized/unorganized control is shown.
 - **Trace (current):** `specs/064-library-inventory/spec.md` LIB-FR-01, LIB-FR-02, lines 90-91, 105; `apps/desktop-ui/src/features/settings/locations.tsx`. Replaces the four-category setup with a required Light and Project output pair (w1 J01 S2).
@@ -319,3 +319,6 @@ produces both a visible answer-back and a durable audit record.
   Rename, Remap, Make default, Retire; `apps/desktop-ui/src/features/settings/locations.tsx:357-410`).
   Evidence: specs/064-library-inventory/spec.md LIB-FR-01, LIB-FR-15; D-W173;
   PR #2154 · by: agent (intent-gated)
+- **Δ11** 2026-12-24 · S1, S2 · behavior-change
+  Setup has two location roles, Captures and Calibration. The Results section is gone.
+  Evidence: specs/064-library-inventory/spec.md LIB-FR-01, LIB-FR-32; PR #2741 · by: agent (intent-gated)

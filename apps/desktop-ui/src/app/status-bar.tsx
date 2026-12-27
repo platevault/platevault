@@ -56,14 +56,14 @@ import { useSelectionContext } from "@/components/app/status-selection"
 import { Button } from "@/components/ui/button"
 import { formatCount, formatList, formatTime } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { useMediaQuery } from "@/lib/use-media-query"
+import { NARROW_QUERY, useMediaQuery } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
 import { jobId, workTitle } from "@/components/domain/running-work"
 import { processState } from "@/features/library/calibration-process"
+import { runningActivityQuery } from "@/features/settings/queries"
 import { useRoutable } from "./navigation"
 import { useMessages } from "./preferences"
 
-const NARROW = "(max-width: 767.98px)"
 /** Two running scans show inline from here; below it one. */
 const WIDE = "(min-width: 1440px)"
 /** The newest scans the bar reads; running ones are always among them. */
@@ -78,8 +78,6 @@ const AVAILABILITY_POLL_MS = 30_000
 export const ISSUES_QUERY = { ...libraryQuery("libraryIssues"), refetchInterval: AVAILABILITY_POLL_MS }
 const LOCATIONS_QUERY = { ...libraryQuery("libraryListLocations"), refetchInterval: AVAILABILITY_POLL_MS }
 const SCANS_QUERY = libraryQuery("libraryListOperations", null, 0, RECENT_SCANS)
-/** The transfers and archives running now: a bounded read of running rows only, read again every 3 s while the bar shows it (no event announces them). */
-const RUNNING_QUERY = { ...libraryQuery("activityRunningOperations"), refetchInterval: 3000 }
 /** Home's dashboard: its `runningWork` lists every running job (measurement, Apply and other Project steps, import, storage), which the two reads above do not (F-34). Read again on each event that changes work, and while any runs; idle, only slowly, since no event announces a job that starts. */
 const JOBS_QUERY = libraryQuery("homeDashboard", {})
 const JOBS_RUNNING_MS = 2000
@@ -126,6 +124,13 @@ function pageName(m: Messages, page: IssuePage, issues: readonly LibraryIssue[])
   }
 }
 
+/** How many rows hold an issue on the Sessions page and on Projects' pages, every severity together: the rows the status-bar counters count, each once. */
+export function issueBadgeCounts(view: IssueView | undefined): { sessions: number; projects: number } {
+  const pages = view?.pageRows ?? []
+  const sum = (kind: "sessions" | "project") => pages.filter((entry) => entry.page.kind === kind).reduce((total, entry) => total + entry.rows, 0)
+  return { sessions: sum("sessions"), projects: sum("project") }
+}
+
 /** A counter's words: "2 errors", "1 warning", "3 info". */
 function counterLabel(m: Messages, severity: IssueSeverity, count: number): string {
   if (severity === "danger") return m.status_bar_errors({ count })
@@ -140,10 +145,12 @@ export function issuesWords(m: Messages, counts: IssueView["counts"]): string {
 }
 
 /** The Sessions filter a library count opens; the other issues on Sessions are per-session rows, opened by the Issues facet. */
-const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-target" | "not-in-project" | "needs-calibration"; label: (m: Messages) => string }>> = {
+const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-target" | "not-in-project" | "needs-calibration" | "duplicates"; label: (m: Messages) => string }>> = {
   "needs-target": { filter: "needs-target", label: (m) => m.sessions_filter_needs_target() },
   "not-in-project": { filter: "not-in-project", label: (m) => m.sessions_filter_not_in_project() },
   "needs-calibration": { filter: "needs-calibration", label: (m) => m.sessions_filter_needs_calibration() },
+  // The Duplicates issue is the library's, on no session: it opens the Sessions that hold extra copies, not an issues list that would be empty.
+  duplicates: { filter: "duplicates", label: (m) => m.sessions_filter_duplicates() },
 }
 
 /** One severity's Sessions issues, one entry per filter its library counts name, the rest under the Issues facet (J37 S1, J38 S2). */
@@ -505,7 +512,7 @@ function useStatusAnnouncement(snapshot: StatusSnapshot): string {
 export function StatusBar() {
   const m = useMessages()
   const routable = useRoutable()
-  const narrow = useMediaQuery(NARROW)
+  const narrow = useMediaQuery(NARROW_QUERY)
   const wide = useMediaQuery(WIDE)
   const issues = useQuery(ISSUES_QUERY)
   const toStack = useToStack()
@@ -514,7 +521,7 @@ export function StatusBar() {
   // Running work opens Activity: until that page is registered the bar neither reads nor announces it.
   const activity = routable("/activity")
   const scans = useQuery({ ...SCANS_QUERY, enabled: activity })
-  const feed = useQuery({ ...RUNNING_QUERY, enabled: activity })
+  const feed = useQuery({ ...runningActivityQuery(), enabled: activity })
   const running = activity ? (scans.data ?? []).filter((scan) => scan.state === "running") : []
   const archives = activity ? (feed.data ?? []).filter(isArchive) : []
   const dashboard = useQuery({ ...JOBS_QUERY, enabled: activity && setup.data === "finished", refetchInterval: (query) => ((query.state.data?.runningWork.length ?? 0) > 0 ? JOBS_RUNNING_MS : JOBS_IDLE_MS) })

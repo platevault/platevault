@@ -1,0 +1,46 @@
+import { createRequire } from 'module';
+const require = createRequire('/local/home/sjors/.cache/development/npm/_npx/b49c9934802ea985/node_modules/');
+const { chromium } = require('playwright-core');
+const browser = await chromium.launch({ executablePath: '/home/sjors/.kiro/crew/browser-harness/chromium/154.0.8037.0/chrome-linux-arm64/chrome', args: ['--no-sandbox'] });
+const base = 'http://127.0.0.1:5189/';
+let fails = 0;
+async function flow(name, url, steps) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errs = [];
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
+  page.on('pageerror', (e) => errs.push('pageerror: ' + e.message));
+  await page.goto(base + url);
+  await page.waitForTimeout(200);
+  try { await steps(page); } catch (e) { errs.push('step: ' + e.message.split('\n')[0]); }
+  await page.waitForTimeout(150);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/flow_${name}.png` });
+  if (errs.length) { fails++; console.log('FAIL', name, errs.slice(0, 3)); } else console.log('ok  ', name);
+  await page.close();
+}
+const click = (p, sel, n = 0) => p.locator(sel).nth(n).click({ timeout: 3000 });
+await flow('ev-popover-a', '?evm=a#/sessions/night', async (p) => { await click(p, '.evs[data-a=evpop]', 0); await p.waitForSelector('.popover'); });
+await flow('ev-popover-b', '?evm=b#/sessions/night', async (p) => { await click(p, '.evs[data-a=evpop]', 0); await p.waitForSelector('.popover'); });
+await flow('legend', '#/sessions/night', async (p) => { await click(p, '[data-a=legend]'); await p.waitForSelector('.evi-leg'); });
+await flow('group-use', '#/sessions/night', async (p) => { await click(p, 'button:has-text("Use M 33")'); });
+await flow('newproject-draft', '#/newproject/form', async (p) => { await p.fill('input[data-chg=npname]', 'Test'); await p.keyboard.press('Tab'); await click(p, '.dialog-head [data-a=pop]', 0); await click(p, 'button:has-text("New project…")'); await p.waitForSelector('.draft'); });
+await flow('pipeline-skip', '#/pipeline/source', async (p) => { if (await p.locator('.dialog button:has-text("Skip")').count()) throw new Error('Skip on Source'); await click(p, '[data-a=native]'); await click(p, '[data-a=nok]'); await click(p, 'button:has-text("Scan")'); await p.waitForSelector('.stepper .st.now:has-text("Review")'); if (await p.locator('.dialog button:has-text("Skip")').count()) throw new Error('Skip on Review'); });
+await flow('home-import', '#/home/dense', async (p) => { await click(p, 'button:has-text("Review import")'); await p.waitForSelector('.stepper'); });
+await flow('home-saverig', '#/home/dense', async (p) => { await click(p, 'button:has-text("Save rig")'); await p.waitForSelector('.dialog'); });
+await flow('project-folder-toggle', '#/project/tabs-clean', async (p) => { await click(p, '[data-a=folderToggle]'); await p.waitForSelector('.folder-card'); });
+await flow('project-apply-add', '#/project/tabs', async (p) => { await click(p, '[data-a=applyfolder]'); await p.waitForSelector('.toast'); });
+await flow('project-apply-review', '#/project/rail', async (p) => { await click(p, '[data-a=ptab][data-arg=Folder]'); await click(p, '[data-a=applyfolder]'); await p.waitForSelector('.ostack'); await click(p, '[data-a=applyok]'); });
+await flow('project-menu', '#/project/tabs', async (p) => { await click(p, '[data-a=projmenu]'); await p.waitForSelector('.menu'); });
+await flow('project-strip-toggle', '#/project/strip', async (p) => { await click(p, '[data-a=pipetoggle]'); await p.waitForSelector('.pstrip .dots'); });
+await flow('project-tabs-click', '#/project/tabs', async (p) => { for (const t of ['Sessions', 'Calibrate', 'Folder', 'Output']) await click(p, `.tab:has-text("${t}")`); });
+await flow('project-chips', '#/project/chips', async (p) => { await click(p, '.chip-step:has-text("Output")'); });
+await flow('targets-criteria', '#/targets/catalogue', async (p) => { await p.fill('input[data-arg=alt]', '50'); await p.keyboard.press('Tab'); });
+await flow('location-discard', '#/location/card', async (p) => { await p.fill('.folder-card input', '/Volumes/Astro-T7/Exports'); await p.keyboard.press('Tab'); await click(p, '.dialog-head [data-a=pop]'); await p.waitForSelector('text=Discard changes?'); });
+await flow('addsessions-mixed', '#/addsessions/d', async (p) => { await click(p, '.tok [data-a=rmtok]', 0); await p.waitForSelector('.tgtbar.mixed'); await click(p, '[data-a=astgt]'); await click(p, '[data-a=setastgt][data-arg=m1]'); });
+await flow('addsessions-shared', '#/addsessions/d', async (p) => { await p.waitForSelector('.tgtbar'); });
+await flow('session-dups', '#/session/condensed/s1', async (p) => { await click(p, 'button:has-text("Duplicates")'); await p.waitForSelector('.dialog-xl'); await click(p, 'input[name=g1] >> nth=1'); });
+await flow('compare', '#/addsessions/d+compare', async (p) => { await p.waitForSelector('.pane-label'); });
+await flow('palette-theme', '?pal=sho#/home/dense', async (p) => { await click(p, '[data-theme=dark]'); await click(p, '[data-pal=gold]'); await click(p, '[data-ico="2"]'); });
+await flow('keys', '#/sessions/night', async (p) => { await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowRight'); await p.keyboard.press(']'); await p.keyboard.press('['); await p.keyboard.press('c'); });
+await flow('native-picker', '#/location/card', async (p) => { await click(p, '[data-a=native]'); await p.waitForSelector('.native'); await click(p, '[data-a=nok]'); });
+await browser.close();
+console.log(fails ? fails + ' FAILED' : 'ALL FLOWS OK');

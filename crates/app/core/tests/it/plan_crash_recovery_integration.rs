@@ -645,7 +645,11 @@ fn apply_then_crash(
         // until the runtime drops it, with its buffered outcomes unflushed.
         (ids, gate)
     });
-    rt.shutdown_background();
+    // Wait for the workers to drop the parked executor: its owner entry in
+    // `active_runs` goes with it, and boot recovery skips a plan that still
+    // has an owner. `shutdown_background` returned first and left the item
+    // `applying` on a loaded runner.
+    rt.shutdown_timeout(std::time::Duration::from_secs(30));
     (ids, gate)
 }
 

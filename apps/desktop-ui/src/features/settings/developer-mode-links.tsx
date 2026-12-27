@@ -15,7 +15,7 @@ import { KeyValueList, PathText } from "@/components/app/data"
 import { Section } from "@/components/app/page"
 import type { Messages } from "@/lib/i18n"
 import { pathText } from "@/lib/path-text"
-import { readError } from "./parts"
+import { readFailureText } from "@/components/app/run-result"
 
 /** "Can be made", "Can't be made", or "Not applicable here" for a junction off Windows. */
 function result(m: Messages, found: boolean | null): string {
@@ -31,22 +31,17 @@ export function ProjectFolderLinkReport() {
   const report: LinkProbe | undefined = !probe.isIdle && probe.variables === folder ? probe.data : undefined
   const check: Action = { id: "check-project-folder-links", label: m.settings_developer_mode_check(), run: () => void (folder !== null && probe.mutate(folder)) }
   const outcome = (found: (r: LinkProbe) => boolean | null) =>
-    report ? result(m, found(report)) : probe.isError && probe.variables === folder ? readError(m, probe.error) : m.status_not_checked()
+    report ? result(m, found(report)) : probe.isError && probe.variables === folder ? readFailureText(m, probe.error) : m.status_not_checked()
   return (
-    <Section id="developer-mode-links" title={m.developer_mode_links_title()} actions={folder === null ? undefined : <ActionBar actions={[check]} />}>
-      {folder === null ? (
-        <p className="text-sm text-muted-foreground">{m.developer_mode_links_no_folder()}</p>
-      ) : (
-        <>
-          <KeyValueList
-            items={[
-              { label: m.view_project_folder(), value: <PathText path={pathText(folder)} /> },
-              { label: m.developer_mode_links_junction(), value: outcome((r) => r.junction) },
-              { label: m.developer_mode_links_hard_link(), value: outcome((r) => r.hardLink) },
-            ]}
-          />
-          <p className="pt-2 text-xs text-muted-foreground">{m.developer_mode_links_note()}</p>
-        </>
+    <Section id="developer-mode-links" title={m.developer_mode_links_title()} description={folder === null ? m.developer_mode_links_no_folder() : m.developer_mode_links_note()} actions={folder === null ? undefined : <ActionBar actions={[check]} />}>
+      {folder === null ? null : (
+        <KeyValueList
+          items={[
+            { label: m.view_project_folder(), value: <PathText path={pathText(folder)} /> },
+            { label: m.developer_mode_links_junction(), value: outcome((r) => r.junction) },
+            { label: m.developer_mode_links_hard_link(), value: outcome((r) => r.hardLink) },
+          ]}
+        />
       )}
     </Section>
   )

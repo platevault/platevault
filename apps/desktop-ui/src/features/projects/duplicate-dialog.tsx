@@ -44,7 +44,8 @@ function DuplicateForm({ header, onClose }: { header: ProjectHeader; onClose: ()
     id: "duplicate-confirm",
     label,
     kind: "primary",
-    unavailable: name.trim() === "" ? { action: m.actions_blocked({ action: label }), reason: m.project_name_required(), blockers: [] } : !inputs.data ? { action: m.actions_blocked({ action: label }), reason: m.common_loading(), blockers: [] } : undefined,
+    // Loading is standing (no field can fix it); the missing name is on its field.
+    unavailable: !inputs.data ? { action: m.actions_blocked({ action: label }), reason: m.common_loading(), blockers: [] } : undefined,
     run: async () => {
       const result = await projectWrite(client, () => library.projectDuplicate({ projectId: header.id, name: name.trim(), sessions: chosen, goals, notes, settings }))
       if (result.ok) {
@@ -55,8 +56,8 @@ function DuplicateForm({ header, onClose }: { header: ProjectHeader; onClose: ()
     },
   }
   return (
-    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.common_duplicate_title({ name: header.name })} size="md" confirm={confirm}>
-      <TextField label={m.newproject_field_name()} value={name} onChange={setName} autoFocus required />
+    <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.common_duplicate_title({ name: header.name })} size="md" confirm={confirm} blockers={name.trim() === "" ? [{ field: "name", label: m.project_name_required() }] : []}>
+      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={setName} autoFocus required />
       <ChoiceListField
         label={m.project_duplicate_part_count({ part: m.project_duplicate_part_sessions(), count: chosen.length })}
         value={chosen}

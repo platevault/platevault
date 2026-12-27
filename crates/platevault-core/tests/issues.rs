@@ -162,6 +162,32 @@ async fn issues_name_their_rows_and_pages_with_counts() {
         ]
     );
 
+    // One rule for every count (F-35): the source list's Sessions badge, the
+    // counters and the Sessions list the counters open name the same rows.
+    let sessions_badge = view
+        .page_rows
+        .iter()
+        .find(|entry| entry.page == IssuePage::Sessions)
+        .map(|entry| entry.rows);
+    let mut opened = BTreeSet::new();
+    for (severity, counter) in
+        [(IssueSeverity::Warning, view.counts.warning), (IssueSeverity::Info, view.counts.info)]
+    {
+        let listed = indexed
+            .library
+            .catalog()
+            .sessions_browse(&persistence_library::SessionBrowseQuery {
+                severity: Some(severity),
+                library_issues: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed.total, counter, "{severity:?}: {view:#?}");
+        opened.extend(listed.rows.iter().map(|row| row.session.id));
+    }
+    assert_eq!(sessions_badge, Some(opened.len() as u64), "{view:#?}");
+
     // An offline location is an issue on its own row, opening Settings > Locations.
     let catalog = indexed.library.catalog();
     let location = catalog.list_locations().await.unwrap().remove(0);

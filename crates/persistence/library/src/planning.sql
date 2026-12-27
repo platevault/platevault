@@ -21,7 +21,12 @@ CREATE TABLE IF NOT EXISTS observing_sites (
     -- the horizon a Target must clear to count as visible or rising. Last, so
     -- a fresh catalog lays the table out as version 30's `ADD COLUMN` does.
     obstruction_floor_deg REAL NOT NULL DEFAULT 0
-        CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90)
+        CHECK (obstruction_floor_deg >= 0 AND obstruction_floor_deg < 90),
+    -- Sky darkness (spec 063 FR-044a, contract v5): NULL is unset. No range
+    -- CHECK on sqm_override: the range is the registry's SQM_OVERRIDE_RANGE,
+    -- validated in Rust. The catalog is pre-release, so these are in place.
+    bortle_class INTEGER CHECK (bortle_class IS NULL OR bortle_class BETWEEN 1 AND 9),
+    sqm_override REAL
 ) STRICT;
 
 -- The one stored planning setting; no row reads no default at revision 0.

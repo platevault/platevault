@@ -733,8 +733,9 @@ pub(super) fn unresolved_gone(
 pub(super) fn probe_original(
     path: &Path,
     recorded: &crate::VolumeIdentity,
+    volumes: &inventory::VolumeMemo,
 ) -> Result<crate::ObservationFingerprint, crate::LibraryError> {
-    inventory::probe_readable_fingerprint(path, Some(recorded))
+    inventory::probe_readable_fingerprint_in(path, Some(recorded), volumes)
 }
 
 /// The copy each included capture places: its first copy on an online
@@ -747,6 +748,8 @@ pub(super) fn choose_copies(
     unresolved: &mut Vec<crate::UnresolvedInput>,
 ) -> BTreeMap<Uuid, Uuid> {
     let mut chosen = BTreeMap::new();
+    // One memo per check: the volume query is a subprocess on macOS.
+    let volumes = inventory::VolumeMemo::default();
     let held = inputs.basis.groups.iter().flat_map(|group| &group.sessions).flat_map(|session| {
         session.captures.iter().map(move |capture| (session.session_id, capture))
     });
@@ -775,7 +778,7 @@ pub(super) fn choose_copies(
                     reason,
                 });
             };
-            match probe_original(&path, &copy.fingerprint.identity.volume) {
+            match probe_original(&path, &copy.fingerprint.identity.volume, &volumes) {
                 Ok(now) if files::same_file(&now, &copy.fingerprint) => {}
                 Ok(_) => blockers.push(ApplyBlocker::OriginalChanged {
                     path: source.path.clone(),

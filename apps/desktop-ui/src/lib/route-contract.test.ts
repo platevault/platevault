@@ -8,7 +8,7 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 import { defaultParseSearch } from "@tanstack/react-router"
 import { INTAKE_STEPS } from "@/features/library/session-intake"
 import { PROJECT_TABS } from "@/features/projects/project-page"
-import { BUILTIN_PRESETS } from "@/features/targets/targets-model"
+import { BUILTIN_PRESETS } from "@/api/ipc"
 import { IMPORT_STEP_VALUES, INTAKE_STEP_VALUES, overlaySearch, PROJECT_STAGE_VALUES, ROUTE_SEARCH, type RouteSearch, routeLink, routeSearch, searchValidator, stringifySearch, stringSearch } from "./route-contract"
 
 describe("route search validators", () => {

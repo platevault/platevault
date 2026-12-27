@@ -5,7 +5,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use subframe_metrics::stats::{clipped_background, len, mask_counts, median, valid_values};
+use subframe_metrics::stats::{clipped_median, len, mask_counts, median, valid_values};
 use subframe_metrics::{measure, Canceled, Category, Layout, MaskCounts, Params, Samples};
 
 struct Grid {
@@ -57,9 +57,9 @@ fn statistics_never_panic_on_degenerate_planes() {
         let values = valid_values(&grid);
         assert!(values.len() <= len(&grid), "{name}");
         let _ = mask_counts(&grid);
-        let background = clipped_background(values, &params);
+        let background = clipped_median(values, &params);
         match name {
-            "1x1" => assert_eq!(background.map(|b| b.median), Some(5.0), "{name}"),
+            "1x1" => assert_eq!(background, Some(5.0), "{name}"),
             _ => assert!(background.is_none(), "{name}"),
         }
     }

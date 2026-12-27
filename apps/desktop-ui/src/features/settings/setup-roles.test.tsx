@@ -1,6 +1,6 @@
 /**
  * First-run setup roles (J19 S4; LIB-AC-01): Captures is required and shows
- * its unset prompt while empty; Calibration and Results are optional, so an
+ * its unset prompt while empty; Calibration is optional, so an
  * empty table reads Not set with no warning badge.
  */
 import { createMemoryHistory } from "@tanstack/react-router"

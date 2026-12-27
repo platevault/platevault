@@ -363,6 +363,8 @@ async fn discard(world: &World, revision: Revision) -> Result<ProjectDesired, Li
 // ── Capture site per session ─────────────────────────────────────────────────
 async fn save_site(world: &World, name: &str, latitude_deg: f64, longitude_deg: f64) -> Uuid {
     let input = SiteInput {
+        bortle_class: None,
+        sqm_override: None,
         name: name.into(),
         latitude_deg,
         longitude_deg,

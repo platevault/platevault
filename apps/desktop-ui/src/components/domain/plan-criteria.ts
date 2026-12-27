@@ -8,7 +8,7 @@
  * on their field before it saves. Refusal paths are mapped by the shared
  * PlanCriteria dialog, and the dialog shows the library's named field.
  */
-import type { Darkness, PlanCriteria, PlanCriteriaValues } from "@/api/ipc"
+import { type Darkness, MOON_AVOIDANCE_DEFAULTS, type PlanCriteria, type PlanCriteriaValues } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import type { FieldErrors } from "@/components/app/form-dialog"
 import type { Messages } from "@/lib/i18n"
@@ -22,15 +22,7 @@ export const homeCriteriaQuery = () => libraryQuery("planningLibraryCriteria")
 export const SEED_CRITERIA: PlanCriteriaValues = {
   minAltitudeDeg: 30,
   darkness: "astronomical",
-  moon: {
-    L: { distanceDeg: 120, widthDays: 14 },
-    R: { distanceDeg: 120, widthDays: 14 },
-    G: { distanceDeg: 120, widthDays: 14 },
-    B: { distanceDeg: 120, widthDays: 14 },
-    Ha: { distanceDeg: 60, widthDays: 7 },
-    SII: { distanceDeg: 60, widthDays: 7 },
-    OIII: { distanceDeg: 110, widthDays: 10 },
-  },
+  moon: Object.fromEntries(MOON_AVOIDANCE_DEFAULTS.map(({ band, distanceDeg, widthDays }) => [band, { distanceDeg, widthDays }])) as PlanCriteriaValues["moon"],
   minDurationMinutes: 60,
 }
 

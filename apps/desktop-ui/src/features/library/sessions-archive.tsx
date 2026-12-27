@@ -21,7 +21,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { type ActionResult, type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library } from "@/api/ipc"
+import { type ArchiveFile, type ArchiveMove, type ArchiveProgress, type ArchiveSessionOffer, type KeptViewLink, library } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -29,6 +29,7 @@ import { BoxTable } from "@/components/app/box"
 import { FileTable } from "@/components/app/confirm-dialog"
 import type { Action, Column, FileRow } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
+import { isConflict } from "@/components/app/run-result"
 import { Notice, type PageNotice } from "@/components/app/feedback"
 import { SelectField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
@@ -49,8 +50,6 @@ function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
   if (offer.hold) return reasonText(m, offer.hold.code)
   return offer.files.length === 0 ? m.wrapup_nothing_to_archive() : m.wrapup_moves()
 }
-
-const isConflict = (result: ActionResult<unknown>) => !result.ok && result.failure.source === "library" && result.failure.error.code === "conflict"
 
 /** A session's own files, from and to, opened under its row (STO-FR-06). */
 function sessionFiles(m: Messages, name: string, offer: ArchiveSessionOffer) {

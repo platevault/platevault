@@ -28,7 +28,9 @@ use uuid::Uuid;
 use super::admission::current_target_association;
 use super::admission::{self, CurrentTargets};
 use super::project_inputs::{self, NewGroup, SessionAdd};
-use super::projects::{commit_revision, insert_project, load_project, require_project};
+use super::projects::{
+    commit_revision, insert_project, insert_project_created, load_project, require_project,
+};
 use super::{
     calibration, check_expected_sessions, lineage_successors, listed_sessions, load_assets,
     load_equipment, load_session_row, load_target, parse_uuid, revision, storage_overview,
@@ -227,8 +229,12 @@ impl Catalog {
             }
             let id = insert_project(conn, input).await?;
             project_inputs::add_members(conn, id, groups, adds).await?;
-            load_project(conn, id).await?
+            let project = load_project(conn, id).await?;
+            let row = insert_project_created(conn, &project).await?;
+            (project, row)
         });
+        let (project, row) = project;
+        self.announce_edit(Some(&row));
         Ok(project)
     }
 }

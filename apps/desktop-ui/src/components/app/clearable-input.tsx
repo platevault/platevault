@@ -6,6 +6,7 @@
  */
 import { Search, X } from "lucide-react"
 import { type ComponentProps, useRef } from "react"
+import { matches } from "@/app/hotkeys-runtime"
 import { useMessages } from "@/app/preferences"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -37,7 +38,7 @@ export function ClearableInput({ value, onValueChange, search = false, wrapperCl
         onChange={(event) => onValueChange(event.target.value)}
         onKeyDown={(event) => {
           onKeyDown?.(event)
-          if (event.key === "Escape" && value !== "" && !event.defaultPrevented) {
+          if (matches("close", event) && value !== "" && !event.defaultPrevented) {
             // Clear first; a second Escape reaches the sheet or dialog.
             event.preventDefault()
             event.stopPropagation()

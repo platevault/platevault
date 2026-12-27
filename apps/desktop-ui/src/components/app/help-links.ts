@@ -25,3 +25,8 @@ export function bugReportUrl(version: string | null, userAgent: string): string 
   if (os) query.set("os", os)
   return `${NEW_BUG_URL}?${query.toString()}`
 }
+
+/** A light pollution map centred on a site, for reading its Bortle class (Settings > Sites); the `library` capability allows this origin. */
+export function lightPollutionMapUrl(latitude: number, longitude: number): string {
+  return `https://www.lightpollutionmap.info/#zoom=9&lat=${latitude.toFixed(4)}&lon=${longitude.toFixed(4)}`
+}

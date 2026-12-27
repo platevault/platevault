@@ -9,12 +9,14 @@
 //! moves the affected subscriptions to `needs_reconfirmation` in the same
 //! transaction. Windows and upcoming reminders are never stored here.
 
+use platevault_model::registry::sky_darkness::ASSUMED_BORTLE_CLASS;
 use platevault_model::{
-    validate_lead_minutes, ActivityChange, ActivityOperation, ActivitySubject, BlockReason,
-    DefaultSiteSaved, DeliveryState, LibraryError, LibraryPlanCriteria, MoonAvoidance,
-    ObservingSite, PlanRecord, PlanningSettings, PlanningSites, ReminderCriteria, ReminderDelivery,
-    ReminderLeadTime, ReminderSubscription, Revision, SiteInput, SiteRemoved, SiteSaved,
-    SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES, MISSED_WHILE_CLOSED,
+    bortle_class_value, effective_sqm, validate_lead_minutes, ActivityChange, ActivityOperation,
+    ActivitySubject, BlockReason, DefaultSiteSaved, DeliveryState, LibraryError,
+    LibraryPlanCriteria, MoonAvoidance, ObservingSite, PlanRecord, PlanningSettings, PlanningSites,
+    ReminderCriteria, ReminderDelivery, ReminderLeadTime, ReminderSubscription, Revision,
+    SiteInput, SiteRemoved, SiteSaved, SubscriptionState, WindowKey, DEFAULT_REMINDER_LEAD_MINUTES,
+    MISSED_WHILE_CLOSED,
 };
 use std::collections::BTreeMap;
 
@@ -113,7 +115,8 @@ pub enum DeliveryOutcome {
 }
 
 const SITE_SQL: &str = "SELECT id, name, latitude_deg, longitude_deg, elevation_m, time_zone, \
-                        obstruction_floor_deg, revision, created_at, updated_at FROM observing_sites";
+                        obstruction_floor_deg, bortle_class, sqm_override, revision, created_at, \
+                        updated_at FROM observing_sites";
 const SUBSCRIPTION_SQL: &str = "SELECT s.target_id, s.site_id, o.name AS site_name, \
      s.site_revision, s.settings_revision, s.criteria, s.lead_minutes, s.state, s.block_reason, \
      s.revision, s.activated_at, s.updated_at \
@@ -186,12 +189,15 @@ impl Catalog {
                 let at = now()?;
                 sqlx::query(
                 "INSERT INTO observing_sites (id, name, latitude_deg, longitude_deg, elevation_m, \
-                 time_zone, obstruction_floor_deg, revision, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?9) \
+                 time_zone, obstruction_floor_deg, bortle_class, sqm_override, revision, created_at, \
+                 updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 0), ?10, ?12, ?8, ?9, ?9) \
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
                  latitude_deg = excluded.latitude_deg, longitude_deg = excluded.longitude_deg, \
                  elevation_m = excluded.elevation_m, time_zone = excluded.time_zone, \
                  obstruction_floor_deg = COALESCE(?7, observing_sites.obstruction_floor_deg), \
+                 bortle_class = CASE WHEN ?11 THEN ?10 ELSE observing_sites.bortle_class END, \
+                 sqm_override = CASE WHEN ?13 THEN ?12 ELSE observing_sites.sqm_override END, \
                  revision = excluded.revision, updated_at = excluded.updated_at",
             )
             .bind(id.to_string())
@@ -203,6 +209,10 @@ impl Catalog {
             .bind(input.obstruction_floor_deg)
             .bind(db_revision(next)?)
             .bind(&at)
+            .bind(input.bortle_class.flatten().and_then(bortle_class_value))
+            .bind(input.bortle_class.is_some())
+            .bind(input.sqm_override.flatten())
+            .bind(input.sqm_override.is_some())
             .execute(&mut *conn)
             .await?;
                 let needs_reconfirmation = if next > 1 {
