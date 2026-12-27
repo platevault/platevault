@@ -598,3 +598,21 @@ describe("Target page", () => {
     TEST_MS,
   )
 })
+
+describe("Target add-site overlay (ge420, F-19)", () => {
+  it(
+    "opens the add-site overlay from the reminders notice (no default site), staying on the Target",
+    async () => {
+      const user = userEvent.setup()
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      host({ targets_get: detail, planning_list_sites: () => ({ sites: [saved], defaultSiteId: null, settingsRevision: 5 }) })
+      const { history } = renderTarget()
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(await within(dialog).findByRole("button", { name: `${m.tonight_add_site()}…` }))
+      expect(await screen.findByRole("dialog", { name: m.tonight_add_site() })).toBeInTheDocument()
+      expect(history.location.pathname).toBe("/targets/t-m31")
+    },
+    TEST_MS,
+  )
+})
