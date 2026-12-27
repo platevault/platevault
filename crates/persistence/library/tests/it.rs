@@ -110,6 +110,9 @@ mod results_retired;
 #[path = "results_retired_notice.rs"]
 mod results_retired_notice;
 
+#[path = "rig_parts.rs"]
+mod rig_parts;
+
 #[path = "rig_versions.rs"]
 mod rig_versions;
 

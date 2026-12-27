@@ -440,12 +440,29 @@ pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<Se
         .await?;
 
     // A Project needs a rig: the one the FITS headers name (camera, telescope).
+    // A rig is made of saved parts: create its camera and telescope first.
+    let camera = ipc(
+        app,
+        "library_save_camera",
+        json!({ "input": { "id": null, "model": "ASI294MC", "alias": null, "noDarks": false,
+                    "noBias": false, "colorKind": "osc", "pixelSizeUm": 4.63,
+                    "sensorWidthPx": 4144, "sensorHeightPx": 2822 },
+                "expectedRevision": null, "submissionId": uuid::Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    let telescope = ipc(
+        app,
+        "library_save_telescope",
+        json!({ "input": { "id": null, "name": "RedCat", "focalLengthMm": 250.0 },
+                "expectedRevision": null, "submissionId": uuid::Uuid::new_v4().to_string() }),
+    )
+    .await?;
     let rig = ipc(
         app,
         "library_save_equipment",
-        json!({ "equipment": { "id": null, "name": "RedCat + ASI294MC", "camera": "ASI294MC",
-                    "telescope": "RedCat", "focalLengthMm": 250.0, "pixelSizeUm": 4.63,
-                    "sensorWidthPx": 4144, "sensorHeightPx": 2822, "colorKind": "osc" },
+        json!({ "equipment": { "id": null, "name": "RedCat + ASI294MC",
+                    "cameraId": camera["id"], "telescopeId": telescope["id"],
+                    "reducerId": null, "focalLengthMm": 250.0 },
                 "expectedRevision": null, "submissionId": uuid::Uuid::new_v4().to_string() }),
     )
     .await?;

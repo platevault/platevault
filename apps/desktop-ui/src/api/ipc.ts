@@ -150,7 +150,7 @@ export function onLibraryWrite(listener: (command: LibraryCommand) => void): () 
 const READS: ReadonlySet<LibraryCommand> = new Set<LibraryCommand>([
   "projectGroupNameKeys", "libraryListLocations", "libraryScanStatus", "libraryListSessions", "libraryTrashedAssets", "librarySession",
   "librarySessionDuplicates", "libraryPreviewMetadata", "librarySearchTargets", "libraryResolveTarget",
-  "libraryListEquipment", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
+  "libraryListEquipment", "libraryListUnlinkedRigs", "libraryTargetCoverage", "libraryReviewRemap", "libraryReviewRetireLocation",
   "libraryListOperations", "libraryLocationFootprints", "libraryRetiredResultsNotices", "libraryUnreadScopes", "libraryDataLocation",
   "libraryBuildIdentity", "libraryDeveloperMode", "librarySessionFilterCounts", "librarySessionsBrowse",
   "libraryCheckSymlinks", "libraryCleanupReview", "calibrationListInputs", "calibrationInput",

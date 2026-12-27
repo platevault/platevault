@@ -208,6 +208,14 @@ export const commands = {
 	 */
 	librarySaveEquipment: (equipment: EquipmentInput, expectedRevision: number | null, submissionId: string) => typedError<Equipment, ErrorResponse>(__TAURI_INVOKE("library_save_equipment", { equipment, expectedRevision, submissionId })),
 	/**
+	 *  Rigs saved with a camera or telescope name that matches no record, for
+	 *  the UI to flag. Nothing is changed or created.
+	 * 
+	 *  # Errors
+	 *  A retryable `PersistenceFailure` for an unreadable catalog.
+	 */
+	libraryListUnlinkedRigs: () => typedError<UnlinkedRig[], ErrorResponse>(__TAURI_INVOKE("library_list_unlinked_rigs")),
+	/**
 	 *  Every saved rig, by name: the rig pickers' list (id, name and the
 	 *  revision a later save or delete expects).
 	 * 
@@ -6474,17 +6482,19 @@ export type Equipment = {
 	provenance: Provenance,
 };
 
-/**  Explicit camera/optical-train fields. `id` is absent on create. */
+/**
+ *  A rig's fields. Its parts are saved records named by id: the camera's
+ *  model, the telescope's name, and the camera's Mono/OSC kind and sensor
+ *  geometry are derived from them, never taken from the caller (rc.4 F-20).
+ *  `id` is absent on create.
+ */
 export type EquipmentInput = {
 	id: string | null,
 	name: string,
-	camera: string | null,
-	telescope: string | null,
+	cameraId: string | null,
+	telescopeId: string | null,
+	reducerId: string | null,
 	focalLengthMm: number | null,
-	pixelSizeUm: number | null,
-	sensorWidthPx: number | null,
-	sensorHeightPx: number | null,
-	colorKind: ColorKind | null,
 };
 
 /**
@@ -15652,6 +15662,20 @@ export type UnknownFilter = {
 	equipmentId: string,
 	rigName: string,
 	value: string,
+};
+
+/**
+ *  A rig saved with a camera or telescope name that matches no saved record,
+ *  as rigs saved before a rig's parts were required to be records hold them
+ *  (rc.4 F-20). Listed so they can be fixed by picking a saved part.
+ */
+export type UnlinkedRig = {
+	rigId: string,
+	name: string,
+	/**  The saved camera name no camera record has as model or alias. */
+	camera: string | null,
+	/**  The saved telescope name no telescope record has. */
+	telescope: string | null,
 };
 
 /**  Why a path that does not exist yet cannot be normalised. */

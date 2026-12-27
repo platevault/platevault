@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::passband::{derive_bands, legacy_passbands, validate_passbands, Passband};
-use crate::{comparison_key as filter_key, Equipment, LibraryError, Revision};
+use crate::{comparison_key, comparison_key as filter_key, Equipment, LibraryError, Revision};
 
 /// Whether a camera captures through a colour filter array.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -416,4 +416,48 @@ mod writer_text_rules {
             "{FIXTURE} is stale; rerun with PLATEVAULT_WRITE_FIXTURES=1 and update the dialog"
         );
     }
+}
+
+impl UnlinkedRig {
+    /// What of `rig`'s saved camera and telescope names no record holds (a
+    /// camera by model or alias), compared as user text; `None` when the rig
+    /// is fully linked.
+    #[must_use]
+    pub fn of(
+        rig: &Equipment,
+        cameras: &[crate::Camera],
+        telescopes: &[crate::Telescope],
+    ) -> Option<Self> {
+        let camera = rig.camera.clone().filter(|name| {
+            let key = comparison_key(name);
+            !cameras.iter().any(|camera| {
+                camera.model_key() == key || camera.alias_key().is_some_and(|alias| alias == key)
+            })
+        });
+        let telescope = rig.telescope.clone().filter(|name| {
+            let key = comparison_key(name);
+            !telescopes.iter().any(|telescope| comparison_key(&telescope.name) == key)
+        });
+        (camera.is_some() || telescope.is_some()).then(|| Self {
+            rig_id: rig.id,
+            name: rig.name.clone(),
+            camera,
+            telescope,
+        })
+    }
+}
+
+/// A rig saved with a camera or telescope name that matches no saved record,
+/// as rigs saved before a rig's parts were required to be records hold them
+/// (rc.4 F-20). Listed so they can be fixed by picking a saved part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub struct UnlinkedRig {
+    pub rig_id: Uuid,
+    pub name: String,
+    /// The saved camera name no camera record has as model or alias.
+    pub camera: Option<String>,
+    /// The saved telescope name no telescope record has.
+    pub telescope: Option<String>,
 }
