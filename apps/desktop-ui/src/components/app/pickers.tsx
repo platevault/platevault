@@ -21,7 +21,7 @@
  *   host hands it.
  */
 import { CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LocateFixed } from "lucide-react"
-import { type KeyboardEvent, lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react"
+import { type KeyboardEvent, lazy, type ReactNode, Suspense, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useMessages } from "@/app/preferences"
 import { roundCoordinate, validLatLon } from "@/components/domain/coordinates"
 import { Button } from "@/components/ui/button"
@@ -235,12 +235,15 @@ export interface SitePickerProps {
   defaultSiteId: string | null
   /** Opens Settings › Observing sites. Without any site the picker is this one button. */
   onManage: () => void
+  /** The add-site overlay, where the shell supplies one: with no site the picker is this, so the caller keeps its place. */
+  addSite?: ReactNode
   disabled?: boolean
 }
 
-export function SitePicker({ value, onChange, sites, defaultSiteId, onManage, disabled = false }: SitePickerProps) {
+export function SitePicker({ value, onChange, sites, defaultSiteId, onManage, addSite, disabled = false }: SitePickerProps) {
   const m = useMessages()
   if (sites.length === 0) {
+    if (addSite) return <>{addSite}</>
     return (
       <Button variant="outline" size="sm" disabled={disabled} onClick={onManage}>
         {m.tonight_add_site()}

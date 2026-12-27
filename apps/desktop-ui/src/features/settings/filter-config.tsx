@@ -16,7 +16,7 @@ import { type BuiltInFilter, library, type RigFilterValue } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import type { Column, MenuItem } from "@/components/app/contracts"
 import { SelectField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { ListSection } from "@/components/templates/settings-page"
 import { formatCount, formatList } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
@@ -93,12 +93,13 @@ function AliasDialog({ editing, open, onOpenChange }: { editing: NonNullable<Ali
     })
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={editing.replacing === null ? m.filterconf_add_alias_title({ filter: editing.filter }) : m.filterconf_edit_alias_title({ alias: editing.replacing })}
-      confirm={{ id: "save-alias", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), { alias: "alias" }) }}
+      confirm={{ id: "save-alias", label, kind: "primary", run: () => refusing(save(), { alias: "alias" }) }}
     >
-      <TextField label={m.filterconf_alias_field()} value={values.alias} onChange={(alias) => set({ alias })} maxLength={FILTER_NAME_MAX} error={shown(errors, "alias")} autoFocus />
+      <TextField label={m.filterconf_alias_field()} value={values.alias} onChange={(alias) => set({ alias })} maxLength={FILTER_NAME_MAX} error={shown(errors, "alias")} autoFocus field="alias" />
     </FormDialog>
   )
 }
@@ -157,12 +158,13 @@ function MapDialog({ value, open, onOpenChange }: { value: string; open: boolean
     })
   return (
     <FormDialog
+      blockers={fieldBlockers(errors)}
       open={open}
       onOpenChange={onOpenChange}
       title={m.filterconf_unmapped_map_title({ value })}
-      confirm={{ id: "save-mapping", label, kind: "primary", unavailable: blockedByErrors(m, label, errors), run: () => refusing(save(), { target: "target" }) }}
+      confirm={{ id: "save-mapping", label, kind: "primary", run: () => refusing(save(), { target: "target" }) }}
     >
-      <SelectField label={m.filterconf_unmapped_target()} value={values.target} options={options} onChange={(target) => set({ target })} error={shown(errors, "target")} />
+      <SelectField label={m.filterconf_unmapped_target()} value={values.target} options={options} onChange={(target) => set({ target })} error={shown(errors, "target")} field="target" />
     </FormDialog>
   )
 }

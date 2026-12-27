@@ -214,6 +214,12 @@ describe("Settings › Matching", () => {
       await user.clear(gain)
       await user.type(gain, "GAIN_X")
       expect(within(dialog).getByText(m.settings_file_name_key_invalid({ name: "GAIN_X", max: 32 }))).toBeInTheDocument()
+      // FR-046: Save stays available; pressed, it focuses the invalid keyword field and writes nothing.
+      await user.click(within(dialog).getAllByRole("textbox")[0]!)
+      expect(gain).not.toHaveFocus()
+      await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
+      expect(gain).toHaveFocus()
+      expect(gain).toBeInvalid()
       expect(host.sent("workflow_settings_save")).toEqual([])
     },
     TEST_MS,
