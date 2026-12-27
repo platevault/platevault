@@ -283,8 +283,18 @@ describe("Planning box", { timeout: TEST_MS }, () => {
     expect(await within(planningBox).findByText(m.home_no_site_yet())).toBeInTheDocument()
     expect(planningBox.querySelector('[data-slot="empty"]')).toBeNull()
     expect(within(planningBox).getByText(m.home_no_site_yet()).closest("[role=status]")).not.toBeNull()
-    expect(within(planningBox).getByRole("button", { name: m.tonight_add_site() })).toBeInTheDocument()
+    expect(within(planningBox).getByRole("button", { name: `${m.tonight_add_site()}…` })).toBeInTheDocument()
     expect(sent("planning_project_windows")).toHaveLength(0)
+  })
+
+  it("adds the missing site in an overlay over the Project, without leaving it (F-19)", async () => {
+    const user = userEvent.setup()
+    host({ planning_list_sites: () => ({ ...SITES, sites: [] }) })
+    const { history } = renderAt(`/projects/${P}`)
+    const planningBox = await box()
+    await user.click(await within(planningBox).findByRole("button", { name: `${m.tonight_add_site()}…` }))
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    expect(history.location.pathname).toBe(`/projects/${P}`)
   })
 
   it("shows a failed read with Retry, and Retry reads again", async () => {

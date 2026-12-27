@@ -102,18 +102,18 @@ function moonCurvesList(m: Messages, moon: PlanMoonAvoidance): ReactNode {
 
 // Enable notifications… ---------------------------------------------------------
 
-export function RemindersDialog({ targetId, projectId, criteria, open, onOpenChange, onManageSites }: { targetId: string; projectId: string | null; criteria: PlanCriteriaValues; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
+export function RemindersDialog({ targetId, projectId, criteria, open, onOpenChange, onManageSites, addSite }: { targetId: string; projectId: string | null; criteria: PlanCriteriaValues; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void; addSite?: ReactNode }) {
   const m = useMessages()
-  return <TargetsRemindersDialog targets={[{ targetId, designation: "" }]} title={m.targets_enable_notifications_title()} projectId={projectId} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
+  return <TargetsRemindersDialog targets={[{ targetId, designation: "" }]} title={m.targets_enable_notifications_title()} projectId={projectId} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} addSite={addSite} />
 }
 
 /**
  * The Planned view's Enable notifications…: one lead time for every Planned
  * Target, each reviewed and enabled as a Target's own reminders are.
  */
-export function PlanRemindersDialog({ targets, criteria, open, onOpenChange, onManageSites }: { targets: PlannedTarget[]; criteria: PlanCriteriaValues; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void }) {
+export function PlanRemindersDialog({ targets, criteria, open, onOpenChange, onManageSites, addSite }: { targets: PlannedTarget[]; criteria: PlanCriteriaValues; open: boolean; onOpenChange: (open: boolean) => void; onManageSites: () => void; addSite?: ReactNode }) {
   const m = useMessages()
-  return <TargetsRemindersDialog targets={targets} listed title={m.targets_plan_notifications_title()} projectId={null} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} />
+  return <TargetsRemindersDialog targets={targets} listed title={m.targets_plan_notifications_title()} projectId={null} criteria={criteria} open={open} onOpenChange={onOpenChange} onManageSites={onManageSites} addSite={addSite} />
 }
 
 function TargetsRemindersDialog({
@@ -125,6 +125,7 @@ function TargetsRemindersDialog({
   open,
   onOpenChange,
   onManageSites,
+  addSite,
 }: {
   targets: PlannedTarget[]
   listed?: boolean
@@ -134,6 +135,8 @@ function TargetsRemindersDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   onManageSites: () => void
+  /** The add-site overlay, where the shell supplies one: the dialog keeps its place. */
+  addSite?: ReactNode
 }) {
   const m = useMessages()
   const client = useQueryClient()
@@ -188,7 +191,7 @@ function TargetsRemindersDialog({
         },
       }}
     >
-      {noDefaultSite ? <Notice tone="info" title={m.targets_reminders_need_default_site()} actions={<ActionBar actions={[{ id: "manage-sites", label: m.tonight_add_site(), run: onManageSites }]} />} /> : null}
+      {noDefaultSite ? <Notice tone="info" title={m.targets_reminders_need_default_site()} actions={addSite ?? <ActionBar actions={[{ id: "manage-sites", label: m.tonight_add_site(), run: onManageSites }]} />} /> : null}
       <SelectField
         label={m.plan_reminder_lead()}
         value={lead !== null && LEAD_PRESETS.includes(lead) ? String(lead) : "custom"}
