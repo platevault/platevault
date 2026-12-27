@@ -169,7 +169,7 @@ Use the [root vocabulary](../063-clean-rebuild-contract/spec.md#key-entities). F
 
 ## Decisions before feature approval
 
-- Root decision D03 fixes read-only raw/CFA handling and the initial SubframeSelector CSV format. Metric set, units, masks, saturation, background, aperture and method-specific tolerances require explicit definitions and fixture qualification during PIX planning. No debayering is authorized.
+- Root decision D03 fixes read-only raw/CFA handling and the initial SubframeSelector CSV format. Metric set, units, masks, saturation, background, aperture and method-specific tolerances require explicit definitions and fixture qualification during PIX planning. Measurement does not debayer. A display-only colour view is allowed under PIX-FR-24.
 - Root decision D19 binds cached measurements to the bytes they describe. Imported values stay content unverified and become history when the frame differs from its import observation.
 - Workflow decisions D-W13, D-W14, D-W15, D-W22, D-W40, D-W41, D-W42, D-W53 and D-W54 (2026-10-06) set the review layout, views, hotkeys including Shift+P and Shift+X, frame names and run-group review. They also set the quality scopes and the removal of a rejected frame from an open run's draft.
 - Workflow decisions D-W78 and D-W79 (Round 9, 2026-10-12) move review to session intake, supersede D-W41's run-group review and D-W54's draft removal, and remove the Project-scoped reject (D-W42).

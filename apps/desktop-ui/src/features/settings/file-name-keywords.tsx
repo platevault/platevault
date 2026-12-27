@@ -17,7 +17,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { KeyValueList } from "@/components/app/data"
 import { SwitchField, TextField } from "@/components/app/fields"
-import { blockedByErrors, FormDialog, useDialogForm } from "@/components/app/form-dialog"
+import { fieldBlockers, FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { Section } from "@/components/app/page"
 import type { Messages } from "@/lib/i18n"
 import defaults from "./keyword-matching-defaults.json"
@@ -112,13 +112,14 @@ function EditDialog({ record }: { record: WorkflowSettingsRecord_Serialize }) {
     text: Object.fromEntries(MATCH_FIELDS.map((f) => [f, keysOf(record.settings.keywordMatching, f).join(", ")])) as Record<MatchField, string>,
   }))
   const parsed = Object.fromEntries(MATCH_FIELDS.map((f) => [f, parseKeys(values.text[f])])) as Record<MatchField, string[]>
-  const errors = { text: MATCH_FIELDS.map((f) => keyError(m, parsed[f])).find((e) => e !== undefined) }
+  const errors = Object.fromEntries(MATCH_FIELDS.map((f) => [f, keyError(m, parsed[f])]))
   const label = m.settings_save()
   const next = (): KeywordMatching => MATCH_FIELDS.reduce((config, f) => withKeys(config, f, parsed[f]), values.config)
   return (
     <>
       <ActionButton action={{ id: "edit-file-name-keywords", label: m.settings_file_name_edit(), icon: Pencil, opensDialog: true, run: () => setOpen(true) }} />
       <FormDialog
+        blockers={fieldBlockers(errors)}
         open={open}
         onOpenChange={setOpen}
         title={m.settings_file_name_keywords()}
@@ -127,7 +128,6 @@ function EditDialog({ record }: { record: WorkflowSettingsRecord_Serialize }) {
           id: "save-file-name-keywords",
           label,
           kind: "primary",
-          unavailable: blockedByErrors(m, label, errors),
           run: () => settingsWrite(client, () => library.workflowSettingsSave({ ...record.settings, keywordMatching: next() }, record.revision)),
         }}
       >
@@ -140,6 +140,7 @@ function EditDialog({ record }: { record: WorkflowSettingsRecord_Serialize }) {
             value={values.text[field]}
             onChange={(text) => set({ text: { ...values.text, [field]: text } })}
             error={keyError(m, parsed[field])}
+            field={field}
           />
         ))}
         <SwitchField

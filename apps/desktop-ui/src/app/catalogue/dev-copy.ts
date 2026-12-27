@@ -269,6 +269,7 @@ const TEXT = {
   catalogue_pickers_night_week: "week step",
   catalogue_pickers_night_week_jumps: "night steps + week jumps",
   catalogue_pickers_site_missing: "No saved site matches the selection",
+  catalogue_pickers_site_overlay: "With no site, the caller supplies an add-site control that keeps its place",
   catalogue_pickers_targets_columns: "Targets column choice",
   catalogue_pickers_review_display: "frame review",
   catalogue_pickers_last: "Last: {action}",

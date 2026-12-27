@@ -52,6 +52,7 @@ import {
   type TargetsBasis_Serialize,
   type WindowSet_Serialize,
 } from "@/api/ipc"
+import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton, useAction } from "@/components/app/actions"
 import { ActionToggle } from "@/components/app/action-toggle"
@@ -143,6 +144,7 @@ function TargetBody({
 }) {
   const m = useMessages()
   const navigate = useNavigate()
+  const AddSite = useAddPrerequisite("site")
   const client = useQueryClient()
   const runner = useAction()
   const target = row.target
@@ -250,7 +252,7 @@ function TargetBody({
       />
       {runner.dialog}
       {open.length > 0 ? <AddToProjectDialog projects={open} coverage={coverage} open={dialog === "project"} onOpenChange={(next) => setDialog(next ? "project" : null)} /> : null}
-      {basis ? <RemindersDialog targetId={target.id} projectId={criteria.projectId} criteria={criteria.values} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} /> : null}
+      {basis ? <RemindersDialog targetId={target.id} projectId={criteria.projectId} criteria={criteria.values} open={dialog === "reminders"} onOpenChange={(open) => setDialog(open ? "reminders" : null)} onManageSites={() => void navigate({ to: "/settings/sites" })} addSite={AddSite ? <AddSite /> : undefined} /> : null}
       {windowQuery && keys.length > 0 ? <ExportCalendarDialog selection={{ query: windowQuery, windowKeys: keys }} open={dialog === "export"} onOpenChange={(open) => setDialog(open ? "export" : null)} /> : null}
     </>
   )
