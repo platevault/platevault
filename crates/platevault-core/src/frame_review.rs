@@ -555,6 +555,7 @@ impl FrameReview {
             units: subframe_metrics::PlaneUnits::DataUnit,
             background_median: None,
             background_noise: None,
+            phase_noise: None,
             masks: subframe_metrics::MaskCounts::default(),
             star_metrics: StarMetrics::Unavailable {
                 reason: subframe_metrics::REASON_NO_VALID_SAMPLES,

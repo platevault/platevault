@@ -38,6 +38,7 @@ fn measurement(stars: Vec<Star>) -> FrameMeasurement {
         units: PlaneUnits::DataUnit,
         background_median: Some(1.0),
         background_noise: Some(1.0),
+        phase_noise: None,
         masks: MaskCounts::default(),
         star_metrics: StarMetrics::Unavailable { reason: REASON_NO_FITTED_STARS },
         stars,

@@ -8,13 +8,14 @@
 
 use std::sync::atomic::AtomicBool;
 
-use subframe_metrics::fixtures::{Gradient, SyntheticFrame};
+use subframe_metrics::fixtures::{CfaModulation, Gradient, SyntheticFrame};
 use subframe_metrics::stats::{mad_in_place, median_in_place, valid_values};
 use subframe_metrics::{measure, Category, Layout, Params, Samples, MAD_TO_SIGMA};
 
 struct Plane {
     width: u32,
     height: u32,
+    layout: Layout,
     values: Vec<(f64, Category)>,
 }
 
@@ -22,7 +23,7 @@ impl Plane {
     fn new(frame: &SyntheticFrame, quantise: impl Fn(f64) -> f64) -> Self {
         let values =
             frame.render().into_iter().map(|value| (quantise(value), Category::Valid)).collect();
-        Self { width: frame.width, height: frame.height, values }
+        Self { width: frame.width, height: frame.height, layout: Layout::Mono, values }
     }
 
     /// Float samples, as rendered.
@@ -44,7 +45,7 @@ impl Samples for Plane {
         self.height
     }
     fn layout(&self) -> Layout {
-        Layout::Mono
+        self.layout
     }
     fn saturation_known(&self) -> bool {
         false
@@ -56,6 +57,34 @@ impl Samples for Plane {
 
 fn noise(plane: &Plane) -> Option<f64> {
     measure(plane, &Params::default(), &AtomicBool::new(false)).unwrap().background_noise
+}
+
+#[test]
+fn a_mosaic_reports_the_noise_of_each_phase_and_their_median() {
+    // PIX-AC-26: the fixture applies each gain to signal and noise.
+    let frame = SyntheticFrame {
+        cfa: Some(CfaModulation { gains: [1.0, 1.3, 1.3, 0.8] }),
+        ..SyntheticFrame::new(512, 512, 38, 1000.0, 10.0)
+    };
+    let mut plane = Plane::float(&frame);
+    plane.layout = Layout::Mosaic2x2;
+    let measurement = measure(&plane, &Params::default(), &AtomicBool::new(false)).unwrap();
+    let phases = measurement.phase_noise.expect("a mosaic records its phases");
+    for (phase, (measured, expected)) in phases.iter().zip([10.0, 13.0, 13.0, 8.0]).enumerate() {
+        assert_within(Some(*measured), expected, 0.03, &format!("phase {phase}"));
+    }
+    let mut sorted = phases;
+    sorted.sort_by(f64::total_cmp);
+    let median = f64::midpoint(sorted[1], sorted[2]);
+    assert_eq!(measurement.background_noise, Some(median));
+    assert_within(Some(median), 11.5, 0.03, "frame noise");
+    // A mono plane records no phases.
+    assert_eq!(
+        measure(&Plane::float(&frame), &Params::default(), &AtomicBool::new(false))
+            .unwrap()
+            .phase_noise,
+        None
+    );
 }
 
 fn assert_within(actual: Option<f64>, expected: f64, tolerance: f64, what: &str) {

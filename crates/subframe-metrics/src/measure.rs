@@ -226,6 +226,9 @@ pub struct FrameMeasurement {
     /// High-frequency noise, sigma, from neighbour differences (PIX-FR-19);
     /// `None` for a constant, noiseless or fully masked plane.
     pub background_noise: Option<f64>,
+    /// Noise of each phase `(y % 2) * 2 + x % 2` of a 2x2 mosaic; the frame
+    /// noise is their median. `None` for a mono plane.
+    pub phase_noise: Option<[f64; 4]>,
     /// Counts of masked samples.
     pub masks: MaskCounts,
     /// Frame star metrics.
@@ -289,12 +292,14 @@ pub fn measure<S: Samples>(
     let noise = level.and_then(|_| pair_noise(plane, params));
     check_canceled(canceled)?;
     // Detection treats a plane without a noise estimate as noiseless.
-    let background = level.map(|median| Background { median, noise: noise.unwrap_or(0.0) });
+    let background =
+        level.map(|median| Background { median, noise: noise.map_or(0.0, |noise| noise.frame) });
     let mut measurement = FrameMeasurement {
         plane: 0,
         units: PlaneUnits::DataUnit,
         background_median: background.map(|background| background.median),
-        background_noise: noise,
+        background_noise: noise.map(|noise| noise.frame),
+        phase_noise: noise.and_then(|noise| noise.phases),
         masks,
         star_metrics: StarMetrics::Unavailable { reason: REASON_NO_VALID_SAMPLES },
         stars: Vec::new(),

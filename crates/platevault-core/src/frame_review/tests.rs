@@ -241,6 +241,7 @@ fn a_capped_star_count_is_marked_and_a_complete_one_is_not() {
         units: measure::PlaneUnits::DataUnit,
         background_median: Some(100.0),
         background_noise: Some(2.0),
+        phase_noise: None,
         masks: px::MaskCounts::default(),
         star_metrics: StarMetrics::Measured {
             star_count: 2000,
