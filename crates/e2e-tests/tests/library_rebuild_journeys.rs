@@ -22,14 +22,29 @@ mod common;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+use common::library::ipc;
 #[cfg(unix)]
-use common::library::{ipc, register_calibration, write_flat};
+use common::library::{register_calibration, write_flat};
 use common::E2eApp;
 use serde_json::{json, Value};
 use thirtyfour::By;
 
 fn rebuilt_shell() -> bool {
     std::env::var("PV_E2E_WINDOW_LABEL").as_deref() == Ok("library")
+}
+
+/// Launch the app with its first page rendered and first-run setup left.
+///
+/// `E2eApp::launch` returns once the window exists, before its page has
+/// loaded: a script run then sees neither `__PV_E2E__` nor
+/// `__TAURI_INTERNALS__`, so wait for the bridge first. A fresh catalog has
+/// not started setup, and the app window's route guard sends every page to
+/// `/setup`; "Set up later" (`defer`) lets the journey reach its page.
+async fn launch() -> Result<E2eApp> {
+    let app = E2eApp::launch().await?;
+    app.wait_bridge_ready(Duration::from_secs(60)).await?;
+    ipc(&app, "library_leave_setup", json!({ "exit": "defer" })).await?;
+    Ok(app)
 }
 
 /// Go to `path` through the test bridge and wait for the page to render.
@@ -92,7 +107,7 @@ async fn calibration_views_show_their_empty_states() -> Result<()> {
     if !rebuilt_shell() {
         bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
     }
-    let app = E2eApp::launch().await?;
+    let app = launch().await?;
     navigate(&app, "/calibration").await?;
     wait_text(&app, "No masters").await?;
     open_view(&app, "Hidden").await?;
@@ -117,7 +132,7 @@ async fn calibration_raw_flats_are_inputs_not_masters() -> Result<()> {
     if !rebuilt_shell() {
         bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
     }
-    let app = E2eApp::launch().await?;
+    let app = launch().await?;
     let dir = common::library::fixture_dir(&app)?;
     let calibration = dir.path().join("Calibration");
     for i in 0..4 {
@@ -169,7 +184,7 @@ async fn calibration_views_have_no_serious_axe_violations() -> Result<()> {
     if !rebuilt_shell() {
         bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
     }
-    let app = E2eApp::launch().await?;
+    let app = launch().await?;
     navigate(&app, "/calibration").await?;
     wait_text(&app, "No masters").await?;
     let mut found = Vec::new();
