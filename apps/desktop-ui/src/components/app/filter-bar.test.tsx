@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { m } from "@/lib/i18n"
-import type { Preset } from "./contracts"
+import type { Facet, Preset } from "./contracts"
 import { FilterBar } from "./filter-bar"
 
 const PRESETS: Preset[] = [
@@ -44,5 +44,38 @@ describe("FilterBar: deleting a saved preset", () => {
     await user.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     expect(remove).not.toHaveBeenCalled()
+  })
+})
+
+describe("FilterBar: a range facet", () => {
+  const OPTIONS = [
+    { value: "60", label: "60 s" },
+    { value: "120", label: "120 s" },
+    { value: "300", label: "300 s" },
+  ]
+  const facet = (value: string[]): Facet => ({ id: "exposure-range", label: "Exposure", kind: "range", bounds: ["Exposure from", "Exposure to"], options: OPTIONS, value })
+
+  it("sets one bound at a time and keeps the other", async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<FilterBar facets={{ items: [facet(["", "300"])], onChange }} />)
+    await user.click(screen.getByRole("button", { name: "Exposure: – 300 s" }))
+    await user.click((await screen.findAllByRole("menuitemradio", { name: "120 s" }))[0]!)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ "exposure-range": ["120", "300"] })
+  })
+
+  it("shows one chip for both bounds, and removing it clears the range", async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<FilterBar facets={{ items: [facet(["120", "300"])], onChange }} />)
+    const remove = screen.getAllByRole("button", { name: m.filters_remove({ name: "Exposure: 120 s – 300 s" }) })
+    expect(remove).toHaveLength(1)
+    await user.click(remove[0]!)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ "exposure-range": [] })
+  })
+
+  it("shows no chip while both ends are open", () => {
+    render(<FilterBar facets={{ items: [facet(["", ""])], onChange: vi.fn() }} />)
+    expect(screen.queryByText(/–/)).toBeNull()
   })
 })

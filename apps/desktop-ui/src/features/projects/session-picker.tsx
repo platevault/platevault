@@ -37,7 +37,7 @@ import type { Messages } from "@/lib/i18n"
 import { pickerSummary, type Totals } from "./picker-summary"
 import { PickerSky } from "./picker-sky"
 import { ConfirmableSessions } from "./session-picker-confirmable"
-import { EXPANDED_FACETS, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerActions, pickerReads, pickerRow, selectMatching } from "./session-picker-model"
+import { EXPANDED_FACETS, RANGE_KEYS, type RangeKey, integrationS, MISSING_OBJECT, type PickerFilters, type PickerRow, pickerActions, pickerReads, pickerRow, selectMatching } from "./session-picker-model"
 import { startText } from "@/lib/capture-time"
 import { locationsQuery } from "./queries"
 
@@ -131,17 +131,23 @@ export function SessionPicker(props: SessionPickerProps) {
   }
   const locationName = (id: string) => locations.data?.find((l) => l.location.id === id)?.location.name ?? id
   const facet = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "multi", options, value: (filters[id] as string[] | undefined) ?? [] })
-  const bound = (id: string, label: string, options: Facet["options"]): Facet => ({ id, label, kind: "single", options, value: (filters[id] as string | undefined) ?? "" })
+  // One range control per quantity; the filters keep its two bounds apart ("<key>From", "<key>To").
+  const range = (key: RangeKey, label: string, bounds: [string, string], options: Facet["options"]): Facet => ({
+    id: `${key}-range`,
+    label,
+    kind: "range",
+    bounds,
+    options,
+    value: [(filters[`${key}From`] as string | undefined) ?? "", (filters[`${key}To`] as string | undefined) ?? ""],
+  })
   const starts = values((r) => r.startAt, (v) => startText(v))
   const exposures = values((r) => (r.exposureS === null ? null : String(r.exposureS)), (v) => formatExposure(Number(v)))
   const main: Facet[] = [
     facet("night", m.run_col_night(), values((r) => r.night, (v) => formatNight(v))),
     facet("channel", m.run_col_channel(), values((r) => r.channel)),
     facet("exposure", m.session_column_exposure(), exposures),
-    bound("startFrom", m.project_add_start_from(), starts),
-    bound("startTo", m.project_add_start_to(), starts),
-    bound("exposureFrom", m.project_add_exposure_from(), exposures),
-    bound("exposureTo", m.project_add_exposure_to(), exposures),
+    range("start", m.project_add_col_start(), [m.project_add_start_from(), m.project_add_start_to()], starts),
+    range("exposure", m.session_column_exposure(), [m.project_add_exposure_from(), m.project_add_exposure_to()], exposures),
     facet("quality", m.session_column_quality(), [
       { value: "usable", label: m.status_usable() },
       { value: "unusable", label: m.status_unusable() },
@@ -166,7 +172,16 @@ export function SessionPicker(props: SessionPickerProps) {
   const keyFacets = main.filter((f) => ["night", "channel", "quality"].includes(f.id))
   const moreFacets = [...main.filter((f) => !["night", "channel", "quality"].includes(f.id)), ...EXPANDED_FACETS.map((id) => expanded[id])]
   const rowsOfFacets = [keyFacets, ...(more ? [moreFacets.slice(0, 7), moreFacets.slice(7)] : [])]
-  const onFacets = (patch: PickerFilters) => setFilters((f) => ({ ...f, ...patch }))
+  const onFacets = (patch: PickerFilters) =>
+    setFilters((f) => {
+      const next = { ...f }
+      for (const [id, value] of Object.entries(patch)) {
+        const key = RANGE_KEYS.find((k) => id === `${k}-range`)
+        if (key === undefined) next[id] = value
+        else [next[`${key}From`], next[`${key}To`]] = Array.isArray(value) ? [value[0] ?? "", value[1] ?? ""] : ["", ""]
+      }
+      return next
+    })
   const searchControl = { label: m.project_col_session(), value: search, onChange: setSearch }
   const chips = useFacetChips({ search: searchControl, facets: { items: [...main, ...EXPANDED_FACETS.map((id) => expanded[id])], onChange: onFacets }, matchCount: matching.length })
 

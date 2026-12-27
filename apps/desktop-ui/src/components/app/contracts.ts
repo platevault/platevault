@@ -183,11 +183,16 @@ export interface StepFlow {
   linkFor?: (stepId: string) => StepLink
 }
 
-/** One named filter of a FilterBar: a single select with "All {label}" first, or a multi-select (P5). Controlled: the host owns `value`. */
+/**
+ * One named filter of a FilterBar: a single select with "All {label}" first, a multi-select, or a range (P5).
+ * A range is one control with a From and a To pick over the same `options` (ordered, lowest first); its `value` is `[from, to]`, "" for an open end, or `[]` for none. Controlled: the host owns `value`.
+ */
 export interface Facet {
   id: string
   label: string
-  kind: "single" | "multi"
+  kind: "single" | "multi" | "range"
+  /** A range's menu headings for its From and To picks. */
+  bounds?: [from: string, to: string]
   /** The count beside a single select's All entry. */
   allCount?: number
   options: { value: string; label: string; count?: number }[]
