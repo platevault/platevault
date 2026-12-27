@@ -277,6 +277,11 @@ describe("Target page", () => {
       await user.clear(amount)
       await user.type(amount, "8")
       expect(await within(dialog).findByText(m.plan_reason_lead_out_of_range())).toBeInTheDocument()
+      // FR-046: Enable stays available; pressed, it focuses the amount and enables nothing.
+      await user.click(within(dialog).getByRole("button", { name: m.targets_enable_notifications() }))
+      expect(amount).toHaveFocus()
+      expect(amount).toBeInvalid()
+      expect(lib.sent("planning_enable_reminders")).toEqual([])
       await user.clear(amount)
       await user.type(amount, "7")
       expect(await within(dialog).findByText(m.plan_lead_days({ count: 7 }))).toBeInTheDocument()
@@ -589,6 +594,24 @@ describe("Target page", () => {
       await user.click(within(dialog).getByRole("button", { name: m.verb_retry() }))
       await waitFor(() => expect(exports).toBe(2))
       expect(lib.sent("planning_export_calendar")[1]?.args.snapshotDigest).toBe("digest-b")
+    },
+    TEST_MS,
+  )
+})
+
+describe("Target add-site overlay (ge420, F-19)", () => {
+  it(
+    "opens the add-site overlay from the reminders notice (no default site), staying on the Target",
+    async () => {
+      const user = userEvent.setup()
+      const saved = { ...SITE, timeZone: "Europe/Amsterdam", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+      host({ targets_get: detail, planning_list_sites: () => ({ sites: [saved], defaultSiteId: null, settingsRevision: 5 }) })
+      const { history } = renderTarget()
+      await user.click(await screen.findByRole("button", { name: `${m.targets_enable_notifications()}…` }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(await within(dialog).findByRole("button", { name: `${m.tonight_add_site()}…` }))
+      expect(await screen.findByRole("dialog", { name: m.tonight_add_site() })).toBeInTheDocument()
+      expect(history.location.pathname).toBe("/targets/t-m31")
     },
     TEST_MS,
   )
