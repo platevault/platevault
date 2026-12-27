@@ -129,6 +129,8 @@ jobs:
             send("boot", navigator.userAgent + " | " + location.href);
             window.addEventListener("error", function (e) { send("error", e.message + " @" + e.filename + ":" + e.lineno + ":" + e.colno + " " + (e.error && e.error.stack || "")); }, true);
             window.addEventListener("unhandledrejection", function (e) { send("rejection", String(e.reason && e.reason.stack || e.reason)); });
+            var n = 0;
+            setInterval(function () { if (n++ > 40) return; var r = document.getElementById("root"); send("state", JSON.stringify({ rs: document.readyState, bridge: typeof window.__PV_E2E__, root: r ? r.innerHTML.length : -1, hash: location.hash, body: document.body ? document.body.innerText.slice(0, 160) : null })); }, 3000);
             ["log", "warn", "error"].forEach(function (l) { var o = console[l]; console[l] = function () { send("console." + l, Array.prototype.map.call(arguments, String).join(" ")); return o.apply(console, arguments); }; });
           })();
           EOF
