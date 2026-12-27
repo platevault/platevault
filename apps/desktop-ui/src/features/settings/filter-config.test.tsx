@@ -80,6 +80,23 @@ describe("Settings › Equipment configured filters", () => {
   )
 
   it(
+    "keeps Save available with the alias empty: it focuses the alias and saves nothing (FR-046)",
+    async () => {
+      const host = serve()
+      const user = renderAt("/settings/equipment")
+      const row = (await screen.findByRole("rowheader", { name: "L" })).closest("tr") as HTMLElement
+      await user.click(within(row).getByRole("button"))
+      await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.filterconf_add_alias()}`) }))
+      const field = await screen.findByRole("textbox", { name: m.filterconf_alias_field() })
+      await user.click(screen.getByRole("button", { name: m.settings_save() }))
+      expect(field).toHaveFocus()
+      expect(field).toBeInvalid()
+      expect(host.sent("library_add_built_in_alias")).toEqual([])
+    },
+    TEST_MS,
+  )
+
+  it(
     "lists a FILTER value no filter claims as unmapped, with its actions",
     async () => {
       serve([{ value: "Dual XYZ", sessionIds: ["s1", "s2"] }])

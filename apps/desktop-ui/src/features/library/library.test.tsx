@@ -940,6 +940,26 @@ describe("Sessions docked detail (063 FR-028, J04 S4)", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
   })
 
+  it("Correct metadata… keeps Preview available with a non-numeric value: it focuses the value and asks the library nothing (FR-046)", async () => {
+    const commands: string[] = []
+    const read = docked()
+    host(read, commands)
+    const { user } = renderAt("/sessions")
+    const panel = await openRow(user, read)
+    await user.click(within(panel).getByRole("button", { name: m.session_label() }))
+    await user.click(await screen.findByRole("menuitem", { name: new RegExp(`^${m.session_correct_metadata()}`) }))
+    const dialog = await screen.findByRole("dialog")
+    within(dialog).getByRole("combobox", { name: m.session_correction_field() }).focus()
+    await user.keyboard("{ArrowDown}")
+    await user.click(await screen.findByRole("option", { name: m.run_field_exposure() }))
+    const value = within(dialog).getByRole("textbox", { name: m.run_field_exposure() })
+    await user.type(value, "abc")
+    await user.click(within(dialog).getByRole("button", { name: m.fields_template_preview() }))
+    expect(value).toHaveFocus()
+    expect(value).toBeInvalid()
+    expect(commands).not.toContain("library_preview_metadata")
+  })
+
   it("Edit… keeps the dialog and the draft open when the library refuses notes past its limit", async () => {
     const read = docked()
     const refusal = { ...conflict, code: "invalid_input", retry: "retry", currentRevision: null, field: "notes" }
