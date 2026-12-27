@@ -13,9 +13,11 @@ import { IconButton } from "@/components/app/actions"
 import type { Column } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { ArgumentsField, ChoiceListField, ComboboxField, DateField, FieldGroup, FilesField, NumberField, PathField, SegmentedField, SelectField, SliderField, SwitchField, TextAreaField, TextField, TokenTable, TokenTemplateField } from "@/components/app/fields"
+import { PassbandEditor } from "@/components/app/passband-editor"
 import { Section } from "@/components/app/page"
 import { SettingsRow, SettingsSection } from "@/components/app/settings"
 import { Button } from "@/components/ui/button"
+import { CUSTOM, newRow, type PassbandsDraft, pickStandard, resolvePassbands } from "@/lib/passbands"
 import { FIXTURE_DISK, FRAME_FILES } from "./fixtures/disk"
 import { namingTokens } from "./fixtures/naming"
 import { ComponentSection } from "./specimen"
@@ -165,6 +167,24 @@ function ChoiceListFields() {
   )
 }
 
+function PassbandFields() {
+  const m = useMessages()
+  const [duo, setDuo] = useState<PassbandsDraft>(() => ({ ...pickStandard("DUO_BAND", { standard: CUSTOM, edges: false, rows: [] }), rows: [...pickStandard("DUO_BAND", { standard: CUSTOM, edges: false, rows: [] }).rows, newRow()] }))
+  const [far, setFar] = useState<PassbandsDraft>({ standard: CUSTOM, edges: false, rows: [{ ...newRow(), line: CUSTOM, centre: 1200 }] })
+  const [none, setNone] = useState<PassbandsDraft>({ standard: CUSTOM, edges: false, rows: [] })
+  const resolve = (draft: PassbandsDraft) => resolvePassbands(draft, m)
+  return (
+    <ComponentSection components={["PassbandEditor"]} level={3}>
+      <Caption>{d.catalogue_fields_passbands_caption()}</Caption>
+      <div className="grid max-w-3xl gap-6">
+        <PassbandEditor draft={duo} resolved={resolve(duo)} onChange={setDuo} />
+        <PassbandEditor draft={far} resolved={resolve(far)} onChange={setFar} error={resolve(far).errors} />
+        <PassbandEditor draft={none} resolved={resolve(none)} onChange={setNone} />
+      </div>
+    </ComponentSection>
+  )
+}
+
 function CellFields() {
   const m = useMessages()
   const [rows, setRows] = useState([{ id: "1", file: "masterLight_Ha.xisf", kind: "light" }, { id: "2", file: "masterFlat_Ha.xisf", kind: "flat" }])
@@ -281,6 +301,7 @@ export function FieldsCatalogue() {
       <GroupFields />
       <CellFields />
       <ChoiceListFields />
+      <PassbandFields />
       <SwitchAndPathFields />
       <TemplateFields />
       <ComponentSection components={["SettingsSection", "SettingsRow"]} level={3}>

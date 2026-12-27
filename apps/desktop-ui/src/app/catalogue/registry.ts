@@ -101,6 +101,7 @@ export const CATALOGUE: CatalogueEntry[] = [
       "SegmentedField",
       "SwitchField",
       "ChoiceListField",
+      "PassbandEditor",
       "PathField",
       "FilesField",
       "TokenTemplateField",

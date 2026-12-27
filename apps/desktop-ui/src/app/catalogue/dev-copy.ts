@@ -372,6 +372,7 @@ const TEXT = {
   catalogue_f4_free_space_desc: "A Location's free volume space on Home's Status and Settings › Locations, with Low space under the share set in Settings › Locations.",
   catalogue_f4_free_space_states: "plenty free · low · unknown while offline",
   catalogue_fields_choice_list_caption: "Multiple selected with help · none selected with an error · options disabled · field disabled · no options",
+  catalogue_fields_passbands_caption: "Standard filter picked, two passbands, overlap warning · Custom row with an error · empty",
   catalogue_fields_choice_list_help: "Bands the filter passes",
   catalogue_fields_token_table_caption: "Template field without its own token table, followed by TokenTable with Omit.",
   catalogue_goal_fields_desc: "C7 goal fields: goals count time or frames and may include an FWHM bar. The per-channel template editor.",

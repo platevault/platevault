@@ -311,7 +311,7 @@ describe("Settings", () => {
         {
           equipmentId: "rig-1",
           filters: [
-            { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] },
+            { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }], bands: ["Ha"] },
             { id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], bands: ["OIII"] },
           ],
           expectedRevision: 2,
