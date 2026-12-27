@@ -509,3 +509,57 @@ async fn a_session_with_only_a_suggested_target_is_confirmed_and_added() {
     let after = world.library.project_session_picker(world.project).await.unwrap();
     assert!(after.confirmable.is_empty(), "the Target is confirmed now");
 }
+
+/// VSEL-FR-22 / F-26: a session whose Target is not a single suggestion is
+/// not offered for Confirm and add, though its rig is only suggested: the
+/// Target is `unresolved` with none named (absent), `needs_review` with none
+/// named (ambiguous), or has no record at all.
+#[tokio::test]
+async fn a_session_with_an_absent_or_ambiguous_target_is_not_offered() {
+    for target_state in [Some("unresolved"), Some("needs_review"), None] {
+        let world = catalogued(ViewMode::Symlinks).await;
+        let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+        world.catalog().remove_project_group(world.project, revision, world.group).await.unwrap();
+        let ha = world.admissible(HA[0]).await;
+        let id = ha.id.to_string();
+        world
+            .sql(
+                "UPDATE associations SET state = 'suggested' WHERE session_id = ?1 AND kind = 'equipment'",
+                &[&id],
+            )
+            .await;
+        match target_state {
+            Some(state) => {
+                let update = match state {
+                    "unresolved" => "UPDATE associations SET state = 'unresolved', target_id = NULL WHERE session_id = ?1 AND kind = 'target'",
+                    _ => "UPDATE associations SET state = 'needs_review', target_id = NULL WHERE session_id = ?1 AND kind = 'target'",
+                };
+                world.sql(update, &[&id]).await;
+            }
+            None => {
+                world
+                    .sql(
+                        "DELETE FROM associations WHERE session_id = ?1 AND kind = 'target'",
+                        &[&id],
+                    )
+                    .await;
+            }
+        }
+        world
+            .sql(
+                "UPDATE equipment SET pixel_size_um = NULL WHERE id = ?1",
+                &[&world.rig.to_string()],
+            )
+            .await;
+
+        let picker = world.library.project_session_picker(world.project).await.unwrap();
+        assert!(
+            picker.confirmable.iter().all(|c| c.session_id != ha.id),
+            "{target_state:?}: no Target to confirm, so not offered"
+        );
+        let revision = world.catalog().project_desired(world.project).await.unwrap().revision;
+        let refused =
+            world.library.confirm_and_add_project_sessions(world.project, revision, &[ha.id]).await;
+        assert!(refused.is_err(), "{target_state:?}: the command refuses it too");
+    }
+}

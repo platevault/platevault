@@ -182,6 +182,10 @@ const RANGES: Record<string, { of: (r: PickerRow) => string | number | null; sid
   exposureTo: { of: (r) => r.exposureS, side: "to" },
 }
 
+/** The quantities a range control bounds: its bounds are the filters `<key>From` and `<key>To`. */
+export const RANGE_KEYS = ["start", "exposure"] as const
+export type RangeKey = (typeof RANGE_KEYS)[number]
+
 function inRange(id: string, r: PickerRow, bound: string): boolean {
   const range = RANGES[id]!
   const v = range.of(r)

@@ -105,8 +105,21 @@ export function FilterControls({ search, facets, presets }: FilterBarProps) {
 }
 
 function facetValues(facet: Facet): string[] {
-  if (Array.isArray(facet.value)) return facet.value
+  if (Array.isArray(facet.value)) return facet.kind === "range" ? facet.value.filter((value) => value !== "") : facet.value
   return facet.value === "" ? [] : [facet.value]
+}
+
+/** The two ends of a range facet's value; "" is an open end. */
+function rangeEnds(facet: Facet): [string, string] {
+  const [from = "", to = ""] = Array.isArray(facet.value) ? facet.value : []
+  return [from, to]
+}
+
+/** "from – to", "from –" or "– to": the one chip of a range facet. */
+function rangeText(facet: Facet): string {
+  const label = (value: string) => facet.options.find((option) => option.value === value)?.label ?? value
+  const [from, to] = rangeEnds(facet)
+  return `${from === "" ? "" : `${label(from)} `}–${to === "" ? "" : ` ${label(to)}`}`
 }
 
 /** The FilterChips props for a FilterBar's facets: one chip per picked value; Clear empties the search and every facet. */
@@ -114,10 +127,14 @@ export function useFacetChips({ search, facets, matchCount }: FilterBarProps): F
   const m = useMessages()
   const items = facets?.items ?? []
   const chips: FilterChip[] = items.flatMap((facet) =>
-    facetValues(facet).map((value) => ({
-      id: JSON.stringify([facet.id, value]),
-      label: m.filter_bar_facet_value({ label: facet.label, value: facet.options.find((option) => option.value === value)?.label ?? value }),
-    })),
+    facet.kind === "range"
+      ? facetValues(facet).length === 0
+        ? []
+        : [{ id: JSON.stringify([facet.id, ""]), label: m.filter_bar_facet_value({ label: facet.label, value: rangeText(facet) }) }]
+      : facetValues(facet).map((value) => ({
+          id: JSON.stringify([facet.id, value]),
+          label: m.filter_bar_facet_value({ label: facet.label, value: facet.options.find((option) => option.value === value)?.label ?? value }),
+        })),
   )
   return {
     chips,
@@ -127,7 +144,7 @@ export function useFacetChips({ search, facets, matchCount }: FilterBarProps): F
       const [facetId, value] = JSON.parse(id) as [string, string]
       const facet = items.find((f) => f.id === facetId)
       if (!facet || !facets) return
-      facets.onChange({ [facetId]: facet.kind === "single" ? "" : facetValues(facet).filter((v) => v !== value) })
+      facets.onChange({ [facetId]: facet.kind === "single" ? "" : facet.kind === "range" ? [] : facetValues(facet).filter((v) => v !== value) })
     },
     onClear: () => {
       if (search && search.value !== "") search.onChange("")
@@ -146,6 +163,7 @@ function FacetMenu({ facet, onChange }: { facet: Facet; onChange: (value: string
   const m = useMessages()
   const values = facetValues(facet)
   const chosen = facet.kind === "single" ? facet.options.find((option) => option.value === facet.value) : undefined
+  if (facet.kind === "range") return <RangeMenu facet={facet} onChange={onChange} />
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button size="sm" variant="outline" className="shrink-0" />}>
@@ -179,6 +197,40 @@ function FacetMenu({ facet, onChange }: { facet: Facet; onChange: (value: string
             </DropdownMenuCheckboxItem>
           ))
         )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** A range facet: one pull-down holding a From and a To pick, each a radio list with "All" (no bound) first. */
+function RangeMenu({ facet, onChange }: { facet: Facet; onChange: (value: string[]) => void }) {
+  const m = useMessages()
+  const ends = rangeEnds(facet)
+  const active = ends.some((end) => end !== "")
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button size="sm" variant="outline" className="shrink-0" />}>
+        {active ? m.filter_bar_facet_value({ label: facet.label, value: rangeText(facet) }) : facet.label}
+        <ChevronDown data-icon="inline-end" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-auto min-w-48">
+        {([0, 1] as const).map((end) => (
+          <DropdownMenuGroup key={end}>
+            {end === 1 ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuLabel>{facet.bounds?.[end] ?? facet.label}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={ends[end]} onValueChange={(value) => onChange(end === 0 ? [value as string, ends[1]] : [ends[0], value as string])}>
+              <DropdownMenuRadioItem value="" closeOnClick>
+                {m.filter_bar_all()}
+              </DropdownMenuRadioItem>
+              {facet.options.map((option) => (
+                <DropdownMenuRadioItem key={option.value} value={option.value} closeOnClick>
+                  {option.label}
+                  <OptionCount count={option.count} />
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuGroup>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )
