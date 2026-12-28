@@ -6802,6 +6802,8 @@
     }
   ],
   "project_add_locate": "Locate a copy",
+  "project_add_calibration_answer_ellipsis": "Answer calibration…",
+  "project_add_calibration_title": "Calibration of {name}",
   "project_add_more_filters": "More filters",
   "project_add_no_unresolved": "No unresolved input",
   "project_add_pointing_only": "Pointing only",
@@ -6874,6 +6876,22 @@
     }
   ],
   "status_bar_page_in": "{area} › {page}",
+  "status_bar_extra_copies": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} extra copy",
+        "countPlural=*": "{n} extra copies"
+      }
+    }
+  ],
   "status_bar_issue_page": "{page} · {count}",
   "action_failure_invalid_input": "One or more fields have invalid values. Check the fields.",
   "form_field_refused": "This value isn't valid. Change it and try again.",

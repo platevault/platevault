@@ -50,6 +50,8 @@ describe("counterPages on the Sessions page", () => {
     const v = view([library("duplicates", "warning", 3)])
     const pages = counterPages(m, v, "warning", () => true)
     expect(pages.map((p) => p.link)).toEqual([{ to: "/sessions", search: { filter: "duplicates" } }])
+    // The issue counts extra copies, so the entry says copies; the Sessions it opens are counted by the filter.
+    expect(pages[0]?.label).toBe(m.status_bar_issue_page({ page: m.nav_sessions(), count: m.status_bar_extra_copies({ count: 3, n: "3" }) }))
   })
 
   it("offers the combined entry and per-severity fallback links when library and session issues share Sessions (J38 S2)", () => {

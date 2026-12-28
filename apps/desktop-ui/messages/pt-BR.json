@@ -7262,6 +7262,8 @@
     }
   ],
   "project_add_locate": "Localizar uma cópia",
+  "project_add_calibration_answer_ellipsis": "Responder à calibração…",
+  "project_add_calibration_title": "Calibração de {name}",
   "project_add_more_filters": "Mais filtros",
   "project_add_no_unresolved": "Nenhuma entrada não resolvida",
   "project_add_pointing_only": "Só apontamento",
@@ -7338,6 +7340,22 @@
     }
   ],
   "status_bar_page_in": "{area} › {page}",
+  "status_bar_extra_copies": [
+    {
+      "declarations": [
+        "input count",
+        "input n",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{n} cópia extra",
+        "countPlural=*": "{n} cópias extras"
+      }
+    }
+  ],
   "status_bar_issue_page": "{page} · {count}",
   "action_failure_invalid_input": "Um ou mais campos têm valores inválidos. Verifique os campos.",
   "form_field_refused": "Este valor não é válido. Altere-o e tente novamente.",
