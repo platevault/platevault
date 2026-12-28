@@ -26,8 +26,7 @@ import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
-import { FileTable } from "@/components/app/confirm-dialog"
-import type { Action, Column, FileRow } from "@/components/app/contracts"
+import type { Action, Column } from "@/components/app/contracts"
 import { KeyValueList } from "@/components/app/data"
 import { isConflict } from "@/components/app/run-result"
 import { Notice, type PageNotice } from "@/components/app/feedback"
@@ -36,25 +35,10 @@ import { FormDialog } from "@/components/app/form-dialog"
 import { LocationFreeSpace } from "@/components/domain/location-space"
 import { labelOf, useSessionSummaries } from "@/components/domain/session-label"
 import { formatBytes } from "@/lib/format"
-import type { Messages } from "@/lib/i18n"
 import { pathText } from "@/lib/path-text"
+import { movable, offerStatus, sessionFiles } from "@/components/domain/archive-offer"
 import { homeWrite } from "./queries"
 import { reasonText } from "./words"
-
-// shortcut: mirrors Wrap up's Archive step (projects/wrap-up.tsx), kept local so this PR leaves Wrap up untouched; move both into one module when they next change together.
-
-const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
-
-function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
-  if (offer.keptBy.length > 0) return m.wrapup_stays_used_by({ names: offer.keptBy.join(", ") })
-  if (offer.hold) return reasonText(m, offer.hold.code)
-  return offer.files.length === 0 ? m.wrapup_nothing_to_archive() : m.wrapup_moves()
-}
-
-/** A session's own files, from and to, opened under its row (STO-FR-06). */
-function sessionFiles(m: Messages, name: string, offer: ArchiveSessionOffer) {
-  return <FileTable label={m.wrapup_archive_session_files({ session: name })} rows={offer.files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))} />
-}
 
 interface LinkRow {
   link: KeptViewLink
@@ -161,7 +145,7 @@ export function ArchiveSessionsDialog({
     { id: "session", header: m.project_col_session(), cell: (s) => sessionName(s.sessionId), sortValue: (s) => sessionName(s.sessionId), rowHeader: true, truncate: true },
     { id: "files", header: m.wrapup_col_detail(), cell: (s) => m.wrapup_items({ count: s.files.length }), sortValue: (s) => s.files.length, align: "right" },
     { id: "size", header: m.dialog_col_size(), cell: (s) => formatBytes(s.files.reduce((t, f) => t + f.sizeBytes, 0)), sortValue: (s) => s.files.reduce((t, f) => t + f.sizeBytes, 0), align: "right" },
-    { id: "status", header: m.dialog_col_status(), cell: (s) => offerStatus(m, s), sortValue: (s) => offerStatus(m, s), truncate: true },
+    { id: "status", header: m.dialog_col_status(), cell: (s) => offerStatus(m, s, (code) => reasonText(m, code)), sortValue: (s) => offerStatus(m, s, (code) => reasonText(m, code)), truncate: true },
   ]
   const linkColumns: Column<LinkRow>[] = [
     { id: "link", header: m.wrapup_cleanup_link(), cell: (r) => pathText(r.link.link), sortValue: (r) => pathText(r.link.link), rowHeader: true, truncate: true },

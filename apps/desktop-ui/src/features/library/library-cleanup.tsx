@@ -22,7 +22,7 @@ import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { FileReview } from "@/components/app/confirm-dialog"
-import type { Action, Column, FileRow } from "@/components/app/contracts"
+import type { Action, Column } from "@/components/app/contracts"
 import { ActionError, Notice, type PageNotice, TableSkeleton } from "@/components/app/feedback"
 import { FormDialog } from "@/components/app/form-dialog"
 import { formatBytes, formatCount } from "@/lib/format"
@@ -31,37 +31,8 @@ import { isConflict, readFailureText } from "@/components/app/run-result"
 import { homeWrite } from "./queries"
 import { reasonText } from "./words"
 import { pathText } from "@/lib/path-text"
+import { keptNotice, trashRows } from "@/components/domain/archive-offer"
 import { pathKey } from "@/lib/native-path"
-
-// shortcut: mirrors Wrap up's Trash step file rows and kept-in-place notice (projects/wrap-up.tsx), kept local because a feature may not import another; move both into components/domain when they next change together.
-/** Each file an item moves, with the copy a duplicate keeps. */
-function trashRows(m: Messages, items: TrashCandidate[]): FileRow[] {
-  return items.flatMap((item) =>
-    item.files.map((f): FileRow => ({
-      file: pathText(f),
-      from: pathText(f),
-      action: "trash",
-      size: item.files.length > 0 ? Math.round(item.sizeBytes / item.files.length) : 0,
-      status: item.kept ? { label: m.wrapup_keeps_copy({ name: pathText(item.kept) }) } : undefined,
-    })),
-  )
-}
-
-/** The items a review refuses, each with why. */
-function KeptNotice({ kept }: { kept: { path: string; reason: string }[] }) {
-  const m = useMessages()
-  if (kept.length === 0) return null
-  const columns: Column<(typeof kept)[number]>[] = [
-    { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
-    { id: "reason", header: m.dialog_col_status(), cell: (r) => r.reason, sortValue: (r) => r.reason, truncate: true },
-  ]
-  const title = m.wrapup_kept_in_place({ count: kept.length })
-  return (
-    <Notice tone="warning" title={title}>
-      <BoxTable label={title} rows={kept} columns={columns} getRowId={(r) => r.path} />
-    </Notice>
-  )
-}
 
 const GROUPS = ["rejected_frames", "duplicate_copies"] as const satisfies TrashGroup[]
 
@@ -167,7 +138,7 @@ export function LibraryCleanupDialog({ open, onOpenChange, onReport }: { open: b
           ) : null}
         </>
       ) : null}
-      <KeptNotice kept={refused} />
+      {keptNotice(m, refused)}
     </FormDialog>
   )
 }

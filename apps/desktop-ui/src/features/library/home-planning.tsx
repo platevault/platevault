@@ -29,7 +29,6 @@ import type {
   HomeProject,
   MoonPhase as MoonPhaseName,
   NextGoodNight_Serialize,
-  NightMoon_Serialize,
   Tonight_Serialize,
   Ungraded,
   WindowUnavailableReason,
@@ -44,9 +43,9 @@ import { nightsLeftText } from "@/components/domain/deadline-fields"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { type CalendarNight, moonPhrase, NightCalendar } from "@/components/domain/night-calendar"
 import { MOON_LIMITS } from "@/components/domain/moon-penalty"
-import { type MoonTonight, MoonPenaltyLegend, MoonPenaltyNight, siteTime, siteTimeRange } from "@/components/domain/sky-lines"
+import { type MoonTonight, MoonPenaltyLegend, MoonPenaltyNight, siteTime, siteTimeRange, moonOf } from "@/components/domain/sky-lines"
 import { formatCount, formatList, formatNight } from "@/lib/format"
-import { getLocale, type MessageRef, type Messages, msg } from "@/lib/i18n"
+import { getLocale, type Messages } from "@/lib/i18n"
 import { dayInWeek, WEEK_START } from "@/lib/week"
 import { libraryQuery } from "@/api/query"
 import { ROWS } from "./ingestions"
@@ -125,7 +124,7 @@ function skyList(m: Messages, tonight: Tonight_Serialize) {
   if (!zone) return null
   const items: KeyValueItem[] = [
     { label: m.plan_dark(), value: tonight.darkness ? siteTimeRange(tonight.darkness.startUtc, tonight.darkness.endUtc, zone) : m.calendar_never_dark() },
-    ...(tonight.moon ? [{ label: m.tonight_moon(), value: moonText(m, moonTonight(tonight.moon), zone) }] : []),
+    ...(tonight.moon ? [{ label: m.tonight_moon(), value: moonText(m, moonOf(tonight.moon), zone) }] : []),
   ]
   if (tonight.goals.some((g) => g.moonPenalty)) items.push({ label: m.moon_penalty_label(), value: <MoonPenaltyLegend limits={MOON_LIMITS} /> })
   return <KeyValueList className="border-b px-3 py-2" items={items} />
@@ -222,24 +221,8 @@ export function TonightGoals({ tonight, projects = [], follow, onSetCriteria }: 
 
 // Calendar ---------------------------------------------------------------------
 
-const PHASE: Record<MoonPhaseName, MessageRef> = {
-  new: msg("tonight_moon_phase_new"),
-  waxing_crescent: msg("tonight_moon_phase_waxing_crescent"),
-  first_quarter: msg("tonight_moon_phase_first_quarter"),
-  waxing_gibbous: msg("tonight_moon_phase_waxing_gibbous"),
-  full: msg("tonight_moon_phase_full"),
-  waning_gibbous: msg("tonight_moon_phase_waning_gibbous"),
-  last_quarter: msg("tonight_moon_phase_last_quarter"),
-  waning_crescent: msg("tonight_moon_phase_waning_crescent"),
-}
-
 /** The phases from New Moon up to Full Moon: the lit limb is on the right. */
 const WAXING: ReadonlySet<MoonPhaseName> = new Set(["new", "waxing_crescent", "first_quarter", "waxing_gibbous"])
-
-/** The library's Moon as the night visuals take it: a percentage, the phase's name, rise and set. */
-function moonTonight(moon: NightMoon_Serialize): MoonTonight {
-  return { illuminationPct: moon.illumination === null ? null : Math.round(moon.illumination * 100), phase: PHASE[moon.phase], rise: moon.riseUtc, set: moon.setUtc }
-}
 
 /** "Moon 40% Waxing gibbous · rises 21:40 CET · no moonset". */
 function moonText(m: Messages, moon: MoonTonight, timeZone: string): string {
@@ -295,7 +278,7 @@ export function HomeCalendar({ tonight, reason }: { tonight: string | null; reas
     return formatList(ids.map((id) => designations.get(id) ?? id))
   }
   const nights = data.nights.map((n: CalendarNight_Serialize): CalendarNight => {
-    const moon = moonTonight(n.moon)
+    const moon = moonOf(n.moon)
     return {
       night: n.night,
       moon,

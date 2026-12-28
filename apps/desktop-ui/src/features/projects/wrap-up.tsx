@@ -63,7 +63,7 @@ import { ActionButton } from "@/components/app/actions"
 import { BoxTable } from "@/components/app/box"
 import { DigestText, KeyValueList, PathText } from "@/components/app/data"
 import { ActionError, announce, Notice, TableSkeleton, toast } from "@/components/app/feedback"
-import { FileReview, FileTable } from "@/components/app/confirm-dialog"
+import { FileReview } from "@/components/app/confirm-dialog"
 import type { Action, Blocker, Column, FileRow, StepLink } from "@/components/app/contracts"
 import { SelectField } from "@/components/app/fields"
 import { readFailureMessage } from "@/components/app/run-result"
@@ -74,6 +74,7 @@ import { formatBytes, formatCount } from "@/lib/format"
 import { operationText } from "./apply-words"
 import type { Messages } from "@/lib/i18n"
 import { applyPreviewQuery, closeStatusQuery, invalidateProjectReads, isLocked, type ProjectHeader, projectWrite, wrapUpStatusQuery } from "./queries"
+import { keptNotice, movable, offerStatus, sessionFiles, trashRows } from "@/components/domain/archive-offer"
 import { pathText, reasonText } from "./words"
 import { pathKey } from "@/lib/native-path"
 
@@ -184,20 +185,6 @@ function loadingAction(m: Messages, id: string, label: string): Action {
 }
 
 /** The files a step left in place, each with why. */
-function KeptNotice({ kept }: { kept: { path: string; reason: string }[] }) {
-  const m = useMessages()
-  if (kept.length === 0) return null
-  const columns: Column<(typeof kept)[number]>[] = [
-    { id: "file", header: m.dialog_col_file(), cell: (r) => r.path, sortValue: (r) => r.path, rowHeader: true, truncate: true },
-    { id: "reason", header: m.dialog_col_status(), cell: (r) => r.reason, sortValue: (r) => r.reason, truncate: true },
-  ]
-  return (
-    <Notice tone="warning" title={m.wrapup_kept_in_place({ count: kept.length })}>
-      <BoxTable label={m.wrapup_kept_in_place({ count: kept.length })} rows={kept} columns={columns} getRowId={(r) => r.path} />
-    </Notice>
-  )
-}
-
 /** The files a Trash move settled, so the summary names them beside the ones kept. */
 function MovedNotice({ moved }: { moved: { path: string }[] }) {
   const m = useMessages()
@@ -488,19 +475,6 @@ function offerText(m: Messages, offer: TrashGroupOffer): string {
   return offer.group === "rejected_frames" ? m.wrapup_offer_rejected(args) : offer.group === "processing_files" ? m.wrapup_offer_processing(args) : m.wrapup_offer_duplicates(args)
 }
 
-function trashRows(m: Messages, group: TrashGroupOffer): FileRow[] {
-  return group.items.flatMap((item) =>
-    item.files.map((f): FileRow => ({
-      file: pathText(f),
-      from: pathText(f),
-      action: "trash",
-      size: item.files.length > 0 ? Math.round(item.sizeBytes / item.files.length) : 0,
-      // A duplicate names the copy it keeps (J27 S13).
-      status: item.kept ? { label: m.wrapup_keeps_copy({ name: pathText(item.kept) }) } : undefined,
-    })),
-  )
-}
-
 function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionView {
   const m = useMessages()
   const client = useQueryClient()
@@ -562,12 +536,12 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
                 </ul>
               </Notice>
             ) : null}
-            <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashRows(m, g).length, 0)) })}</p>
-            {chosen.length > 0 ? <FileReview groups={chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g), defaultOpen: true }))} /> : null}
+            <p>{m.wrapup_files_to_trash({ count: formatCount(chosen.reduce((n, g) => n + trashRows(m, g.items).length, 0)) })}</p>
+            {chosen.length > 0 ? <FileReview groups={chosen.map((g) => ({ label: groupLabel(m, g.group), rows: trashRows(m, g.items), defaultOpen: true }))} /> : null}
           </>
         )}
       </Reviewed>
-      <KeptNotice kept={refused} />
+      {keptNotice(m, refused)}
     </>
   )
   return {
@@ -576,7 +550,7 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
     result: (
       <>
         <MovedNotice moved={gone} />
-        <KeptNotice kept={left} />
+        {keptNotice(m, left)}
       </>
     ),
   }
@@ -585,12 +559,6 @@ function useTrashAction(header: ProjectHeader, enabled: boolean): WrapUpActionVi
 // ---------------------------------------------------------------------------
 // Archive (Close project…)
 // ---------------------------------------------------------------------------
-
-function offerStatus(m: Messages, offer: ArchiveSessionOffer): string {
-  if (offer.keptBy.length > 0) return m.wrapup_stays_used_by({ names: offer.keptBy.join(", ") })
-  if (offer.hold) return reasonText(m, offer.hold.code)
-  return m.wrapup_moves()
-}
 
 /** Why the review offers nothing (J12 S2); a refused destination is told by `refusal`. */
 function emptyText(m: Messages, reason: ArchiveEmptyReason, refusal: string | null): string {
@@ -605,8 +573,6 @@ function emptyText(m: Messages, reason: ArchiveEmptyReason, refusal: string | nu
       return m.wrapup_empty_none_movable({ kept: formatCount(reason.kept), held: formatCount(reason.held) })
   }
 }
-
-const movable = (s: ArchiveSessionOffer) => s.keptBy.length === 0 && s.hold === null && s.files.length > 0
 
 /** The destination's own refusal, in its words: another volume at its path, not writable, or its reason code. */
 function destinationReason(m: Messages, refusal: ItemReason, check: ArchiveDestinationCheck): string {
@@ -627,11 +593,6 @@ function destinationFacts(m: Messages, check: ArchiveDestinationCheck, needed: n
 }
 
 /** A kept-View link the archive repoints, with the file it points at. */
-/** A session's own files, from and to, opened under its row (STO-FR-06). */
-function sessionFiles(m: Messages, name: string, offer: ArchiveSessionOffer) {
-  return <FileTable label={m.wrapup_archive_session_files({ session: name })} rows={offer.files.map((f): FileRow => ({ file: pathText(f.from), from: pathText(f.from), to: pathText(f.to), action: "move", size: f.sizeBytes }))} />
-}
-
 interface LinkRow {
   link: KeptViewLink
   file: ArchiveFile
@@ -757,7 +718,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
     { id: "proposed", header: m.wrapup_link_proposed(), cell: (r) => pathText(r.file.to), sortValue: (r) => pathText(r.file.to), truncate: true },
   ]
   // The sessions that stay, each with why.
-  const staying = (review?.sessions ?? []).filter((s) => !movable(s) && s.files.length > 0).map((s) => ({ path: labelOf(m, sessions, s.sessionId), reason: offerStatus(m, s) }))
+  const staying = (review?.sessions ?? []).filter((s) => !movable(s) && s.files.length > 0).map((s) => ({ path: labelOf(m, sessions, s.sessionId), reason: offerStatus(m, s, (code) => reasonText(m, code)) }))
   const fields = (
     <>
       <SelectField
@@ -807,7 +768,7 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
               {data.emptyReason && data.emptyReason.kind !== "destination_refused" ? <Notice tone="warning" title={why ?? m.wrapup_nothing_to_archive()} /> : null}
               <p>{m.wrapup_files_to_archive({ count: formatCount(moves.length) })}</p>
               {links.length > 0 ? <BoxTable label={m.wrapup_link_updates()} rows={links} columns={linkColumns} getRowId={(r) => `${r.link.projectId}:${r.link.generation}:${r.link.seq}`} /> : null}
-              <KeptNotice kept={staying} />
+              {keptNotice(m, staying)}
             </>
           )}
         </Reviewed>
