@@ -137,7 +137,7 @@ const BANDS: [Band; 7] = [Band::L, Band::R, Band::G, Band::B, Band::Ha, Band::Si
 pub struct Curve {
     /// The separation required at full Moon, in [0, 180] degrees.
     distance_deg: f64,
-    /// The half width in days from full Moon, in [0.5, 30].
+    /// Days either side of full Moon, in [0.5, 30].
     width_days: f64,
 }
 

@@ -935,7 +935,7 @@ pub mod splash {
     pub enum StartupStage {
         /// The library is open; its window is being created.
         OpeningWindow,
-        /// The library window is loading the interface.
+        /// The library window is starting up.
         LoadingInterface,
         /// The interface has loaded and is drawing its first page.
         StartingInterface,
