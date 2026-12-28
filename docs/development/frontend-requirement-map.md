@@ -434,7 +434,7 @@ Each row below was GAP-V, TOKEN-GAP-V or UNCITED in the first map. VALIDATOR mea
 | PIX-FR-08 (067) | VALIDATOR | `src/features/review/threshold.test.ts` |
 | PIX-FR-12 (067) | VALIDATOR | `crates/platevault-core/tests/frame_display.rs` (`thumbnail_cached_by_sha_and_redecoded_on_change`: the thumbnail's `sha256` equals the frame digest, and a digest change decodes it again); `src/components/domain/frame-thumbnails.test.tsx` covers the states only |
 | PIX-FR-19 (067) | TEST-NEEDED | write the noise tests of PIX-AC-23 to PIX-AC-27 in `crates/platevault-pixels/tests/measure.rs` (the noise estimator is in `measure.rs`; `display.rs` has no noise test, and no test checks the PIX-FR-19 estimator properties; the golden file `crates/platevault-pixels/tests/golden/measure-v1.txt` pins one `background_noise` value only) |
-| PIX-FR-20 (067) | NOT-UI | 067-frame-review/spec.md:117: no SNR is built until a follow-up amendment |
+| PIX-FR-20 (067) | NOT-UI | 067-frame-review/spec.md: definition fixed 2026-12-28 (PIX-AC-43 to PIX-AC-47), nothing built yet |
 | PIX-FR-21 (067) | BACKEND-ONLY | 067-frame-review/spec.md:118: version of the method `platevault.stars` |
 | PIX-FR-22 (067) | TEST-NEEDED | write a case in `src/features/review/review-workspace.test.tsx` for the "undersampled" label below 2 px (no test or source file holds that word) |
 | PIX-FR-24 (067) | BACKEND-ONLY | 067-frame-review/spec.md:120: display-only debayer; validator `crates/platevault-pixels/tests/display.rs` |
