@@ -7941,7 +7941,7 @@
   "apply_sheet_mode_details": "Detalhes do modo",
   "apply_mode_details_symlinks": "Uma ferramenta que grava em um link altera o original. Não ocupa espaço.",
   "apply_mode_details_copies": "Os originais ficam intocados. Ocupa espaço; a View antiga fica até a troca.",
-  "apply_sheet_other_mode": "Pegada com {mode}",
+  "apply_sheet_other_mode": "Pegada se trocar para {mode}",
   "apply_sheet_unlinkable": "Colocados como cópias, não links ({n})",
   "apply_sheet_unsupported": "Não suportado pelo aplicativo",
   "apply_refusal_copies_title": "Não é possível aplicar no modo Links simbólicos",

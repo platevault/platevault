@@ -264,6 +264,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           />
         </Notice>
       ) : null}
+      {missing ? <Notice tone="warning" title={m.actions_blocked({ action: label })}>{missing}</Notice> : null}
       {startFailure ? <ActionError message={m.view_apply_not_started_reason({ reason: startFailure })} onRetry={() => void retry()} /> : null}
       {error ? <ActionError message={readFailureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}
       {shown?.blockers.some((b) => b.blocker === "symlinks_unavailable") ? (
@@ -386,6 +387,8 @@ function useBlockers(header: ProjectHeader, preview: ApplyPreview_Serialize | nu
   return (preview?.blockers ?? []).map((b) => sheetBlocker(m, b, (id) => labelOf(m, sessions, id), viewLink))
 }
 
+const hasFootprint = (f: ApplyPreview_Serialize["footprint"]) => f.frames > 0 || f.bytes > 0 || f.linked > 0
+
 function SheetBody({
   header,
   preview,
@@ -449,8 +452,13 @@ function SheetBody({
           { label: m.dialog_changes(), value: changeCount },
           { label: m.view_entries(), value: formatCount(preview.entries.length) },
           { label: m.apply_sheet_mode_details(), value: preview.mode === "symlinks" ? m.apply_mode_details_symlinks() : m.apply_mode_details_copies() },
-          { label: m.view_footprint(), value: footprintText(m, footprint) },
-          { label: m.apply_sheet_other_mode({ mode: modeText(m, preview.mode === "symlinks" ? "copies" : "symlinks") }), value: footprintText(m, preview.otherModeFootprint) },
+          // Nothing to place: both footprints would read 0 B, so neither row is shown.
+          ...(hasFootprint(footprint) || hasFootprint(preview.otherModeFootprint)
+            ? [
+                { label: m.view_footprint(), value: footprintText(m, footprint) },
+                { label: m.apply_sheet_other_mode({ mode: modeText(m, preview.mode === "symlinks" ? "copies" : "symlinks") }), value: footprintText(m, preview.otherModeFootprint) },
+              ]
+            : []),
           ...spaceItems(m, preview),
           ...reviewItems(m, preview),
           ...(unreviewed.length > 0 ? [{ label: m.project_previous_title(), value: m.apply_refused_previous({ count: unreviewed.length }) }] : []),
