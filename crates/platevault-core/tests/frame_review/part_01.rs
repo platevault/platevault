@@ -108,7 +108,7 @@ async fn frame_states_come_from_the_catalog_and_a_run_queues_only_frames_without
             assert_eq!(state.state, FrameStateKind::Cached, "frame {index}");
             assert_eq!(state.verification, Some(Verification::Current));
             assert!(state.measured_at.is_some());
-            assert_eq!(state.values.len(), 7);
+            assert_eq!(state.values.len(), 11);
             assert!(state.values.iter().all(|value| value.source == built_in()));
             assert_eq!(value(&state.values, MetricId::FittedStarCount).value, Some(2.0));
             first_records.insert(state.asset_id, state.measurement_id.unwrap());
@@ -656,7 +656,7 @@ async fn saturated_and_fitted_stars_disclose_their_basis_and_cutouts_refuse_chan
     assert_eq!(decoded.scaling, Scaling { zero: 32768.0, scale: 1.0 });
     assert_eq!(decoded.saturation.source, SaturationSource::TypeMaximum);
     assert_eq!(decoded.saturation.level, Some(65535.0));
-    assert_eq!(detail.state.values.len(), 7);
+    assert_eq!(detail.state.values.len(), 11);
     for value in &detail.state.values {
         assert_eq!(value.source, built_in(), "{value:?}");
         assert!(value.value.is_some() || value.reason.is_some(), "{value:?}");

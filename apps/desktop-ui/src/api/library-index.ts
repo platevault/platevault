@@ -9763,7 +9763,7 @@ export type MeasurementRun = {
 };
 
 /**  A built-in frame metric. */
-export type MetricId = "star_count" | "fitted_star_count" | "fwhm_median" | "eccentricity_median" | "hfr_median" | "background_median" | "background_noise";
+export type MetricId = "star_count" | "fitted_star_count" | "fwhm_median" | "eccentricity_median" | "hfr_median" | "background_median" | "background_noise" | "snr_mean_mrs" | "snr_sky" | "snr_noise" | "snr_signal";
 
 /**  Whether a metric carries a value. */
 export type MetricState = "measured" | "unavailable";
