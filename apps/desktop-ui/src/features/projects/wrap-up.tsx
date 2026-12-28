@@ -669,7 +669,8 @@ function useArchiveAction(header: ProjectHeader, status: WrapUpStatus, enabled: 
   const unavailable: Action["unavailable"] = !locations.data
     ? blocked(m.common_loading())
     : destinations.length === 0
-      ? blocked(m.wrapup_no_archive_location(), [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
+      ? // With the add-location overlay under the field, the blocker names no link: following it would close this dialog (F-19).
+        blocked(m.wrapup_no_archive_location(), AddLocation ? [] : [{ label: m.common_locations(), link: { to: "/settings/locations" } }])
       : chosen === ""
         ? blocked(m.wrapup_choose_destination())
         : !review

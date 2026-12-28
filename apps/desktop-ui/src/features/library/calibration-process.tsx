@@ -123,7 +123,7 @@ export function StackDialog({ process, kind, onClose }: { process: CalibrationPr
   // The tool and the folder are fields (FR-046); a tool that is still loading or not set up has no field to fix it in, so it stays standing.
   if (profileId === "") blockers.push({ field: "tool", label: m.calibration_stack_no_tool() })
   else if (check.isPending) blockers.push({ label: m.common_loading() })
-  else if (check.data?.executable !== "ready") blockers.push({ label: m.domain_stack_not_set_up({ name: tool?.name ?? "" }), link: { to: "/settings/applications" } })
+  else if (check.data?.executable !== "ready") blockers.push({ label: m.domain_stack_not_set_up({ name: tool?.name ?? "" }), ...(Locate ? {} : { link: { to: "/settings/applications" } }) })
   if (!folder) blockers.push({ field: "folder", label: m.calibration_stack_no_folder() })
   const choose: Action = {
     id: "stack-choose-folder",

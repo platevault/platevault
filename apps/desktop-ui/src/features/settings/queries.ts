@@ -15,6 +15,7 @@ import { data, libraryReads, type ActionResult, type NativePathWire, type ScanOp
 import { isConflict } from "@/components/app/run-result"
 import { componentsKey } from "@/lib/native-path"
 import { libraryKey, libraryQuery } from "@/api/query"
+export { sitesQuery } from "@/api/equipment"
 
 /** How many durable operations one Activity read lists per kind; the page names the rest it does not show. */
 export const ACTIVITY_PAGE = 200
@@ -64,7 +65,6 @@ export const workflowQuery = () => libraryQuery("workflowSettingsGet")
 export const libraryCriteriaQuery = () => libraryQuery("planningLibraryCriteria")
 export const namingQuery = () => libraryQuery("namingGet")
 export const lookupQuery = () => libraryQuery("lookupProviderGet")
-export const sitesQuery = () => libraryQuery("planningListSites")
 export const goalTemplatesQuery = () => libraryQuery("goalTemplateList")
 export const profilesQuery = () => libraryQuery("prepareProfiles")
 export const measurementRunsQuery = () => libraryQuery("pixListMeasurementRuns", 0, ACTIVITY_PAGE)
