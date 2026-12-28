@@ -14,7 +14,10 @@ import { resolve } from 'node:path';
 
 export default defineConfig({
   resolve: {
-    alias: { '@': resolve(__dirname, './src') },
+    alias: {
+      '@/bindings/library-index': resolve(__dirname, '../desktop-ui/src/api/library-index.ts'),
+      '@': resolve(__dirname, './src'),
+    },
   },
   define: {
     'import.meta.env.VITE_USE_MOCKS': JSON.stringify('true'),

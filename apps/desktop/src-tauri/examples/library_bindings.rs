@@ -3,7 +3,7 @@
 
 //! Writes the library-shell bindings over the committed file.
 //!
-//! `apps/desktop/src/bindings/library-index.ts` is generated from
+//! `apps/desktop-ui/src/api/library-index.ts` is generated from
 //! `desktop_shell::library_shell::library_specta_builder()`, the same
 //! `library_commands!` list `run` registers, and committed. This generator is
 //! the only writer: `task library-bindings` runs it alone, and `task
@@ -20,8 +20,10 @@ use specta_typescript::Typescript;
 fn main() {
     let committed_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
+        .join("..")
+        .join("desktop-ui")
         .join("src")
-        .join("bindings")
+        .join("api")
         .join("library-index.ts");
 
     desktop_shell::library_shell::library_specta_builder()

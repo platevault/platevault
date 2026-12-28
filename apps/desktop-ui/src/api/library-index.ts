@@ -2424,7 +2424,7 @@ export const commands = {
 	 *  Not now (`hidden`) or Show for several unknown FILTER values on a rig, in
 	 *  one transaction: all of them are written or none. Answers the Undo
 	 *  (063 FR-029) that puts the rig's hidden values back exactly, refused after
-	 *  any later hide or show on the rig; `None` when nothing changed.
+	 *  any later hide or show on the rig; `None` when no value was altered.
 	 * 
 	 *  # Errors
 	 *  `InvalidInput` for an empty value; `NotFound` for an unknown rig.
@@ -9796,7 +9796,7 @@ export type ModeIncompatible = {
 export type MoonAvoidanceCurve = {
 	/**  The separation required at full Moon, in [0, 180] degrees. */
 	distanceDeg: number | null,
-	/**  The half width in days from full Moon, in [0.5, 30]. */
+	/**  Days either side of full Moon, in [0.5, 30]. */
 	widthDays: number | null,
 };
 
@@ -11050,7 +11050,7 @@ export type PlanMoonAvoidance = {
 export type PlanMoonCurve = {
 	/**  The separation required at full Moon, in [0, 180] degrees. */
 	distanceDeg: number,
-	/**  The half width in days from full Moon, in [0.5, 30]. */
+	/**  Days either side of full Moon, in [0.5, 30]. */
 	widthDays: number,
 };
 
@@ -14420,7 +14420,7 @@ export type StarWarning = "saturated" | "masked_samples_excluded" | "near_edge" 
 export type StartupStage = 
 /**  The library is open; its window is being created. */
 "opening_window" | 
-/**  The library window is loading the interface. */
+/**  The library window is starting up. */
 "loading_interface" | 
 /**  The interface has loaded and is drawing its first page. */
 "starting_interface";

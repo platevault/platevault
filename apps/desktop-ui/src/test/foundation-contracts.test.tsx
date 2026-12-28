@@ -140,6 +140,7 @@ describe("frontend foundation contracts", () => {
     }
     expect(await lintText('import * as legacy from "../../../../desktop/src/bindings/index"', "src/features/library/page.tsx")).toContain("composition/imports")
     expect(await lintText('import { mockIPC } from "@tauri-apps/api/mocks"', "src/features/library/page.tsx")).toContain("composition/imports")
-    expect(await lintText('import * as generated from "../../../desktop/src/bindings/library-index"', "src/api/ipc.ts")).toEqual([])
+    expect(await lintText('import * as generated from "./library-index"', "src/api/ipc.ts")).toEqual([])
+    expect(await lintText('import * as generated from "@/api/library-index"', "src/features/library/page.tsx")).toContain("composition/imports")
   }, 30_000)
 })

@@ -19,7 +19,7 @@ import type {
   PlanCriteriaOverride,
   PlanCriteriaValues,
   ProjectPlanCriteria,
-} from './library-index';
+} from '@/bindings/library-index';
 
 const curve = { distanceDeg: 110, widthDays: 10 };
 const moon = { L: curve, R: curve, G: curve, B: curve, Ha: curve, SII: curve, OIII: curve };

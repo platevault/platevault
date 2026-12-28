@@ -9,6 +9,7 @@
     "types": ["vite/client"],
     "baseUrl": ".",
     "paths": {
+      "@/bindings/library-index": ["../desktop-ui/src/api/library-index.ts"],
       "@/*": ["./src/*"]
     }
   },

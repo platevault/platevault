@@ -242,6 +242,7 @@ jobs:
               # `contracts-drift` job does not regenerate the bindings, so a
               # hand edit would pass it.
               - 'apps/desktop/src/bindings/**'
+              - 'apps/desktop-ui/src/api/library-index.ts'
             # What can change a generated artifact: the `rust` patterns minus the
             # test directories, plus the inputs of the declaration generators
             # (`task check-generated` reads specs/*/contracts and
@@ -255,6 +256,7 @@ jobs:
               - '**/*.rs'
               - 'assets/seed/**'
               - 'apps/desktop/src/bindings/**'
+              - 'apps/desktop-ui/src/api/library-index.ts'
               - 'specs/*/contracts/**'
               - 'packages/contracts/**'
               - '!tests/**'
@@ -386,6 +388,7 @@ jobs:
               - '!**/*.rs'
               - '!assets/seed/**'
               - '!apps/desktop/src/bindings/**'
+              - '!apps/desktop-ui/src/api/library-index.ts'
               - '!apps/desktop/src/**'
               - '!apps/desktop-ui/**'
               - '!apps/desktop/public/**'
