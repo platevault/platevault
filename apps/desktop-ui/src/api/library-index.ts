@@ -9763,7 +9763,15 @@ export type MeasurementRun = {
 };
 
 /**  A built-in frame metric. */
-export type MetricId = "star_count" | "fitted_star_count" | "fwhm_median" | "eccentricity_median" | "hfr_median" | "background_median" | "background_noise" | "snr_mean_mrs" | "snr_sky" | "snr_noise" | "snr_signal";
+export type MetricId = "star_count" | "fitted_star_count" | "fwhm_median" | "eccentricity_median" | "hfr_median" | "background_median" | "background_noise" | 
+/**  Whole-image SNR `snr_mean_mrs` (PIX-FR-20), dimensionless. Unavailable with the invalid reason when the definition does not hold. */
+"snr_mean_mrs" | 
+/**  The SNR's sky: median of all valid samples, in plane units. */
+"snr_sky" | 
+/**  The SNR's noise `N_mrs`, in plane units. */
+"snr_noise" | 
+/**  The SNR's signal: mean minus sky, in plane units. */
+"snr_signal";
 
 /**  Whether a metric carries a value. */
 export type MetricState = "measured" | "unavailable";
