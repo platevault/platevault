@@ -3044,6 +3044,8 @@
   "equipment_error_microns": "Informe um tamanho em µm, acima de 0",
   "equipment_error_mm": "Informe um comprimento em mm, acima de 0",
   "equipment_error_pick_camera": "Escolha uma câmera do seu equipamento",
+  "equipment_unlinked_rig": "O rig {rig} foi salvo com nomes sem registro de equipamento: {parts}. Escolha uma câmera e um telescópio salvos.",
+  "equipment_unlinked_rig_pick": "Escolher equipamento",
   "equipment_error_pick_telescope": "Escolha um telescópio do seu equipamento",
   "equipment_add_camera_first": "Ainda não há câmeras. Adicione uma em Ajustes › Equipamento e escolha aqui.",
   "equipment_add_telescope_first": "Ainda não há telescópios. Adicione um em Ajustes › Equipamento e escolha aqui.",
