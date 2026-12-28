@@ -216,7 +216,7 @@ async fn write_library_moon(
 
 /// The library row, or the registry defaults at revision 0 when none is
 /// recorded.
-async fn read_library_moon(conn: &mut SqliteConnection) -> Result<LibraryMoonSettings> {
+pub async fn read_library_moon(conn: &mut SqliteConnection) -> Result<LibraryMoonSettings> {
     let row: Option<(String, i64)> =
         sqlx::query_as("SELECT settings, revision FROM library_moon_settings WHERE id = 1")
             .fetch_optional(&mut *conn)
