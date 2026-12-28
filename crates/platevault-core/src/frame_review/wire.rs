@@ -145,7 +145,8 @@ pub(super) fn outcome(measurement: Measurement, method: &MeasurementMethod) -> M
     }
 }
 
-/// The seven frame metrics, each measured or unavailable with its reason.
+/// The frame metrics and the whole-image SNR parts, each measured or
+/// unavailable with its reason.
 #[allow(clippy::cast_precision_loss)] // Star counts stay far below 2^53.
 pub(super) fn metrics(frame: &FrameMeasurement, method: &MeasurementMethod) -> Vec<MetricValue> {
     let metric = |id, units, value: Option<f64>, reason: &str| match value {
@@ -197,7 +198,59 @@ pub(super) fn metrics(frame: &FrameMeasurement, method: &MeasurementMethod) -> V
     values.push(metric(MetricId::BackgroundMedian, units, frame.background_median, reason));
     let noise_reason = frame.noise_reason().unwrap_or(reason);
     values.push(metric(MetricId::BackgroundNoise, units, frame.background_noise, noise_reason));
+    push_snr(&mut values, frame, units, reason, method);
     values
+}
+
+/// The whole-image SNR and its parts (PIX-FR-20). The parts are stored even
+/// when the number is invalid; an invalid frame stores `snr_mean_mrs` as
+/// unavailable with the reason code (`snr_valid = false`).
+fn push_snr(
+    values: &mut Vec<MetricValue>,
+    frame: &FrameMeasurement,
+    units: Units,
+    no_value_reason: &str,
+    method: &MeasurementMethod,
+) {
+    let Some(snr) = frame.whole_image_snr else {
+        for (id, unit) in [
+            (MetricId::SnrMeanMrs, Units::Dimensionless),
+            (MetricId::SnrSky, units),
+            (MetricId::SnrNoise, units),
+            (MetricId::SnrSignal, units),
+        ] {
+            values.push(MetricValue::unavailable(id, unit, no_value_reason, method));
+        }
+        return;
+    };
+    values.push(match snr.invalid {
+        None => MetricValue::measured(
+            MetricId::SnrMeanMrs,
+            Units::Dimensionless,
+            snr.snr_mean_mrs,
+            method,
+        ),
+        Some(why) => MetricValue::unavailable(
+            MetricId::SnrMeanMrs,
+            Units::Dimensionless,
+            snr_reason(why),
+            method,
+        ),
+    });
+    values.push(MetricValue::measured(MetricId::SnrSky, units, snr.sky, method));
+    values.push(MetricValue::measured(MetricId::SnrNoise, units, snr.noise, method));
+    values.push(MetricValue::measured(MetricId::SnrSignal, units, snr.signal, method));
+}
+
+const fn snr_reason(why: subframe_metrics::SnrInvalid) -> &'static str {
+    match why {
+        subframe_metrics::SnrInvalid::CorrelatedNoise => reasons::SNR_CORRELATED_NOISE,
+        subframe_metrics::SnrInvalid::StrongGradient => reasons::SNR_STRONG_GRADIENT,
+        subframe_metrics::SnrInvalid::NoSignal => reasons::SNR_NO_SIGNAL,
+        subframe_metrics::SnrInvalid::TrailOrBrightArtefact => {
+            reasons::SNR_TRAIL_OR_BRIGHT_ARTEFACT
+        }
+    }
 }
 
 pub(super) fn star_record(star: &measure::Star) -> StarRecord {

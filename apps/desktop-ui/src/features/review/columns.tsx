@@ -9,6 +9,7 @@
 import type { Availability, ImportedValue, MetricId, MetricValue, ReviewFrame_Serialize, ThumbnailState_Serialize } from "@/api/ipc"
 import type { Column } from "@/components/app/contracts"
 import { failureMessage } from "@/components/app/run-result"
+import { UnknownValue } from "@/components/app/feedback"
 import { StatusBadge } from "@/components/app/status"
 import { NoteMarker } from "@/components/app/tips"
 import { useMessages } from "@/app/preferences"
@@ -20,7 +21,7 @@ import { pathText } from "@/lib/path-text"
 type Frame = ReviewFrame_Serialize
 
 /** The metrics the table shows and the plots draw, in order. */
-export const FRAME_METRICS: readonly MetricId[] = ["fwhm_median", "hfr_median", "eccentricity_median", "star_count", "background_median", "background_noise"]
+export const FRAME_METRICS: readonly MetricId[] = ["fwhm_median", "hfr_median", "eccentricity_median", "star_count", "background_median", "background_noise", "snr_mean_mrs"]
 
 export function metricLabel(m: Messages, metric: MetricId): string {
   switch (metric) {
@@ -37,6 +38,14 @@ export function metricLabel(m: Messages, metric: MetricId): string {
       return m.measure_metric_background()
     case "background_noise":
       return m.measure_metric_noise()
+    case "snr_mean_mrs":
+      return m.measure_metric_snr()
+    case "snr_sky":
+      return m.review_snr_sky()
+    case "snr_noise":
+      return m.review_snr_noise()
+    case "snr_signal":
+      return m.review_snr_signal()
   }
 }
 
@@ -159,6 +168,60 @@ function metricColumn(m: Messages, metric: MetricId): Column<Frame> {
   }
 }
 
+/** Why a frame has no SNR number, in words: the stored reason code, or null when it is not an SNR reason. */
+export function snrReasonWord(m: Messages, reason: string | null): string | null {
+  switch (reason) {
+    case "snr_correlated_noise":
+      return m.review_snr_reason_correlated_noise()
+    case "snr_strong_gradient":
+      return m.review_snr_reason_strong_gradient()
+    case "snr_no_signal":
+      return m.review_snr_reason_no_signal()
+    case "snr_trail_or_bright_artefact":
+      return m.review_snr_reason_trail_or_bright_artefact()
+    default:
+      return null
+  }
+}
+
+/** The SNR's three parts in words, "signal 84 over sky 1790, noise 117 (MRS)" (PIX-AC-45); null unless all three are measured. */
+export function snrParts(m: Messages, frame: Frame): string | null {
+  const signal = metricOf(frame, "snr_signal")
+  const sky = metricOf(frame, "snr_sky")
+  const noise = metricOf(frame, "snr_noise")
+  if (!signal || !sky || !noise) return null
+  const text = (v: MetricValue) => formatMetric(m, v.value!, v.units)
+  return m.review_snr_parts({ signal: text(signal), sky: text(sky), noise: text(noise) })
+}
+
+/**
+ * The whole-image SNR cell (PIX-FR-20): the number with its three parts beside it, never a bare number. A frame
+ * the definition does not hold for is greyed with the reason and shows no number.
+ */
+function snrColumn(m: Messages): Column<Frame> {
+  return {
+    id: "snr_mean_mrs",
+    header: metricLabel(m, "snr_mean_mrs"),
+    align: "right",
+    sortValue: (f) => metricOf(f, "snr_mean_mrs")?.value ?? null,
+    cell: (f) => {
+      const value = metricOf(f, "snr_mean_mrs")
+      if (!value) {
+        const why = snrReasonWord(m, f.state.values.find((v) => v.metric === "snr_mean_mrs")?.reason ?? null)
+        if (why) return <span data-snr-invalid><UnknownValue label={why} /></span>
+        return f.state.state === "cached" ? "–" : measurementWord(m, f)
+      }
+      const parts = snrParts(m, f)
+      return (
+        <>
+          {metricText(m, value)}
+          {parts ? <small data-snr-parts> {parts}</small> : null}
+        </>
+      )
+    },
+  }
+}
+
 /** The ① beside a measured value: its source, method, basis and time (PIX-FR-02, J22 S2). */
 function ValueNote({ frame, value, label }: { frame: Frame; value: MetricValue; label: string }) {
   const m = useMessages()
@@ -256,7 +319,7 @@ export function frameColumns(m: Messages, saving: ReadonlySet<string> = NONE_SAV
     },
     { id: "quality", header: m.review_col_quality(), sortValue: (f) => qualityWord(m, f, true), cell: (f) => <QualityLabel frame={f} short saving={saving.has(f.asset.id)} /> },
     measurementColumn(m),
-    ...FRAME_METRICS.map((metric) => metricColumn(m, metric)),
+    ...FRAME_METRICS.map((metric) => (metric === "snr_mean_mrs" ? snrColumn(m) : metricColumn(m, metric))),
     importedFwhmColumn(m),
   ]
 }

@@ -167,6 +167,11 @@ pub mod reasons {
     pub const NO_FITTED_STARS: &str = "no_fitted_stars";
     /// On a measured star count: more candidates were found than were kept, so the count is a floor.
     pub const STARS_CAPPED: &str = "stars_capped";
+    /// `snr_mean_mrs` invalid reasons (PIX-FR-20, PIX-AC-45 to PIX-AC-47).
+    pub const SNR_CORRELATED_NOISE: &str = "snr_correlated_noise";
+    pub const SNR_STRONG_GRADIENT: &str = "snr_strong_gradient";
+    pub const SNR_NO_SIGNAL: &str = "snr_no_signal";
+    pub const SNR_TRAIL_OR_BRIGHT_ARTEFACT: &str = "snr_trail_or_bright_artefact";
     pub const CFA_STAR_METRICS_UNQUALIFIED: &str = "cfa_star_metrics_unqualified";
     pub const MULTICHANNEL_UNQUALIFIED: &str = "multichannel_unqualified";
     pub const UNSUPPORTED_FORMAT: &str = "unsupported_format";
@@ -345,6 +350,14 @@ pub enum MetricId {
     HfrMedian,
     BackgroundMedian,
     BackgroundNoise,
+    /// Whole-image SNR `snr_mean_mrs` (PIX-FR-20), dimensionless. Unavailable with the invalid reason when the definition does not hold.
+    SnrMeanMrs,
+    /// The SNR's sky: median of all valid samples, in plane units.
+    SnrSky,
+    /// The SNR's noise `N_mrs`, in plane units.
+    SnrNoise,
+    /// The SNR's signal: mean minus sky, in plane units.
+    SnrSignal,
 }
 
 impl MetricId {
@@ -359,6 +372,10 @@ impl MetricId {
             Self::HfrMedian => "HFR (half-flux radius)",
             Self::BackgroundMedian => "Background median",
             Self::BackgroundNoise => "Background noise",
+            Self::SnrMeanMrs => "SNR (mean, MRS)",
+            Self::SnrSky => "SNR sky",
+            Self::SnrNoise => "SNR noise (MRS)",
+            Self::SnrSignal => "SNR signal",
         }
     }
 }

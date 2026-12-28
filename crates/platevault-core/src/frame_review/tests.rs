@@ -265,3 +265,69 @@ fn a_capped_star_count_is_marked_and_a_complete_one_is_not() {
     assert_eq!(reason(true, MetricId::FittedStarCount), None);
     assert_eq!(reason(false, MetricId::StarCount), None);
 }
+
+fn snr_frame(snr: Option<subframe_metrics::WholeImageSnr>) -> FrameMeasurement {
+    FrameMeasurement {
+        plane: 0,
+        units: measure::PlaneUnits::Dn,
+        background_median: Some(100.0),
+        background_noise: Some(2.0),
+        phase_noise: None,
+        whole_image_snr: snr,
+        masks: px::MaskCounts::default(),
+        star_metrics: StarMetrics::Unavailable {
+            reason: subframe_metrics::REASON_NO_VALID_SAMPLES,
+        },
+        stars: Vec::new(),
+        truncated: false,
+    }
+}
+
+/// PIX-AC-45: the three parts are stored with the number, in the plane's
+/// units, and an invalid frame keeps its parts but has no number.
+#[test]
+fn snr_parts_are_stored_and_an_invalid_flag_removes_only_the_number() {
+    use subframe_metrics::{SnrInvalid, WholeImageSnr};
+    let method = MeasurementMethod::new(METHOD.name, METHOD.version);
+    let parts = |invalid| WholeImageSnr {
+        sky: 1790.0,
+        noise: 117.0,
+        signal: 84.0,
+        snr_mean_mrs: 0.72,
+        invalid,
+    };
+    let get = |frame: &FrameMeasurement, id| {
+        wire::metrics(frame, &method).into_iter().find(|v| v.metric == id).unwrap()
+    };
+
+    let valid = snr_frame(Some(parts(None)));
+    let number = get(&valid, MetricId::SnrMeanMrs);
+    assert_eq!(
+        (number.state, number.value, number.units),
+        (platevault_model::MetricState::Measured, Some(0.72), Units::Dimensionless)
+    );
+    assert_eq!(get(&valid, MetricId::SnrSky).value, Some(1790.0));
+    assert_eq!(get(&valid, MetricId::SnrNoise).value, Some(117.0));
+    let signal = get(&valid, MetricId::SnrSignal);
+    assert_eq!((signal.value, signal.units), (Some(84.0), Units::Dn));
+
+    for (why, code) in [
+        (SnrInvalid::CorrelatedNoise, reasons::SNR_CORRELATED_NOISE),
+        (SnrInvalid::StrongGradient, reasons::SNR_STRONG_GRADIENT),
+        (SnrInvalid::NoSignal, reasons::SNR_NO_SIGNAL),
+        (SnrInvalid::TrailOrBrightArtefact, reasons::SNR_TRAIL_OR_BRIGHT_ARTEFACT),
+    ] {
+        let frame = snr_frame(Some(parts(Some(why))));
+        let number = get(&frame, MetricId::SnrMeanMrs);
+        assert_eq!(
+            (number.state, number.value, number.reason.as_deref()),
+            (platevault_model::MetricState::Unavailable, None, Some(code))
+        );
+        assert_eq!(get(&frame, MetricId::SnrSignal).value, Some(84.0), "{code} keeps its parts");
+    }
+
+    let none = snr_frame(None);
+    for id in [MetricId::SnrMeanMrs, MetricId::SnrSky, MetricId::SnrNoise, MetricId::SnrSignal] {
+        assert_eq!(get(&none, id).state, platevault_model::MetricState::Unavailable);
+    }
+}
