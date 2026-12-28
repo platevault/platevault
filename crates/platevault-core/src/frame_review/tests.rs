@@ -242,6 +242,7 @@ fn a_capped_star_count_is_marked_and_a_complete_one_is_not() {
         background_median: Some(100.0),
         background_noise: Some(2.0),
         phase_noise: None,
+        whole_image_snr: None,
         masks: px::MaskCounts::default(),
         star_metrics: StarMetrics::Measured {
             star_count: 2000,

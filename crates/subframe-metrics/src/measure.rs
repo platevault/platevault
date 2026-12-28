@@ -12,6 +12,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::psf::{Gaussian, Shape};
+use crate::snr::{whole_image_snr, WholeImageSnr};
 use crate::stars::{detect, measure_star};
 use crate::stats::mask_counts;
 use crate::stats::{clipped_median, median, pair_noise, valid_values, Background};
@@ -229,6 +230,9 @@ pub struct FrameMeasurement {
     /// Noise of each phase `(y % 2) * 2 + x % 2` of a 2x2 mosaic; the frame
     /// noise is their median. `None` for a mono plane.
     pub phase_noise: Option<[f64; 4]>,
+    /// Whole-image SNR and its parts (PIX-FR-20); `None` for a plane with no
+    /// valid sample, no noise, or a side under 16 samples.
+    pub whole_image_snr: Option<WholeImageSnr>,
     /// Counts of masked samples.
     pub masks: MaskCounts,
     /// Frame star metrics.
@@ -291,6 +295,7 @@ pub fn measure<S: Samples>(
     check_canceled(canceled)?;
     let noise = level.and_then(|_| pair_noise(plane, params));
     check_canceled(canceled)?;
+    let whole_image_snr = whole_image_snr(plane, canceled)?;
     // Detection treats a plane without a noise estimate as noiseless.
     let background =
         level.map(|median| Background { median, noise: noise.map_or(0.0, |noise| noise.frame) });
@@ -300,6 +305,7 @@ pub fn measure<S: Samples>(
         background_median: background.map(|background| background.median),
         background_noise: noise.map(|noise| noise.frame),
         phase_noise: noise.and_then(|noise| noise.phases),
+        whole_image_snr,
         masks,
         star_metrics: StarMetrics::Unavailable { reason: REASON_NO_VALID_SAMPLES },
         stars: Vec::new(),
