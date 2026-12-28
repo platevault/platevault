@@ -334,6 +334,23 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// The capture metadata the Target match reads: the effective values, with
+    /// the observed OBJECT standing in when the effective one is blank (a Dwarf
+    /// frame whose catalog record names the object but whose effective copy
+    /// does not).
+    ///
+    /// shortcut: a correction that deliberately cleared OBJECT is overridden
+    /// here; upgrade by recording the clear as an explicit correction value.
+    #[must_use]
+    pub fn target_frame(&self) -> CaptureMetadata {
+        let mut frame = self.effective.clone();
+        let blank = |o: &Option<String>| o.as_deref().is_none_or(|v| v.trim().is_empty());
+        if blank(&frame.object) && !blank(&self.observed.object) {
+            frame.object.clone_from(&self.observed.object);
+        }
+        frame
+    }
+
     #[must_use]
     pub fn applicable_quality(&self) -> ApplicableQuality {
         if self.quality != Quality::Unreviewed

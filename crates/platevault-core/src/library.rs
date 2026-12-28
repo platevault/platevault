@@ -840,7 +840,7 @@ impl Library {
     /// Returns `NotFound` or catalog read errors; never measures or modifies sources.
     pub async fn session(&self, id: Uuid) -> Result<LibrarySession, LibraryError> {
         let detail = self.catalog.session(id).await?;
-        let frames = detail.assets.iter().map(|asset| asset.effective.clone()).collect::<Vec<_>>();
+        let frames = detail.assets.iter().map(crate::Asset::target_frame).collect::<Vec<_>>();
         let saved = self.saved_targets().await?;
         let confirmed = detail
             .associations

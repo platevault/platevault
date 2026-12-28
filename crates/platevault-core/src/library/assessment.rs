@@ -127,7 +127,7 @@ impl Library {
             .filter_map(|member| {
                 detail.assets.iter().find(|asset| member.copies.contains(&asset.id))
             })
-            .map(|asset| asset.effective.clone())
+            .map(crate::Asset::target_frame)
             .collect::<Vec<_>>();
         let assessments = self.targets.candidates_for_frames(&frames, saved);
         // Only the library's own Targets associate or ask for a review; seed
