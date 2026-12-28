@@ -345,6 +345,10 @@ describe("Wrap up Archive dialog", { timeout: TEST_MS }, () => {
     const add = await within(dialog).findByRole("button", { name: new RegExp(`^${m.storage_add_location()}`) })
     expect(within(dialog).getByRole("combobox", { name: m.wrapup_destination() })).toBeDisabled()
     expect(within(dialog).getByText(m.wrapup_no_archive_location())).toBeInTheDocument()
+    // The Archive blocker names no Locations link: following it would close this dialog, and the overlay sits under the field.
+    await userEvent.setup().hover(archiveButton())
+    await waitFor(() => expect(document.querySelector("[data-preview]")).toHaveTextContent(m.wrapup_no_archive_location()))
+    expect(screen.queryByRole("link", { name: m.common_locations() })).not.toBeInTheDocument()
     await userEvent.setup().click(add)
     expect(await screen.findByRole("dialog", { name: m.storage_add_location() })).toBeInTheDocument()
     expect(dialog).toBeInTheDocument()

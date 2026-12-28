@@ -19,7 +19,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { Telescope } from "lucide-react"
 import { useEffect } from "react"
 import { type GoalGap, type NoWindowReason, type ObservingWindow_Serialize, type SubjectPlanning_Serialize } from "@/api/ipc"
-import { libraryQuery } from "@/api/query"
+import { sitesQuery } from "@/api/equipment"
 import { useAddPrerequisite } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import { ActionButton } from "@/components/app/actions"
@@ -98,7 +98,7 @@ function usePlanningSection(header: ProjectHeader): DetailSection {
 
 function PlanningBox({ header, state, siteId, onPick }: { header: ProjectHeader; state: ProjectPlanningState; siteId: string | null; onPick: (site: string | null) => void }) {
   const m = useMessages()
-  const sites = useQuery(libraryQuery("planningListSites"))
+  const sites = useQuery(sitesQuery())
   const navigate = useNavigate()
   const AddSite = useAddPrerequisite("site")
   const manage = () => void navigate({ to: "/settings/sites" })

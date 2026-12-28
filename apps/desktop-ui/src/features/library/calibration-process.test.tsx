@@ -12,6 +12,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { createQueryClient } from "@/api/query"
+import { type AddPrerequisiteControls, AddPrerequisiteProvider } from "@/app/add-prerequisite"
 import { m } from "@/lib/i18n"
 import { routeSearch } from "@/lib/route-contract"
 import { CalibrationPage } from "./calibration-page"
@@ -54,7 +55,7 @@ interface Call {
   args: Record<string, unknown>
 }
 
-function open(row: unknown, calls: Call[], readyTools: string[] = [PIX], entry = "/calibration", rows: unknown[] = [row]) {
+function open(row: unknown, calls: Call[], readyTools: string[] = [PIX], entry = "/calibration", rows: unknown[] = [row], controls: AddPrerequisiteControls | null = null) {
   mockIPC((command, args) => {
     const fields = (args ?? {}) as Record<string, unknown>
     if (command === "plugin:event|listen") return fields.handler
@@ -73,11 +74,9 @@ function open(row: unknown, calls: Call[], readyTools: string[] = [PIX], entry =
   const root = createRootRoute()
   const route = createRoute({ getParentRoute: () => root, path: "/calibration", component: CalibrationPage, validateSearch: routeSearch("/calibration") })
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [entry] }) })
-  render(
-    <QueryClientProvider client={createQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  )
+  const app = <RouterProvider router={router} />
+  render(<QueryClientProvider client={createQueryClient()}>{controls ? <AddPrerequisiteProvider controls={controls}>{app}</AddPrerequisiteProvider> : app}</QueryClientProvider>)
+  return router
 }
 
 const blocked = (button: HTMLElement) => button.getAttribute("aria-disabled") === "true" || button.hasAttribute("disabled")
@@ -126,6 +125,25 @@ describe("Process rows", () => {
     const link = await screen.findByRole("link", { name: m.domain_stack_not_set_up({ name: "Siril" }) })
     expect(link.getAttribute("href")).toContain("/settings/applications")
     await userEvent.click(stack)
+    expect(calls).toEqual([])
+  })
+
+  it("with the shell's Locate overlay, names no Settings link that would close the Stack dialog (F-19)", async () => {
+    const calls: Call[] = []
+    // Stand-ins for the shell's overlays (the Settings forms are another area): only the Locate one is reached here.
+    const none = () => null
+    const controls: AddPrerequisiteControls = { camera: none, location: none, site: none, filter: none, reconnect: none, application: ({ name }) => <button type="button">{m.settings_locate_named({ name })}</button> }
+    const router = open(toStack, calls, [PIX], "/calibration", [toStack], controls)
+    await rawSets()
+    const dialog = await stackDialog("Siril")
+    await userEvent.click(within(dialog).getByRole("button", { name: `${m.import_choose_folder_title()}…` }))
+    const stack = within(dialog).getByRole("button", { name: m.verb_stack() })
+    await waitFor(() => expect(blocked(stack)).toBe(true))
+    expect(await within(dialog).findByRole("button", { name: new RegExp(`^${m.settings_locate_named({ name: "Siril" })}`) })).toBeInTheDocument()
+    await userEvent.hover(stack)
+    expect(await screen.findByText(m.domain_stack_not_set_up({ name: "Siril" }))).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: m.domain_stack_not_set_up({ name: "Siril" }) })).not.toBeInTheDocument()
+    expect(router.state.location.pathname).toBe("/calibration")
     expect(calls).toEqual([])
   })
 

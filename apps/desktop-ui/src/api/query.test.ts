@@ -1,7 +1,8 @@
-import { MutationObserver, onlineManager, QueryObserver } from "@tanstack/react-query"
+import { focusManager, MutationObserver, onlineManager, QueryObserver } from "@tanstack/react-query"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { data, library } from "./ipc"
+import { equipmentQuery, sitesQuery } from "./equipment"
 import { createQueryClient, libraryKey, libraryQuery } from "./query"
 
 afterEach(() => {
@@ -70,5 +71,54 @@ describe("libraryKey", () => {
     expect(invalidated(libraryKey("libraryScanStatus", "op-1"))).toBe(true)
     expect(invalidated(libraryKey("libraryScanStatus", "op-2"))).toBe(true)
     expect(invalidated(libraryKey("libraryListLocations"))).toBe(false)
+  })
+})
+
+describe("rig and site reads", () => {
+  it("read again when the window comes back to the front, so an open dialog sees what was saved outside the app", async () => {
+    const reads: string[] = []
+    mockIPC((command) => {
+      reads.push(command)
+      return []
+    })
+    const client = createQueryClient()
+    client.mount()
+    const observers = [new QueryObserver(client, equipmentQuery()), new QueryObserver(client, sitesQuery())]
+    const unsubscribe = observers.map((observer) => observer.subscribe(() => {}))
+    try {
+      // Settled, so the focus read is a new read and not the first one still in flight.
+      await vi.waitFor(() => expect(observers.map((o) => o.getCurrentResult().isFetching)).toEqual([false, false]))
+      expect(reads).toHaveLength(2)
+
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await vi.waitFor(() => expect(reads).toHaveLength(4))
+      expect(reads.slice(2).sort()).toEqual(["library_list_equipment", "planning_list_sites"])
+    } finally {
+      unsubscribe.forEach((stop) => stop())
+      client.unmount()
+    }
+  })
+
+  it("leaves every other read alone on focus", async () => {
+    let reads = 0
+    mockIPC(() => {
+      reads += 1
+      return []
+    })
+    const client = createQueryClient()
+    client.mount()
+    const observer = new QueryObserver(client, libraryQuery("libraryListLocations"))
+    const stop = observer.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(observer.getCurrentResult().isSuccess).toBe(true))
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(reads).toBe(1)
+    } finally {
+      stop()
+      client.unmount()
+    }
   })
 })
