@@ -17,7 +17,6 @@
 //! Target's position. Targets without a window tonight are left out.
 //! Read-only.
 
-use crate::goal_grades::PLANNED_MODEL;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -35,9 +34,9 @@ use crate::planning::{self, NightContext};
 use crate::targets_list::library_band_curves;
 use crate::{
     Band, DarknessWindow, EffectivePlanCriteria, GoalProgress, LibraryError, LibraryPlanCriteria,
-    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MyTargetMarks, NightMoon, NightMoonLimit,
-    ObservingSite, ObservingWindow, PlanCriteriaValues, Project, ProjectBadge, Revision,
-    RigSelection, SiteBasis, TargetRecord, WindowQuery,
+    MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MoonPenaltySettings, MyTargetMarks,
+    NightMoon, NightMoonLimit, ObservingSite, ObservingWindow, PlanCriteriaValues, Project,
+    ProjectBadge, Revision, RigSelection, SiteBasis, TargetRecord, WindowQuery,
 };
 
 time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
@@ -149,6 +148,7 @@ struct ReadyInputs {
     records: Vec<TargetRecord>,
     goals: Vec<UnfinishedGoal>,
     avoidance: MoonAvoidance,
+    moon: MoonPenaltySettings,
     curves: Vec<(Band, MoonAvoidanceCurve)>,
 }
 
@@ -173,6 +173,7 @@ async fn tonight_inputs(snapshot: &mut ReadSnapshot) -> Result<TonightInputs, Li
     // The saved library Moon curves, not the workflow settings' copy: a save
     // of the library criteria writes only the library row.
     let avoidance = snapshot.library_plan_criteria().await?.criteria.moon;
+    let moon = snapshot.library_moon_settings().await?.settings;
     let curves = library_band_curves(&avoidance);
     Ok(TonightInputs::Ready(Box::new(ReadyInputs {
         site,
@@ -181,6 +182,7 @@ async fn tonight_inputs(snapshot: &mut ReadSnapshot) -> Result<TonightInputs, Li
         records,
         goals,
         avoidance,
+        moon,
         curves,
     })))
 }
@@ -204,10 +206,11 @@ async fn tonight_from(
         method: planning::METHOD.into(),
         unavailable_reason: Some(reason),
     };
-    let (site, criteria, marks, records, goals, avoidance, curves) = match inputs {
+    let (site, criteria, marks, records, goals, avoidance, moon, curves) = match inputs {
         TonightInputs::Ready(ready) => {
-            let ReadyInputs { site, criteria, marks, records, goals, avoidance, curves } = *ready;
-            (site, criteria, marks, records, goals, avoidance, curves)
+            let ReadyInputs { site, criteria, marks, records, goals, avoidance, moon, curves } =
+                *ready;
+            (site, criteria, marks, records, goals, avoidance, moon, curves)
         }
         TonightInputs::Unavailable(reason, site, criteria) => {
             return Ok(unavailable(reason, site.as_ref(), *criteria))
@@ -220,16 +223,15 @@ async fn tonight_from(
         let sky = planning::night_sky(&site, night, flat.darkness)?;
         let best = best_windows(records, &site, night, &criteria, &curves)?;
         let context = NightContext::new(&site, night, &flat)?;
-        let mut graded: Vec<GoalGrade> =
-            grade_night(&goals, &site, &context, &avoidance, PLANNED_MODEL)?
-                .into_iter()
-                .map(|graded| graded.grade)
-                .collect();
-        attach_penalty_series(&goals, &mut graded, &site, &context)?;
+        let mut graded: Vec<GoalGrade> = grade_night(&goals, &site, &context, &avoidance, &moon)?
+            .into_iter()
+            .map(|graded| graded.grade)
+            .collect();
+        attach_penalty_series(&goals, &mut graded, &site, &context, &moon)?;
         let next = if graded.iter().any(GoalGrade::suits) {
             NextGoodNight::Tonight
         } else {
-            next_good_night(&goals, &site, night, &flat, &avoidance, PLANNED_MODEL)?
+            next_good_night(&goals, &site, night, &flat, &avoidance, &moon)?
         };
         Ok((night, sky, best, graded, next, planning::night_moon_limits(&context, &curves)))
     })

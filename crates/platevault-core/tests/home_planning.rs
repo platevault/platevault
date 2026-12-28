@@ -58,7 +58,16 @@ async fn default_site(library: &Library) -> ObservingSite {
 async fn home_site(library: &Library) -> ObservingSite {
     let site = default_site(library).await;
     save_criteria(library, &criteria()).await;
+    override_every_band(library).await;
     site
+}
+
+/// The curve grades every band: this file reads the Moon-avoidance curves.
+/// Physics grading, the default, is the `physics_*` tests below.
+async fn override_every_band(library: &Library) {
+    let mut settings = MoonPenaltySettings::registry_default();
+    settings.curve_override = Band::ALL.into_iter().collect();
+    library.catalog().save_library_moon_settings(0, &settings).await.unwrap();
 }
 
 fn criteria() -> PlanCriteriaValues {
@@ -229,6 +238,32 @@ async fn tonight(library: &Library, night: Date) -> Tonight {
 async fn calendar(library: &Library, first: Date, nights: u32) -> PlanningCalendar {
     let query = CalendarQuery { first_night: first, nights };
     library.planning_calendar(&query).await.unwrap()
+}
+
+/// Spec 047 FR-022, bead l61p3: a band without a curve override is graded by
+/// the physics model, so a window carries the Moon summary; the same night
+/// under a curve override carries none, and the override is the only difference.
+#[tokio::test]
+async fn physics_grades_a_band_unless_its_curve_is_overridden() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    default_site(&library).await;
+    save_criteria(&library, &criteria()).await;
+    let target = ngc7000(&library).await;
+    let rig = mono(&library).await;
+    project(&library, target, rig, &[Some("Ha")]).await;
+    let new_moon = FULL + Duration::days(14);
+
+    let physics = tonight(&library, new_moon).await;
+    let ha = grade(&physics.goals, Some("Ha"));
+    assert!(ha.suits(), "a new Moon leaves the Ha goal a window: {ha:?}");
+    assert!(ha.moon.is_some(), "physics grading reports the multiplier and yield");
+
+    override_every_band(&library).await;
+    let curve = tonight(&library, new_moon).await;
+    let ha = grade(&curve.goals, Some("Ha"));
+    assert!(ha.suits());
+    assert!(ha.moon.is_none(), "a curve-graded band has no Moon summary");
 }
 
 /// PLAN-AC-11, PLAN-FR-11: on the full Moon, NGC 7000's Ha goal is good
