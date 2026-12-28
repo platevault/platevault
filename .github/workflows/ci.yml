@@ -388,6 +388,7 @@ jobs:
               - '!**/*.rs'
               - '!assets/seed/**'
               - '!apps/desktop/src/bindings/**'
+              - '!apps/desktop-ui/src/api/library-index.ts'
               - '!apps/desktop/src/**'
               - '!apps/desktop-ui/**'
               - '!apps/desktop/public/**'
