@@ -1,11 +1,13 @@
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import type { Blocker, StepFlow } from "./contracts"
 import { LiveAnnouncer } from "./feedback"
 import { TextField } from "./fields"
 import { FormDialog } from "./form-dialog"
-import { BlockersBody } from "./previews"
+import { Refusal } from "./refusal"
+import { ConfirmDialog } from "./confirm-dialog"
+import { BlockersBody, BlockersPreview } from "./previews"
 import { StepFooter } from "./step-flow"
 import { FieldBlockersProvider } from "./field-blockers-context"
 
@@ -53,6 +55,49 @@ describe("BlockersBody", () => {
     render(<BlockersBody action="Apply blocked" reason="2 blockers" blockers={[NAME, HELD]} />)
     expect(screen.getByText(HELD.label)).toBeInTheDocument()
     expect(screen.queryByText(NAME.label)).not.toBeInTheDocument()
+  })
+})
+
+/** Opens the "reason ▸" card of a refusal line or preview and returns the card. */
+async function openCard(reason: string) {
+  await userEvent.setup().click(screen.getByRole("button", { name: new RegExp(reason) }))
+  return waitFor(() => {
+    const card = document.querySelector<HTMLElement>("[data-preview]")
+    if (!card) throw new Error("no card yet")
+    return card
+  })
+}
+
+describe("standing blockers only (FR-046)", () => {
+  it("Refusal lists the blocker without a field and not the one with a field", async () => {
+    render(<Refusal action="Can't apply" reason="2 blockers" blockers={[NAME, HELD]} />)
+    const card = await openCard("2 blockers")
+    expect(card).toHaveTextContent(HELD.label)
+    expect(card).not.toHaveTextContent(NAME.label)
+  })
+
+  it("BlockersPreview lists the blocker without a field and not the one with a field", async () => {
+    render(<BlockersPreview action="Can't apply" reason="2 blockers" blockers={[NAME, HELD]} />)
+    const card = await openCard("2 blockers")
+    expect(card).toHaveTextContent(HELD.label)
+    expect(card).not.toHaveTextContent(NAME.label)
+  })
+
+  it("ConfirmDialog lists the blocker without a field and not the one with a field, and keeps the action unavailable", async () => {
+    render(
+      <ConfirmDialog
+        open
+        title="Apply changes?"
+        confirm={{ label: "Apply", kind: "primary" }}
+        blocked={{ action: "Apply blocked", reason: "2 blockers", blockers: [NAME, HELD] }}
+        onConfirm={() => {}}
+      />,
+    )
+    const dialog = await screen.findByRole("alertdialog", { name: "Apply changes?" })
+    expect(dialog).toHaveTextContent("Apply blocked · 2 blockers")
+    expect(dialog).toHaveTextContent(HELD.label)
+    expect(dialog).not.toHaveTextContent(NAME.label)
+    expect(screen.getByRole("button", { name: "Apply" })).toHaveAttribute("aria-disabled", "true")
   })
 })
 
