@@ -51,7 +51,7 @@ jobs:
     name: Rust coverage (llvm-cov)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Tauri's desktop_shell crate needs system webview libs on Linux.
       - name: Install Tauri Linux system deps
@@ -64,14 +64,14 @@ jobs:
           # backend that cargo-llvm-cov links against at test time.
           components: llvm-tools-preview
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Separate cache key: llvm-cov instrumented artifacts must not mix
           # with the non-instrumented objects the ci.yml integration job uses.
           # Sharing them produces miscounted or zeroed-out coverage data.
           shared-key: "rust-coverage-ubuntu-v1"
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-llvm-cov
 
@@ -81,11 +81,11 @@ jobs:
       # `ajv/dist/2020`. Without the JS deps installed those tests fail with
       # MODULE_NOT_FOUND, so this job needs the same Node setup as ci.yml's
       # integration job even though it is nominally Rust-only.
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.17.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -104,7 +104,7 @@ jobs:
         run: cargo llvm-cov report --summary-only
 
       - name: Upload lcov report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lcov-${{ github.sha }}
           path: lcov.info
