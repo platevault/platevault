@@ -10,6 +10,7 @@ import { AddRigProvider } from "./add-rig"
 import { AddPrerequisiteProvider } from "./add-prerequisite"
 import { AddCameraOverlay, AddFilterToRigOverlay, AddLocationOverlay, AddSiteOverlay, LocateApplicationOverlay, ReconnectOverlay } from "@/features/settings/add-overlays"
 import { AddRigOverlay } from "@/features/settings/add-rig-overlay"
+import { CalibrationAnswerDialog } from "@/features/library/calibration-answer"
 import { AddToLibraryDialog } from "@/features/library/calibration-adopt"
 import { useRefreshOnLibraryChange } from "@/api/changes"
 import type { AppRouter } from "@/routes"
@@ -17,7 +18,7 @@ import { AdoptOfferDialogProvider, type AdoptOfferDialogProps } from "./adopt-of
 
 const AdoptOffer = ({ offer, onClose, onSettled }: AdoptOfferDialogProps) => <AddToLibraryDialog target={{ offer }} onClose={onClose} onSettled={onSettled} />
 
-const PREREQUISITES = { camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay, application: LocateApplicationOverlay }
+const PREREQUISITES = { calibration: CalibrationAnswerDialog, camera: AddCameraOverlay, location: AddLocationOverlay, site: AddSiteOverlay, filter: AddFilterToRigOverlay, reconnect: ReconnectOverlay, application: LocateApplicationOverlay }
 
 function LibraryChanges() {
   useRefreshOnLibraryChange()

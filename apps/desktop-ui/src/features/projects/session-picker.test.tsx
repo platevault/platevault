@@ -60,6 +60,8 @@ const SESSIONS: Fixture[] = [
 const NEW_TARGET: Fixture = { id: "s-22-m31", night: "2026-09-22", filter: "Ha", frames: 1, framing: null, target: { id: "t-m31", designation: "M 31" }, other: true }
 let withNewTarget = false
 let pickerFails = false
+/** The session admission read answers (only the calibration overlay reads it). */
+let withAdmission = false
 let detailFails: string | null = null
 /** The next `project_add_sessions` is refused as a conflict: a decision moved since the read. */
 let refuseAdd = false
@@ -237,6 +239,17 @@ function host() {
           if (fields.sessionId === detailFails) throw new Error("detail read failed")
           return session(String(fields.sessionId))
         })
+      case "pix_session_intake":
+        if (!withAdmission) return null
+        return {
+          intake: { sessionId: fields.sessionId, groupingRevision: 1, decisionRevision: 1, superseded: false, targetConfirmed: true, rigId: null, reviewFinished: true, unreviewedFrames: 0, changedFrames: 0 },
+          calibration: { sessionId: fields.sessionId, generation: 5, matchingPending: false, dark: { state: "unresolved" }, flat: { state: "unresolved" }, bias: { state: "unresolved" } },
+          health: { dark: "intact", flat: "intact", bias: "intact" },
+          blockers: [],
+        }
+      case "calibration_candidates":
+      case "calibration_better_matches":
+        return []
       case "rig_filters_get":
         return rig
       case "targets_get":
@@ -282,6 +295,7 @@ afterEach(() => {
   held = []
   withNewTarget = false
   pickerFails = false
+  withAdmission = false
   refuseAdd = false
   rowRevision = 3
   detailFails = null
@@ -484,11 +498,29 @@ describe("Add sessions… (J21 S3-S8)", { timeout: TEST_MS }, () => {
     host()
     renderSessions()
     const { user, dialog } = await openPicker()
+    // The offline row and the calibration-blocked row carry a menu; the available rows carry none.
     const menus = within(dialog).getAllByRole("button", { name: new RegExp(`^${m.actions_for({ name: "" })}`) })
-    expect(menus).toHaveLength(1)
-    await user.click(menus[0]!)
+    expect(menus).toHaveLength(2)
+    await user.click(within(within(dialog).getByRole("rowheader", { name: /12 Sep/ }).closest("tr")!).getByRole("button", { name: new RegExp(`^${m.actions_for({ name: "" })}`) }))
     expect(await screen.findByRole("menuitem", { name: m.project_add_reconnect() })).toBeInTheDocument()
     expect(screen.getByRole("menuitem", { name: m.project_add_locate() })).toBeInTheDocument()
+  })
+
+  it("answers a blocked session's calibration in an overlay, without leaving the picker (F-40)", async () => {
+    withAdmission = true
+    host()
+    renderSessions()
+    const { user, dialog } = await openPicker()
+    const row = within(dialog).getByRole("rowheader", { name: /20 Sep/ }).closest("tr")!
+    await user.click(within(row).getByRole("button", { name: new RegExp(`^${m.actions_for({ name: "" })}`) }))
+    await user.click(await screen.findByRole("menuitem", { name: m.project_add_calibration_answer_ellipsis() }))
+    const overlay = await screen.findByRole("dialog", { name: /^Calibration of / })
+    // Every kind the session owes is on offer at once.
+    for (const kind of ["bias", "dark", "flat"]) expect((await within(overlay).findAllByText(new RegExp(kind, "i"))).length).toBeGreaterThan(0)
+    expect(within(overlay).getAllByRole("row").length).toBeGreaterThanOrEqual(4)
+    await user.click(within(overlay).getByRole("button", { name: m.status_done() }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Calibration of/ })).toBeNull())
+    expect(screen.getByRole("dialog", { name: m.project_add_sessions_title({ name: "NGC 7000 HOO" }) })).toBeInTheDocument()
   })
 
   it("blocks Add while a selected session has left the suggestions", async () => {

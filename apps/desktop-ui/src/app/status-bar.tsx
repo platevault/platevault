@@ -150,6 +150,7 @@ const SESSION_FILTERS: Partial<Record<LibraryIssue["kind"], { filter: "needs-tar
   "not-in-project": { filter: "not-in-project", label: (m) => m.sessions_filter_not_in_project() },
   "needs-calibration": { filter: "needs-calibration", label: (m) => m.sessions_filter_needs_calibration() },
   // The Duplicates issue is the library's, on no session: it opens the Sessions that hold extra copies, not an issues list that would be empty.
+  // Its count is copies, not sessions, so its entry says "extra copies" (the filter lists the sessions that hold them).
   duplicates: { filter: "duplicates", label: (m) => m.sessions_filter_duplicates() },
 }
 
@@ -170,7 +171,7 @@ function sessionPages(m: Messages, view: IssueView, severity: IssueSeverity, row
   return [...combined, ...[...groups].map(([key, group]) => ({
     id: `${severity}:sessions:${key}`,
     link: group.link,
-    label: m.status_bar_issue_page({ page: lone || !group.filter ? m.nav_sessions() : m.status_bar_page_in({ area: m.nav_sessions(), page: group.filter }), count: formatCount(group.count) }),
+    label: m.status_bar_issue_page({ page: lone || !group.filter ? m.nav_sessions() : m.status_bar_page_in({ area: m.nav_sessions(), page: group.filter }), count: key === "duplicates" ? m.status_bar_extra_copies({ count: group.count, n: formatCount(group.count) }) : formatCount(group.count) }),
   }))]
 }
 

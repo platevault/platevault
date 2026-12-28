@@ -16,7 +16,9 @@ export type AddFilterProps = { rigId: string; value: string; onSaved?: () => voi
 export type ReconnectProps = { locationId: string }
 /** Locate an application profile's executable (Settings › Applications), over the caller. */
 export type LocateApplicationProps = { profileId: string; name: string; onSaved?: () => void }
-export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>> & { filter: ComponentType<AddFilterProps>; reconnect: ComponentType<ReconnectProps>; application: ComponentType<LocateApplicationProps> }
+/** Answer a light session's calibration (every kind it owes) in an overlay over the caller (rc.4 F-40). */
+export type CalibrationAnswerProps = { sessionId: string; onClose: () => void }
+export type AddPrerequisiteControls = Record<AddPrerequisiteKind, ComponentType<AddPrerequisiteProps>> & { calibration?: ComponentType<CalibrationAnswerProps>; filter: ComponentType<AddFilterProps>; reconnect: ComponentType<ReconnectProps>; application: ComponentType<LocateApplicationProps> }
 
 const AddPrerequisiteContext = createContext<AddPrerequisiteControls | null>(null)
 
@@ -35,3 +37,6 @@ export const useReconnect = () => useContext(AddPrerequisiteContext)?.reconnect 
 
 /** The locate-application control, or null where none is supplied. */
 export const useLocateApplication = () => useContext(AddPrerequisiteContext)?.application ?? null
+
+/** The calibration-answer overlay, or null where none is supplied. */
+export const useCalibrationAnswer = () => useContext(AddPrerequisiteContext)?.calibration ?? null

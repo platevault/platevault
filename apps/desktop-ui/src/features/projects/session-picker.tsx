@@ -20,7 +20,7 @@ import { Plus } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { type ActionResult, type Availability, type ConfirmAndAdded, failureOf, type InputKind, type PickerRow as ReadRow, type ProjectSuggestion } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
-import { useReconnect } from "@/app/add-prerequisite"
+import { useCalibrationAnswer, useReconnect } from "@/app/add-prerequisite"
 import { useMessages } from "@/app/preferences"
 import type { Action, Column, Facet, MenuItem } from "@/components/app/contracts"
 import { FilterChips, KeyValueList } from "@/components/app/data"
@@ -259,9 +259,13 @@ export function SessionPicker(props: SessionPickerProps) {
 
   const follow = useFollowLink()
   const Reconnect = useReconnect()
+  const CalibrationAnswer = useCalibrationAnswer()
   const [reconnecting, setReconnecting] = useState<{ locationId: string; n: number } | null>(null)
   // VSEL-FR-09: an input without a live copy offers reconnect (not when retired), locate a copy, or removing it explicitly.
+  const [answering, setAnswering] = useState<string | null>(null)
   const rowActions = (r: PickerRow): MenuItem[] => {
+    // F-40: a session that waits on calibration answers takes them in an overlay, every kind at once.
+    if (r.read.blockers.some((b) => b.blocker === "calibration_unsettled")) return [{ id: "answer-calibration", label: CalibrationAnswer ? m.project_add_calibration_answer_ellipsis() : m.project_open_session(), opensDialog: CalibrationAnswer !== null, run: () => (CalibrationAnswer ? setAnswering(r.sessionId) : follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } })) }]
     if (r.availability === "available") return []
     const locate: Action = { id: "locate", label: m.project_add_locate(), run: () => follow({ to: "/sessions/$sessionId", params: { sessionId: r.sessionId } }) }
     const reconnect: Action = { id: "reconnect", label: m.project_add_reconnect(), run: () => (Reconnect && r.locationIds[0] ? setReconnecting((c) => ({ locationId: r.locationIds[0]!, n: (c?.n ?? 0) + 1 })) : follow({ to: "/settings/locations", search: r.locationIds[0] ? { locationId: r.locationIds[0] } : {} })) }
@@ -330,6 +334,7 @@ export function SessionPicker(props: SessionPickerProps) {
       />
       <ConfirmableSessions items={picker.data?.confirmable ?? []} confirmAndAdd={props.confirmAndAdd} unavailable={blocked} />
       <PickerSummaryList summary={summary} outside={outside} rigName={rigName} />
+      {CalibrationAnswer && answering ? <CalibrationAnswer sessionId={answering} onClose={() => setAnswering(null)} /> : null}
       {Reconnect && reconnecting ? <Reconnect key={reconnecting.n} locationId={reconnecting.locationId} /> : null}
     </FormDialog>
   )
