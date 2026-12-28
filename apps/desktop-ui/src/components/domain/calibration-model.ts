@@ -7,11 +7,11 @@
  */
 import { joinRefs, type Messages, type MessageRef, msg, say } from "@/lib/i18n"
 
-/** A master's kind. A session pins one per `PinKind`; dark-flats count as darks for flats. */
-export type CalibrationKind = "dark" | "flat" | "bias" | "dark-flat"
-
 /** The kinds a light session pins, in order. */
 export type PinKind = "dark" | "flat" | "bias"
+
+/** A master's kind: one per `PinKind`. */
+export type CalibrationKind = PinKind
 
 export const PIN_KINDS: readonly PinKind[] = ["dark", "flat", "bias"]
 
@@ -81,7 +81,6 @@ export const KIND_NAME: Record<CalibrationKind, MessageRef> = {
   dark: msg("calibration_kind_dark"),
   flat: msg("calibration_kind_flat"),
   bias: msg("calibration_kind_bias"),
-  "dark-flat": msg("calibration_kind_dark_flat"),
 }
 
 export const NO_KIND_NAME: Record<PinKind, MessageRef> = {
