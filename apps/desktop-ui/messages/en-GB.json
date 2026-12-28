@@ -2874,6 +2874,8 @@
   "equipment_error_microns": "Enter a size in µm, above 0",
   "equipment_error_mm": "Enter a length in mm, above 0",
   "equipment_error_pick_camera": "Pick a camera from your equipment",
+  "equipment_unlinked_rig": "Rig {rig} is saved with names that match no equipment record: {parts}. Pick a saved camera and telescope.",
+  "equipment_unlinked_rig_pick": "Pick equipment",
   "equipment_error_pick_telescope": "Pick a telescope from your equipment",
   "equipment_add_camera_first": "No cameras yet. Add one under Settings › Equipment, then pick it here.",
   "equipment_add_telescope_first": "No telescopes yet. Add one under Settings › Equipment, then pick it here.",

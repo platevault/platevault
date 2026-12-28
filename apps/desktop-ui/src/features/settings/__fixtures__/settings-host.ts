@@ -388,6 +388,13 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         return command === "workflow_settings_save_undoable" ? undoToken("workflow-settings", state.workflow.revision) : state.workflow
       case "library_list_rig_filters":
         return state.rigs
+      case "library_list_unlinked_rigs":
+        // As in the library: a rig whose saved camera or telescope name no record has, by name, with its rig versions not consulted.
+        return state.rigs.flatMap((r) => {
+          const camera = r.equipment.camera && !state.cameras.some((c) => c.model === r.equipment.camera || c.alias === r.equipment.camera) ? r.equipment.camera : null
+          const telescope = r.equipment.telescope && !TELESCOPES.some((t) => t.name === r.equipment.telescope) ? r.equipment.telescope : null
+          return camera || telescope ? [{ rigId: r.equipment.id, name: r.equipment.name, camera, telescope }] : []
+        })
       case "library_list_cameras":
         return state.cameras
       case "library_list_telescopes":

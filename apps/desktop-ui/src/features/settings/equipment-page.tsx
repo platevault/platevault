@@ -35,6 +35,7 @@ import type { Messages } from "@/lib/i18n"
 import { filterRecordsQuery, reducersQuery, rigVersionsQuery, telescopesQuery } from "./equipment-queries"
 import { deleteItem, FilterDialog, filterColumns, RecordSection, type RecordAt, ReducerDialog, reducerColumns, sameValue, TelescopeDialog, telescopeColumns, UsedBy } from "./equipment-sections"
 import { UnknownFilters } from "./equipment-unknown-filters"
+import { UnlinkedRigs } from "./equipment-unlinked-rigs"
 import { BuiltInFilters, UnmappedFilterValues } from "./filter-config"
 import { useHeldSave } from "./held-save"
 import { readFailureText } from "@/components/app/run-result"
@@ -203,6 +204,7 @@ export function EquipmentPage() {
   return (
     <SettingsPage title={m.settings_equipment()} actions={<ActionMenu label={m.equipment_add_menu()} items={menu} />}>
       <RecordSection query={rigs} title={m.project_rigs()} add={add.rig} empty={m.equipment_no_rigs()} columns={rigColumns(m, versions, components)} getRowId={(r) => r.equipment.id} rowLabel={(r) => r.equipment.name} rowActions={rigActions} activeRowId={openRigId} />
+      {rigs.data ? <UnlinkedRigs rigs={rigs.data} onPick={setEditing} /> : null}
       {rigs.data ? <UnknownFilters rigs={rigs.data} /> : null}
       <RecordSection query={cameras} title={m.equipment_cameras()} add={add.camera} empty={m.equipment_no_cameras()} columns={cameraColumns(m, users)} getRowId={(c) => c.id} rowLabel={cameraName} rowActions={cameraActions} />
       <RecordSection query={telescopes} title={m.equipment_telescopes()} add={add.telescope} empty={m.equipment_no_telescopes()} columns={telescopeColumns(m, users)} getRowId={(t) => t.id} rowLabel={(t) => t.name} rowActions={telescopeActions} />

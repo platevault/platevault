@@ -46,11 +46,10 @@ import { afterRead, afterWrite, type Owned, undoOf } from "./rig-ownership"
 import { type Components, currentVersion, isDate, opticsOf, sameOptics, today } from "./rig-history"
 
 type ColorChoice = ColorKind | "unknown"
-/** A picker's value: a record id, "none", or "kept" for a name saved before records existed. */
+/** A picker's value: a record id, or "none". */
 type Pick = string
 
 const NONE = "none"
-const KEPT = "kept"
 
 interface RigDraft {
   /** A new rig's id, chosen when the dialog opens and sent with every Save, so a retry of a save that committed but whose reply was lost never adds a second rig; null for an edit. */
@@ -80,9 +79,9 @@ const OPTICS_FIELDS = ["cameraId", "telescopeId", "reducerId", "focalLengthMm"] 
 const RIG_FIELDS = ["name", "cameraId", "telescopeId", "reducerId", "focalLengthMm", "pixelSizeUm", "sensorWidthPx", "sensorHeightPx", "colorKind"] as const satisfies readonly (keyof RigDraft)[]
 
 const positive = (value: number | null) => value === null || (Number.isFinite(value) && value > 0)
-const idOf = (pick: Pick) => (pick === NONE || pick === KEPT ? null : pick)
+const idOf = (pick: Pick) => (pick === NONE ? null : pick)
 
-/** The rig's current picks: its current version's records, else the record whose name it saved, else that name as kept. */
+/** The rig's current picks: its current version's records, else the record whose name it saved, else none: a name no record has is picked again (UnlinkedRigs). */
 function draftOf(rig: Rig | null, version: RigVersion_Serialize | undefined, components: Components): RigDraft {
   const e = rig?.equipment
   const camera = version?.optics.cameraId ?? components.cameras.find((c) => c.model === e?.camera || c.alias === e?.camera)?.id
@@ -90,8 +89,8 @@ function draftOf(rig: Rig | null, version: RigVersion_Serialize | undefined, com
   return {
     createId: rig ? null : crypto.randomUUID(),
     name: e?.name ?? "",
-    cameraId: camera ?? (e?.camera ? KEPT : NONE),
-    telescopeId: telescope ?? (e?.telescope ? KEPT : NONE),
+    cameraId: camera ?? NONE,
+    telescopeId: telescope ?? NONE,
     reducerId: version?.optics.reducerId ?? NONE,
     focalLengthMm: e?.focalLengthMm ?? null,
     pixelSizeUm: e?.pixelSizeUm ?? null,
@@ -129,7 +128,7 @@ function inputOf(id: string | null, draft: RigDraft): EquipmentInput {
   return {
     id,
     name: draft.name.trim(),
-    // The backend derives the names, Mono or OSC and the sensor geometry from the records (PLAN-EQ-FR-01). A KEPT pick names no record, so it sends none and the backend refuses an update that would erase it; the follow-up UI change removes KEPT.
+    // The backend derives the names, Mono or OSC and the sensor geometry from the records (PLAN-EQ-FR-01). A name-only rig's parts are picked before Save (errors below), since the backend refuses an update that would erase a name.
     cameraId: idOf(draft.cameraId),
     telescopeId: idOf(draft.telescopeId),
     reducerId: idOf(draft.reducerId),
@@ -203,17 +202,16 @@ export function RigDialog({
   const clash = addsVersion && (versions ?? []).some((version) => version.validFrom === values.validFrom && version.id !== pending.current?.unsettled?.id)
   const errors = {
     name: values.name.trim() ? undefined : m.settings_name_required(),
-    // A new rig is made of saved parts: its camera and telescope are picked records, never free text or None.
-    cameraId: rig === null && idOf(values.cameraId) === null ? m.equipment_error_pick_camera() : undefined,
-    telescopeId: rig === null && idOf(values.telescopeId) === null ? m.equipment_error_pick_telescope() : undefined,
+    // A rig is made of saved parts: a new rig's camera and telescope are picked records, and so are a saved rig's when it names them (a name-only rig picks one to be saved).
+    cameraId: (rig === null || rig.equipment.camera) && idOf(values.cameraId) === null ? m.equipment_error_pick_camera() : undefined,
+    telescopeId: (rig === null || rig.equipment.telescope) && idOf(values.telescopeId) === null ? m.equipment_error_pick_telescope() : undefined,
     // A new rig needs a focal length; a saved one read without it stays Unknown.
     focalLengthMm: positive(values.focalLengthMm) && !(rig === null && values.focalLengthMm === null) ? undefined : m.equipment_error_mm(),
     validFrom: !addsVersion ? undefined : !isDate(values.validFrom) ? m.equipment_error_date() : clash ? m.equipment_error_version_date() : undefined,
   }
   const none = { value: NONE, label: m.equipment_no_reducer() }
-  const kept = (name: string | null | undefined) => (name ? [{ value: KEPT, label: name }] : [])
-  const cameraOptions = [none, ...kept(rig?.equipment.camera && values.cameraId === KEPT ? rig.equipment.camera : null), ...components.cameras.map((c) => ({ value: c.id, label: c.alias ?? c.model }))]
-  const telescopeOptions = [none, ...kept(rig?.equipment.telescope && values.telescopeId === KEPT ? rig.equipment.telescope : null), ...components.telescopes.map((t) => ({ value: t.id, label: t.name }))]
+  const cameraOptions = [none, ...components.cameras.map((c) => ({ value: c.id, label: c.alias ?? c.model }))]
+  const telescopeOptions = [none, ...components.telescopes.map((t) => ({ value: t.id, label: t.name }))]
   const reducerOptions = [none, ...components.reducers.map((r) => ({ value: r.id, label: r.name }))]
 
   /** Picking a telescope sets the native focal length to its own. The reducer's factor is applied where the field of view is computed (PLAN-EQ-FR-05), so a later factor edit reaches it. */
