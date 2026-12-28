@@ -556,6 +556,7 @@ impl FrameReview {
             background_median: None,
             background_noise: None,
             phase_noise: None,
+            whole_image_snr: None,
             masks: subframe_metrics::MaskCounts::default(),
             star_metrics: StarMetrics::Unavailable {
                 reason: subframe_metrics::REASON_NO_VALID_SAMPLES,

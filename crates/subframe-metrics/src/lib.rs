@@ -35,6 +35,7 @@ mod hfr;
 mod measure;
 mod psf;
 mod samples;
+mod snr;
 mod stars;
 pub mod stats;
 mod tile;
@@ -46,4 +47,5 @@ pub use measure::{
     REASON_NO_FITTED_STARS, REASON_NO_VALID_SAMPLES,
 };
 pub use samples::*;
+pub use snr::{whole_image_snr, SnrInvalid, WholeImageSnr};
 pub use tile::{tile_summary, TileSummary, Zone, MIN_ZONE_STARS};

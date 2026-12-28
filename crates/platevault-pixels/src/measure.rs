@@ -41,6 +41,8 @@ pub const fn scratch_bytes(width: u32, height: u32, planes: u32) -> u64 {
 
 /// The outcome of the method on one image.
 #[derive(Clone, Debug, PartialEq)]
+// shortcut: one value per image, built once, so the size gap costs nothing; box it if it is ever stored in bulk.
+#[allow(clippy::large_enum_variant)]
 pub enum Measurement {
     Measured(FrameMeasurement),
     /// The method's reason for the whole frame.
