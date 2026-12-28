@@ -139,9 +139,14 @@ function evidenceRigs(session: LibrarySession_Serialize): string[] {
   return [...new Set(rigs.map((a) => a.subjectId!))]
 }
 
+/** A frame's OBJECT: the effective one, else the catalog's observed one (the library's Target match does the same). */
+function frameObjectName(asset: LibrarySession_Serialize["detail"]["assets"][number]): string {
+  return (asset.effective.object ?? "").trim() || (asset.observed.object ?? "").trim()
+}
+
 /** The one OBJECT every frame of the session names, lower-cased with spaces folded; null when frames disagree or none names one. */
 function objectOf(session: LibrarySession_Serialize): string | null {
-  const names = new Set(session.detail.assets.map((asset) => (asset.effective.object ?? "").trim().toLowerCase().replace(/\s+/g, " ")))
+  const names = new Set(session.detail.assets.map((asset) => frameObjectName(asset).toLowerCase().replace(/\s+/g, " ")))
   return names.size === 1 && !names.has("") ? [...names][0]! : null
 }
 
@@ -311,7 +316,7 @@ function TargetStep({ session, target, onTarget, change, siblings, unticked, onU
     },
   }
   // "No OBJECT" is only true when no frame names one; with an OBJECT and no match, say which.
-  const frameObject = objectOf(session) === null ? null : (session.detail.assets[0]?.effective.object ?? "").trim()
+  const frameObject = objectOf(session) === null ? null : frameObjectName(session.detail.assets[0]!)
   const needle = query.trim()
   const results = useQuery({ ...searchTargetsQuery(needle), enabled: needle !== "" })
   const hits = results.data ?? []

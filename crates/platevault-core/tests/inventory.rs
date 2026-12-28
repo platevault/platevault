@@ -96,6 +96,26 @@ fn asset(effective: CaptureMetadata) -> Asset {
     }
 }
 
+/// krhh8: a frame whose effective OBJECT is blank uses the catalog's observed
+/// OBJECT for the Target match; a present effective OBJECT (a correction) wins.
+#[test]
+fn target_frame_falls_back_to_observed_object_only_when_effective_is_blank() {
+    let named = |object: Option<&str>| CaptureMetadata {
+        object: object.map(str::to_owned),
+        ..CaptureMetadata::default()
+    };
+    let mut dwarf = asset(named(None));
+    dwarf.observed = named(Some("NGC 6334"));
+    assert_eq!(dwarf.target_frame().object.as_deref(), Some("NGC 6334"));
+    dwarf.effective = named(Some("  "));
+    assert_eq!(dwarf.target_frame().object.as_deref(), Some("NGC 6334"));
+    dwarf.effective = named(Some("M 8"));
+    assert_eq!(dwarf.target_frame().object.as_deref(), Some("M 8"));
+    dwarf.observed = named(None);
+    dwarf.effective = named(None);
+    assert_eq!(dwarf.target_frame().object, None);
+}
+
 /// A location-relative path written with `/`, joined with the platform's native
 /// separator as the scanner records it (`\` on Windows).
 fn rel(path: &str) -> NativePath {
