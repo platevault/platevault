@@ -11,6 +11,7 @@ export default defineConfig({
   plugins: [paraglideSingleModule(), vanillaExtractPlugin(), react()],
   resolve: {
     alias: {
+      "@/bindings/library-index": resolve(__dirname, "../desktop-ui/src/api/library-index.ts"),
       "@": resolve(__dirname, "./src"),
     },
   },

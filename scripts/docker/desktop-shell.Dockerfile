@@ -1,4 +1,4 @@
-# Build image for regenerating apps/desktop/src/bindings on hosts without the
+# Build image for regenerating the generated bindings on hosts without the
 # desktop_shell system libraries. Build from the repo root:
 #   docker build -t pv-desktop-shell:1 -f scripts/docker/desktop-shell.Dockerfile .
 # Run it with scripts/regen-bindings-docker.sh.

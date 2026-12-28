@@ -2,7 +2,7 @@ PlateVault privacy notice
 
 PlateVault keeps your library on your computer. It has no accounts and sends nothing to the maintainer. It contains no analytics, telemetry, crash reporting or advertising.
 
-The app connects to the internet for three features. You can turn off or avoid each one.
+The app connects to the internet for four features. You can turn off or avoid each one.
 
 1. Update checks (GitHub)
 Each time PlateVault starts, it asks github.com whether a newer release exists. It asks again whenever you click Check for updates. The request carries the updater's name and version and your IP address. It carries nothing about your library or your files. To stop the check at startup, switch off Settings > Advanced > Software Update > Check for updates automatically.
@@ -12,6 +12,9 @@ PlateVault can look up a target at simbad.cds.unistra.fr and cds.unistra.fr. It 
 
 3. Observing-site map (OpenStreetMap)
 The Observing Site step of first-run setup and the observing-site form can show a map from tile.openstreetmap.org. The map stays hidden until you click Show map; you can type your coordinates instead. Once it is shown, OpenStreetMap sees your IP address, and if you have entered coordinates the tiles show roughly where your site is.
+
+4. Place search (OpenStreetMap Nominatim)
+The observing-site form can look up a place by name at nominatim.openstreetmap.org. It does this only after you select Search under Find a place. It sends the place text you typed and the app language, and OpenStreetMap sees your IP address. You can type your coordinates instead.
 
 During installation
 If Microsoft Edge WebView2 is missing, this installer downloads Microsoft's WebView2 installer and runs it. PlateVault's own code does not contact Microsoft.

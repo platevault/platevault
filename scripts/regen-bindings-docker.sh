@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate apps/desktop/src/bindings/* in the pv-desktop-shell:1 container.
+# Regenerate the generated bindings (apps/desktop/src/bindings/index.ts, apps/desktop-ui/src/api/library-index.ts) in the pv-desktop-shell:1 container.
 # Run from anywhere inside the repo. Build the image first (see CONTRIBUTING.md).
 #
 # PV_REGEN_CACHE=<dir> keeps the cargo and target caches between runs; without

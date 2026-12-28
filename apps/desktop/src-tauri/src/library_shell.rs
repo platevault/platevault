@@ -505,7 +505,7 @@ macro_rules! library_commands {
 }
 
 /// The tauri-specta builder over the library-shell command list; its export
-/// is `apps/desktop/src/bindings/library-index.ts` (`examples/library_bindings.rs`).
+/// is `apps/desktop-ui/src/api/library-index.ts` (`examples/library_bindings.rs`).
 #[must_use]
 pub fn library_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use tauri_specta::collect_commands;
@@ -1703,7 +1703,7 @@ mod registry {
         // only compares it with the registry.
         let source = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../src/bindings/library-index.ts"
+            "/../../desktop-ui/src/api/library-index.ts"
         ))
         .expect("read the committed library-shell bindings");
         // `__TAURI_INVOKE("name"…)`, or `__TAURI_INVOKE<T>("name")` for a
