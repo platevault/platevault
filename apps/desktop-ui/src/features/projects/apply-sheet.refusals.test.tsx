@@ -137,6 +137,13 @@ describe("Apply sheet: mode facts", () => {
     expect(await valueOf(m.view_footprint())).toBe(`215 linked · 3 frames copied · ${formatBytes(3 * GB)}`)
   })
 
+  it("names the missing session at the top and shows no footprint rows when there is nothing to place (g2aeo)", async () => {
+    open(preview({ otherModeFootprint: ZERO }))
+    expect(await screen.findByText(m.project_apply_needs_sessions())).toBeInTheDocument()
+    expect(screen.queryByText(m.view_footprint(), { selector: "dt" })).not.toBeInTheDocument()
+    expect(screen.queryByText(m.apply_sheet_other_mode({ mode: "Copies" }), { selector: "dt" })).not.toBeInTheDocument()
+  })
+
   it("lists the entries a Symlinks View can't link, with paths and size", async () => {
     open(preview({ modeIncompatible: [{ path: path("/p/View/a.fits"), sizeBytes: GB }] }))
     const table = await screen.findByRole("table", { name: m.apply_sheet_unlinkable({ n: "1" }) })
