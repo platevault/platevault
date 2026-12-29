@@ -35,7 +35,7 @@ async fn redcat(catalog: &Catalog) -> Equipment {
 
 fn filter(id: Uuid, name: &str, values: &[&str], bands: &[Band]) -> RigFilter {
     RigFilter {
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(bands),
         id,
         name: name.into(),
         match_values: values.iter().map(|value| (*value).to_owned()).collect(),
@@ -136,4 +136,22 @@ async fn bands_migrate_to_named_passbands_and_a_bandless_custom_filter_saves() {
     let refused = catalog.save_rig_filters(rig.id, &none, 1).await.unwrap_err();
     assert_eq!(kind(&refused), "invalid_input");
     assert!(format!("{refused:?}").contains("passbands"), "{refused:?}");
+}
+
+/// x39a3.16: a filter sent with bands and no passbands (the shape written
+/// before passbands) is refused naming `passbands`; nothing is stored, so no
+/// user data changes and no passband is invented from the bands.
+#[tokio::test]
+async fn bands_only_input_is_refused_and_stores_nothing() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let rig = redcat(&catalog).await;
+    let mut old = filter(Uuid::new_v4(), "Ha", &["Ha"], &[Band::Ha]);
+    old.passbands = vec![];
+
+    let refused = catalog.save_rig_filters(rig.id, &[old], 0).await.unwrap_err();
+    assert_eq!(kind(&refused), "invalid_input");
+    assert!(format!("{refused:?}").contains("passbands"), "{refused:?}");
+    assert!(catalog.rig_filters(rig.id).await.unwrap().filters.is_empty());
+    assert!(catalog.filter_records().await.unwrap().is_empty());
 }

@@ -138,7 +138,7 @@ async fn project_planning_lists_only_its_subjects() {
 
     let backyard = site(&library, "Backyard").await;
     let ha = RigFilter {
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Ha".into(),
         match_values: vec!["Ha".into()],
@@ -193,7 +193,7 @@ async fn project_windows_use_the_projects_moon_override() {
     let catalog = library.catalog();
     let esprit = catalog.save_equipment(&rig("Esprit 100"), None).await.unwrap().id;
     let filter = |name: &str, band| RigFilter {
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[band]),
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec![name.into()],

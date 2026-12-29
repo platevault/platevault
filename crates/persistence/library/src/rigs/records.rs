@@ -8,7 +8,6 @@
 //! rig, rig version, filter list or session changes. Deleting one is in
 //! `inventory`, refused while a rig or rig version uses it.
 
-use platevault_model::passband::legacy_passbands;
 use platevault_model::{
     normalize_rig_filters, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
     Telescope,
@@ -292,13 +291,8 @@ pub(super) async fn apply_filter_edit(
         id: record.id,
         name: edit.name.clone().unwrap_or(record.name),
         match_values: edit.match_values.clone().unwrap_or(record.match_values),
-        // Edited bands alone replace the passbands with their named ones.
-        passbands: match (&edit.passbands, &edit.bands) {
-            (Some(passbands), _) => passbands.clone(),
-            (None, Some(bands)) => legacy_passbands(bands),
-            (None, None) => record.passbands,
-        },
-        bands: edit.bands.clone().unwrap_or(record.bands),
+        passbands: edit.passbands.clone().unwrap_or(record.passbands),
+        bands: record.bands,
         revision: record.revision + 1,
     }
     .normalized()?;

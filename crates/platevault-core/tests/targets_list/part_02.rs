@@ -410,7 +410,7 @@ async fn project_subject_windows_take_the_project_band_curves() {
         moon_up_andromeda(&temp.path().join("library.sqlite")).await;
     let esprit = rig(&library).await;
     let ha = RigFilter {
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Ha".into(),
         match_values: vec!["Ha".into()],

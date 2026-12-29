@@ -85,10 +85,9 @@ pub struct FilterRecord {
     pub name: String,
     pub match_values: Vec<String>,
     /// 1 to 8 top-hat passbands (FR-010c); the stored description.
-    #[serde(default)]
     pub passbands: Vec<Passband>,
-    /// Derived from the passbands on save; legacy input with no passbands
-    /// migrates to the named passbands of these bands.
+    /// Derived from the passbands on save; any value sent is ignored.
+    #[serde(default)]
     pub bands: Vec<Band>,
     pub revision: Revision,
 }
@@ -134,10 +133,8 @@ pub struct FilterRecordEdit {
     pub id: Uuid,
     pub name: Option<String>,
     pub match_values: Option<Vec<String>>,
-    /// Replaces the passbands; with `bands` only, the passbands become the
-    /// named passbands of those bands.
+    /// Replaces the passbands; `None` keeps the saved ones.
     pub passbands: Option<Vec<Passband>>,
-    pub bands: Option<Vec<Band>>,
     pub revision: Revision,
 }
 

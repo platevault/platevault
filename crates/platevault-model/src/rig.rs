@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::passband::{derive_bands, legacy_passbands, validate_passbands, Passband};
+use crate::passband::{derive_bands, validate_passbands, Passband};
 use crate::{comparison_key, comparison_key as filter_key, Equipment, LibraryError, Revision};
 
 /// Whether a camera captures through a colour filter array.
@@ -85,11 +85,12 @@ pub struct RigFilter {
     /// and case-insensitively.
     pub match_values: Vec<String>,
     /// The filter's top-hat passbands, 1 to 8 (spec 047 FR-010c). The only
-    /// stored description of what the filter passes.
-    #[serde(default)]
+    /// stored description of what the filter passes. Required: input with
+    /// bands and no passbands is refused.
     pub passbands: Vec<Passband>,
     /// Bands derived from the passbands, in [`Band`] order; may be empty
-    /// (`ArIII`). On input with no passbands, the legacy bands to migrate.
+    /// (`ArIII`). Recomputed on save; any value sent is ignored.
+    #[serde(default)]
     pub bands: Vec<Band>,
 }
 
@@ -213,13 +214,7 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
         if !ids.insert(filter.id) {
             return invalid("id", format!("filter {} is listed twice", filter.id));
         }
-        // A filter written before passbands carries bands only: it takes the
-        // named passbands of those bands (FR-010c migration, nothing invented).
-        let passbands = if filter.passbands.is_empty() {
-            legacy_passbands(&filter.bands)
-        } else {
-            filter.passbands.clone()
-        };
+        let passbands = filter.passbands.clone();
         if passbands.is_empty() {
             return invalid("passbands", format!("filter {name} has no passband"));
         }
@@ -282,7 +277,7 @@ mod filter_aliases {
             id: uuid::Uuid::new_v4(),
             name: name.into(),
             match_values: vec![name.into()],
-            passbands: vec![],
+            passbands: crate::passband::legacy_passbands(&bands),
             bands,
         }
     }
@@ -460,4 +455,22 @@ pub struct UnlinkedRig {
     pub camera: Option<String>,
     /// The saved telescope name no telescope record has.
     pub telescope: Option<String>,
+}
+
+#[cfg(test)]
+mod bands_only_input {
+    use super::RigFilter;
+
+    /// x39a3.16: the pre-passband shape (bands, no passbands) no longer reads.
+    #[test]
+    fn a_filter_with_bands_and_no_passbands_is_refused() {
+        let old = serde_json::json!({
+            "id": "6f1c9f0e-7f5c-4a52-9f64-2a2f0c8f3a11",
+            "name": "Ha",
+            "matchValues": ["Ha"],
+            "bands": ["Ha"],
+        });
+        let error = serde_json::from_value::<RigFilter>(old).unwrap_err().to_string();
+        assert!(error.contains("passbands"), "{error}");
+    }
 }
