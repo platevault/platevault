@@ -16,12 +16,14 @@ import { failureOf, type ReviewFrame_Serialize } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
 import { ActionError, UnknownValue } from "@/components/app/feedback"
 import { readFailureMessage } from "@/components/app/run-result"
-import { CornerGrid, type CornerOverlay, cornerZones } from "@/components/domain/corner-grid"
+import { type CornerOverlay, cornerZones } from "@/components/domain/corner-grid"
+import { CornerField } from "@/components/domain/corner-field"
 import { PlateEvidence, PlateStack } from "@/components/domain/plate-evidence"
 import { Plate, type PlateLayer, type PlateView, type ViewWindow } from "@/components/domain/plate"
 import { availabilityWord } from "./columns"
 import { integerSamples, planeBasisWord, planeHistogram } from "./plate-evidence"
-import { useFramePixels, useFrameStars, useFrameTiles } from "./queries"
+import { useFramePixels, useFrameStars, useFrameZones } from "./queries"
+import { regionStatsOf } from "./pixels"
 import { drawStars, hitStar } from "./stars"
 
 export interface FramePlateProps {
@@ -51,7 +53,9 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
   const width = pixels.image?.width
   const height = pixels.image?.height
   const zones = useMemo(() => (width === undefined || height === undefined ? [] : cornerZones({ width, height })), [width, height])
-  const cornerStats = useFrameTiles(frame, zones, readable && corners && (overlay.fwhm || overlay.eccentricity))
+  // The corner inspector reads the zones once for the grid and the field map beside it.
+  const summaries = useFrameZones(frame, zones, readable && corners)
+  const cornerStats = useMemo(() => summaries?.map(regionStatsOf) ?? null, [summaries])
   // The host passes a fresh callback each render; a ref keeps the layer, and so its drawing, to real changes.
   const pickRef = useRef(onStar)
   useEffect(() => {
@@ -82,7 +86,7 @@ export function FramePlate({ frame, view, onView, corners, overlay, label, stars
   }
   if (!pixels.image) return <UnknownValue label={m.status_pending()} />
   const surface = corners ? (
-    <CornerGrid image={pixels.image} stats={cornerStats} stretch={view.stretch} overlay={overlay} label={label} />
+    <CornerField image={pixels.image} stats={cornerStats} summaries={summaries} stretch={view.stretch} overlay={overlay} label={label} />
   ) : (
     <Plate image={pixels.image} view={view} onView={onView} label={label} onWindow={setShown} layer={starsOn ? layer : undefined} />
   )

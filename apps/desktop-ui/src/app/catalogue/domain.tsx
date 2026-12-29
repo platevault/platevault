@@ -14,6 +14,7 @@ import { useMessages } from "@/app/preferences"
 import { DisplayMenu } from "@/components/app/display-menu"
 import { Section } from "@/components/app/page"
 import { CornerGrid, cornerZones } from "@/components/domain/corner-grid"
+import { CornerField } from "@/components/domain/corner-field"
 import { type FieldTile, FieldMap } from "@/components/domain/field-map"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail, THUMB_W } from "@/components/domain/frame-thumbnails"
 import { Histogram } from "@/components/domain/histogram"
@@ -217,12 +218,18 @@ function ReviewVisuals() {
     else if (mode === "set") setSelected(new Set())
   }
   return (
-    <ComponentSection components={["CornerGrid", "FieldMap", "FrameThumbnails", "SessionPlots", "StarCutouts"]} description={d.catalogue_domain_review_desc()} level={3}>
+    <ComponentSection components={["CornerGrid", "CornerField", "FieldMap", "FrameThumbnails", "SessionPlots", "StarCutouts"]} description={d.catalogue_domain_review_desc()} level={3}>
       <div className="space-y-3">
         <Specimen caption={d.catalogue_domain_corners()}>
           <div className="flex h-96 w-full">
             {/* eslint-disable-next-line pv/no-user-string -- a sample file name */}
             <CornerGrid image={image} stats={cornerStats} stretch="auto" overlay={{ fwhm: true, eccentricity: true }} label="Light_0001.fits" />
+          </div>
+        </Specimen>
+        <Specimen caption={d.catalogue_domain_corners()}>
+          <div className="flex h-96 w-full">
+            {/* eslint-disable-next-line pv/no-user-string -- a sample file name */}
+            <CornerField image={image} stats={cornerStats} summaries={FIELD_MAP_SAMPLE} stretch="auto" overlay={{ fwhm: false, eccentricity: false }} label="Light_0001.fits" />
           </div>
         </Specimen>
         <Specimen caption={d.catalogue_domain_field_map()}>

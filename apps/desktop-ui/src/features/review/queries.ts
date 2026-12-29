@@ -361,14 +361,20 @@ export function useFrameStars(frame: ReviewFrame_Serialize | null, enabled: bool
  * The summaries of `zones` of the frame's recorded stars, computed by the library (`pix_frame_tiles`): the corner inspector's medians and overlays.
  * Keyed by the frame's current record too, so a new measurement reads new summaries. Null while loading or when `enabled` is off.
  */
-export function useFrameTiles(frame: ReviewFrame_Serialize | null, zones: readonly FrameZone[], enabled: boolean) {
+export function useFrameZones(frame: ReviewFrame_Serialize | null, zones: readonly FrameZone[], enabled: boolean) {
   const assetId = frame?.asset.id ?? ""
   const query = useQuery({
     queryKey: [...libraryKey("pixFrameTiles", assetId), frame?.state.state ?? null, frame?.state.measurementId ?? null, frame?.state.measuredAt ?? null, zones],
     queryFn: () => data(libraryReads.pixFrameTiles(assetId, [...zones])),
     enabled: enabled && frame !== null && zones.length > 0,
   })
-  return useMemo(() => query.data?.tiles.map(regionStatsOf) ?? null, [query.data])
+  return query.data?.tiles ?? null
+}
+
+/** The same summaries as the region stats CornerGrid draws. */
+export function useFrameTiles(frame: ReviewFrame_Serialize | null, zones: readonly FrameZone[], enabled: boolean) {
+  const summaries = useFrameZones(frame, zones, enabled)
+  return useMemo(() => summaries?.map(regionStatsOf) ?? null, [summaries])
 }
 
 /** One star's observed, fitted and residual arrays, read for the record and the frame bytes it measured (PIX-FR-05). */
