@@ -6693,9 +6693,7 @@ export type FilterRecord = {
 	matchValues: string[],
 	/**  1 to 8 top-hat passbands (FR-010c); the stored description. */
 	passbands: Passband[],
-	/**
-	 *  Derived from the passbands on save; any value sent is ignored.
-	 */
+	/**  Derived from the passbands on save; any value sent is ignored. */
 	bands: Band[],
 	revision: number,
 };

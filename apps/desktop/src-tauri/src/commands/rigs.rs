@@ -22,7 +22,7 @@ use persistence_library::Submission;
 use platevault_core::library::Library;
 use platevault_core::writer_match_values;
 use platevault_core::{
-    Band, Camera, ColorKind, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
+    Camera, ColorKind, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
     Revision, Rig, RigFilter, RigFilterValues, RigHiddenFilter, RigVersion, Telescope,
 };
 use serde::{Deserialize, Serialize};
