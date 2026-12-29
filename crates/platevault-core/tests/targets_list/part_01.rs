@@ -730,7 +730,12 @@ async fn page_carries_per_band_required_separation_and_moon_age() {
     assert!((0.0..3.0).contains(&age), "full Moon age {age}");
     assert_eq!(page.band_separations.len(), page.bands.len());
     let required = |band| {
-        page.band_separations.iter().find(|s| s.band == band).unwrap().required_separation_deg
+        page.band_separations
+            .iter()
+            .find(|s| s.band == band)
+            .unwrap()
+            .required_separation_deg
+            .unwrap()
     };
     assert!((required(Band::Ha) - ha.min_separation_deg(age)).abs() < 1e-9);
     assert!((required(Band::L) - lum.min_separation_deg(age)).abs() < 1e-9);
@@ -761,8 +766,15 @@ async fn page_takes_the_saved_library_moon_curves() {
     let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
     let page = library.target_rows(&full).await.unwrap();
     let age = page.moon.as_ref().unwrap().age_days;
-    let required =
-        page.band_separations.iter().find(|s| s.band == Band::Ha).unwrap().required_separation_deg;
+    curve_all(&library).await;
+    let page = library.target_rows(&full).await.unwrap();
+    let required = page
+        .band_separations
+        .iter()
+        .find(|s| s.band == Band::Ha)
+        .unwrap()
+        .required_separation_deg
+        .unwrap();
     assert!((required - ha.min_separation_deg(age)).abs() < 1e-9, "Ha required {required}");
     assert!((required - 176.32).abs() < 0.01, "Ha required {required}");
     // 176° from a full Moon that is up all night leaves Ha no window.
@@ -781,6 +793,7 @@ async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
     store_criteria(&library, criteria(MoonCriterion::None)).await;
     let esprit = rig(&library).await;
     let ha = RigFilter {
+        curve_override: false,
         passbands: vec![],
         id: Uuid::new_v4(),
         name: "Ha".into(),
@@ -825,6 +838,90 @@ async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
     assert_eq!(band(&detail.row), listed, "the detail grades as the list does");
 }
 
+/// Spec 047 FR-030 (astro_plan-l61p3, j6uwh): a band is graded by the physical
+/// model unless a curve overrides it, per band in the library, per band in the
+/// Project, or on every selected filter that passes it; the page's per-band line
+/// is the usable multiplier for the first and the separation for the rest.
+#[tokio::test]
+async fn a_band_is_graded_by_its_curve_only_where_an_override_says_so() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
+    let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
+    store_criteria(&library, criteria(MoonCriterion::None)).await;
+    let esprit = rig(&library).await;
+    let ha = RigFilter {
+        curve_override: false,
+        passbands: vec![],
+        id: Uuid::new_v4(),
+        name: "Ha".into(),
+        match_values: vec!["Ha".into()],
+        bands: vec![Band::Ha],
+    };
+    library.save_rig_filters(esprit, std::slice::from_ref(&ha), 0).await.unwrap();
+    let catalog = library.catalog();
+    // A curve that asks for no separation: graded by it, the full Moon costs nothing.
+    let saved = catalog.library_plan_criteria().await.unwrap();
+    let mut values = saved.criteria;
+    values.moon.set(Band::Ha, MoonAvoidanceCurve { distance_deg: 0.0, width_days: 7.0 });
+    catalog.save_library_plan_criteria(saved.revision, &values).await.unwrap();
+    let project = catalog
+        .create_project(&ProjectInput {
+            name: "Galaxies".into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: andromeda, name: None }],
+            rig_ids: vec![esprit],
+            goals: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut list = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
+    list.rigs = RigSelection::Rig { equipment_id: esprit };
+    let read = |list: TargetsQuery| {
+        let library = &library;
+        async move {
+            let page = library.target_rows(&list).await.unwrap();
+            let state = *row(&page, andromeda).bands.iter().find(|s| s.band == Band::Ha).unwrap();
+            let line = *page.band_separations.iter().find(|s| s.band == Band::Ha).unwrap();
+            (state.clear_minutes, line)
+        }
+    };
+    let (physics_minutes, line) = read(list.clone()).await;
+    assert_eq!(line.required_separation_deg, None, "physics asks no separation");
+    assert_eq!(line.usable_limit, Some(3.0), "the registry's usable limit");
+    // The library's band override.
+    let mut settings = catalog.library_moon_settings().await.unwrap();
+    settings.settings.curve_override.insert(Band::Ha);
+    catalog.save_library_moon_settings(settings.revision, &settings.settings).await.unwrap();
+    let (band_minutes, line) = read(list.clone()).await;
+    assert_eq!((line.required_separation_deg.is_some(), line.usable_limit), (true, None));
+    assert!(
+        band_minutes > physics_minutes,
+        "{band_minutes} under the curve, {physics_minutes} by physics"
+    );
+    // The Project turns it off again: the Project's settings win in its own list.
+    let off =
+        MoonPenaltyOverride { curve_override: [(Band::Ha, false)].into(), ..Default::default() };
+    catalog.save_project_moon_settings(project.id, 0, &off).await.unwrap();
+    let mut project_list = list.clone();
+    project_list.project_id = Some(project.id);
+    assert_eq!(read(project_list).await.0, physics_minutes, "the Project override applies");
+    assert_eq!(read(list.clone()).await.0, band_minutes, "and only inside the Project");
+    // The filter's own override, with the band override back off.
+    settings = catalog.library_moon_settings().await.unwrap();
+    settings.settings.curve_override.clear();
+    catalog.save_library_moon_settings(settings.revision, &settings.settings).await.unwrap();
+    assert_eq!(read(list.clone()).await.0, physics_minutes);
+    let record = catalog.filter_records().await.unwrap().remove(0);
+    let flagged = FilterRecord { curve_override: true, ..record };
+    catalog.save_filter_record(&flagged).await.unwrap();
+    assert_eq!(
+        read(list).await.0,
+        band_minutes,
+        "the filter's override grades its band by the curve"
+    );
+}
+
 /// PLAN-FR-02, PLAN-TGT-FR-06 (D-W88): each band of the Filters strip is
 /// graded under its own saved Moon-avoidance curve, saved through the
 /// library's revision-checked planning criteria (D-W175).
@@ -835,6 +932,7 @@ async fn bands_are_graded_under_the_saved_moon_avoidance_curves() {
     let backyard = site(&library, "Backyard", BACKYARD, "Europe/Amsterdam").await;
     let andromeda = mine(&library, "Andromeda", Some((10.684_708, 41.268_75))).await.candidate.id;
     store_criteria(&library, criteria(MoonCriterion::None)).await;
+    curve_all(&library).await;
     // Full Moon, up all night, with no Moon criterion: Img time is above zero
     // and every band is judged by its curve.
     let full = query(TargetsShow::MyTargets, Some(backyard), date!(2026 - 10 - 25));
@@ -892,6 +990,7 @@ async fn band_grades_and_clear_minutes_follow_the_plan_area_under_each_curve() {
     let pleiades = mine(&library, "Pleiades", Some((56.75, 24.116_667))).await.candidate.id;
     let stored = criteria(MoonCriterion::MinSeparation { min_separation_deg: 20.0 });
     store_criteria(&library, stored).await;
+    curve_all(&library).await;
     let avoidance = library_moon(&library).await;
     let site_record = library.catalog().site(backyard).await.unwrap();
     let mut grades = Vec::new();

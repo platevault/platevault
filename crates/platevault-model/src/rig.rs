@@ -91,6 +91,11 @@ pub struct RigFilter {
     /// Bands derived from the passbands, in [`Band`] order; may be empty
     /// (`ArIII`). On input with no passbands, the legacy bands to migrate.
     pub bands: Vec<Band>,
+    /// Grade this filter by its bands' Moon curves instead of the physical
+    /// model (spec 047 FR-030, PLAN-EQ-FR-01). Off by default; a filter that
+    /// passes no band has no curve and cannot turn it on.
+    #[serde(default)]
+    pub curve_override: bool,
 }
 
 impl RigFilter {
@@ -191,7 +196,8 @@ pub const MAX_FILTER_NAME_CHARS: usize = 24;
 /// `InvalidInput` for an empty name, a name longer than
 /// [`MAX_FILTER_NAME_CHARS`], an empty match value, a filter with no passband
 /// (field `passbands`) or an invalid one (`passbands.<i>.centreNm`),
-/// a repeated filter id, or a FILTER value that two filters both list.
+/// a repeated filter id, a FILTER value that two filters both list, or a
+/// `curveOverride` on a filter that passes no band.
 pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, LibraryError> {
     let mut ids = HashSet::new();
     let mut owners: HashMap<String, &str> = HashMap::new();
@@ -232,6 +238,13 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
             };
         }
         let bands = derive_bands(&passbands);
+        let curve_override = filter.curve_override;
+        if curve_override && bands.is_empty() {
+            return invalid(
+                "curveOverride",
+                format!("filter {name} passes no band, so it has no Moon curve to override with"),
+            );
+        }
         let mut match_values = Vec::with_capacity(filter.match_values.len());
         let mut own = HashSet::new();
         for (value_index, value) in filter.match_values.iter().enumerate() {
@@ -257,6 +270,7 @@ pub fn normalize_rig_filters(filters: &[RigFilter]) -> Result<Vec<RigFilter>, Li
             match_values,
             passbands,
             bands,
+            curve_override,
         });
     }
     Ok(normalized)
@@ -279,6 +293,7 @@ mod filter_aliases {
 
     fn filter(name: &str, bands: Vec<Band>) -> RigFilter {
         RigFilter {
+            curve_override: false,
             id: uuid::Uuid::new_v4(),
             name: name.into(),
             match_values: vec![name.into()],
@@ -307,6 +322,23 @@ mod filter_aliases {
         let aliases = crate::FilterAliases::new([("Lumi 2", "L")]);
         assert!(l.matches_in(&aliases, "lumi 2") && !l.matches(" lumi 2"));
         assert!(!ha.matches_in(&aliases, "Lumi 2"));
+    }
+
+    /// Spec 047 FR-030: a filter that passes no band (`ArIII`) has no curve, so
+    /// its override cannot be turned on; one that passes a band keeps the flag.
+    #[test]
+    fn a_curve_override_needs_a_band() {
+        let mut ha = filter("Ha", vec![Band::Ha]);
+        ha.curve_override = true;
+        assert!(super::normalize_rig_filters(&[ha]).unwrap()[0].curve_override);
+        let mut ariii = filter("ArIII", vec![]);
+        ariii.passbands = vec![crate::passband::Passband { centre_nm: 713.0, fwhm_nm: 7.0 }];
+        ariii.curve_override = true;
+        let refused = super::normalize_rig_filters(&[ariii]).unwrap_err();
+        assert!(
+            matches!(&refused, crate::LibraryError::InvalidField { field, .. } if field.to_string().ends_with("curveOverride")),
+            "{refused:?}"
+        );
     }
 
     /// F-33: a filter name is at most `MAX_FILTER_NAME_CHARS` characters,

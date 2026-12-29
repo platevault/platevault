@@ -8175,6 +8175,7 @@
   "targets_explain_row_unknown": "Separação da Lua desconhecida",
   "targets_explain_band": "{band} exige pelo menos {required}",
   "targets_explain_band_unknown": "Separação de {band} desconhecida",
+  "targets_explain_band_usable": "{band} é utilizável enquanto a Lua custar no máximo {limit}",
   "targets_curve_distance_range": "Insira um ângulo de 0° a 180°.",
   "targets_curve_width_range": "Insira uma largura de 0,5 a 30 dias.",
   "targets_rename_preset": "Renomear preset",

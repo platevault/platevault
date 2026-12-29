@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { setLocale } from "@/app/preferences"
 import { gradeStripLabel } from "@/components/domain/grade-badges"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
+import { formatMultiplier } from "@/components/domain/moon-penalty"
 import { siteTime, siteTimeRange } from "@/components/domain/sky-lines"
 import { formatNight } from "@/lib/format"
 import { m } from "@/lib/i18n"
@@ -58,7 +59,7 @@ describe("Targets list", () => {
               row(M31, { bands: bands("marginal"), recommendation: "narrowband_only", lunarSeparationDeg: 48 }),
               row(M33, { bands: bands("poor"), recommendation: "avoid_tonight", lunarSeparationDeg: 12 }),
             ],
-            { bands: ["Ha"], bandSeparations: [{ band: "Ha", requiredSeparationDeg: 35 }] },
+            { bands: ["Ha", "OIII"], bandSeparations: [{ band: "Ha", requiredSeparationDeg: 35, usableLimit: null }, { band: "OIII", requiredSeparationDeg: null, usableLimit: 3 }] },
           ),
       })
       renderAt("/targets")
@@ -71,6 +72,7 @@ describe("Targets list", () => {
         expect(within(panel).getByText(m.targets_explain_moon({ illumination: "42", age: "6.8" }))).toBeInTheDocument()
         expect(within(panel).getByText(m.targets_explain_row({ separation }))).toBeInTheDocument()
         expect(within(panel).getByText(m.targets_explain_band({ band: "Ha", required: "35°" }))).toBeInTheDocument()
+        expect(within(panel).getByText(m.targets_explain_band_usable({ band: "OIII", limit: formatMultiplier(3) }))).toBeInTheDocument()
         await user.keyboard("{Escape}")
       }
     },

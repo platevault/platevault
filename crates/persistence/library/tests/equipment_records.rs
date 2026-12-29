@@ -62,6 +62,7 @@ fn reducer(name: &str, factor: f64) -> Reducer {
 
 fn filter_record(name: &str, values: &[&str], bands: &[Band]) -> FilterRecord {
     FilterRecord {
+        curve_override: false,
         passbands: platevault_model::passband::legacy_passbands(bands),
         id: Uuid::new_v4(),
         name: name.into(),
@@ -73,6 +74,7 @@ fn filter_record(name: &str, values: &[&str], bands: &[Band]) -> FilterRecord {
 
 fn as_rig_filter(record: &FilterRecord) -> RigFilter {
     RigFilter {
+        curve_override: false,
         passbands: record.passbands.clone(),
         id: record.id,
         name: record.name.clone(),
@@ -284,6 +286,7 @@ async fn a_rig_list_save_creates_new_filter_records_and_selects_known_ones_by_id
     let (_fx, catalog) = open().await;
     let (redcat, esprit) = (rig(&catalog, "RedCat").await, rig(&catalog, "Esprit").await);
     let halpha = RigFilter {
+        curve_override: false,
         passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Halpha".into(),
@@ -324,6 +327,7 @@ async fn a_stale_rig_list_save_keeps_a_shared_filter_edit() {
     let renamed =
         catalog.save_filter_record(&FilterRecord { name: "Ha 3nm".into(), ..ha }).await.unwrap();
     let oiii = RigFilter {
+        curve_override: false,
         passbands: platevault_model::passband::legacy_passbands(&[Band::Oiii]),
         id: Uuid::new_v4(),
         name: "OIII".into(),
@@ -531,6 +535,7 @@ async fn a_refused_list_save_writes_no_record_edit_and_no_rig() {
         (rigs().await, catalog.filter_records().await.unwrap(), dump(&fx).await);
 
     let duplicate = RigFilter {
+        curve_override: false,
         passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Ha too".into(),
@@ -675,4 +680,32 @@ async fn a_deleted_record_id_is_never_created_again() {
     let edit = catalog.save_telescope(&Telescope { name: "x".into(), ..old_t }).await.unwrap_err();
     assert_eq!(kind(&edit), "not_found", "{edit}");
     assert_eq!(catalog.telescopes().await.unwrap(), [replacement], "the other record is unchanged");
+}
+
+/// Spec 047 FR-030: a filter's curve override is stored with its record, read
+/// back with the record and in every rig list that selects it, and an edit
+/// that leaves it out keeps it.
+#[tokio::test]
+async fn a_filters_curve_override_is_stored_and_survives_an_edit_that_omits_it() {
+    let (_fx, catalog) = open().await;
+    let flagged =
+        FilterRecord { curve_override: true, ..filter_record("Ha", &["Ha"], &[Band::Ha]) };
+    let saved = catalog.save_filter_record(&flagged).await.unwrap();
+    assert!(saved.curve_override);
+    assert!(catalog.filter_records().await.unwrap()[0].curve_override);
+    let rig = rig(&catalog, "Rig").await;
+    catalog.save_rig_filters(rig.id, &[as_rig_filter(&saved)], 0).await.unwrap();
+    let listed = catalog.rig_filters(rig.id).await.unwrap();
+    assert!(listed.filters[0].curve_override, "the rig list shows the record's flag");
+    catalog
+        .save_rig_filters_editing(
+            rig.id,
+            &[as_rig_filter(&saved)],
+            1,
+            &[rename(&saved, "Ha 3nm")],
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(catalog.filter_records().await.unwrap()[0].curve_override, "an omitted flag is kept");
 }

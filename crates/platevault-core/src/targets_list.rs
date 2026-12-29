@@ -12,7 +12,7 @@
 //! samples come from [`planning::target_night`]; each Filters band is graded
 //! by [`band_grade`], the rule Home's Tonight grades goals with.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 
 use persistence_library::ReadSnapshot;
@@ -20,9 +20,10 @@ use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use platevault_model::passband::band_passband;
-use platevault_model::registry::moon_penalty::{MoonPenaltySeries, MOON_PENALTY_THRESHOLDS};
+use platevault_model::registry::moon_penalty::MoonPenaltySeries;
+use platevault_model::MoonPenaltySettings;
 
-use crate::goal_grades::{band_grade, MoonKey};
+use crate::goal_grades::{band_grade, usable_for, MoonKey};
 use crate::library::{blocking, Library};
 use crate::planning::{self, NightContext, TargetNight};
 use crate::rig::rig_in;
@@ -82,7 +83,8 @@ impl Library {
             RigSelection::Project { project_id } => error.concerning(project_id),
             RigSelection::None => error,
         })?;
-        let (rigs, strip) = rigs;
+        let (rigs, strip, filter_curved) = rigs;
+        let moon = self.targets_moon(context.project_id, &filter_curved).await?;
         let criteria = self
             .catalog()
             .effective_plan_criteria(context.project_id, context.criteria.as_ref())
@@ -105,7 +107,7 @@ impl Library {
                 Err(reason) => return Ok((None, (record, Err(reason)), Vec::new())),
             };
             let (context, sky) = night_plan(&site, night, flat)?;
-            let planned = graded_night(&context, &record, &site, &curves)?;
+            let planned = graded_night(&context, &record, &site, &curves, &moon)?;
             let limits = planning::night_moon_limits(&context, &curves);
             Ok((Some(sky), (record, planned), limits))
         })
@@ -130,7 +132,8 @@ impl Library {
     /// `PersistenceFailure` when Home's recorded criteria cannot be read.
     pub async fn target_rows(&self, query: &TargetsQuery) -> Result<TargetsPage, LibraryError> {
         query.validate()?;
-        let (rigs, strip) = self.targets_rigs(query.rigs).await?;
+        let (rigs, strip, filter_curved) = self.targets_rigs(query.rigs).await?;
+        let moon = self.targets_moon(query.project_id, &filter_curved).await?;
         query.preset.map_or(Ok(()), |preset| offer(preset, &rigs, &strip))?;
         let criteria = self
             .catalog()
@@ -168,6 +171,7 @@ impl Library {
         let curves = curves_of(&criteria.values.moon, &strip);
         let night = query.night;
         let planned_curves = curves.clone();
+        let planned_moon = moon.clone();
         let (sky, computed, moon_limits) = blocking(move || {
             let (site, flat) = match planning {
                 Ok(planning) => planning,
@@ -178,7 +182,7 @@ impl Library {
                 }
             };
             let (context, sky) = night_plan(&site, night, flat)?;
-            let nights = nights_of(&context, &records, &site, &planned_curves)?;
+            let nights = nights_of(&context, &records, &site, &planned_curves, &planned_moon)?;
             let rows: Vec<Computed> = records.into_iter().zip(nights).collect();
             let limits = planning::night_moon_limits(&context, &planned_curves);
             Ok((Some(sky), rows, limits))
@@ -212,11 +216,11 @@ impl Library {
         let offset = usize::try_from(query.offset).unwrap_or(usize::MAX);
         let limit =
             query.limit.map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
-        let (basis, moon, darkness) = split_sky(sky);
-        let band_separations = band_separations(moon.as_ref(), &curves);
+        let (basis, moon_of_night, darkness) = split_sky(sky);
+        let band_separations = band_separations(moon_of_night.as_ref(), &curves, &moon);
         Ok(TargetsPage {
             basis,
-            moon,
+            moon: moon_of_night,
             darkness,
             planning_unavailable,
             needs_catalogue_or_preset: false,
@@ -235,11 +239,28 @@ impl Library {
     async fn targets_rigs(
         &self,
         selection: RigSelection,
-    ) -> Result<(Vec<TargetsRig>, Vec<Band>), LibraryError> {
+    ) -> Result<(Vec<TargetsRig>, Vec<Band>, BTreeSet<Band>), LibraryError> {
         let mut snapshot = self.catalog().read_snapshot().await?;
         let rigs = targets_rigs_in(&mut snapshot, selection).await?;
         snapshot.release().await?;
         Ok(rigs)
+    }
+
+    /// The Moon settings a read plans under: the Project's when the context
+    /// names one, else the library's, with the bands whose every selected
+    /// filter has its own curve override on added to the band overrides
+    /// (spec 047 FR-030).
+    async fn targets_moon(
+        &self,
+        project: Option<Uuid>,
+        filter_curved: &BTreeSet<Band>,
+    ) -> Result<MoonPenaltySettings, LibraryError> {
+        let mut moon = match project {
+            Some(id) => self.catalog().project_moon_settings(id).await?.effective.values,
+            None => self.catalog().library_moon_settings().await?.settings,
+        };
+        moon.curve_override.extend(filter_curved.iter().copied());
+        Ok(moon)
     }
 
     /// Search My targets, the bundled catalogues and SIMBAD. Case and
@@ -384,7 +405,7 @@ impl Library {
         &self,
         rigs: RigSelection,
     ) -> Result<TargetsPresets, LibraryError> {
-        let (rigs, strip) = self.targets_rigs(rigs).await?;
+        let (rigs, strip, _) = self.targets_rigs(rigs).await?;
         let builtin = BuiltinPreset::ALL
             .into_iter()
             .filter(|preset| preset.offered(!rigs.is_empty(), &strip))
@@ -572,6 +593,7 @@ fn nights_of(
     records: &[TargetRecord],
     site: &ObservingSite,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: &MoonPenaltySettings,
 ) -> Result<Vec<Planned>, LibraryError> {
     if records.is_empty() {
         return Ok(Vec::new());
@@ -584,7 +606,7 @@ fn nights_of(
             .map(|part| {
                 scope.spawn(move || {
                     part.iter()
-                        .map(|record| graded_night(context, record, site, curves))
+                        .map(|record| graded_night(context, record, site, curves, moon))
                         .collect::<Result<Vec<_>, _>>()
                 })
             })
@@ -604,15 +626,32 @@ fn nights_of(
 /// The separation each strip band's curve asks at the night's Moon age; empty
 /// while the night is unplanned.
 fn band_separations(
-    moon: Option<&NightMoon>,
+    night_moon: Option<&NightMoon>,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: &MoonPenaltySettings,
 ) -> Vec<BandSeparation> {
-    moon.map_or_else(Vec::new, |moon| {
+    night_moon.map_or_else(Vec::new, |night_moon| {
         curves
             .iter()
-            .map(|(band, curve)| BandSeparation {
-                band: *band,
-                required_separation_deg: curve.min_separation_deg(moon.age_days),
+            .map(|(band, curve)| {
+                if moon.curve_override.contains(band) {
+                    BandSeparation {
+                        band: *band,
+                        required_separation_deg: Some(
+                            curve.min_separation_deg(night_moon.age_days),
+                        ),
+                        usable_limit: None,
+                    }
+                } else {
+                    // Physics: the Moon's cost depends on the Target, so the
+                    // page carries the multiplier a sample may reach, not a
+                    // separation.
+                    BandSeparation {
+                        band: *band,
+                        required_separation_deg: None,
+                        usable_limit: Some(moon.usable_limit),
+                    }
+                }
             })
             .collect()
     })
@@ -680,6 +719,7 @@ fn graded_night(
     record: &TargetRecord,
     site: &ObservingSite,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: &MoonPenaltySettings,
 ) -> Result<Planned, LibraryError> {
     let night = match planning::target_night(context, record, site)? {
         Ok(night) => night,
@@ -690,9 +730,9 @@ fn graded_night(
             return Ok(Err(PlanningUnknownReason::UnsupportedCoordinateFrame));
         }
     };
-    let graded = graded_bands(context, record, site, curves)?;
+    let graded = graded_bands(context, record, site, curves, moon)?;
     let bands: Vec<BandState> = graded.iter().map(|(state, ..)| *state).collect();
-    let moon: Vec<(u32, u32)> = graded.iter().map(|(_, split, _)| *split).collect();
+    let splits: Vec<(u32, u32)> = graded.iter().map(|(_, split, _)| *split).collect();
     let best_window = best_window_of(&graded);
     let (_, rule_moon_down) = planning::moon_split_minutes(context, &night.plan.windows);
     let mut night = night;
@@ -708,10 +748,10 @@ fn graded_night(
         record,
         site,
         &[band_passband(penalty_band(&bands))],
-        &MOON_PENALTY_THRESHOLDS,
+        &moon.thresholds(),
     )?
     .ok();
-    Ok(Ok(GradedNight { night, bands, moon, rule_moon_down, best_window, moon_penalty }))
+    Ok(Ok(GradedNight { night, bands, moon: splits, rule_moon_down, best_window, moon_penalty }))
 }
 
 /// The band whose passband the row's Moon penalty strip is drawn for: the one
@@ -835,17 +875,34 @@ fn graded_bands(
     record: &TargetRecord,
     site: &ObservingSite,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: &MoonPenaltySettings,
 ) -> Result<Vec<GradedBand>, LibraryError> {
     // A position target_night accepted always yields windows.
     let windows = |moon| -> Result<Vec<ObservingWindow>, LibraryError> {
         Ok(planning::night_windows(&context.with_moon(moon), record, site)?.unwrap_or_default())
     };
     let longest = |windows: &[ObservingWindow]| windows.iter().map(|w| w.duration_minutes).max();
-    let free = longest(&windows(MoonCriterion::None)?);
+    let free_windows = windows(MoonCriterion::None)?;
+    let free = longest(&free_windows);
     let age = context.moon_age_days();
     let mut computed: Vec<(MoonKey, Option<u32>, u32, (u32, u32), Option<BestWindow>)> = Vec::new();
     let mut bands = Vec::with_capacity(curves.len());
     for (band, curve) in curves {
+        if !moon.curve_override.contains(band) {
+            // Physics, as Home's Tonight grades the same goal: the longest
+            // stretch of usable samples of the Moon-free windows.
+            let usable = usable_for(record, *band, site, context, moon, &free_windows)?;
+            let found: Vec<ObservingWindow> =
+                usable.iter().map(|held| held.window.clone()).collect();
+            let minutes = usable.as_ref().map(|held| held.window.duration_minutes);
+            let state = BandState {
+                band: *band,
+                grade: band_grade(minutes, free),
+                clear_minutes: minutes.unwrap_or(0),
+            };
+            bands.push((state, planning::moon_split_minutes(context, &found), clear_span(&found)));
+            continue;
+        }
         let moon = planning::curve_criterion(*curve, age);
         let key = MoonKey::of(moon);
         let (under_moon, clear_minutes, split, window) =
@@ -992,15 +1049,19 @@ pub(crate) fn curves_of(
 async fn targets_rigs_in(
     snapshot: &mut ReadSnapshot,
     selection: RigSelection,
-) -> Result<(Vec<TargetsRig>, Vec<Band>), LibraryError> {
+) -> Result<(Vec<TargetsRig>, Vec<Band>, BTreeSet<Band>), LibraryError> {
     let ids = match selection {
-        RigSelection::None => return Ok((Vec::new(), BANDS.to_vec())),
+        RigSelection::None => return Ok((Vec::new(), BANDS.to_vec(), BTreeSet::new())),
         RigSelection::Rig { equipment_id } => vec![equipment_id],
         RigSelection::Project { project_id } => snapshot.project(project_id).await?.rig_ids,
     };
     let mut rigs = Vec::with_capacity(ids.len());
+    let mut passing: Vec<(Band, bool)> = Vec::new();
     for id in ids {
         let rig = rig_in(snapshot, id).await.map_err(|error| error.concerning(id))?;
+        for filter in &rig.filters.filters {
+            passing.extend(filter.bands.iter().map(|band| (*band, filter.curve_override)));
+        }
         rigs.push(TargetsRig {
             equipment_id: rig.equipment.id,
             name: rig.equipment.name,
@@ -1010,7 +1071,16 @@ async fn targets_rigs_in(
     }
     let strip =
         BANDS.into_iter().filter(|band| rigs.iter().any(|rig| rig.bands.contains(band))).collect();
-    Ok((rigs, strip))
+    // A band is graded by its curve when every selected filter that passes it
+    // has its own override on (spec 047 FR-030).
+    let curved = BANDS
+        .into_iter()
+        .filter(|band| {
+            let mut own = passing.iter().filter(|(passed, _)| passed == band).peekable();
+            own.peek().is_some() && own.all(|(_, on)| *on)
+        })
+        .collect();
+    Ok((rigs, strip, curved))
 }
 
 #[cfg(test)]
