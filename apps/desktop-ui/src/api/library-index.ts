@@ -2359,7 +2359,7 @@ export const commands = {
 	 *  `PersistenceFailure` when the save did not commit; the previous list then
 	 *  stays in effect.
 	 */
-	rigFiltersSave: (equipmentId: string, filters: RigFilterInput_Deserialize[], expectedRevision: number, edits: RigFilterEditInput_Deserialize[], removed: RigFilterRemovalInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, removed, submissionId })),
+	rigFiltersSave: (equipmentId: string, filters: RigFilterInput[], expectedRevision: number, edits: RigFilterEditInput_Deserialize[], removed: RigFilterRemovalInput[], submissionId: string) => typedError<Rig, ErrorResponse>(__TAURI_INVOKE("rig_filters_save", { equipmentId, filters, expectedRevision, edits, removed, submissionId })),
 	/**
 	 *  FILTER values on sessions confirmed to a rig that none of its filters
 	 *  match, for one rig or, without `equipment_id`, every rig.
@@ -2562,7 +2562,7 @@ export const commands = {
 	 *  without an id; `Conflict` for a stale revision or a new id already in use;
 	 *  `NotFound` for an edit of an unknown filter.
 	 */
-	librarySaveFilter: (input: FilterRecordSaveInput_Deserialize, expectedRevision: number | null, submissionId: string) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision, submissionId })),
+	librarySaveFilter: (input: FilterRecordSaveInput, expectedRevision: number | null, submissionId: string) => typedError<FilterRecord, ErrorResponse>(__TAURI_INVOKE("library_save_filter", { input, expectedRevision, submissionId })),
 	/**
 	 *  Delete a filter record no rig selects; nothing cascades.
 	 * 
@@ -6714,26 +6714,13 @@ export type FilterRecord = {
 };
 
 /**  Editable fields for one filter record create or update. */
-export type FilterRecordSaveInput = FilterRecordSaveInput_Serialize | FilterRecordSaveInput_Deserialize;
-
-/**  Editable fields for one filter record create or update. */
-export type FilterRecordSaveInput_Deserialize = {
+export type FilterRecordSaveInput = {
 	id: string | null,
 	name: string,
 	matchValues: string[],
 	passbands: Passband[],
 	/**  Grade the filter by its bands' Moon curves; absent is off. */
 	curveOverride?: boolean,
-};
-
-/**  Editable fields for one filter record create or update. */
-export type FilterRecordSaveInput_Serialize = {
-	id: string | null,
-	name: string,
-	matchValues: string[],
-	passbands: Passband[],
-	/**  Grade the filter by its bands' Moon curves; absent is off. */
-	curveOverride: boolean,
 };
 
 /**
@@ -13323,10 +13310,7 @@ export type RigFilterEditInput_Serialize = {
 };
 
 /**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
-export type RigFilterInput = RigFilterInput_Serialize | RigFilterInput_Deserialize;
-
-/**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
-export type RigFilterInput_Deserialize = {
+export type RigFilterInput = {
 	id: string | null,
 	createId: string | null,
 	name: string,
@@ -13334,17 +13318,6 @@ export type RigFilterInput_Deserialize = {
 	passbands: Passband[],
 	/**  Grade the filter by its bands' Moon curves; absent is off. */
 	curveOverride?: boolean,
-};
-
-/**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
-export type RigFilterInput_Serialize = {
-	id: string | null,
-	createId: string | null,
-	name: string,
-	matchValues: string[],
-	passbands: Passband[],
-	/**  Grade the filter by its bands' Moon curves; absent is off. */
-	curveOverride: boolean,
 };
 
 /**  A listed filter the user took off the list, at the record revision read. */
