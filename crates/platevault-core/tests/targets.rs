@@ -817,6 +817,36 @@ fn a_confirmed_off_field_target_is_assessed_beside_the_containment_rule() {
     assert_eq!(state(without.as_slice(), holding.id), Some(AssociationState::Suggested));
 }
 
+/// krhh8 (owner pick b): an Unresolved Target that only sits in the field (the
+/// "Gulf of Mexico" noise) is hidden, unless the session confirmed it or a
+/// frame's OBJECT names it.
+#[test]
+fn an_unresolved_target_only_in_the_field_is_hidden_unless_confirmed_or_named() {
+    let saved_at = |designation: &str, ra_deg: f64, dec_deg: f64| {
+        user_target(&UserTargetInput {
+            designation: designation.into(),
+            aliases: Vec::new(),
+            common_name: None,
+            object_type: ObjectType::EmissionNebula,
+            coordinates: Some(SkyCoordinates { ra_deg, dec_deg, frame: "icrs".into() }),
+        })
+        .unwrap()
+    };
+    let listed =
+        |offered: &[targets::TargetAssessment], id| offered.iter().any(|a| a.candidate.id == id);
+    // No extent: contained-ness is unknown, so the state stays Unresolved.
+    let noise = sized(saved_at("Noise", 120.0, -10.0 + 0.5), 1.0, 1.0);
+    let frames = [header_pointed(None, 120.0, -10.0)];
+    let hidden = index().candidates_for_session(&frames, std::slice::from_ref(&noise), None);
+    assert!(!listed(&hidden, noise.id), "{hidden:?}");
+    let kept =
+        index().candidates_for_session(&frames, std::slice::from_ref(&noise), Some(noise.id));
+    assert!(listed(&kept, noise.id), "a confirmed Target stays");
+    let named = [header_pointed(Some("Noise"), 120.0, -10.0)];
+    let shown = index().candidates_for_session(&named, std::slice::from_ref(&noise), None);
+    assert!(listed(&shown, noise.id), "an OBJECT-named Target stays");
+}
+
 /// M 33 (70′×42′) fills the field; the HII regions inside it (IC 131, IC 133)
 /// are small. The big object leads the offered candidates (rc.4 walk F-13).
 #[test]
