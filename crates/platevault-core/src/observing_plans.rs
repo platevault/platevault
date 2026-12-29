@@ -28,7 +28,7 @@ use crate::{
     NightMoonLimit, NightSky, ObservingSite, ObservingWindow, PermissionState, PlanCalendarQuery,
     PlanCalendarReview, PlanNight, PlannedBands, PlannedTarget, PlanningSites, ReminderCriteria,
     ReminderInput, ReminderLeadTime, ReminderReview, ReminderStatus, ReminderSubscription,
-    Revision, SiteInput, SiteRemoved, SiteSaved, SubscriptionState, TargetRecord,
+    Revision, RigSelection, SiteInput, SiteRemoved, SiteSaved, SubscriptionState, TargetRecord,
     UnavailableReason, WindowKey, WindowMoonSeparation, WindowQuery, WindowSet,
 };
 
@@ -264,9 +264,12 @@ impl Library {
         snapshot.release().await?;
         let (criteria, bands) = context?;
         let curves = curves_of(&criteria.values.moon, &bands);
+        let moon = self
+            .plan_moon(query.project_id, query.moon_curves.unwrap_or(RigSelection::None))
+            .await?;
         let query = query.clone();
         blocking(move || {
-            planning::compute_windows_under(&target, &site, &query, &criteria, &curves)
+            planning::compute_windows_under(&target, &site, &query, &criteria, &curves, Some(&moon))
         })
         .await
     }
@@ -545,6 +548,7 @@ impl Library {
         snapshot.release().await?;
         let PlanBatch { criteria, site: site_record, members, bands: strip } = read?;
         let curves = curves_of(&criteria.values.moon, &strip);
+        let moon = self.plan_moon(None, query.moon_curves.unwrap_or(RigSelection::None)).await?;
         let mut snapshots: Vec<CalendarSnapshot> = Vec::new();
         let mut planned = Vec::new();
         let mut bands = Vec::new();
@@ -557,14 +561,14 @@ impl Library {
             let mut windows = query.for_target(target.candidate.id);
             windows.criteria = Some(criteria.values);
             windows.validate()?;
-            let computed = {
-                let (target, site, windows, curves) =
-                    (target.clone(), site_record.clone(), windows.clone(), curves.clone());
-                blocking(move || {
-                    planning::compute_windows_under(&target, &site, &windows, &criteria, &curves)
-                })
-                .await?
-            };
+            let computed = blocking_windows(
+                target.clone(),
+                site_record.clone(),
+                windows.clone(),
+                criteria,
+                (curves.clone(), moon.clone()),
+            )
+            .await?;
             let (set, limits, banded) = computed;
             let keys: Vec<_> = set
                 .nights
@@ -814,6 +818,23 @@ async fn window_context(
         }
     };
     Ok((criteria, bands))
+}
+
+/// [`planning::compute_windows_under`] for `target`, off the async executor.
+async fn blocking_windows(
+    target: TargetRecord,
+    site: ObservingSite,
+    query: WindowQuery,
+    criteria: EffectivePlanCriteria,
+    (curves, moon): (
+        Vec<(crate::Band, crate::MoonAvoidanceCurve)>,
+        platevault_model::MoonPenaltySettings,
+    ),
+) -> Result<(WindowSet, Vec<NightMoonLimit>, Vec<BandNight>), LibraryError> {
+    blocking(move || {
+        planning::compute_windows_under(&target, &site, &query, &criteria, &curves, Some(&moon))
+    })
+    .await
 }
 
 /// Everything a batch export review reads, from one read transaction.

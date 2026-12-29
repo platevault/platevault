@@ -270,7 +270,9 @@ pub fn compute_for(
         }
         ReminderCriteria::MoonCurves { criteria } => {
             let curves = library_band_curves(&criteria.values.moon);
-            planning::compute_windows_under(target, site, query, criteria, &curves)
+            // shortcut: a reminder's basis stores curves, not Moon settings, so it plans every
+            // band by its curve; extend the basis with the settings to plan it by physics.
+            planning::compute_windows_under(target, site, query, criteria, &curves, None)
                 .map(|(set, ..)| set)
         }
     }

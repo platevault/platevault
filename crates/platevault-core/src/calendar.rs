@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     Band, CalendarSnapshot, Darkness, EffectivePlanCriteria, LibraryError, MoonCriterion,
-    ObservingWindow,
+    NightMoonLimit, ObservingWindow,
 };
 
 const LINE_OCTETS: usize = 75;
@@ -247,6 +247,10 @@ fn description(snapshot: &CalendarSnapshot, window: &ObservingWindow) -> String 
     };
     let limit = snapshot.moon_limits.iter().find(|limit| limit.night == window.night);
     let moon = match limit {
+        Some(NightMoonLimit { usable_limit: Some(usable), band, .. }) => format!(
+            "Moon penalty at most {usable}x (usable window of the {} band)",
+            band_name(*band)
+        ),
         Some(limit) => {
             format!(
                 "{} (saved {} band Moon-avoidance curve)",

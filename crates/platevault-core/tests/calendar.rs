@@ -328,6 +328,7 @@ fn a_curve_limit_is_stated_to_one_decimal_rounded_up() {
                 night: date!(2026 - 10 - 24),
                 band: Band::Ha,
                 moon: MoonCriterion::MinSeparation { min_separation_deg: limit },
+                usable_limit: None,
             }],
             ..snapshot()
         };
@@ -350,6 +351,7 @@ fn a_curve_planned_night_states_the_band_curve_it_used() {
             night: date!(2026 - 10 - 24),
             band: Band::Ha,
             moon: MoonCriterion::MinSeparation { min_separation_deg: 12.5 },
+            usable_limit: None,
         }],
         ..snapshot()
     };
@@ -364,5 +366,27 @@ fn a_curve_planned_night_states_the_band_curve_it_used() {
             "{description}"
         );
         assert!(!description.contains("Moon at least 30 degrees"), "{description}");
+    }
+}
+
+/// A night planned by the physics model states the multiplier limit of its
+/// usable window, not a separation it did not use.
+#[test]
+fn a_physics_planned_night_states_the_usable_limit() {
+    let snapshot = CalendarSnapshot {
+        moon_limits: vec![NightMoonLimit {
+            night: date!(2026 - 10 - 24),
+            band: Band::Ha,
+            moon: MoonCriterion::None,
+            usable_limit: Some(3.0),
+        }],
+        ..snapshot()
+    };
+    let lines = unfold(&render_ics(&snapshot, STAMP));
+    for description in values(&lines, "DESCRIPTION") {
+        assert!(
+            description.contains("Moon penalty at most 3x (usable window of the Ha band)"),
+            "{description}"
+        );
     }
 }

@@ -224,6 +224,10 @@ async fn project_windows_use_the_projects_moon_override() {
     saved.criteria.moon.set(Band::Ha, loose);
     saved.criteria.moon.set(Band::Oiii, oiii);
     catalog.save_library_plan_criteria(saved.revision, &saved.criteria).await.unwrap();
+    // Both bands are graded by their curves, not the physical model.
+    let mut moon = catalog.library_moon_settings().await.unwrap();
+    moon.settings.curve_override.extend([Band::Ha, Band::Oiii]);
+    catalog.save_library_moon_settings(moon.revision, &moon.settings).await.unwrap();
     // The Project overrides Ha only: below the horizon.
     let strict = MoonAvoidanceCurve { distance_deg: 180.0, width_days: 30.0 };
     let mut override_ = PlanCriteriaOverride::default();
@@ -258,6 +262,7 @@ async fn project_windows_use_the_projects_moon_override() {
             &window_query,
             &effective_criteria,
             curves,
+            None,
         )
         .unwrap()
         .0

@@ -22,6 +22,7 @@
 use std::sync::LazyLock;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
+use platevault_model::MoonPenaltySettings;
 use skymath::{
     alt_az, altitude_crossings, circular_distance, lunar_separation, moon_age_from_full_days,
     moon_crossings, moon_illumination, moon_phase_angle, moon_position_topocentric, precess,
@@ -30,6 +31,7 @@ use skymath::{
 };
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
+use crate::goal_grades::usable_for;
 use crate::{
     Band, BandNight, Darkness, DarknessWindow, EffectivePlanCriteria, ImgTimeZeroReason,
     LibraryError, LibraryPlanCriteria, MoonAvoidance, MoonAvoidanceCurve, MoonCriterion, MoonPhase,
@@ -147,6 +149,7 @@ pub fn compute_windows_under(
     query: &WindowQuery,
     criteria: &EffectivePlanCriteria,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: Option<&MoonPenaltySettings>,
 ) -> Result<(WindowSet, Vec<NightMoonLimit>, Vec<BandNight>), LibraryError> {
     compute_with(
         target,
@@ -155,6 +158,7 @@ pub fn compute_windows_under(
         criteria.values.with_moon(MoonCriterion::None),
         criteria,
         curves,
+        moon,
     )
 }
 
@@ -173,7 +177,8 @@ pub fn compute_windows_fixed(
     criteria: &PlanCriteria,
 ) -> Result<WindowSet, LibraryError> {
     criteria.validate()?;
-    compute_with(target, site, query, *criteria, &fixed_basis(criteria), &[]).map(|(set, ..)| set)
+    compute_with(target, site, query, *criteria, &fixed_basis(criteria), &[], None)
+        .map(|(set, ..)| set)
 }
 
 /// The basis a fixed-criterion window set names: the flat values under the
@@ -198,6 +203,7 @@ fn compute_with(
     flat: PlanCriteria,
     criteria: &EffectivePlanCriteria,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: Option<&MoonPenaltySettings>,
 ) -> Result<(WindowSet, Vec<NightMoonLimit>, Vec<BandNight>), LibraryError> {
     query.validate()?;
     if query.target_id != target.candidate.id || query.site_id != site.id {
@@ -248,7 +254,8 @@ fn compute_with(
         let plan = if curves.is_empty() {
             plan_night(&sky, &zone, target, site, &sky.night(&zone, night)?)?
         } else {
-            let (limit, plan, banded) = best_curve_night(&sky, &zone, target, site, night, curves)?;
+            let (limit, plan, banded) =
+                best_curve_night(&sky, &zone, target, site, night, curves, moon)?;
             limits.push(limit);
             bands.extend(banded);
             plan
@@ -275,6 +282,7 @@ pub fn night_moon_limits(
             night: context.night(),
             band: *band,
             moon: curve_criterion(*curve, age),
+            usable_limit: None,
         })
         .collect()
 }
@@ -313,6 +321,7 @@ fn best_curve_night(
     site: &ObservingSite,
     night: Date,
     curves: &[(Band, MoonAvoidanceCurve)],
+    physics: Option<&MoonPenaltySettings>,
 ) -> Result<(NightMoonLimit, NightPlan, Vec<BandNight>), LibraryError> {
     let context = NightContext::of(zone.clone(), sky.location, sky.criteria, sky.floor_deg, night)?;
     let age = context.moon_age_days();
@@ -322,8 +331,48 @@ fn best_curve_night(
     let longest = |plan: &NightPlan| plan.windows.iter().map(|w| w.duration_minutes).max();
     let free_sky =
         Sky { criteria: PlanCriteria { moon: MoonCriterion::None, ..sky.criteria }, ..*sky };
-    let free = longest(&plan_night(&free_sky, zone, target, site, &free_sky.spans(&context))?);
+    let free_plan = plan_night(&free_sky, zone, target, site, &free_sky.spans(&context))?;
+    let free = longest(&free_plan);
     for (band, curve) in curves {
+        if let Some(settings) = physics.filter(|settings| !settings.curve_override.contains(band)) {
+            // Physics, as the Targets list and Home's Tonight grade the same
+            // band: the longest stretch of usable samples of the Moon-free
+            // windows is the band's one window.
+            let usable = usable_for(target, *band, site, &context, settings, &free_plan.windows)?;
+            let windows: Vec<ObservingWindow> =
+                usable.into_iter().map(|held| held.window).collect();
+            let total: u32 = windows.iter().map(|window| window.duration_minutes).sum();
+            let plan = NightPlan {
+                no_window_reason: if windows.is_empty() && !free_plan.windows.is_empty() {
+                    Some(NoWindowReason::MoonExcluded)
+                } else if windows.is_empty() {
+                    free_plan.no_window_reason
+                } else {
+                    None
+                },
+                windows: windows.clone(),
+                ..free_plan.clone()
+            };
+            let kept = longest(&plan);
+            if best.as_ref().is_none_or(|(most, _, _)| total > *most) {
+                let limit = NightMoonLimit {
+                    night,
+                    band: *band,
+                    moon: MoonCriterion::None,
+                    usable_limit: Some(settings.usable_limit),
+                };
+                best = Some((total, limit, plan));
+            }
+            bands.push(BandNight {
+                night,
+                band: *band,
+                moon: MoonCriterion::None,
+                grade: crate::goal_grades::band_grade(kept, free),
+                windows,
+                clear_minutes: total,
+            });
+            continue;
+        }
         let moon = curve_criterion(*curve, age);
         let (plan, total) =
             if let Some((_, plan, total)) = tried.iter().find(|(known, ..)| *known == moon) {
@@ -334,7 +383,11 @@ fn best_curve_night(
                 let total: u32 = plan.windows.iter().map(|window| window.duration_minutes).sum();
                 tried.push((moon, plan.clone(), total));
                 if best.as_ref().is_none_or(|(most, _, _)| total > *most) {
-                    best = Some((total, NightMoonLimit { night, band: *band, moon }, plan.clone()));
+                    best = Some((
+                        total,
+                        NightMoonLimit { night, band: *band, moon, usable_limit: None },
+                        plan.clone(),
+                    ));
                 }
                 (plan, total)
             };

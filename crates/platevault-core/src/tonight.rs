@@ -24,6 +24,7 @@ use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use persistence_library::ReadSnapshot;
+use platevault_model::MoonPenaltySettings;
 
 use crate::goal_grades::{
     attach_penalty_series, grade_night, next_good_night, open_project_goals, unfinished_goals,
@@ -131,7 +132,8 @@ impl Library {
         let mut snapshot = self.catalog().read_snapshot().await?;
         let inputs = tonight_inputs(&mut snapshot).await;
         snapshot.release().await?;
-        tonight_from(query, inputs?).await
+        let moon = self.plan_moon(None, RigSelection::None).await?;
+        tonight_from(query, inputs?, moon).await
     }
 }
 
@@ -188,6 +190,7 @@ async fn tonight_inputs(snapshot: &mut ReadSnapshot) -> Result<TonightInputs, Li
 async fn tonight_from(
     query: &TonightQuery,
     inputs: TonightInputs,
+    moon: MoonPenaltySettings,
 ) -> Result<Tonight, LibraryError> {
     let unavailable = |reason, site: Option<&ObservingSite>, criteria| Tonight {
         site: site.map(ObservingSite::basis),
@@ -217,7 +220,7 @@ async fn tonight_from(
         let night = night_at(night, &site)?;
         let flat = criteria.values.with_moon(MoonCriterion::None);
         let sky = planning::night_sky(&site, night, flat.darkness)?;
-        let best = best_windows(records, &site, night, &criteria, &curves)?;
+        let best = best_windows(records, &site, night, &criteria, &curves, &moon)?;
         let context = NightContext::new(&site, night, &flat)?;
         let mut graded: Vec<GoalGrade> = grade_night(&goals, &site, &context, &avoidance)?
             .into_iter()
@@ -292,8 +295,9 @@ impl Library {
             return Ok(BTreeSet::new());
         };
         let night = query.night;
+        let moon = self.plan_moon(None, RigSelection::None).await?;
         let best = blocking(move || {
-            best_windows(records, &site, night_at(night, &site)?, &criteria, &curves)
+            best_windows(records, &site, night_at(night, &site)?, &criteria, &curves, &moon)
         })
         .await?;
         Ok(best.into_iter().map(|(record, _)| record.candidate.id).collect())
@@ -376,6 +380,7 @@ fn best_windows(
     night: Date,
     criteria: &EffectivePlanCriteria,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: &MoonPenaltySettings,
 ) -> Result<Vec<(TargetRecord, ObservingWindow)>, LibraryError> {
     let mut best = Vec::with_capacity(records.len());
     for record in records {
@@ -388,7 +393,8 @@ fn best_windows(
             project_id: None,
             moon_curves: Some(RigSelection::None),
         };
-        let (set, ..) = planning::compute_windows_under(&record, site, &query, criteria, curves)?;
+        let (set, ..) =
+            planning::compute_windows_under(&record, site, &query, criteria, curves, Some(moon))?;
         if let Some(window) = set.nights.into_iter().flat_map(|night| night.windows).reduce(better)
         {
             best.push((record, window));

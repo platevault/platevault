@@ -1199,6 +1199,11 @@ pub struct NightMoonLimit {
     pub night: Date,
     pub band: crate::Band,
     pub moon: MoonCriterion,
+    /// The largest Moon multiplier a usable sample may have, when the night
+    /// was planned by the physics model (`moon` is then `None`); absent when
+    /// a Moon-avoidance curve planned it.
+    #[serde(default)]
+    pub usable_limit: Option<f64>,
 }
 
 /// One band's windows on one night (PLAN-FR-02): the windows its saved
