@@ -757,8 +757,15 @@ The rebuilt frontend (`apps/desktop-ui`) is exercised by its own real-UI binary,
 `crates/e2e-tests/tests/library_rebuild_journeys.rs`, selected explicitly (see
 `.config/nextest.toml`: the `default`, `e2e` and `ci` profiles exclude it, so
 legacy full runs stay on the legacy binaries until `astro-plan-qnv6v`). The
-binary is a reserved, empty target today: it has no journeys, so **no legacy
-suite below is superseded yet**.
+binary holds three journeys today, all for the Calibration library
+(`calibration_views_show_their_empty_states`,
+`calibration_raw_flats_are_inputs_not_masters`,
+`calibration_views_have_no_serious_axe_violations`), all `#[ignore]`d and needing
+the `platevault-library` e2e build. No journey replaces a whole legacy suite, so
+**no legacy suite below is superseded yet**. This table records the disposition of
+each suite; it does not record that any of the journeys above has run green.
+`library_shell_harness` is a harness check for the rebuilt shell and is listed as
+Infrastructure.
 
 Disposition vocabulary:
 
@@ -770,7 +777,7 @@ Disposition vocabulary:
 
 | Legacy suite (binary) | Tests | Matrix areas | Disposition | Requirement to preserve at cutover | Rebuilt surface |
 |---|:--:|---|---|---|---|
-| `smoke` | 16 | #21 | Preserve (`all_top_level_screens_load`); Infrastructure (the 15 launch-guard tests) | Every top-level route loads, with the error-boundary fallback present | Route composition (`apps/desktop-ui/src/routes.tsx`) |
+| `smoke` | 2 | #21 | Preserve (`all_top_level_screens_load`); Infrastructure (`two_apps_launched_together_keep_local_storage_apart`, per-instance storage isolation; the launch-guard tests were deleted in #2591) | Every top-level route loads, with the error-boundary fallback present | Route composition (`apps/desktop-ui/src/routes.tsx`) |
 | `window_runtime` | 3 | shell | Infrastructure | Window restore clamping, maximize and first-move behaviour. Owned by `desktop_shell`, not the frontend | n/a (shell, unchanged by the rebuild) |
 | `inbox_ui_journeys` | 6 | #3, #17, #18 | Preserve | Mixed-folder split, unclassified gate and bulk reclassify, missing-path banner blocks confirm, confirm does not move until apply, in-place catalogue moves nothing | Import and session intake |
 | `plan_review_overlay_journeys` | 2 | #17, #18 | Preserve | Destructive-confirm gate then apply; empty archive plan refuses apply | Project Output and Wrap up |
@@ -783,9 +790,11 @@ Disposition vocabulary:
 | `targets_journeys` | 5 | #12, #13 | Preserve | No duplicate on reconfirm, astronomy placeholder without a site, real astronomy after site creation, pinned identity columns, dock pin and width survive restart | Targets and observing plans |
 | `settings_journeys` | 2 | #19 | Preserve | Ingestion toggle autosaves with no global save button; theme applies live and persists | Settings |
 | `onboarding_journey` | 1 | #24 | Preserve | Orientation walk then a real confirm renders a live auto-tick | Setup and Home |
+| `library_shell_harness` | 7 | rebuilt shell | Infrastructure | Rebuilt-shell harness: window label, restart keeps the settings store, trusted key presses, and the Project, volume and master-offer fixtures (J38 S5, S7, S11) | n/a (harness for `library_rebuild_journeys` and the J38/J42 walks) |
 
-Counts are `#[test]` / `#[tokio::test]` attributes per file at this commit (13
-legacy files, 42 tests). Each row's "Preserve" flips to "Superseded by
+Counts are `#[test]` / `#[tokio::test]` attributes per file at 82c3aa3d5 (13
+legacy files, 28 tests, plus `library_shell_harness` with 7 and
+`library_rebuild_journeys` with 3). Each row's "Preserve" flips to "Superseded by
 `<journey>`" in the PR that adds the replacing journey, with the journey name
 and the legacy test it covers; `qnv6v` may delete a legacy suite only when its row
 says so.
