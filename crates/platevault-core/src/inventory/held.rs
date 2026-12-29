@@ -165,8 +165,25 @@ impl HeldFile {
 
     #[cfg(target_os = "macos")]
     fn handle_volume(&self, recorded: Option<&VolumeIdentity>) -> Result<VolumeIdentity, String> {
-        let stat = rustix::fs::fstatfs(&self.handle).map_err(|error| format!("fstatfs {error}"))?;
-        identity::held_mac_volume(&stat, recorded)
+        // Under `test-volumes` a scan records the volume `FakeVolumes` names
+        // (`OsVolumes`), so the held read must answer from it too, as the
+        // Linux twin does (`identity::held_volume`); the real read would name
+        // the host's APFS volume and read every recorded original as changed.
+        #[cfg(feature = "test-volumes")]
+        {
+            use super::VolumeProbe as _;
+            let _ = recorded;
+            crate::testing::volumes::FakeVolumes
+                .probe(&self.shown, &self.meta)
+                .map(|probed| probed.volume)
+                .map_err(|error| error.to_string())
+        }
+        #[cfg(not(feature = "test-volumes"))]
+        {
+            let stat =
+                rustix::fs::fstatfs(&self.handle).map_err(|error| format!("fstatfs {error}"))?;
+            identity::held_mac_volume(&stat, recorded)
+        }
     }
 
     #[cfg(windows)]
