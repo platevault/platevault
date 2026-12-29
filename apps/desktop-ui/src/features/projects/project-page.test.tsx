@@ -640,6 +640,21 @@ describe("Wrap up", { timeout: TEST_MS }, () => {
     await waitFor(() => expect(sent("project_close_stop")).toHaveLength(1))
   })
 })
+describe("Project tabs by keyboard", { timeout: TEST_MS }, () => {
+  it.each([["calibrate", 1], ["view", 2], ["output", 3]] as const)("keeps one Tab stop on the selected tab after → Enter to %s", async (_id, steps) => {
+    const user = userEvent.setup()
+    host({})
+    renderAt(`/projects/${P}`)
+    await screen.findByRole("tab", { name: new RegExp(m.project_tab_sessions()) })
+    await waitFor(() => expect(screen.queryByLabelText(m.common_loading())).toBeNull())
+    act(() => screen.getByRole("tab", { name: new RegExp(m.project_tab_sessions()) }).focus())
+    for (let i = 0; i < steps; i++) await user.keyboard("{ArrowRight}")
+    await user.keyboard("{Enter}")
+    // The focus move runs a frame after the switch; the selected tab then holds the only Tab stop and the focus.
+    await waitFor(() => expect(screen.getByRole("tab", { selected: true })).toHaveFocus())
+    expect(screen.getAllByRole("tab").map((t) => t.getAttribute("tabindex"))).toEqual(screen.getAllByRole("tab").map((_, i) => (i === steps ? "0" : "-1")))
+  })
+})
 describe("Output", { timeout: TEST_MS }, () => {
   it("reads the catalog listing on open and keeps Rescan explicit", async () => {
     const user = userEvent.setup()
