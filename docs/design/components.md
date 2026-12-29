@@ -237,6 +237,7 @@ separate Mark done or Complete button.
 | calibration view model (`CalibrationChoice`, `MatchEvidence`) | `components/domain/calibration-model.ts` |
 | `roundCoordinate`, `validLatLon` | `components/domain/coordinates.ts` |
 | `CornerGrid` | `components/domain/corner-grid.tsx` |
+| `FieldMap` | `components/domain/field-map.tsx` |
 | `DuplicatesBadge` | `components/domain/duplicates-badge.tsx` |
 | `FrameThumbnails`, `FrameThumbnail` | `components/domain/frame-thumbnails.tsx` |
 | `GoalKindsFields`, `GoalTemplateChoice`, `GoalValuesEditor` | `components/domain/goal-fields.tsx` |

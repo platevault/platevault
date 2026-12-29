@@ -8671,5 +8671,15 @@
   "moon_penalty_legend": "Rampa: 1x verde, {good}x âmbar, {failing}x vermelho. Impossível acima de {notPossible}x ou com a Lua a menos de {separation}°",
   "moon_penalty_costs": "custa {multiplier} esta noite",
   "moon_penalty_label": "Penalidade da Lua",
-  "location_retired_results_notice_dismiss": "Dispensar"
+  "location_retired_results_notice_dismiss": "Dispensar",
+  "review_field_fwhm": "FWHM",
+  "review_field_eccentricity": "Excentricidade",
+  "review_field_stars": "Estrelas",
+  "review_field_background": "Fundo",
+  "review_field_group": "{label}, {metric} no campo",
+  "review_field_cell": "{name}: {value}, {ratio} vezes o centro",
+  "review_field_cell_soft": "{name}: {value}, desfocado, {ratio} vezes o centro",
+  "review_field_cell_none": "{name}: sem valor, poucas estrelas",
+  "review_field_soft": "desfocado ×{ratio}",
+  "review_field_ratio": "×{ratio}"
 }

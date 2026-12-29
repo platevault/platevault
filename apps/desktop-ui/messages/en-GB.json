@@ -8153,5 +8153,15 @@
   "moon_penalty_not_possible": "Not possible",
   "moon_penalty_legend": "Ramp: 1x green, {good}x amber, {failing}x red. Not possible above {notPossible}x or with the Moon within {separation}°",
   "moon_penalty_costs": "costs {multiplier} tonight",
-  "moon_penalty_label": "Moon penalty"
+  "moon_penalty_label": "Moon penalty",
+  "review_field_fwhm": "FWHM",
+  "review_field_eccentricity": "Eccentricity",
+  "review_field_stars": "Stars",
+  "review_field_background": "Background",
+  "review_field_group": "{label}, {metric} across the field",
+  "review_field_cell": "{name}: {value}, {ratio} times the centre",
+  "review_field_cell_soft": "{name}: {value}, soft, {ratio} times the centre",
+  "review_field_cell_none": "{name}: no value, too few stars",
+  "review_field_soft": "soft ×{ratio}",
+  "review_field_ratio": "×{ratio}"
 }
