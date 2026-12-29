@@ -734,7 +734,7 @@ fn share_address(scheme: &str, source: &str) -> Option<String> {
 
 #[cfg(any(target_os = "macos", test))]
 mod mac;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "test-volumes")))]
 pub(super) use self::mac::held_mac_volume;
 #[cfg(any(target_os = "macos", test))]
 #[allow(clippy::wildcard_imports)]
