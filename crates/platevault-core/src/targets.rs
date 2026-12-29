@@ -764,8 +764,9 @@ impl TargetIndex {
     /// Known targets with association evidence for one session's light frames.
     ///
     /// Every saved (library) Target is assessed by [`assess_target`] and kept
-    /// when an exact normalized `OBJECT` alias names it, its centre is inside a
-    /// frame's inscribed field, or its assessment is not Unresolved. Seed
+    /// when an exact normalized `OBJECT` alias names it, it is the session's
+    /// confirmed Target, or its assessment is not Unresolved: an Unresolved
+    /// Target that only sits in the field is hidden as noise (krhh8). Seed
     /// records named or framed the same way are offered too, never above
     /// `NeedsReview`; only library Targets associate (the session writer
     /// ignores seed rows). Saved records shadow seed records with the same id.
@@ -802,20 +803,10 @@ impl TargetIndex {
             .collect();
         let fields: Vec<(match_sky::Equatorial, match_sky::Angle)> =
             frames.iter().filter_map(frame_field).collect();
-        let in_any_field = |position: match_sky::Equatorial| {
-            fields.iter().any(|&(pointing, radius)| {
-                is_framed(
-                    pointing,
-                    &Positioned { index: 0, position },
-                    Membership::Circular { radius },
-                )
-                .in_frame
-            })
-        };
 
         // Every library Target is assessed, so one whose containment is
         // unknown (no extent, no field) is never dropped before it can ask for
-        // a review; the named or framed ones show even when Unresolved.
+        // a review; the named or confirmed ones show even when Unresolved.
         let mut seen = HashSet::new();
         let mut assessments: Vec<TargetAssessment> = Vec::new();
         for candidate in saved {
@@ -825,9 +816,8 @@ impl TargetIndex {
             let candidate = self.with_catalogue_facts(candidate);
             let confirmed = confirmed == Some(candidate.id);
             let named = candidate.aliases.iter().any(|a| keys.contains(&a.normalized));
-            let in_field = candidate_position(&candidate).is_some_and(in_any_field);
             let assessment = assess_target(&candidate, frames);
-            if confirmed || named || in_field || assessment.state != AssociationState::Unresolved {
+            if confirmed || named || assessment.state != AssociationState::Unresolved {
                 assessments.push(assessment);
             }
         }
@@ -848,6 +838,8 @@ impl TargetIndex {
             .map(|size| size.major_arcmin / 2.0 / 60.0)
             .fold(0.0, f64::max);
         let mut graded: HashSet<usize> = HashSet::new();
+        // Seed hits offered only by an unmeasured centre in the field.
+        let mut centre_only: HashSet<usize> = HashSet::new();
         for &(pointing, radius) in &fields {
             let reach = match_sky::Angle::from_degrees(widest + radius.degrees());
             for found in self.positions.query(pointing, Constraint::circular(reach)) {
@@ -858,6 +850,7 @@ impl TargetIndex {
                 if !measured {
                     if found.separation.degrees() <= radius.degrees() {
                         seed_indices.insert(index);
+                        centre_only.insert(index);
                     }
                 } else if graded.insert(index) {
                     let candidate = self.materialize(record);
@@ -876,6 +869,15 @@ impl TargetIndex {
                 let mut assessment = assess_target(&self.materialize(record), frames);
                 if assessment.state == AssociationState::Suggested {
                     assessment.state = AssociationState::NeedsReview;
+                }
+                // An Unresolved seed hit that no frame's OBJECT names is noise
+                // (krhh8: "Gulf of Mexico"), hidden like an unresolved saved one.
+                let named = record.aliases.iter().any(|a| keys.contains(&a.normalized));
+                if assessment.state == AssociationState::Unresolved
+                    && centre_only.contains(&index)
+                    && !named
+                {
+                    continue;
                 }
                 assessments.push(assessment);
             }
