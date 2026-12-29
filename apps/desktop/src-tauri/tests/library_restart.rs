@@ -328,7 +328,7 @@ fn an_applied_project_survives_a_restart_and_apply_has_nothing_to_change() {
         fs::write(layout.record(), record.to_string()).expect("write the first life's record");
         return;
     }
-    let temp = tempfile::tempdir().expect("temp dir");
+    let temp = support::home_tempdir();
     let layout = Layout::new(temp.path());
     for folder in [&layout.data_dir, &layout.processing] {
         fs::create_dir_all(folder).expect("create folder");

@@ -66,7 +66,7 @@ struct Shell {
 
 impl Shell {
     fn new() -> Self {
-        Self::over(tempfile::tempdir().expect("temp dir"))
+        Self::over(support::home_tempdir())
     }
 
     /// A second shell over this one's catalog, as after a restart. The first
@@ -503,7 +503,7 @@ fn project_output_list_returns_recorded_observations_without_scanning() {
 #[test]
 fn the_symlink_check_returns_the_folders_capability() {
     let shell = Shell::new();
-    let folder = tempfile::tempdir().expect("temp dir");
+    let folder = support::home_tempdir();
     let checked =
         shell.call("library_check_symlinks", &json!({ "folder": native_path(folder.path()) }));
     assert_eq!(checked, json!("available"));
@@ -1224,7 +1224,7 @@ fn trash_family_reviews_and_records_the_step() {
 #[test]
 fn wrap_up_archive_review_family_lays_out_for_a_destination() {
     let shell = Shell::new();
-    let archive = tempfile::tempdir().expect("archive root");
+    let archive = support::home_tempdir();
     let destination = shell.destination(archive.path());
     let unknown = Uuid::new_v4();
     let asked = |project: Uuid, at: Uuid| json!({ "projectId": project, "destination": at });
@@ -1366,7 +1366,7 @@ fn setup_state_moves_forward_on_each_exit_and_survives_a_restart() {
         .expect_err("finishing without a Captures location is refused");
     assert_eq!(refused["code"], json!("invalid_input"), "{refused}");
     assert_eq!(shell.call("library_setup_state", &json!({})), json!("deferred"));
-    let captures = tempfile::tempdir().expect("temp dir");
+    let captures = support::home_tempdir();
     shell.destination(captures.path());
     assert_eq!(
         shell.call("library_leave_setup", &json!({"exit": "finish"})),

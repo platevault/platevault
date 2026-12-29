@@ -19,6 +19,14 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Manager, WebviewWindow};
 use uuid::Uuid;
 
+/// A scratch directory under the home folder. The OS temp dir on macOS
+/// (`/private/var/folders`) is a refused processing parent, so tests that
+/// pass their scratch path through a folder check can't live there.
+pub fn home_tempdir() -> tempfile::TempDir {
+    let home = std::env::home_dir().expect("home folder");
+    tempfile::Builder::new().prefix("platevault-test-").tempdir_in(home).expect("temp dir")
+}
+
 /// The refusal for a request that names a record the catalog doesn't hold.
 pub const NOT_FOUND: LibraryErrorCode = LibraryErrorCode::NotFound;
 

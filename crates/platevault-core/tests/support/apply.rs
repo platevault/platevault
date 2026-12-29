@@ -355,8 +355,16 @@ pub async fn catalogued(mode: ViewMode) -> World {
     catalogued_at(mode, Path::new("Astro-T7/Calibration"), Path::new("Work/Processing")).await
 }
 
+/// A scratch directory under the home folder. The OS temp dir on macOS
+/// (`/private/var/folders`) is a refused processing parent, so tests that
+/// pass their scratch path through a folder check can't live there.
+pub fn home_tempdir() -> tempfile::TempDir {
+    let home = std::env::home_dir().expect("home folder");
+    tempfile::Builder::new().prefix("platevault-test-").tempdir_in(home).expect("temp dir")
+}
+
 async fn catalogued_at(mode: ViewMode, calibration: &Path, processing: &Path) -> World {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = home_tempdir();
     let db = temp.path().join("library.sqlite");
     let library = Library::open(&db, None).await.unwrap();
     let mut locations = Vec::new();
