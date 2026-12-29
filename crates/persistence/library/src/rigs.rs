@@ -517,7 +517,7 @@ mod tests {
     fn named(name: &str) -> RigFilter {
         RigFilter {
             curve_override: false,
-            passbands: vec![],
+            passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
             id: Uuid::new_v4(),
             name: name.into(),
             match_values: vec![name.into()],

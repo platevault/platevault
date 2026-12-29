@@ -267,3 +267,7 @@ validate_passbands
 # Camera channel combination (platevault-model camera_response.rs, spec 047 FR-033). Its caller is
 # core moon_penalty, bead astro-plan-yjfqg (alias astro_plan-yjfqg); only tests reach it until then.
 camera_multiplier
+
+# astro-plan-x39a3.16: the bands-to-passbands fallback is gone; this helper only builds
+# passband fixtures for tests in several crates (a cfg(test) item is invisible to them).
+legacy_passbands

@@ -71,7 +71,7 @@ export function RigFilterPicker({ rig, gone, open, onOpenChange, records }: { ri
           if (reread) return () => Promise.resolve(conflictOf<Rig>("rigFiltersSave", null, null))
           const filters = pickIds(at).flatMap((id) => {
             const record = at.records.find((r) => r.id === id) ?? at.listed.find((f) => f.id === id)
-            return draft[id] && record ? [{ id, createId: null, name: record.name, matchValues: record.matchValues, passbands: record.passbands, bands: record.bands }] : []
+            return draft[id] && record ? [{ id, createId: null, name: record.name, matchValues: record.matchValues, passbands: record.passbands }] : []
           })
           // A listed filter with no record was deleted: revision 0, which the library answers with a conflict.
           const removed = at.listed.filter((f) => !draft[f.id]).map((f) => ({ id: f.id, revision: at.records.find((r) => r.id === f.id)?.revision ?? 0 }))

@@ -22,7 +22,7 @@ use persistence_library::Submission;
 use platevault_core::library::Library;
 use platevault_core::writer_match_values;
 use platevault_core::{
-    Band, Camera, ColorKind, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
+    Camera, ColorKind, FilterRecord, FilterRecordEdit, FilterRemoval, LibraryError, Reducer,
     Revision, Rig, RigFilter, RigFilterValues, RigHiddenFilter, RigVersion, Telescope,
 };
 use serde::{Deserialize, Serialize};
@@ -40,9 +40,7 @@ pub struct RigFilterInput {
     pub create_id: Option<Uuid>,
     pub name: String,
     pub match_values: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passbands: Option<Vec<platevault_model::passband::Passband>>,
-    pub bands: Vec<Band>,
+    pub passbands: Vec<platevault_model::passband::Passband>,
     /// Grade the filter by its bands' Moon curves; absent is off.
     #[serde(default)]
     pub curve_override: bool,
@@ -57,9 +55,7 @@ pub struct RigFilterEditInput {
     pub revision: Revision,
     pub name: Option<String>,
     pub match_values: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passbands: Option<Vec<platevault_model::passband::Passband>>,
-    pub bands: Option<Vec<Band>>,
     /// `null` or absent keeps the saved flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve_override: Option<bool>,
@@ -146,9 +142,7 @@ pub struct FilterRecordSaveInput {
     pub id: Option<Uuid>,
     pub name: String,
     pub match_values: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passbands: Option<Vec<platevault_model::passband::Passband>>,
-    pub bands: Vec<Band>,
+    pub passbands: Vec<platevault_model::passband::Passband>,
     /// Grade the filter by its bands' Moon curves; absent is off.
     #[serde(default)]
     pub curve_override: bool,
@@ -510,8 +504,8 @@ pub async fn library_save_filter(
         id,
         name: input.name,
         match_values: input.match_values,
-        passbands: input.passbands.unwrap_or_default(),
-        bands: input.bands,
+        passbands: input.passbands,
+        bands: Vec::new(),
         curve_override: input.curve_override,
         revision: expected_revision.unwrap_or_default(),
     };
@@ -584,7 +578,6 @@ pub async fn rig_filters_save(
             name: edit.name,
             match_values: edit.match_values,
             passbands: edit.passbands,
-            bands: edit.bands,
             curve_override: edit.curve_override,
             revision: edit.revision,
         })
@@ -611,8 +604,8 @@ pub async fn rig_filters_save(
             id,
             name: filter.name,
             match_values: filter.match_values,
-            passbands: filter.passbands.unwrap_or_default(),
-            bands: filter.bands,
+            passbands: filter.passbands,
+            bands: Vec::new(),
             curve_override: filter.curve_override,
         });
     }

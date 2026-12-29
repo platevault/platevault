@@ -286,7 +286,7 @@ async fn project_planning_reports_the_bands_of_its_goals() {
     let esprit = catalog.save_equipment(&rig("Esprit 100"), None).await.unwrap().id;
     let filter = |name: &str, band| RigFilter {
         curve_override: false,
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[band]),
         id: Uuid::new_v4(),
         name: name.into(),
         match_values: vec![name.into()],

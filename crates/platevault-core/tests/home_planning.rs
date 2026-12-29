@@ -143,7 +143,7 @@ async fn rig(library: &Library, color: ColorKind, filters: &[(&str, &[Band])]) -
         .iter()
         .map(|(name, bands)| RigFilter {
             curve_override: false,
-            passbands: vec![],
+            passbands: platevault_model::passband::legacy_passbands(bands),
             id: Uuid::new_v4(),
             name: (*name).into(),
             match_values: vec![(*name).into()],

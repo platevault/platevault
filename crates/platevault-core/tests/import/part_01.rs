@@ -982,7 +982,7 @@ async fn unknown_filter_prompt_holds_nothing_back() {
         .unwrap();
     let oiii = RigFilter {
         curve_override: false,
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Oiii]),
         id: Uuid::new_v4(),
         name: "OIII".into(),
         match_values: vec!["OIII".into()],

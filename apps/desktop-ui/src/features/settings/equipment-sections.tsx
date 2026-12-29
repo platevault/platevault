@@ -292,7 +292,7 @@ export function FilterDialog({ record, gone, open, onOpenChange, from }: DialogP
         fields: FILTER_FIELDS,
         same: sameValue,
         send: (draft, at) => {
-          const input = { id: at.id, name: draft.name.trim(), matchValues: parseValues(draft.matchValues), passbands: resolvePassbands(draft.passbands, m).passbands, bands: [] }
+          const input = { id: at.id, name: draft.name.trim(), matchValues: parseValues(draft.matchValues), passbands: resolvePassbands(draft.passbands, m).passbands }
           return (id) => library.librarySaveFilter(input, at.revision, id)
         },
         read: async (at, reply) => {

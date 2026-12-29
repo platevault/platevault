@@ -275,7 +275,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
         "library_equipment_save",
         catalog.save_filter_record(&FilterRecord {
             curve_override: false,
-            passbands: vec![],
+            passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
             id: Uuid::new_v4(),
             name: "Ha".into(),
             match_values: vec!["Ha".into()],
@@ -314,7 +314,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
     saves_one!(db, seen, "library_equipment_save", catalog.add_rig_version(&version));
     let ha = RigFilter {
         curve_override: false,
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: filter.id,
         name: "Ha".into(),
         match_values: vec!["Ha".into()],

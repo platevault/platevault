@@ -149,8 +149,8 @@ function AddUnknownFilterForm({ rig, value, open, onOpenChange, onSaved, builtIn
   const save = async () => {
     const sending = held.current ?? {
       filters: [
-        ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, passbands: f.passbands, bands: f.bands })),
-        { id: null, createId: createId.current, name: values.name.trim(), matchValues: [value], passbands: resolved.passbands, bands: [] },
+        ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, passbands: f.passbands })),
+        { id: null, createId: createId.current, name: values.name.trim(), matchValues: [value], passbands: resolved.passbands },
       ],
       revision: rig.filters.revision,
       submissionId: crypto.randomUUID(),

@@ -62,8 +62,8 @@ function UnknownValue({ rig, value, records }: { rig: Rig; value: string; record
       library.rigFiltersSave(
         rig.equipment.id,
         [
-          ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, passbands: f.passbands, bands: f.bands })),
-          ...(record ? [{ id: record.id, createId: null, name: record.name, matchValues: record.matchValues, passbands: record.passbands, bands: record.bands }] : []),
+          ...rig.filters.filters.map((f) => ({ id: f.id, createId: null, name: f.name, matchValues: f.matchValues, passbands: f.passbands })),
+          ...(record ? [{ id: record.id, createId: null, name: record.name, matchValues: record.matchValues, passbands: record.passbands }] : []),
         ],
         rig.filters.revision,
         [],

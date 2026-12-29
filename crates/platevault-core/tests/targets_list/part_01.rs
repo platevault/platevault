@@ -794,7 +794,7 @@ async fn list_and_detail_grade_alike_under_a_project_moon_curve() {
     let esprit = rig(&library).await;
     let ha = RigFilter {
         curve_override: false,
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Ha".into(),
         match_values: vec!["Ha".into()],
@@ -852,7 +852,7 @@ async fn a_band_is_graded_by_its_curve_only_where_an_override_says_so() {
     let esprit = rig(&library).await;
     let ha = RigFilter {
         curve_override: false,
-        passbands: vec![],
+        passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
         id: Uuid::new_v4(),
         name: "Ha".into(),
         match_values: vec!["Ha".into()],
