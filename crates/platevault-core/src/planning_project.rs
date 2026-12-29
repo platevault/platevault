@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 
 use persistence_library::ReadSnapshot;
+use platevault_model::MoonPenaltySettings;
 use serde::{Deserialize, Serialize};
 use subframe_metrics::METHOD;
 use time::Date;
@@ -233,11 +234,18 @@ impl Library {
         snapshot.release().await?;
         let PlanningInputs { site, project, subjects, targets, curves, goal_curves, criteria } =
             inputs?;
+        let moon = self
+            .plan_moon(
+                Some(query.project_id),
+                RigSelection::Project { project_id: query.project_id },
+            )
+            .await?;
         let (windows, moon_limits) = match &site {
             Some(site) => {
                 let (site, query) = (site.clone(), query.clone());
                 let (windows, limits) = blocking(move || {
-                    let windows = subject_windows(&targets, &site, &query, &criteria, &curves)?;
+                    let windows =
+                        subject_windows(&targets, &site, &query, &criteria, &curves, &moon)?;
                     let flat = criteria.values.with_moon(MoonCriterion::None);
                     let limits = planning::moon_limits_over(
                         &site,
@@ -490,6 +498,7 @@ fn subject_windows(
     query: &ProjectPlanningQuery,
     criteria: &EffectivePlanCriteria,
     curves: &[(Band, MoonAvoidanceCurve)],
+    moon: &MoonPenaltySettings,
 ) -> Result<Vec<WindowSet>, LibraryError> {
     targets
         .iter()
@@ -503,7 +512,7 @@ fn subject_windows(
                 project_id: Some(query.project_id),
                 moon_curves: Some(RigSelection::Project { project_id: query.project_id }),
             };
-            planning::compute_windows_under(target, site, &query, criteria, curves)
+            planning::compute_windows_under(target, site, &query, criteria, curves, Some(moon))
                 .map(|(set, ..)| set)
         })
         .collect()

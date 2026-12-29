@@ -10174,6 +10174,12 @@ export type NightMoonLimit_Deserialize = {
 	night: string,
 	band: Band,
 	moon: MoonCriterion,
+	/**
+	 *  The largest Moon multiplier a usable sample may have, when the night
+	 *  was planned by the physics model (`moon` is then `None`); absent when
+	 *  a Moon-avoidance curve planned it.
+	 */
+	usableLimit?: number | null,
 };
 
 /**
@@ -10184,6 +10190,12 @@ export type NightMoonLimit_Serialize = {
 	night: string,
 	band: Band,
 	moon: MoonCriterion,
+	/**
+	 *  The largest Moon multiplier a usable sample may have, when the night
+	 *  was planned by the physics model (`moon` is then `None`); absent when
+	 *  a Moon-avoidance curve planned it.
+	 */
+	usableLimit: number | null,
 };
 
 /**

@@ -246,6 +246,18 @@ impl Library {
         Ok(rigs)
     }
 
+    /// The Moon settings a window computation plans under for `selection`'s
+    /// rigs: [`Self::targets_moon`] with the filter-level curve overrides of
+    /// those rigs added.
+    pub(crate) async fn plan_moon(
+        &self,
+        project: Option<Uuid>,
+        selection: RigSelection,
+    ) -> Result<MoonPenaltySettings, LibraryError> {
+        let (_, _, filter_curved) = self.targets_rigs(selection).await?;
+        self.targets_moon(project, &filter_curved).await
+    }
+
     /// The Moon settings a read plans under: the Project's when the context
     /// names one, else the library's, with the bands whose every selected
     /// filter has its own curve override on added to the band overrides

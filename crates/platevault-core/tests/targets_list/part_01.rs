@@ -889,12 +889,34 @@ async fn a_band_is_graded_by_its_curve_only_where_an_override_says_so() {
     let (physics_minutes, line) = read(list.clone()).await;
     assert_eq!(line.required_separation_deg, None, "physics asks no separation");
     assert_eq!(line.usable_limit, Some(3.0), "the registry's usable limit");
+    // The Plan area plans the same night by the same window (astro_plan-l61p3):
+    // its minutes are the row's Img time, and its Moon limit is the multiplier.
+    let plan_area = || async {
+        let request = WindowQuery {
+            target_id: andromeda,
+            site_id: backyard,
+            first_night: date!(2026 - 10 - 25),
+            nights: 1,
+            criteria: None,
+            project_id: None,
+            moon_curves: Some(RigSelection::Rig { equipment_id: esprit }),
+        };
+        let set = library.compute_windows(&request).await.unwrap();
+        let minutes: u32 = set.nights[0].windows.iter().map(|w| w.duration_minutes).sum();
+        (minutes, set.moon_limits[0])
+    };
+    let (plan_minutes, limit) = plan_area().await;
+    assert_eq!(plan_minutes, physics_minutes, "Plan area and Img time agree by physics");
+    assert_eq!((limit.moon, limit.usable_limit), (MoonCriterion::None, Some(3.0)));
     // The library's band override.
     let mut settings = catalog.library_moon_settings().await.unwrap();
     settings.settings.curve_override.insert(Band::Ha);
     catalog.save_library_moon_settings(settings.revision, &settings.settings).await.unwrap();
     let (band_minutes, line) = read(list.clone()).await;
     assert_eq!((line.required_separation_deg.is_some(), line.usable_limit), (true, None));
+    let (plan_minutes, limit) = plan_area().await;
+    assert_eq!(plan_minutes, band_minutes, "Plan area and Img time agree by the curve");
+    assert_eq!(limit.usable_limit, None);
     assert!(
         band_minutes > physics_minutes,
         "{band_minutes} under the curve, {physics_minutes} by physics"

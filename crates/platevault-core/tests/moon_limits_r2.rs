@@ -33,6 +33,15 @@ async fn open(temp: &tempfile::TempDir) -> Arc<Library> {
     Library::open(&temp.path().join("library.sqlite"), None).await.unwrap()
 }
 
+/// Every band graded by its curve instead of the physical model, so a limit
+/// is the curve's separation.
+async fn curve_every_band(library: &Library) {
+    let catalog = library.catalog();
+    let mut moon = catalog.library_moon_settings().await.unwrap();
+    moon.settings.curve_override.extend(BANDS);
+    catalog.save_library_moon_settings(moon.revision, &moon.settings).await.unwrap();
+}
+
 /// A saved site at Backyard with the obstruction `floor`; not the default.
 async fn site_with_floor(library: &Library, name: &str, floor: Option<f64>) -> Uuid {
     let input = SiteInput {
@@ -243,6 +252,7 @@ async fn ha_and_oiii_limits_differ_at_a_ten_day_moon_in_every_reply() {
 async fn limits_are_empty_where_the_table_says_so() {
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp).await;
+    curve_every_band(&library).await;
     let target = mine(&library, "Andromeda", Some(ANDROMEDA)).await;
 
     // No site: no basis on the page and the detail, no night in Tonight.
@@ -362,6 +372,7 @@ async fn reminder_review_reports_the_limits_of_its_upcoming_nights() {
 
     let temp = tempfile::tempdir().unwrap();
     let library = open(&temp).await;
+    curve_every_band(&library).await;
     library.attach_notifier(Arc::new(Granted), Arc::new(Fixed)).await.unwrap();
     let site = default_site(&library).await;
     let target = mine(&library, "NGC 7000", Some((314.7, 44.5))).await;
