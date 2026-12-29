@@ -14,6 +14,7 @@ import { useMessages } from "@/app/preferences"
 import { DisplayMenu } from "@/components/app/display-menu"
 import { Section } from "@/components/app/page"
 import { CornerGrid, cornerZones } from "@/components/domain/corner-grid"
+import { type FieldTile, FieldMap } from "@/components/domain/field-map"
 import { type FrameThumbnail, FrameThumbnails, type Thumbnail, THUMB_W } from "@/components/domain/frame-thumbnails"
 import { Histogram } from "@/components/domain/histogram"
 import { MosaicField, type MosaicFieldPanel, type MosaicPointing } from "@/components/domain/mosaic-field"
@@ -171,6 +172,14 @@ function thumbnail(url: string | null, offline: string | null): Thumbnail {
   return url ? { state: "ready", url } : { state: "pending" }
 }
 
+/** Nine zones row by row: a soft bottom-right corner and a top-left zone with two stars. */
+const FIELD_MAP_SAMPLE: readonly FieldTile[] = [
+  { fwhmPx: null, eccentricity: null, fittedCount: 2, background: 812 },
+  ...[3.1, 3.0].map((fwhmPx) => ({ fwhmPx, eccentricity: 0.3, fittedCount: 24, background: 820 })),
+  ...[3.2, 3.0, 3.1, 3.3, 3.4].map((fwhmPx) => ({ fwhmPx, eccentricity: 0.32, fittedCount: 30, background: 830 })),
+  { fwhmPx: 4.1, eccentricity: 0.5, fittedCount: 18, background: 850 },
+]
+
 function ReviewVisuals() {
   const m = useMessages()
   const field = useMemo(() => starField("catalogue-corners", FIELD_TRUTH, 1600, 1100, null), [])
@@ -208,13 +217,17 @@ function ReviewVisuals() {
     else if (mode === "set") setSelected(new Set())
   }
   return (
-    <ComponentSection components={["CornerGrid", "FrameThumbnails", "SessionPlots", "StarCutouts"]} description={d.catalogue_domain_review_desc()} level={3}>
+    <ComponentSection components={["CornerGrid", "FieldMap", "FrameThumbnails", "SessionPlots", "StarCutouts"]} description={d.catalogue_domain_review_desc()} level={3}>
       <div className="space-y-3">
         <Specimen caption={d.catalogue_domain_corners()}>
           <div className="flex h-96 w-full">
             {/* eslint-disable-next-line pv/no-user-string -- a sample file name */}
             <CornerGrid image={image} stats={cornerStats} stretch="auto" overlay={{ fwhm: true, eccentricity: true }} label="Light_0001.fits" />
           </div>
+        </Specimen>
+        <Specimen caption={d.catalogue_domain_field_map()}>
+          {/* eslint-disable-next-line pv/no-user-string -- a sample file name */}
+          <FieldMap tiles={FIELD_MAP_SAMPLE} metric="fwhm" label="Light_0001.fits" />
         </Specimen>
         <Specimen caption={d.catalogue_domain_filmstrip()}>
           <div className="w-full min-w-0">

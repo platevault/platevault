@@ -61,7 +61,10 @@ const SOFT_RATIO = 1.2
 /** A star below this eccentricity is round: its long axis is noise, so it gets no whisker. */
 const ROUND_ECC = 0.15
 
-type TileId = `${(typeof ROWS)[number]}-${(typeof COLS)[number]}`
+export type TileId = `${(typeof ROWS)[number]}-${(typeof COLS)[number]}`
+
+/** The nine tile ids, row by row from the top left. */
+export const tileIds: readonly TileId[] = ROWS.flatMap((row) => COLS.map((col) => `${row}-${col}` as const))
 
 interface Tile {
   id: TileId
@@ -69,7 +72,7 @@ interface Tile {
   stats: RegionStats
 }
 
-function tileName(m: Messages, id: TileId): string {
+export function tileName(m: Messages, id: TileId): string {
   switch (id) {
     case "top-left":
       return m.review_tile_top_left()
