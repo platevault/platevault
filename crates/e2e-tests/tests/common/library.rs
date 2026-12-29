@@ -395,9 +395,9 @@ pub async fn scan_and_wait(app: &E2eApp, location_id: &str, verify: bool) -> Res
 ///
 /// Built on top of this seed, by the tests that need them: the flats and the
 /// drifted frame (`library_seeds_flats_and_drifted_frame`) and the failed Apply
-/// and master offer ([`seed_failed_apply_and_master_offer`]). Not built: the
-/// `Card-2`, `Spare` and `Cold-1` volumes, which need a second real volume
-/// (astro_plan-0zbnl).
+/// and master offer ([`seed_failed_apply_and_master_offer`]). The `Card-2`,
+/// `Spare` and `Cold-1` volumes are named through [`VolumeTable`], so they need
+/// no second disk (`library_second_volume_ejects_and_mounts`).
 pub async fn seed_ngc7000_project(app: &E2eApp, project_name: &str) -> Result<SeededProject> {
     let hits = ipc(
         app,
