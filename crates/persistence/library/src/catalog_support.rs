@@ -59,7 +59,8 @@ pub const fn count_read(_name: &'static str) {}
 // its note and failing the scan) cannot yield a row that never existed. `between`
 // runs after each scan row is read; production passes a no-op.
 #[cfg(test)]
-pub async fn read_activity_page<F, Fut>(
+#[allow(clippy::redundant_pub_crate)] // plain `pub` here would trip scripts/check-dead-callers.sh (test-only fn)
+pub(crate) async fn read_activity_page<F, Fut>(
     conn: &mut SqliteConnection,
     location_id: Option<Uuid>,
     offset: u32,
