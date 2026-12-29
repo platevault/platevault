@@ -6,8 +6,12 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { BORTLE_CLASSES, SQM_OVERRIDE_RANGE } from "@/api/ipc"
+import { openExternal } from "@/api/open-external"
+import { lightPollutionMapUrl } from "@/components/app/help-links"
 import { m } from "@/lib/i18n"
 import { SkyDarknessField, sqmOverrideError } from "./sky-darkness-field"
+
+vi.mock("@/api/open-external", () => ({ openExternal: vi.fn(() => Promise.resolve()) }))
 
 afterEach(cleanup)
 
@@ -61,5 +65,14 @@ describe("SkyDarknessField", () => {
     await userEvent.click(screen.getByRole("combobox", { name: m.site_darkness_field() }))
     await userEvent.click(await screen.findByRole("option", { name: m.status_not_set() }))
     expect(onChange).toHaveBeenCalledWith({ bortleClass: null })
+  })
+
+  it("opens the light pollution map centred on the site, and waits for coordinates", async () => {
+    render(<SkyDarknessField {...props} />)
+    await userEvent.click(screen.getByRole("button", { name: m.site_darkness_map() }))
+    expect(openExternal).toHaveBeenCalledWith(lightPollutionMapUrl(52.1, 5.1))
+    cleanup()
+    render(<SkyDarknessField {...props} latitude={null} />)
+    expect((screen.getByRole("button", { name: m.site_darkness_map() }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
