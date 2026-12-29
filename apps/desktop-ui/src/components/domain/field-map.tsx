@@ -38,7 +38,7 @@ export interface FieldMapProps {
   label: string
 }
 
-function metricName(m: Messages, metric: FieldMetric): string {
+export function metricName(m: Messages, metric: FieldMetric): string {
   switch (metric) {
     case "fwhm":
       return m.review_field_fwhm()
