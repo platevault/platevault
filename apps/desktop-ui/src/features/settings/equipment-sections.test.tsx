@@ -840,7 +840,7 @@ describe("Settings › Equipment sections", () => {
       const second: Rig = {
         ...structuredClone(catalog().rigs[0] as Rig),
         equipment: { ...(catalog().rigs[0] as Rig).equipment, id: "rig-2", name: "Esprit rig", telescope: "Esprit 100" },
-        filters: { equipmentId: "rig-2", revision: 1, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha"], bands: ["Ha"] }] },
+        filters: { equipmentId: "rig-2", revision: 1, filters: [{ id: "f-ha", name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }], bands: ["Ha"] }] },
       }
       serve({ extraRigs: [second] })
       const { user } = renderAt("/settings/equipment")

@@ -152,6 +152,6 @@ async fn bands_only_input_is_refused_and_stores_nothing() {
     let refused = catalog.save_rig_filters(rig.id, &[old], 0).await.unwrap_err();
     assert_eq!(kind(&refused), "invalid_input");
     assert!(format!("{refused:?}").contains("passbands"), "{refused:?}");
-    assert!(catalog.rig_filters(rig.id).await.unwrap().filters.is_empty());
-    assert!(catalog.filter_records().await.unwrap().is_empty());
+    assert_eq!(catalog.rig_filters(rig.id).await.unwrap().filters, []);
+    assert_eq!(catalog.filter_records().await.unwrap(), []);
 }

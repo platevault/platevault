@@ -11,6 +11,9 @@ import { type Band, BANDS } from "@/api/ipc"
 import { filterKey, normalizeValues } from "./writer-model"
 
 
+/** The bands the library derives from passbands, for the lines the fixtures use. */
+const bandsOfPassbands = (passbands: readonly { centreNm: number }[]): Band[] => BANDS.filter((band) => passbands.some((p) => ({ Ha: 656.3, SII: 671.6, OIII: 500.7, L: 550, R: 645, G: 545, B: 450 })[band] === p.centreNm))
+
 export function nativePath(display: string): NativePathWire {
   return { encoding: "unix-bytes", payload: Array.from(new TextEncoder().encode(display)), display }
 }
@@ -483,7 +486,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
           if (!record) throw refusal("conflict", "review", 0)
           const current = revisions.get(edit.id) ?? 1
           if (edit.revision !== current) throw refusal("conflict", "review", current)
-          records.set(edit.id, { id: edit.id, name: edit.name ?? record.name, matchValues: writerValues(edit.matchValues ?? record.matchValues), bands: edit.bands ?? record.bands })
+          records.set(edit.id, { id: edit.id, name: edit.name ?? record.name, matchValues: writerValues(edit.matchValues ?? record.matchValues), passbands: edit.passbands ?? record.passbands, bands: edit.passbands ? bandsOfPassbands(edit.passbands) : record.bands })
           revisions.set(edit.id, current + 1)
         }
         // A listed filter keeps its record's fields; only a new one (no id) takes the input's. An id
@@ -495,8 +498,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
             // A missing createId is refused too: the library's request has no default for it.
             if (f.createId === null || f.createId === undefined) throw refusal("invalid_input", "none")
             const { createId, ...fields } = f
-            // The input's `passbands` may be null (derive); a record stores it absent.
-            return records.get(createId) ?? { ...fields, passbands: fields.passbands ?? undefined, id: createId }
+                        return records.get(createId) ?? { ...fields, bands: bandsOfPassbands(fields.passbands), id: createId }
           }
           const record = records.get(f.id)
           if (!record) throw refusal("conflict", "review", 0)
@@ -539,7 +541,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         const input = a.input as RigFilterInput & { id: string }
         if (a.expectedRevision === null && !filterRecords().has(input.id)) {
           // A new record: held by no rig until a list selects it.
-          const created = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), passbands: input.passbands ?? undefined, bands: input.bands }
+          const created = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), passbands: input.passbands, bands: bandsOfPassbands(input.passbands) }
           unlisted.set(input.id, created)
           filterRevisions.set(input.id, 1)
           return { ...created, revision: 1 }
@@ -547,7 +549,7 @@ export function settingsHost(state: Catalog = catalog(), fold: ReadonlyMap<strin
         const current = filterRevisions.get(input.id) ?? 1
         if (a.expectedRevision !== current) throw refusal("conflict", "review", current)
         filterRevisions.set(input.id, current + 1)
-        const saved = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), passbands: input.passbands ?? undefined, bands: input.bands }
+        const saved = { id: input.id, name: input.name, matchValues: writerValues(input.matchValues), passbands: input.passbands, bands: bandsOfPassbands(input.passbands) }
         if (unlisted.has(input.id)) unlisted.set(input.id, saved)
         state.rigs = state.rigs.map((r) => ({ ...r, filters: { ...r.filters, filters: r.filters.filters.map((f) => (f.id === input.id ? saved : f)) } }))
         return { ...saved, revision: current + 1 }

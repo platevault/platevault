@@ -90,7 +90,6 @@ pub struct RigFilter {
     pub passbands: Vec<Passband>,
     /// Bands derived from the passbands, in [`Band`] order; may be empty
     /// (`ArIII`). Recomputed on save; any value sent is ignored.
-    #[serde(default)]
     pub bands: Vec<Band>,
 }
 

@@ -281,7 +281,7 @@ describe("Settings", () => {
     const host = serve()
     const [rig] = host.state.rigs
     if (!rig) throw new Error("fixture rig")
-    const oiii: RigFilter = { id: "f-oiii", name: "OIII 3nm", matchValues: ["OIII"], bands: ["OIII"] }
+    const oiii: RigFilter = { id: "f-oiii", name: "OIII 3nm", matchValues: ["OIII"], passbands: [{ centreNm: 500.7, fwhmNm: 3 }], bands: ["OIII"] }
     host.state.rigs = [rig, { ...structuredClone(rig), equipment: { ...rig.equipment, id: "rig-2", name: "Esprit 100" }, filters: { equipmentId: "rig-2", revision: 1, filters: [oiii] }, bands: ["OIII"] }]
     return host
   }
@@ -313,8 +313,8 @@ describe("Settings", () => {
         {
           equipmentId: "rig-1",
           filters: [
-            { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }], bands: ["Ha"] },
-            { id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], bands: ["OIII"] },
+            { id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }] },
+            { id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], passbands: [{ centreNm: 500.7, fwhmNm: 3 }] },
           ],
           expectedRevision: 2,
           edits: [],
@@ -416,14 +416,14 @@ describe("Settings", () => {
   )
 
   it.each([
-    ["adds a filter", (host: ReturnType<typeof serve>) => host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] }, { id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], bands: ["OIII"] }], expectedRevision: 2, edits: [], removed: [] }), ["f-ha", "f-oiii"]],
+    ["adds a filter", (host: ReturnType<typeof serve>) => host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }] }, { id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], passbands: [{ centreNm: 500.7, fwhmNm: 3 }] }], expectedRevision: 2, edits: [], removed: [] }), ["f-ha", "f-oiii"]],
     ["takes a filter off", (host: ReturnType<typeof serve>) => host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [], expectedRevision: 2, edits: [], removed: [{ id: "f-ha", revision: 1 }] }), []],
   ] as const)(
     "a stale list revision keeps the user's pick, keeps what another save %s, and saves over the revision read again",
     async (_, elsewhere, kept) => {
       const host = serveTwoRigs()
       // A third record the user picks; the other writer's change is to Ha or OIII.
-      host.handler("rig_filters_save", { equipmentId: "rig-2", filters: [{ id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], bands: ["OIII"] }, { id: null, createId: "f-sii", name: "SII", matchValues: ["SII"], bands: ["SII"] }], expectedRevision: 1, edits: [], removed: [] })
+      host.handler("rig_filters_save", { equipmentId: "rig-2", filters: [{ id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], passbands: [{ centreNm: 500.7, fwhmNm: 3 }] }, { id: null, createId: "f-sii", name: "SII", matchValues: ["SII"], passbands: [{ centreNm: 671.6, fwhmNm: 7 }] }], expectedRevision: 1, edits: [], removed: [] })
       const { user } = renderAt("/settings/equipment")
       const dialog = await openRigFilters(user)
       await user.click(pick(dialog, "SII"))
@@ -444,7 +444,7 @@ describe("Settings", () => {
     async () => {
       const host = serveTwoRigs()
       // A record matching the FILTER value Ha already matches: the library refuses a list holding both.
-      host.handler("rig_filters_save", { equipmentId: "rig-2", filters: [{ id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], bands: ["OIII"] }, { id: null, createId: "f-ha2", name: "Ha too", matchValues: ["ha"], bands: ["Ha"] }], expectedRevision: 1, edits: [], removed: [] })
+      host.handler("rig_filters_save", { equipmentId: "rig-2", filters: [{ id: "f-oiii", createId: null, name: "OIII 3nm", matchValues: ["OIII"], passbands: [{ centreNm: 500.7, fwhmNm: 3 }] }, { id: null, createId: "f-ha2", name: "Ha too", matchValues: ["ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }] }], expectedRevision: 1, edits: [], removed: [] })
       const before = structuredClone(host.state.rigs)
       const records = host.handler("library_list_filters", {})
       const { user } = renderAt("/settings/equipment")
@@ -467,7 +467,7 @@ describe("Settings", () => {
       const host = serveTwoRigs()
       const { user } = renderAt("/settings/equipment")
       const dialog = await openRigFilters(user)
-      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 7nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 7nm", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }] }, expectedRevision: 1 })
       await user.click(pick(dialog, "Ha"))
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
@@ -483,7 +483,7 @@ describe("Settings", () => {
       const host = serveTwoRigs()
       const { user, client } = renderAt("/settings/equipment")
       const dialog = await openRigFilters(user)
-      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 7nm", matchValues: ["Ha"], bands: ["Ha"] }, expectedRevision: 1 })
+      host.handler("library_save_filter", { input: { id: "f-ha", name: "Ha 7nm", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }] }, expectedRevision: 1 })
       await act(async () => {
         await client.invalidateQueries()
       })
@@ -504,7 +504,7 @@ describe("Settings", () => {
       const { user } = renderAt("/settings/equipment")
       const dialog = await openRigFilters(user)
       await user.click(pick(dialog, "OIII 3nm"))
-      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], bands: ["Ha"] }, { id: null, createId: "f-sii", name: "SII", matchValues: ["SII"], bands: ["SII"] }], expectedRevision: 2, edits: [], removed: [] })
+      host.handler("rig_filters_save", { equipmentId: "rig-1", filters: [{ id: "f-ha", createId: null, name: "Ha", matchValues: ["Ha"], passbands: [{ centreNm: 656.3, fwhmNm: 7 }] }, { id: null, createId: "f-sii", name: "SII", matchValues: ["SII"], passbands: [{ centreNm: 671.6, fwhmNm: 7 }] }], expectedRevision: 2, edits: [], removed: [] })
       await user.click(within(dialog).getByRole("button", { name: m.settings_save() }))
       expect(await within(dialog).findByText(m.action_failure_conflict())).toBeInTheDocument()
       expect(pick(dialog, "SII")).toBeChecked()

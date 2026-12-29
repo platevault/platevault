@@ -87,7 +87,6 @@ pub struct FilterRecord {
     /// 1 to 8 top-hat passbands (FR-010c); the stored description.
     pub passbands: Vec<Passband>,
     /// Derived from the passbands on save; any value sent is ignored.
-    #[serde(default)]
     pub bands: Vec<Band>,
     pub revision: Revision,
 }

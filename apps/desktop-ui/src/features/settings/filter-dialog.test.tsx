@@ -104,7 +104,6 @@ describe("Settings › Equipment filter dialog", () => {
             { centreNm: 656.3, fwhmNm: 15 },
             { centreNm: 500.7, fwhmNm: 35 },
           ],
-          bands: [],
         },
       })
     },
@@ -124,7 +123,7 @@ describe("Settings › Equipment filter dialog", () => {
       expect(within(dialog).getByRole("status")).toHaveTextContent("ArIII 7 nm")
       await user.click(save(dialog))
       await waitFor(() => expect(host.sent("library_save_filter")).toHaveLength(1))
-      expect(host.sent("library_save_filter")[0]).toMatchObject({ input: { name: "ArIII", passbands: [{ centreNm: 713.6, fwhmNm: 7 }], bands: [] } })
+      expect(host.sent("library_save_filter")[0]).toMatchObject({ input: { name: "ArIII", passbands: [{ centreNm: 713.6, fwhmNm: 7 }] } })
     },
     TEST_MS,
   )
