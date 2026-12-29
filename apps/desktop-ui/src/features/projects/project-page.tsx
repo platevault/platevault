@@ -111,7 +111,10 @@ function ProjectView({ header, search, developerMode }: { header: ProjectHeader;
   useEffect(() => {
     if (!tabChosen.current) return
     tabChosen.current = false
-    selectedTab(chrome.views.label)?.focus()
+    // One frame later: focusing in this commit reaches the tab before the tab list has indexed it, and the list then
+    // highlights no tab, so none keeps a Tab stop (J42 S13).
+    const frame = requestAnimationFrame(() => selectedTab(chrome.views.label)?.focus())
+    return () => cancelAnimationFrame(frame)
   }, [tab, chrome.views.label])
   // `?duplicate=open` (the locked Edit…'s blocker link) opens Duplicate… once and leaves the URL.
   const duplicateLinked = search.duplicate === "open"
