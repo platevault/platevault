@@ -41,6 +41,9 @@ pub struct RigFilterInput {
     pub name: String,
     pub match_values: Vec<String>,
     pub passbands: Vec<platevault_model::passband::Passband>,
+    /// Grade the filter by its bands' Moon curves; absent is off.
+    #[serde(default)]
+    pub curve_override: bool,
 }
 
 /// An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read.
@@ -53,6 +56,9 @@ pub struct RigFilterEditInput {
     pub name: Option<String>,
     pub match_values: Option<Vec<String>>,
     pub passbands: Option<Vec<platevault_model::passband::Passband>>,
+    /// `null` or absent keeps the saved flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve_override: Option<bool>,
 }
 
 /// A listed filter the user took off the list, at the record revision read.
@@ -137,6 +143,9 @@ pub struct FilterRecordSaveInput {
     pub name: String,
     pub match_values: Vec<String>,
     pub passbands: Vec<platevault_model::passband::Passband>,
+    /// Grade the filter by its bands' Moon curves; absent is off.
+    #[serde(default)]
+    pub curve_override: bool,
 }
 
 /// The submission a retried write records (PLAN-EQ-FR-06): `submission_id` is
@@ -497,6 +506,7 @@ pub async fn library_save_filter(
         match_values: input.match_values,
         passbands: input.passbands,
         bands: Vec::new(),
+        curve_override: input.curve_override,
         revision: expected_revision.unwrap_or_default(),
     };
     library
@@ -568,6 +578,7 @@ pub async fn rig_filters_save(
             name: edit.name,
             match_values: edit.match_values,
             passbands: edit.passbands,
+            curve_override: edit.curve_override,
             revision: edit.revision,
         })
         .collect();
@@ -595,6 +606,7 @@ pub async fn rig_filters_save(
             match_values: filter.match_values,
             passbands: filter.passbands,
             bands: Vec::new(),
+            curve_override: filter.curve_override,
         });
     }
     let filters = filters_out;

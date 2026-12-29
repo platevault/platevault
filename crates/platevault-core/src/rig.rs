@@ -356,6 +356,7 @@ mod unmapped_tests {
     #[test]
     fn only_values_no_configured_filter_claims_are_unmapped() {
         let own = FilterRecord {
+            curve_override: false,
             passbands: platevault_model::passband::legacy_passbands(&[Band::L]),
             id: Uuid::new_v4(),
             name: "Hb".into(),

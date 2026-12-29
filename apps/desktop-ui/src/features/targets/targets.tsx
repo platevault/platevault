@@ -55,7 +55,7 @@ import { failureMessage, readFailureText } from "@/components/app/run-result"
 import { GradeBadges } from "@/components/domain/grade-badges"
 import { MoonLimitsDialog } from "@/components/domain/moon-limits"
 import { pickPlanningSite, usePlanningSite } from "@/components/domain/planning-site"
-import { MOON_LIMITS } from "@/components/domain/moon-penalty"
+import { formatMultiplier, MOON_LIMITS } from "@/components/domain/moon-penalty"
 import { AltitudeSpark, DarkLine, MoonLine, MoonPenaltyLegend, MoonPenaltyNight, type Darkness } from "@/components/domain/sky-lines"
 import { ListPage } from "@/components/templates/list-page"
 import { DetailPage } from "@/components/templates/detail-page"
@@ -740,7 +740,7 @@ function RecommendationExplained({ row, recommendation, data }: { row: TargetRow
         <ListOperationRow><span>{separation === null ? m.targets_explain_row_unknown() : m.targets_explain_row({ separation: formatDegrees(separation, 0) })}</span></ListOperationRow>
         {(data?.bandSeparations ?? []).map((b) => (
           <ListOperationRow key={b.band}><span>
-            {b.requiredSeparationDeg === null ? m.targets_explain_band_unknown({ band: b.band }) : m.targets_explain_band({ band: b.band, required: formatDegrees(b.requiredSeparationDeg, 0) })}
+            {b.usableLimit !== null ? m.targets_explain_band_usable({ band: b.band, limit: formatMultiplier(b.usableLimit) }) : b.requiredSeparationDeg === null ? m.targets_explain_band_unknown({ band: b.band }) : m.targets_explain_band({ band: b.band, required: formatDegrees(b.requiredSeparationDeg, 0) })}
           </span></ListOperationRow>
         ))}
       </ListRows>

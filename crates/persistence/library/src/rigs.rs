@@ -410,7 +410,7 @@ async fn load_filter_rows(
     equipment_id: Uuid,
 ) -> Result<Vec<RigFilter>> {
     let rows = sqlx::query(
-        "SELECT f.id, f.name, f.match_values, f.passbands, f.bands FROM rig_filters r \
+        "SELECT f.id, f.name, f.match_values, f.passbands, f.bands, f.curve_override FROM rig_filters r \
          JOIN filters f ON f.id = r.filter_id WHERE r.equipment_id = ?1 ORDER BY r.position",
     )
     .bind(equipment_id.to_string())
@@ -424,6 +424,7 @@ async fn load_filter_rows(
                 match_values: from_json(&row.try_get::<String, _>("match_values")?)?,
                 passbands: from_json(&row.try_get::<String, _>("passbands")?)?,
                 bands: from_json(&row.try_get::<String, _>("bands")?)?,
+                curve_override: row.try_get("curve_override")?,
             })
         })
         .collect()
@@ -515,6 +516,7 @@ mod tests {
 
     fn named(name: &str) -> RigFilter {
         RigFilter {
+            curve_override: false,
             passbands: platevault_model::passband::legacy_passbands(&[Band::Ha]),
             id: Uuid::new_v4(),
             name: name.into(),

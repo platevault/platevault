@@ -84,12 +84,22 @@ async fn library_moon(library: &Library) -> MoonAvoidance {
     library.catalog().library_plan_criteria().await.unwrap().criteria.moon
 }
 
-/// Save `moon` as the library criteria's Moon curves.
+/// Save `moon` as the library criteria's Moon curves, with every band's curve
+/// override on: the physical model grades a band without one.
 async fn save_moon(library: &Library, moon: &MoonAvoidance) {
     let catalog = library.catalog();
     let mut saved = catalog.library_plan_criteria().await.unwrap();
     saved.criteria.moon = *moon;
     catalog.save_library_plan_criteria(saved.revision, &saved.criteria).await.unwrap();
+    curve_all(library).await;
+}
+
+/// Turn every band's curve override on in the library's Moon settings.
+async fn curve_all(library: &Library) {
+    let catalog = library.catalog();
+    let mut settings = catalog.library_moon_settings().await.unwrap();
+    settings.settings.curve_override = Band::ALL.into_iter().collect();
+    catalog.save_library_moon_settings(settings.revision, &settings.settings).await.unwrap();
 }
 
 fn query(show: TargetsShow, site: Option<Uuid>, night: Date) -> TargetsQuery {

@@ -165,6 +165,13 @@ pub(crate) struct UnfinishedGoal {
     channel: Option<String>,
     /// The bands the channel captures on the Project's rigs, in band order.
     bands: Vec<Band>,
+    /// Every filter the channel names has its own curve override on
+    /// (spec 047 FR-030): the goal is graded by its curves whatever the band
+    /// flags say.
+    curve_filters: bool,
+    /// The Moon settings the goal's Project plans under: the library's with
+    /// the Project's override on top (spec 063 FR-044b).
+    moon: MoonPenaltySettings,
     deadline: Option<SubjectDeadline>,
 }
 
@@ -242,6 +249,7 @@ pub(crate) async fn unfinished_goals(
     let mut targets: BTreeMap<Uuid, TargetRecord> = BTreeMap::new();
     let mut goals = Vec::new();
     for (project, project_progress) in projects {
+        let moon = snapshot.project_moon_settings(project.id).await?.effective.values;
         for id in &project.rig_ids {
             if let Entry::Vacant(entry) = rigs.entry(*id) {
                 entry.insert(rig_in(snapshot, *id).await?);
@@ -273,6 +281,8 @@ pub(crate) async fn unfinished_goals(
                 group_id: progress.goal.group_id,
                 target,
                 bands: captured_bands(channel.as_deref(), &project_rigs),
+                curve_filters: curve_filters(channel.as_deref(), &project_rigs),
+                moon: moon.clone(),
                 channel,
                 deadline: subject.deadline,
             });
@@ -306,6 +316,18 @@ pub(crate) fn captured_bands(channel: Option<&str>, rigs: &[&Rig]) -> Vec<Band> 
     bands
 }
 
+/// Whether `channel` names at least one filter on `rigs` and every filter it
+/// names has its curve override on.
+pub(crate) fn curve_filters(channel: Option<&str>, rigs: &[&Rig]) -> bool {
+    let Some(channel) = channel else { return false };
+    let mut named = rigs
+        .iter()
+        .flat_map(|rig| rig.filters.filters.iter())
+        .filter(|filter| filter.matches(channel))
+        .peekable();
+    named.peek().is_some() && named.all(|filter| filter.curve_override)
+}
+
 /// Each goal graded for the context's night at `site`, whose Moon criterion
 /// the curves replace, best first: good, then marginal, poor and ungraded,
 /// each with the subject whose deadline is nearer first (PRJ-FR-23), then
@@ -319,7 +341,6 @@ pub(crate) fn grade_night(
     site: &ObservingSite,
     context: &NightContext,
     avoidance: &MoonAvoidance,
-    moon: &MoonPenaltySettings,
 ) -> Result<Vec<NightGrade>, LibraryError> {
     let age = context.moon_age_days();
     let night = context.night();
@@ -331,9 +352,9 @@ pub(crate) fn grade_night(
         // Physics grades every band without a curve override (owner ruling
         // Q10); a goal whose bands all carry one is graded by their curves.
         // shortcut: a goal mixing both is graded by its physics bands alone.
-        let physics = physics_bands(goal, moon);
+        let physics = physics_bands(goal);
         if ungraded.is_none() && !physics.is_empty() {
-            graded.push(physics_grade(goal, &physics, site, context, moon, &mut free_windows)?);
+            graded.push(physics_grade(goal, &physics, site, context, &mut free_windows)?);
             continue;
         }
         let (Some(band), None) = (strictest_band(goal, avoidance, age), ungraded) else {
@@ -378,13 +399,12 @@ fn physics_grade(
     bands: &[Band],
     site: &ObservingSite,
     context: &NightContext,
-    moon: &MoonPenaltySettings,
     free_windows: &mut BTreeMap<Uuid, Vec<ObservingWindow>>,
 ) -> Result<NightGrade, LibraryError> {
     let free = free_of(goal, site, context, free_windows)?;
     let mut strictest: Option<(Band, Option<planning::UsableWindow>)> = None;
     for band in bands {
-        let usable = usable_in(goal, *band, site, context, moon, &free)?;
+        let usable = usable_in(goal, *band, site, context, &free)?;
         let minutes = |held: &Option<planning::UsableWindow>| {
             held.as_ref().map_or(0, |held| held.window.duration_minutes)
         };
@@ -427,9 +447,7 @@ pub(crate) fn attach_penalty_series(
     grades: &mut [GoalGrade],
     site: &ObservingSite,
     context: &NightContext,
-    moon: &MoonPenaltySettings,
 ) -> Result<(), LibraryError> {
-    let thresholds = moon.thresholds();
     let mut cache: BTreeMap<(Uuid, Band), Option<MoonPenaltySeries>> = BTreeMap::new();
     for grade in grades {
         let (Some(band), Some(goal)) =
@@ -437,6 +455,7 @@ pub(crate) fn attach_penalty_series(
         else {
             continue;
         };
+        let thresholds = goal.moon.thresholds();
         let key = (goal.target.candidate.id, band);
         let series = match cache.entry(key) {
             Entry::Occupied(held) => held.into_mut(),
@@ -481,6 +500,18 @@ fn usable_in(
     band: Band,
     site: &ObservingSite,
     context: &NightContext,
+    free: &[ObservingWindow],
+) -> Result<Option<planning::UsableWindow>, LibraryError> {
+    usable_for(&goal.target, band, site, context, &goal.moon, free)
+}
+
+/// [`usable_in`] for any Target: the Targets list grades its rows with it, so
+/// a row and Home's Tonight agree on the same night.
+pub(crate) fn usable_for(
+    target: &TargetRecord,
+    band: Band,
+    site: &ObservingSite,
+    context: &NightContext,
     moon: &MoonPenaltySettings,
     free: &[ObservingWindow],
 ) -> Result<Option<planning::UsableWindow>, LibraryError> {
@@ -488,13 +519,8 @@ fn usable_in(
         return Ok(None);
     }
     let thresholds = usable_thresholds(moon);
-    let Ok(series) = planning::moon_penalty_series(
-        context,
-        &goal.target,
-        site,
-        &[band_passband(band)],
-        &thresholds,
-    )?
+    let Ok(series) =
+        planning::moon_penalty_series(context, target, site, &[band_passband(band)], &thresholds)?
     else {
         return Ok(None);
     };
@@ -509,14 +535,17 @@ fn usable_in(
 }
 
 /// The bands of `goal` the physics model grades: those without a curve
-/// override.
-fn physics_bands(goal: &UnfinishedGoal, moon: &MoonPenaltySettings) -> Vec<Band> {
-    goal.bands.iter().copied().filter(|band| !moon.curve_override.contains(band)).collect()
+/// override, none when every filter the channel names has its own.
+pub(crate) fn physics_bands(goal: &UnfinishedGoal) -> Vec<Band> {
+    if goal.curve_filters {
+        return Vec::new();
+    }
+    goal.bands.iter().copied().filter(|band| !goal.moon.curve_override.contains(band)).collect()
 }
 
 /// The settings' limits with the red stop at the usable limit, which is what
 /// [`planning::usable_window`] cuts at.
-fn usable_thresholds(moon: &MoonPenaltySettings) -> MoonPenaltyThresholds {
+pub(crate) fn usable_thresholds(moon: &MoonPenaltySettings) -> MoonPenaltyThresholds {
     MoonPenaltyThresholds { failing: moon.usable_limit, ..moon.thresholds() }
 }
 
@@ -561,7 +590,6 @@ pub(crate) fn next_good_night(
     night: Date,
     criteria: &PlanCriteria,
     avoidance: &MoonAvoidance,
-    moon: &MoonPenaltySettings,
 ) -> Result<NextGoodNight, LibraryError> {
     let gradable: Vec<&UnfinishedGoal> =
         goals.iter().filter(|goal| goal.ungraded().is_none()).collect();
@@ -583,11 +611,11 @@ pub(crate) fn next_good_night(
         let mut tried = Vec::new();
         let mut free_windows = BTreeMap::new();
         for goal in &gradable {
-            let physics = physics_bands(goal, moon);
+            let physics = physics_bands(goal);
             if !physics.is_empty() {
                 let free = free_of(goal, site, &context, &mut free_windows)?;
                 for band in &physics {
-                    if usable_in(goal, *band, site, &context, moon, &free)?.is_some() {
+                    if usable_in(goal, *band, site, &context, &free)?.is_some() {
                         return Ok(NextGoodNight::Night { night: candidate });
                     }
                 }

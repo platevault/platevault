@@ -294,6 +294,7 @@ const TEXT = {
   catalogue_domain_histogram_readout: "readout line",
   catalogue_domain_review_desc: "Review visuals: the corner tiles, the frame thumbnails as a strip and a grid, the session plots and a star's cutouts.",
   catalogue_domain_corners: "corners, both overlays",
+  catalogue_domain_field_map: "field map, FWHM with a soft corner and a zone with too few stars",
   catalogue_domain_filmstrip: "strip, one selected, one offline",
   catalogue_domain_grid: "grid",
   catalogue_domain_plots: "plots, threshold on FWHM",

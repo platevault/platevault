@@ -624,14 +624,21 @@ pub struct TargetsPage {
     pub moon_limits: Vec<NightMoonLimit>,
 }
 
-/// The least Moon separation a band's curve asks on the planned night.
+/// What the Moon asks of a band on the planned night: the separation its curve
+/// asks, or the multiplier the physical model allows.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
 pub struct BandSeparation {
     pub band: Band,
     /// Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon.
-    pub required_separation_deg: f64,
+    /// Present for a band graded by its curve; absent for a band graded by the
+    /// physical model, whose cost is the multiplier `usable_limit` bounds.
+    pub required_separation_deg: Option<f64>,
+    /// The largest Moon multiplier a sample may have and still count (the
+    /// Moon settings' usable limit); present for a band graded by the physical
+    /// model, absent for a curve-graded band.
+    pub usable_limit: Option<f64>,
 }
 
 /// One saved Target's row (`targets_get`) with the night it is planned for,

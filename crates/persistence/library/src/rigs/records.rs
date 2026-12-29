@@ -161,7 +161,8 @@ impl Catalog {
     pub async fn filter_records(&self) -> Result<Vec<FilterRecord>> {
         let mut conn = self.reader().await?;
         let rows = sqlx::query(
-            "SELECT id, name, match_values, passbands, bands, revision FROM filters ORDER BY name, id",
+            "SELECT id, name, match_values, passbands, bands, curve_override, revision FROM filters \
+             ORDER BY name, id",
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -293,6 +294,7 @@ pub(super) async fn apply_filter_edit(
         match_values: edit.match_values.clone().unwrap_or(record.match_values),
         passbands: edit.passbands.clone().unwrap_or(record.passbands),
         bands: record.bands,
+        curve_override: edit.curve_override.unwrap_or(record.curve_override),
         revision: record.revision + 1,
     }
     .normalized()?;
@@ -318,10 +320,11 @@ pub(super) async fn check_removal(
 pub(super) async fn write_filter(conn: &mut SqliteConnection, filter: &FilterRecord) -> Result<()> {
     super::aliases::refuse_clashes(conn, filter).await?;
     sqlx::query(
-        "INSERT INTO filters (id, name, match_values, passbands, bands, revision, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (id) DO UPDATE SET name = excluded.name, \
-         match_values = excluded.match_values, passbands = excluded.passbands, \
-         bands = excluded.bands, \
+        "INSERT INTO filters (id, name, match_values, passbands, bands, curve_override, revision, \
+         updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (id) DO UPDATE SET \
+         name = excluded.name, match_values = excluded.match_values, \
+         passbands = excluded.passbands, bands = excluded.bands, \
+         curve_override = excluded.curve_override, \
          revision = excluded.revision, updated_at = excluded.updated_at",
     )
     .bind(filter.id.to_string())
@@ -329,6 +332,7 @@ pub(super) async fn write_filter(conn: &mut SqliteConnection, filter: &FilterRec
     .bind(to_json(&filter.match_values)?)
     .bind(to_json(&filter.passbands)?)
     .bind(to_json(&filter.bands)?)
+    .bind(filter.curve_override)
     .bind(db_revision(filter.revision)?)
     .bind(now()?)
     .execute(&mut *conn)
@@ -361,7 +365,8 @@ pub(super) async fn find_filter(
     id: Uuid,
 ) -> Result<Option<FilterRecord>> {
     let row = sqlx::query(
-        "SELECT id, name, match_values, passbands, bands, revision FROM filters WHERE id = ?1",
+        "SELECT id, name, match_values, passbands, bands, curve_override, revision FROM filters \
+         WHERE id = ?1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut *conn)
@@ -394,6 +399,7 @@ fn filter_from_row(row: &SqliteRow) -> Result<FilterRecord> {
         match_values: from_json(&row.try_get::<String, _>("match_values")?)?,
         passbands: from_json(&row.try_get::<String, _>("passbands")?)?,
         bands: from_json(&row.try_get::<String, _>("bands")?)?,
+        curve_override: row.try_get("curve_override")?,
         revision: revision(row.try_get("revision")?)?,
     })
 }

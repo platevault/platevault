@@ -49,6 +49,7 @@ fn rig_record(
 
 fn filter(name: &str, bands: &[Band]) -> RigFilter {
     RigFilter {
+        curve_override: false,
         passbands: platevault_model::passband::legacy_passbands(bands),
         id: Uuid::new_v4(),
         name: name.into(),

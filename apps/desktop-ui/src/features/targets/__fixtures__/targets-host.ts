@@ -65,7 +65,7 @@ export function targetsPage(rows: TargetRow_Serialize[], over: Partial<TargetsPa
     rows,
     rigs: [],
     bands: [...BANDS],
-    bandSeparations: (over.bands ?? BANDS).map((band) => ({ band, requiredSeparationDeg: null })),
+    bandSeparations: (over.bands ?? BANDS).map((band) => ({ band, requiredSeparationDeg: null, usableLimit: null })),
     criteria: EFFECTIVE,
     ...over,
   }

@@ -9,14 +9,15 @@
 
 use platevault_model::{
     EffectivePlanCriteria, Equipment, LibraryMoonSettings, LibraryPlanCriteria, MeasurementMethod,
-    MyTargetMarks, ObservingSite, PlanCriteriaValues, Project, ProjectDesired, ProjectPlanCriteria,
-    ProjectQuery, ProjectSummary, Revision, RigFilters, TargetRecord, WorkflowSettings,
+    MyTargetMarks, ObservingSite, PlanCriteriaValues, Project, ProjectDesired, ProjectMoonSettings,
+    ProjectPlanCriteria, ProjectQuery, ProjectSummary, Revision, RigFilters, TargetRecord,
+    WorkflowSettings,
 };
 use sqlx::{Sqlite, Transaction};
 use time::Date;
 use uuid::Uuid;
 
-use crate::moon_settings::read_library_moon;
+use crate::moon_settings::{read_library_moon, read_project_moon};
 use crate::plan_criteria::{effective_in, read_library, read_project, require_project};
 use crate::planning::{
     calendar_inputs_in, load_default_site, load_planned_targets, load_site, CalendarInputs,
@@ -218,6 +219,14 @@ impl ReadSnapshot {
     /// As [`Catalog::library_moon_settings`].
     pub async fn library_moon_settings(&mut self) -> Result<LibraryMoonSettings> {
         read_library_moon(&mut self.tx).await
+    }
+
+    /// As [`Catalog::project_moon_settings`].
+    ///
+    /// # Errors
+    /// As [`Catalog::project_moon_settings`].
+    pub async fn project_moon_settings(&mut self, project: Uuid) -> Result<ProjectMoonSettings> {
+        read_project_moon(&mut self.tx, project).await
     }
 
     /// As [`Catalog::library_plan_criteria_revision`].
