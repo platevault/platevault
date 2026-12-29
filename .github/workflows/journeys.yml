@@ -124,7 +124,7 @@ jobs:
       - name: Install Tauri Linux system deps
         if: runner.os == 'Linux'
         timeout-minutes: 11
-        run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb
+        run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb openbox xdotool
 
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
@@ -190,11 +190,14 @@ jobs:
         if: runner.os == 'Linux'
         env:
           FILTER: ${{ needs.select.outputs.filter }}
+        # openbox gives the app window focus, so xdotool keys (Tab, Enter,
+        # Space, Escape) arrive as trusted events (crates/e2e-tests/tests/common/library.rs).
         run: >-
           xvfb-run -s "-screen 0 1600x1200x24" -a
+          sh -c 'openbox >"$RUNNER_TEMP/openbox.log" 2>&1 & sleep 2;
           cargo nextest run -p e2e_tests --profile e2e-journeys
           --run-ignored all --ignore-default-filter --no-tests=fail
-          -E "$FILTER"
+          -E "$FILTER"'
 
       - name: Run the journeys (macOS)
         if: runner.os == 'macOS'

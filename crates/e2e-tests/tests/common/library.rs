@@ -26,9 +26,22 @@ use super::app::E2eApp;
 pub async fn ipc(app: &E2eApp, cmd: &str, args: Value) -> Result<Value> {
     let script = r"
       const cb = arguments[arguments.length - 1];
-      window.__TAURI_INTERNALS__.invoke(arguments[0], arguments[1]).then(
-        (v) => cb({ ok: true, v }),
-        (e) => cb({ ok: false, e: typeof e === 'string' ? e : JSON.stringify(e) }));
+      const [cmd, args] = arguments;
+      // Tauri injects __TAURI_INTERNALS__ after the document exists, so the
+      // first call after a launch can run before it is there. Wait for it.
+      const deadline = Date.now() + 15000;
+      const go = () => {
+        if (!window.__TAURI_INTERNALS__) {
+          if (Date.now() > deadline) {
+            return cb({ ok: false, e: '__TAURI_INTERNALS__ never appeared' });
+          }
+          return setTimeout(go, 50);
+        }
+        window.__TAURI_INTERNALS__.invoke(cmd, args).then(
+          (v) => cb({ ok: true, v }),
+          (e) => cb({ ok: false, e: typeof e === 'string' ? e : JSON.stringify(e) }));
+      };
+      go();
     ";
     let reply: Value = app
         .driver
