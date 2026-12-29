@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS filters (
     -- JSON array of the bands derived from `passbands`; empty for a filter
     -- whose passbands map to no band (ArIII).
     bands TEXT NOT NULL,
+    -- 1 grades the filter by its bands' Moon curves instead of the physical
+    -- model (spec 047 FR-030); a filter with no band cannot set it.
+    curve_override INTEGER NOT NULL DEFAULT 0 CHECK (
+        curve_override IN (0, 1) AND (curve_override = 0 OR bands <> '[]')
+    ),
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TEXT NOT NULL
 ) STRICT;

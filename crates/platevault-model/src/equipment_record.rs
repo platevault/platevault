@@ -90,6 +90,9 @@ pub struct FilterRecord {
     /// Derived from the passbands on save; legacy input with no passbands
     /// migrates to the named passbands of these bands.
     pub bands: Vec<Band>,
+    /// As [`RigFilter::curve_override`].
+    #[serde(default)]
+    pub curve_override: bool,
     pub revision: Revision,
 }
 
@@ -115,13 +118,14 @@ impl FilterRecord {
             match_values: self.match_values.clone(),
             passbands: self.passbands.clone(),
             bands: self.bands.clone(),
+            curve_override: self.curve_override,
         }
     }
 
     #[must_use]
     pub fn from_rig_filter(filter: RigFilter, revision: Revision) -> Self {
-        let RigFilter { id, name, match_values, passbands, bands } = filter;
-        Self { id, name, match_values, passbands, bands, revision }
+        let RigFilter { id, name, match_values, passbands, bands, curve_override } = filter;
+        Self { id, name, match_values, passbands, bands, curve_override, revision }
     }
 }
 
@@ -138,6 +142,7 @@ pub struct FilterRecordEdit {
     /// named passbands of those bands.
     pub passbands: Option<Vec<Passband>>,
     pub bands: Option<Vec<Band>>,
+    pub curve_override: Option<bool>,
     pub revision: Revision,
 }
 

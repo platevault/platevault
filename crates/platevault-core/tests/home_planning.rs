@@ -142,6 +142,7 @@ async fn rig(library: &Library, color: ColorKind, filters: &[(&str, &[Band])]) -
     let filters: Vec<RigFilter> = filters
         .iter()
         .map(|(name, bands)| RigFilter {
+            curve_override: false,
             passbands: vec![],
             id: Uuid::new_v4(),
             name: (*name).into(),
@@ -264,6 +265,43 @@ async fn physics_grades_a_band_unless_its_curve_is_overridden() {
     let ha = grade(&curve.goals, Some("Ha"));
     assert!(ha.suits());
     assert!(ha.moon.is_none(), "a curve-graded band has no Moon summary");
+}
+
+/// Spec 063 FR-044b, spec 047 FR-030 (j6uwh): Tonight grades a goal under its
+/// own Project's Moon settings, and by the curve when every filter its channel
+/// names has the filter override on.
+#[tokio::test]
+async fn tonight_grades_under_the_project_override_and_the_filter_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = open(&temp.path().join("library.sqlite")).await;
+    default_site(&library).await;
+    save_criteria(&library, &criteria()).await;
+    let target = ngc7000(&library).await;
+    let rig = mono(&library).await;
+    let ha_project = project(&library, target, rig, &[Some("Ha")]).await;
+    let new_moon = FULL + Duration::days(14);
+    let summaries = |tonight: &Tonight| grade(&tonight.goals, Some("Ha")).moon.is_some();
+    assert!(summaries(&tonight(&library, new_moon).await), "physics by default");
+
+    let catalog = library.catalog();
+    let on =
+        MoonPenaltyOverride { curve_override: [(Band::Ha, true)].into(), ..Default::default() };
+    catalog.save_project_moon_settings(ha_project.id, 0, &on).await.unwrap();
+    assert!(
+        !summaries(&tonight(&library, new_moon).await),
+        "the Project's override grades by curve"
+    );
+    let off = MoonPenaltyOverride::default();
+    catalog.save_project_moon_settings(ha_project.id, 1, &off).await.unwrap();
+    assert!(summaries(&tonight(&library, new_moon).await), "an emptied override inherits again");
+
+    let record =
+        catalog.filter_records().await.unwrap().into_iter().find(|f| f.name == "Ha").unwrap();
+    catalog.save_filter_record(&FilterRecord { curve_override: true, ..record }).await.unwrap();
+    assert!(
+        !summaries(&tonight(&library, new_moon).await),
+        "the filter's override grades by curve"
+    );
 }
 
 /// PLAN-AC-11, PLAN-FR-11: on the full Moon, NGC 7000's Ha goal is good

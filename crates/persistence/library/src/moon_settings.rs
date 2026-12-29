@@ -234,7 +234,9 @@ pub async fn read_library_moon(conn: &mut SqliteConnection) -> Result<LibraryMoo
     Ok(LibraryMoonSettings { settings, revision: revision(stored)? })
 }
 
-async fn read_project_moon(
+/// A Project's override row (none reads as empty) and the settings it plans
+/// under.
+pub async fn read_project_moon(
     conn: &mut SqliteConnection,
     project: Uuid,
 ) -> Result<ProjectMoonSettings> {

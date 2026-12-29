@@ -22,6 +22,7 @@ async fn open() -> (Fixture, Catalog) {
 
 fn record(name: &str, values: &[&str]) -> FilterRecord {
     FilterRecord {
+        curve_override: false,
         passbands: vec![],
         id: Uuid::new_v4(),
         name: name.into(),

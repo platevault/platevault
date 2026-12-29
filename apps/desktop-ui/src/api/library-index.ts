@@ -4668,11 +4668,24 @@ export type BandNight_Serialize = {
 	clearMinutes: number,
 };
 
-/**  The least Moon separation a band's curve asks on the planned night. */
+/**
+ *  What the Moon asks of a band on the planned night: the separation its curve
+ *  asks, or the multiplier the physical model allows.
+ */
 export type BandSeparation = {
 	band: Band,
-	/**  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon. */
+	/**
+	 *  Degrees; 0 asks none, 180 or more leaves only the Moon below the horizon.
+	 *  Present for a band graded by its curve; absent for a band graded by the
+	 *  physical model, whose cost is the multiplier `usable_limit` bounds.
+	 */
 	requiredSeparationDeg: number | null,
+	/**
+	 *  The largest Moon multiplier a sample may have and still count (the
+	 *  Moon settings' usable limit); present for a band graded by the physical
+	 *  model, absent for a curve-graded band.
+	 */
+	usableLimit: number | null,
 };
 
 /**  One source per band, keyed like `MoonAvoidance`. */
@@ -6698,6 +6711,8 @@ export type FilterRecord = {
 	 *  migrates to the named passbands of these bands.
 	 */
 	bands: Band[],
+	/**  As [`RigFilter::curve_override`]. */
+	curveOverride?: boolean,
 	revision: number,
 };
 
@@ -6711,6 +6726,8 @@ export type FilterRecordSaveInput_Deserialize = {
 	matchValues: string[],
 	passbands?: Passband[] | null,
 	bands: Band[],
+	/**  Grade the filter by its bands' Moon curves; absent is off. */
+	curveOverride?: boolean,
 };
 
 /**  Editable fields for one filter record create or update. */
@@ -6720,6 +6737,8 @@ export type FilterRecordSaveInput_Serialize = {
 	matchValues: string[],
 	passbands?: Passband[] | null,
 	bands: Band[],
+	/**  Grade the filter by its bands' Moon curves; absent is off. */
+	curveOverride: boolean,
 };
 
 /**
@@ -13274,6 +13293,12 @@ export type RigFilter = {
 	 *  (`ArIII`). On input with no passbands, the legacy bands to migrate.
 	 */
 	bands: Band[],
+	/**
+	 *  Grade this filter by its bands' Moon curves instead of the physical
+	 *  model (spec 047 FR-030, PLAN-EQ-FR-01). Off by default; a filter that
+	 *  passes no band has no curve and cannot turn it on.
+	 */
+	curveOverride?: boolean,
 };
 
 /**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
@@ -13287,6 +13312,8 @@ export type RigFilterEditInput_Deserialize = {
 	matchValues: string[] | null,
 	passbands?: Passband[] | null,
 	bands: Band[] | null,
+	/**  `null` or absent keeps the saved flag. */
+	curveOverride?: boolean | null,
 };
 
 /**  An edit of a listed filter's record, saved with the list: the fields the user changed (`null` keeps the saved one), at the record revision read. */
@@ -13297,6 +13324,8 @@ export type RigFilterEditInput_Serialize = {
 	matchValues: string[] | null,
 	passbands?: Passband[] | null,
 	bands: Band[] | null,
+	/**  `null` or absent keeps the saved flag. */
+	curveOverride?: boolean | null,
 };
 
 /**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
@@ -13310,6 +13339,8 @@ export type RigFilterInput_Deserialize = {
 	matchValues: string[],
 	passbands?: Passband[] | null,
 	bands: Band[],
+	/**  Grade the filter by its bands' Moon curves; absent is off. */
+	curveOverride?: boolean,
 };
 
 /**  One filter on a saved list. `id` is absent for a filter new to the list, which carries `createId`: the id its record takes, chosen when the user added it and sent again on every retry, so a retry of a save that committed selects that record instead of creating a second one. */
@@ -13320,6 +13351,8 @@ export type RigFilterInput_Serialize = {
 	matchValues: string[],
 	passbands?: Passband[] | null,
 	bands: Band[],
+	/**  Grade the filter by its bands' Moon curves; absent is off. */
+	curveOverride: boolean,
 };
 
 /**  A listed filter the user took off the list, at the record revision read. */

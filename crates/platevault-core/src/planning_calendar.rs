@@ -152,7 +152,6 @@ impl Library {
         let projects: Vec<(&Project, &[GoalProgress])> =
             projects.iter().map(|(project, goals)| (project, goals.as_slice())).collect();
         let goals = unfinished_goals(&mut snapshot, &projects).await?;
-        let moon = snapshot.library_moon_settings().await?.settings;
         snapshot.release().await?;
         let avoidance = planning.moon_avoidance;
         let mut planned = planning.planned;
@@ -166,7 +165,7 @@ impl Library {
                     night = next_night(night)?;
                 }
                 let context = NightContext::new(&site, night, &flat)?;
-                let graded = grade_night(&goals, &site, &context, &avoidance, &moon)?;
+                let graded = grade_night(&goals, &site, &context, &avoidance)?;
                 let targets = planned.remove(&night).unwrap_or_default();
                 listed.push(calendar_night(
                     &site, &context, night, flat, graded, targets, &avoidance,

@@ -35,6 +35,7 @@ async fn redcat(catalog: &Catalog) -> Equipment {
 
 fn filter(id: Uuid, name: &str, values: &[&str], bands: &[Band]) -> RigFilter {
     RigFilter {
+        curve_override: false,
         passbands: vec![],
         id,
         name: name.into(),

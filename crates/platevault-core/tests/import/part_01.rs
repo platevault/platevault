@@ -981,6 +981,7 @@ async fn unknown_filter_prompt_holds_nothing_back() {
         .await
         .unwrap();
     let oiii = RigFilter {
+        curve_override: false,
         passbands: vec![],
         id: Uuid::new_v4(),
         name: "OIII".into(),
