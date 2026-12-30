@@ -8683,5 +8683,5 @@
   "review_field_cell_none": "{name}: sem valor, poucas estrelas",
   "review_field_soft": "desfocado ×{ratio}",
   "review_field_ratio": "×{ratio}",
-  "review_field_switch": "Métrica do mapa do campo, pressione para a próxima"
+  "review_field_switch": "{metric}, métrica do mapa do campo, pressione para a próxima"
 }

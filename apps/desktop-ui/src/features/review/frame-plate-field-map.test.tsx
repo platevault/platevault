@@ -55,10 +55,13 @@ describe("FieldMap in the corner inspector", () => {
 
   it("steps through the metrics with the one-word switch", async () => {
     const { container } = mount(true)
-    const toggle = await screen.findByRole("button", { name: m.review_field_switch() })
+    const toggle = await screen.findByRole("button", { name: m.review_field_switch({ metric: m.review_field_fwhm() }) })
     expect(toggle.textContent).toBe(m.review_field_fwhm())
+    // WCAG 2.5.3 label-in-name: the accessible name contains the visible word, on every step.
+    expect(toggle.getAttribute("aria-label")).toContain(toggle.textContent)
     await userEvent.click(toggle)
     expect(toggle.textContent).toBe(m.review_field_eccentricity())
+    expect(toggle.getAttribute("aria-label")).toContain(toggle.textContent)
     await userEvent.click(toggle)
     await userEvent.click(toggle)
     expect(toggle.textContent).toBe(m.review_field_background())

@@ -28,7 +28,7 @@ export function CornerField({ summaries, ...grid }: CornerFieldProps) {
     <div className="flex min-h-0 min-w-0 flex-1 gap-2">
       <CornerGrid {...grid} />
       <div className="flex shrink-0 flex-col items-start gap-1 self-center">
-        <Button variant="ghost" size="sm" aria-label={m.review_field_switch()} onClick={() => setMetric(nextMetric(metric))}>
+        <Button variant="ghost" size="sm" aria-label={m.review_field_switch({ metric: metricName(m, metric) })} onClick={() => setMetric(nextMetric(metric))}>
           {metricName(m, metric)}
         </Button>
         <FieldMap tiles={summaries ?? []} metric={metric} label={grid.label} />
