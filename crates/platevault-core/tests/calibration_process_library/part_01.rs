@@ -537,7 +537,7 @@ async fn any_application_is_handed_the_original_raws() {
 
 /// A raw frame under a parent folder whose name isn't valid text is still
 /// handed to the application, as the exact native path.
-#[cfg(unix)]
+#[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
 #[tokio::test]
 async fn a_raw_under_a_non_utf8_parent_is_handed_over_unchanged() {
     use std::os::unix::ffi::OsStrExt;
@@ -561,7 +561,7 @@ async fn a_raw_under_a_non_utf8_parent_is_handed_over_unchanged() {
 
 /// An output parent whose name isn't valid text stacks with a profile that
 /// never mentions `{view}`: the folder is not inspected as text.
-#[cfg(unix)]
+#[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
 #[tokio::test]
 async fn a_non_utf8_output_parent_stacks_without_a_view_placeholder() {
     use std::os::unix::ffi::OsStrExt;
@@ -592,7 +592,7 @@ async fn a_non_utf8_output_parent_stacks_without_a_view_placeholder() {
 
 /// A non-text output parent with `{view}` as a whole argument and embedded in
 /// one: each stays one argument with the exact native bytes.
-#[cfg(unix)]
+#[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
 #[tokio::test]
 async fn a_non_utf8_output_parent_is_spliced_into_view_placeholders() {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};

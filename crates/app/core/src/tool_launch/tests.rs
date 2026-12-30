@@ -241,7 +241,7 @@ async fn launch_succeeds_when_path_configured_and_root_contains_cwd() {
 /// symlink) can't be written to the text launch record or response, so it
 /// is refused with `path.non_utf8` and nothing is spawned; it is never
 /// replaced by a lossy spelling.
-#[cfg(unix)]
+#[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
 #[tokio::test]
 async fn launch_refuses_a_working_dir_that_is_not_utf8() {
     use std::os::unix::ffi::OsStrExt as _;

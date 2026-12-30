@@ -517,7 +517,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
     #[test]
     fn a_candidate_that_is_not_text_is_probed_unaltered() {
         use std::os::unix::ffi::OsStrExt as _;
@@ -593,7 +593,7 @@ mod tests {
 
     /// r11 finding 3: a non-UTF-8 first Spotlight hit does not hide a valid
     /// second installation in the same `mdfind -0` result.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
     #[test]
     fn spotlight_skips_a_non_text_first_hit_and_keeps_the_second() {
         let dir = tempfile::tempdir().unwrap();

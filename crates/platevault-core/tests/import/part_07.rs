@@ -203,6 +203,10 @@ async fn the_digest_alone_decides_the_camera_in_every_cell() {
                 if !support::exhaustive() && (at + usize::from(changed)) % 3 != place_at {
                     continue;
                 }
+                // APFS folds case, so this cell's two files would be one.
+                if cfg!(target_os = "macos") && matches!(place, Place::CaseOnly) {
+                    continue;
+                }
                 let cell = format!("{records:?} {place:?} changed={changed}");
                 Box::pin(master_matrix_cell(records, place, changed, &cell)).await;
             }

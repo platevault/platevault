@@ -151,7 +151,7 @@ fn real_spawn_anchors_cwd_and_argv_to_source_view_folder() {
 /// that is not text, so the record only appears if that exact path was started.
 /// (A symlink, not a copy: a copy's write handle leaks into children that
 /// parallel tests fork, and exec then fails with "text file busy".)
-#[cfg(unix)]
+#[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
 #[test]
 fn real_spawn_passes_non_utf8_executable_cwd_and_folder_unchanged() {
     use std::os::unix::ffi::OsStrExt as _;

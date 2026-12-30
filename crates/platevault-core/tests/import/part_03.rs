@@ -630,7 +630,8 @@ async fn a_root_reselected_between_two_copies_keeps_the_imported_camera() {
 /// Astra r6 finding 2): a file at a path that differs only in case from a
 /// managed copy holds the same bytes, so it has the same digest and the same
 /// camera. No path comparison decides a camera: both copies adopt on A.
-#[cfg(unix)]
+// Needs a case-sensitive volume: APFS folds `HOP2` and `hop2`.
+#[cfg(target_os = "linux")]
 // shortcut: master adoption is unsupported off unix (require_supported); enable when Windows gains a folder sync
 #[tokio::test(flavor = "multi_thread")]
 async fn a_case_distinct_path_with_the_same_bytes_adopts_on_the_same_camera() {

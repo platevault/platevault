@@ -178,7 +178,7 @@ async fn open_starts_the_tool_in_its_processing_folder() {
 
 /// A View under a processing folder whose name isn't valid text opens: each
 /// `{view}` (whole argument or embedded) carries the exact native path.
-#[cfg(unix)]
+#[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
 #[tokio::test]
 async fn a_view_path_that_is_not_text_opens_with_the_exact_native_path() {
     use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};

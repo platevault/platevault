@@ -883,7 +883,7 @@ mod tests {
     }
 
     /// A standard place whose name isn't valid text is probed as the path it is.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
     #[test]
     fn a_standard_place_that_is_not_text_is_detected_unaltered() {
         use std::os::unix::ffi::OsStrExt as _;

@@ -327,7 +327,7 @@ fn only_a_calibration_pin_accepts_its_bytes_in_a_new_file() {
 /// Review of PR 2396 round 9: an original that changed before the swap
 /// is reported by its exact native path, never its display text, so a
 /// name holding byte `FE` is not read as one holding U+FFFD.
-#[cfg(unix)]
+#[cfg(target_os = "linux")] // APFS refuses non-UTF-8 names
 #[test]
 fn a_changed_original_is_reported_by_its_native_path() {
     use std::os::unix::ffi::OsStrExt;

@@ -445,13 +445,13 @@ async fn extra_copies(world: &World, path: &str, count: usize) -> Vec<Asset> {
 /// An OS Trash whose first move leaves an entry that took the path out of
 /// place, beside it at `stranded` where it really is, and that counts its
 /// moves.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 struct StrandingTrash {
     stranded: PathBuf,
     calls: std::sync::atomic::AtomicUsize,
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl OsTrash for StrandingTrash {
     fn support(&self, _entry: &Path, _size_bytes: u64) -> TrashSupport {
         TrashSupport::Supported
@@ -479,7 +479,8 @@ impl OsTrash for StrandingTrash {
 /// reported uncertain with where it was last known, never as stayed or as a
 /// place it is verified to be, and the clean-up stops: no later copy is
 /// asked to move.
-#[cfg(unix)] // The stranded name is not UTF-8, which only Unix paths can hold.
+// The stranded name is not UTF-8: Windows cannot hold it and APFS refuses it.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_failed_put_back_is_reported_uncertain_and_stops_the_clean_up() {
     use std::os::unix::ffi::OsStrExt as _;
