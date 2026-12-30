@@ -45,6 +45,7 @@ export type {
 } from './plans';
 
 export {
+  activeRescanRoots,
   mergeRescanRoots,
   useInboxRescan,
   useConeSearchConfirm,

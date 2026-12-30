@@ -12,6 +12,7 @@ import { unwrap } from '@/api/ipc';
 import { commands } from '@/bindings/index';
 import { queryKeys } from '@/data/queryKeys';
 import {
+  activeRescanRoots,
   mergeRescanRoots,
   useInboxList,
   useInboxRescan,
@@ -94,15 +95,11 @@ export function useInboxListData(): UseInboxListDataResult {
     queryFn: async () => unwrap(await commands.rootsList()),
   });
 
-  // Registered inbox-category roots (FR-005): rescan must reach every active
-  // registered root, not just ones with existing items — a freshly registered
-  // root has zero items until its first scan, so deriving targets from
-  // `items` alone made "Rescan all roots" silently skip it.
+  // Every active registered root (FR-005), not just ones with items or the
+  // inbox category: a freshly registered root has zero items until its first
+  // scan, and Settings registers new roots as `raw`.
   const registeredInboxRoots = useMemo(
-    () =>
-      (allRoots ?? [])
-        .filter((r) => r.category === 'inbox' && r.active)
-        .map((r) => ({ rootId: r.id, rootAbsolutePath: r.path })),
+    () => activeRescanRoots(allRoots ?? []),
     [allRoots],
   );
 

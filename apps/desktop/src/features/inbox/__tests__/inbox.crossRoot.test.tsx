@@ -250,6 +250,22 @@ describe('T039-4: useInboxRescan (FR-005)', () => {
   });
 });
 
+describe('activeRescanRoots (bd astro_plan-kzjbe)', () => {
+  it('targets active roots of every category, skips inactive', async () => {
+    const { activeRescanRoots } = await import('../store');
+    expect(
+      activeRescanRoots([
+        { id: 'a', path: '/inbox', active: true },
+        { id: 'b', path: '/raw', active: true },
+        { id: 'c', path: '/gone', active: false },
+      ]),
+    ).toEqual([
+      { rootId: 'a', rootAbsolutePath: '/inbox' },
+      { rootId: 'b', rootAbsolutePath: '/raw' },
+    ]);
+  });
+});
+
 // ── mergeRescanRoots (bugfix: registered root with zero items) ─────────────────
 
 describe('mergeRescanRoots (FR-005 — registered root with no items)', () => {
