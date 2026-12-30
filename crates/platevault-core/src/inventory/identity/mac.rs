@@ -200,19 +200,18 @@ pub(super) fn mac_volume(
 #[cfg(target_os = "macos")]
 pub(super) fn mac_handle(path: &Path, meta: &Metadata) -> Option<HandleVolume> {
     use std::os::unix::fs::MetadataExt;
-    let handle = match fs_volume_macos::volume_uuid(path) {
-        Ok(id) => Some(HandleVolume { id, mount: format!("dev {}", meta.dev()) }),
-        Err(_) => {
-            let stat = rustix::fs::statfs(path).ok()?;
-            let text = |field| String::from_utf8_lossy(&mac_text(field)).into_owned();
-            mac_network_handle(
-                stat.f_flags,
-                &text(&stat.f_fstypename),
-                &text(&stat.f_mntfromname),
-                &text(&stat.f_mntonname),
-                meta.dev(),
-            )
-        }
+    let handle = if let Ok(id) = fs_volume_macos::volume_uuid(path) {
+        Some(HandleVolume { id, mount: format!("dev {}", meta.dev()) })
+    } else {
+        let stat = rustix::fs::statfs(path).ok()?;
+        let text = |field| String::from_utf8_lossy(&mac_text(field)).into_owned();
+        mac_network_handle(
+            stat.f_flags,
+            &text(&stat.f_fstypename),
+            &text(&stat.f_mntfromname),
+            &text(&stat.f_mntonname),
+            meta.dev(),
+        )
     }?;
     let now = fs::symlink_metadata(path).ok()?;
     (now.dev() == meta.dev() && now.ino() == meta.ino()).then_some(handle)
