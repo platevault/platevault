@@ -25,6 +25,32 @@ fn mounted_shares_are_identified_by_server_and_share_without_the_user() {
 }
 
 #[test]
+fn network_mounts_get_a_per_share_per_mount_cache_handle() {
+    let handle =
+        |fstype, source, on: &str, dev: u32| mac_network_handle(0, fstype, source, on, dev);
+    let a = handle("smbfs", "//Astro@NAS.local/Captures", "/Volumes/Captures", 7).unwrap();
+    // The id is the very stable id the probe records, so probe_keyed keeps the key.
+    let probed = mac_share("smbfs", "//Astro@NAS.local/Captures", || Ok(true)).unwrap().unwrap();
+    assert_eq!(Some(a.id.as_str()), probed.stable_id.as_deref());
+    // Another share on the same server and mount device never collides.
+    let b = handle("smbfs", "//Astro@NAS.local/Darks", "/Volumes/Darks", 7).unwrap();
+    assert_ne!(a, b);
+    // The same address remounted (new device or mount point) misses.
+    for other in [
+        handle("smbfs", "//nas.local/captures", "/Volumes/Captures", 8),
+        handle("smbfs", "//nas.local/captures", "/Volumes/Captures-1", 7),
+    ] {
+        let other = other.unwrap();
+        assert_eq!(other.id, a.id);
+        assert_ne!(other.mount, a.mount);
+    }
+    // A local mount, or a file system with no share identity, is never keyed here.
+    assert!(mac_network_handle(MNT_LOCAL, "smbfs", "//nas/x", "/m", 1).is_none());
+    assert!(handle("autofs", "map auto_home", "/home", 1).is_none());
+    assert!(handle("smbfs", "//@/x", "/m", 1).is_none());
+}
+
+#[test]
 fn a_failed_smbutil_probe_is_an_error_not_a_no() {
     let failed = mac_share("smbfs", "//nas/Captures", || Err("smbutil exited 1".into()));
     assert_eq!(failed.unwrap_err(), "smbutil exited 1");

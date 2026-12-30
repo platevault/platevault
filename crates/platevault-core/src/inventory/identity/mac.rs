@@ -190,16 +190,57 @@ pub(super) fn mac_volume(
 /// no UUID or `path` is no longer the entry `meta` describes, so every lookup
 /// probes. The probe's `diskutil` `VolumeUUID` is the same text; a key is kept
 /// only when the two agree (`VolumeProbe::probe_keyed`).
+///
+/// A network mount reports no UUID, so it is keyed on the share address its
+/// `f_mntfromname` names ([`mac_network_handle`]), read from `statfs` alone:
+/// no `smbutil` per file.
 // shortcut: macOS has no never-reused mount id, so the device number stands
 // in; a clone with the same UUID that is handed the same device number would
 // share a key. Upgrade if macOS gains a unique mount id.
 #[cfg(target_os = "macos")]
 pub(super) fn mac_handle(path: &Path, meta: &Metadata) -> Option<HandleVolume> {
     use std::os::unix::fs::MetadataExt;
-    let id = fs_volume_macos::volume_uuid(path).ok()?;
+    let handle = if let Ok(id) = fs_volume_macos::volume_uuid(path) {
+        Some(HandleVolume { id, mount: format!("dev {}", meta.dev()) })
+    } else {
+        let stat = rustix::fs::statfs(path).ok()?;
+        let text = |field| String::from_utf8_lossy(&mac_text(field)).into_owned();
+        mac_network_handle(
+            stat.f_flags,
+            &text(&stat.f_fstypename),
+            &text(&stat.f_mntfromname),
+            &text(&stat.f_mntonname),
+            meta.dev(),
+        )
+    }?;
     let now = fs::symlink_metadata(path).ok()?;
-    (now.dev() == meta.dev() && now.ino() == meta.ino())
-        .then(|| HandleVolume { id, mount: format!("dev {}", meta.dev()) })
+    (now.dev() == meta.dev() && now.ino() == meta.ino()).then_some(handle)
+}
+
+/// The lookup handle of a network mount: `id` is the address `mac_share`
+/// records as the probe's stable id (scheme and normalized share), so
+/// `probe_keyed` keeps a key only when the probe agrees. `mount` binds the
+/// key to this mount instance (mount point, device number), so a
+/// different share, or the same address remounted elsewhere, misses and
+/// probes afresh. The same address served by another server mid-run still
+/// hits, and its files are refused by the per-file ID and size/mtime
+/// comparison. `None` for a local mount or a file system `mac_share` does not
+/// qualify.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn mac_network_handle(
+    flags: u32,
+    fstype: &str,
+    source: &str,
+    mount_point: &str,
+    dev: impl std::fmt::Display,
+) -> Option<HandleVolume> {
+    if flags & MNT_LOCAL != 0 {
+        return None;
+    }
+    let fstype = fstype.to_ascii_lowercase();
+    // The file-ID policy is no part of the handle, so the closure never runs a tool.
+    let share = mac_share(&fstype, source, || Ok(false)).ok()??;
+    Some(HandleVolume { id: share.stable_id?, mount: format!("net dev {dev} on {mount_point}") })
 }
 
 /// A share macOS mounted, identified by the server and share it came from.
