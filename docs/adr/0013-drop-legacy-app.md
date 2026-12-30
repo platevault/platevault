@@ -68,5 +68,4 @@ The merge queue's required check names keep their names. A job's content may cha
 
 ## Not decided here
 
-- The layout and Rust scope above, until the owner confirms them.
 - Which legacy-only features are ported or dropped. That was astro_plan-jpak2.8.
