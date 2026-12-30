@@ -1,6 +1,6 @@
 ---
 title: Drop the legacy app after the rebuilt shell ships in a release candidate
-status: proposed
+status: accepted
 date: 2026-12-24
 ---
 
@@ -8,7 +8,7 @@ date: 2026-12-24
 
 ## Status
 
-Proposed. The owner confirms the layout and the Rust scope in the pull request that adds this ADR. The text below states a default for each and marks it. The no-upgrade ruling below is the owner's, given on 2026-12-24.
+Accepted. The owner confirmed the layout and the Rust scope on 2026-12-30. The no-upgrade ruling below is the owner's, given on 2026-12-24.
 
 ## Context
 
@@ -43,15 +43,15 @@ Release candidates follow `docs/release/release-candidates.md`: a tag `rc/vX.Y.Z
 
 An annotated tag `legacy-app-before-drop` is cut on main before the switch and is not moved afterwards. It marks the last commit that holds both applications in a working state. It replaces `legacy-ui-before-rebuild` as the recovery point for legacy source. `frontend-transition.md` names both. The old tag stays and is not changed.
 
-### Layout (needs owner confirmation)
+### Layout (owner-confirmed 2026-12-30)
 
-Default (pending owner confirmation): keep `apps/desktop-ui` and delete `apps/desktop/src` only (step 7, astro_plan-jpak2.12), leaving `apps/desktop` as the Tauri host. No bead moves the frontend directory. This matches astro_plan-jpak2.2 (bindings in `apps/desktop-ui/src/api/generated`) and astro_plan-jpak2.12 (deletes `apps/desktop/src` and keeps `@astro-plan/desktop` as a minimal shell). The package that holds the frontend keeps a different name from the directory that holds the Tauri config.
+Decision: keep `apps/desktop-ui` and delete `apps/desktop/src` only (step 7, astro_plan-jpak2.12), leaving `apps/desktop` as the Tauri host. No bead moves the frontend directory. This matches astro_plan-jpak2.2 (bindings in `apps/desktop-ui/src/api/generated`) and astro_plan-jpak2.12 (deletes `apps/desktop/src` and keeps `@astro-plan/desktop` as a minimal shell). The package that holds the frontend keeps a different name from the directory that holds the Tauri config.
 
-Alternative: follow `frontend-transition.md`. The rebuilt frontend moves from `apps/desktop-ui` to `apps/desktop`, replacing the legacy frontend, and `apps/desktop-ui` is removed. The move replaces the legacy frontend, so it would be the delete. It therefore happens after the release candidate, in step 7 and not at the switch, and the switch only repoints the default. The `astro-plan-qnv6v` bead text ("final apps/desktop-ui to apps/desktop promotion") would then have to change, and no bead owns the move yet: one would be added to astro_plan-jpak2.
+Rejected alternative: follow `frontend-transition.md`. The rebuilt frontend moves from `apps/desktop-ui` to `apps/desktop`, replacing the legacy frontend, and `apps/desktop-ui` is removed. The move replaces the legacy frontend, so it would be the delete. It therefore happens after the release candidate, in step 7 and not at the switch, and the switch only repoints the default. The `astro-plan-qnv6v` bead text ("final apps/desktop-ui to apps/desktop promotion") would then have to change, and no bead owns the move yet: one would be added to astro_plan-jpak2.
 
-### Rust scope (needs owner confirmation)
+### Rust scope (owner-confirmed 2026-12-30)
 
-Default (pending owner confirmation): every Delete row of the audit, deleted in astro_plan-jpak2.14 after the frontend delete. The legacy Rust layer is in scope for deletion, after the frontend delete. The candidate list is the Delete rows of `docs/development/legacy-rust-audit.md`. That audit decides each crate and module, and astro_plan-jpak2.14 re-checks each with a build before removal. Crates that the rebuilt shell uses stay.
+Decision: every Delete row of the audit, deleted in astro_plan-jpak2.14 after the frontend delete. The legacy Rust layer is in scope for deletion, after the frontend delete. The candidate list is the Delete rows of `docs/development/legacy-rust-audit.md`. That audit decides each crate and module, and astro_plan-jpak2.14 re-checks each with a build before removal. Crates that the rebuilt shell uses stay.
 
 Two open points sit in the audit and are not decided here: whether `crates/tools/perf-bench` is retired with `app_core`, and whether `targeting_resolver` stays for `crates/tools/seed-builder`.
 
@@ -68,5 +68,4 @@ The merge queue's required check names keep their names. A job's content may cha
 
 ## Not decided here
 
-- The layout and Rust scope above, until the owner confirms them.
 - Which legacy-only features are ported or dropped. That was astro_plan-jpak2.8.

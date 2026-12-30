@@ -135,6 +135,8 @@ import { type MenuRow, menuRowAt, openMenuFromKeyboard, RowActions } from "./row
 /** Controls inside a row that keep their own click; a click on them never runs `onRowClick`. */
 /** The registry entries that move focus between rows. */
 const TABLE_MOVES: readonly HotkeyId[] = ["table.move", "table.first-last", "table.page"]
+/** The registry entries a page acts on through `onRowKey`: Lightroom's row keys (063 FR-042a). */
+const ROW_KEYS: readonly HotkeyId[] = ["table.dismiss", "table.restore"]
 
 const ROW_CONTROLS = "a[href], button, input, select, textarea, label, summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=combobox], [role=menuitem], [role=option], [contenteditable=true]"
 
@@ -341,6 +343,11 @@ interface DataTableBaseProps<T> {
   stickyFirstColumn?: boolean
   /** The row's primary action (open, select): a click outside the row's controls, or Enter on the focused row. */
   onRowClick?: (row: T) => void
+  /**
+   * A row key (`ROW_KEYS`) pressed on a focused row. `ids` is the focused row, or every selected row when two or more are selected and
+   * the focused one is among them (FR-042a). Return `false` when the key did nothing, so it keeps its default.
+   */
+  onRowKey?: (id: HotkeyId, ids: string[]) => boolean | void
   /** The toolbar slot above the table; the batch bar replaces it while rows are selected. */
   toolbar?: DataTableToolbar
   /**
@@ -426,6 +433,7 @@ export function DataTable<T>({
   groups,
   stickyFirstColumn = false,
   onRowClick,
+  onRowKey,
   toolbar,
   batchActions,
   rowLabel,
@@ -909,6 +917,11 @@ export function DataTable<T>({
       // A single-key shortcut (WCAG 2.1.4): the switch turns it off with the app's others.
       event.preventDefault()
       if (canSelect) toggleRow(id, !isSelected)
+    } else if (onRowKey && singleKeysOn()) {
+      const key = ROW_KEYS.find((candidate) => matches(candidate, event))
+      if (key === undefined) return
+      const ids = selectedSet.size >= 2 && selectedSet.has(id) ? [...selectedSet] : [id]
+      if (onRowKey(key, ids) !== false) event.preventDefault()
     }
   }
 
