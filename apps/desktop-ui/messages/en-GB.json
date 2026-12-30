@@ -8165,5 +8165,5 @@
   "review_field_cell_none": "{name}: no value, too few stars",
   "review_field_soft": "soft ×{ratio}",
   "review_field_ratio": "×{ratio}",
-  "review_field_switch": "Field map metric, press for the next"
+  "review_field_switch": "{metric}, field map metric, press for the next"
 }
