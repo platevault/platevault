@@ -517,6 +517,73 @@ fn sized(mut candidate: TargetCandidate, major: f64, minor: f64) -> TargetCandid
 }
 
 #[test]
+fn an_object_string_names_a_target_by_whole_tokens_only() {
+    let m1 = seed("Crab Nebula");
+    assert_eq!(m1.designation, "M 1", "{m1:?}");
+    let m13 = seed("M13");
+    for object in ["M1", "m 1", "M1 mosaic panel 2", "Crab Nebula", "crab-nebula lum"] {
+        assert!(targets::object_names_candidate(&m1, object), "{object}");
+    }
+    // A short catalogue ID inside a longer one is no name.
+    for object in ["M13", "M 13 Hercules", "M100", "NGC 19520", "", "M"] {
+        assert!(!targets::object_names_candidate(&m1, object), "{object}");
+    }
+    assert!(targets::object_names_candidate(&m13, "M13 L"));
+    assert!(!targets::object_names_candidate(&m13, "M1 M3"));
+    let m33 = seed("M33");
+    assert!(targets::object_names_candidate(&m33, "M33"));
+    assert!(targets::object_names_candidate(&m33, "Triangulum Galaxy M 33"));
+    assert!(!targets::object_names_candidate(&m33, "IC 133"));
+}
+
+#[test]
+fn name_centre_and_pointing_together_settle_without_review() {
+    let m31 = seed("M31");
+    let at = Some((M31_RA, M31_DEC));
+    let settles = |frames: &[CaptureMetadata]| {
+        targets::settles_without_review(&assess_target(&m31, frames), frames)
+    };
+    assert!(settles(&[light(Some("M31 L"), at), light(Some("m 31"), at)]));
+    // Centre and pointing agree, the name does not: the user confirms.
+    assert!(!settles(&[light(Some("Wide field"), at)]));
+    assert!(!settles(&[light(Some("M32"), at)]));
+    assert!(!settles(&[light(None, at)]));
+    // One frame without the name, or pointing elsewhere, is enough to hold back.
+    assert!(!settles(&[light(Some("M31"), at), light(None, at)]));
+    assert!(!settles(&[light(Some("M31"), at), light(Some("M31"), Some((20.0, 30.0)))]));
+    assert!(!settles(&[]));
+}
+
+/// Each geometric condition alone holds the rule back: the name and the other
+/// condition agree, yet the user still confirms.
+#[test]
+fn centre_alone_or_pointing_alone_outside_does_not_settle() {
+    let name = Some("M31");
+    // A 10-degree target: the pointing 2 degrees off is inside its footprint,
+    // but the centre is outside the 1.12-degree field.
+    let large = sized(seed("M31"), 600.0, 600.0);
+    let frames = [header_pointed(name, M31_RA, M31_DEC + 2.0)];
+    let assessment = assess_target(&large, &frames);
+    assert_eq!(footprint(&assessment.evidence), Some((1.0, true)));
+    assert_eq!(coordinates_qualified(&assessment.evidence), Some(false));
+    assert!(!targets::settles_without_review(&assessment, &frames), "centre outside the field");
+
+    // A 30-arcminute target: the centre is inside the field, but the pointing
+    // 0.6 degrees off is outside its footprint.
+    let small = sized(seed("M31"), 30.0, 30.0);
+    let frames = [header_pointed(name, M31_RA, M31_DEC + 0.6)];
+    let assessment = assess_target(&small, &frames);
+    assert_eq!(coordinates_qualified(&assessment.evidence), Some(true));
+    assert_eq!(footprint(&assessment.evidence), Some((0.0, false)));
+    assert!(!targets::settles_without_review(&assessment, &frames), "pointing outside footprint");
+
+    // Control: both inside settles.
+    let frames = [header_pointed(name, M31_RA, M31_DEC + 0.1)];
+    let assessment = assess_target(&small, &frames);
+    assert!(targets::settles_without_review(&assessment, &frames));
+}
+
+#[test]
 fn pointing_inside_the_targets_footprint_on_every_frame_suggests() {
     let m31 = seed("M31");
     let frames = [light(None, Some((M31_RA, M31_DEC))), header_pointed(Some("m 31"), 10.70, 41.25)];

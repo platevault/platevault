@@ -42,16 +42,27 @@ fn target_basis(detail: &SessionDetail) -> BTreeMap<Uuid, ObservationFingerprint
         .expect("the scan recorded a target assessment")
 }
 
+/// Frames whose `OBJECT` does not name the Target, so the pointing alone
+/// suggests it and nothing confirms.
 async fn scanned_library(
     temp: &tempfile::TempDir,
     roots: &[&str],
 ) -> (Arc<Library>, Vec<Location>, Vec<(std::path::PathBuf, String)>) {
+    scanned_library_of(temp, roots, "Wide field").await
+}
+
+async fn scanned_library_of(
+    temp: &tempfile::TempDir,
+    roots: &[&str],
+    object: &str,
+) -> (Arc<Library>, Vec<Location>, Vec<(std::path::PathBuf, String)>) {
+    let object = format!("'{object}'");
     let fields = [
         ("IMAGETYP", "'LIGHT'"),
         ("FILTER", "'Ha'"),
         ("EXPTIME", "300"),
         ("DATE-OBS", "'2026-09-18T22:00:00'"),
-        ("OBJECT", "'M31'"),
+        ("OBJECT", object.as_str()),
         ("RA", "10.684708"),
         ("DEC", "41.26875"),
         ("FOCALLEN", "1"),
@@ -428,4 +439,80 @@ async fn a_run_of_reads_probes_each_root_volume_once_and_again_after_a_swap() {
     read(assets[0].id).await.unwrap();
     assert_eq!(probe_count(), locations.len() + 1, "the registered volume's probe still holds");
     unchanged(&originals);
+}
+
+#[tokio::test]
+async fn name_centre_and_pointing_together_confirm_the_target_and_less_does_not() {
+    let session_target = |detail: &SessionDetail| {
+        detail
+            .associations
+            .iter()
+            .find(|association| association.kind == AssociationKind::Target)
+            .map(|association| association.state.clone())
+    };
+    for (object, want) in [
+        ("M31 L", AssociationState::Confirmed),
+        ("Wide field", AssociationState::Suggested),
+        ("M310", AssociationState::Suggested),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (library, locations, _) = scanned_library_of(&temp, &["captures"], object).await;
+        assert_eq!(scan_to_end(&library, locations[0].id).await.state, ScanState::Completed);
+        let id =
+            library.catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.id;
+        let detail = library.catalog.session(id).await.unwrap();
+        assert_eq!(session_target(&detail), Some(want), "{object}");
+    }
+}
+
+#[tokio::test]
+async fn an_automatic_confirmation_is_inferred_logged_as_the_system_and_yields_to_a_person() {
+    let temp = tempfile::tempdir().unwrap();
+    let (library, locations, _) = scanned_library_of(&temp, &["captures"], "M31 L").await;
+    assert_eq!(scan_to_end(&library, locations[0].id).await.state, ScanState::Completed);
+    let stored = |detail: &SessionDetail| {
+        detail
+            .associations
+            .iter()
+            .find(|association| association.kind == AssociationKind::Target)
+            .cloned()
+            .unwrap()
+    };
+    let id = library.catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.id;
+    let auto = stored(&library.catalog.session(id).await.unwrap());
+    assert_eq!(auto.state, AssociationState::Confirmed);
+    assert_eq!(
+        auto.provenance,
+        crate::Provenance::Inferred { rule: crate::targets::AUTO_CONFIRM_RULE.into() }
+    );
+    // The row says what it relied on: the name, the centre and the pointing.
+    let held = |want: fn(&crate::EvidenceItem) -> bool| auto.evidence.iter().any(want);
+    assert!(held(|e| matches!(e, crate::EvidenceItem::Header { field, .. } if field == "OBJECT")));
+    assert!(held(|e| matches!(e, crate::EvidenceItem::Coordinates { qualified: true, .. })));
+    assert!(held(|e| matches!(e, crate::EvidenceItem::Footprint { qualified: true, .. })));
+    // The Activity feed records the system's action, not a user decision.
+    let rows = library.catalog.activity_operations(None, 0, 100).await.unwrap();
+    let actions: Vec<_> = rows
+        .iter()
+        .filter(|row| row.action.as_deref().is_some_and(|a| a.starts_with("target_")))
+        .map(|row| (row.action.clone().unwrap(), row.actor))
+        .collect();
+    assert_eq!(actions, [("target_auto_confirm".to_owned(), Some(crate::ActivityActor::System))]);
+    // A rescan keeps the row.
+    assert_eq!(scan_to_end(&library, locations[0].id).await.state, ScanState::Completed);
+    assert_eq!(stored(&library.catalog.session(id).await.unwrap()).provenance, auto.provenance);
+    // A person's own choice replaces it.
+    let detail = library.catalog.session(id).await.unwrap();
+    let session = detail.summary.session;
+    let expected = platevault_model::ExpectedSession {
+        session_id: id,
+        grouping_revision: session.grouping_revision,
+        decision_revision: session.decision_revision,
+    };
+    library.catalog.associate_target(&[expected], auto.subject_id.unwrap()).await.unwrap();
+    let chosen = stored(&library.catalog.session(id).await.unwrap());
+    assert_eq!(
+        (chosen.state, chosen.provenance),
+        (AssociationState::Confirmed, crate::Provenance::User)
+    );
 }

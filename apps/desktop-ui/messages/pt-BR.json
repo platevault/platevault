@@ -2051,6 +2051,7 @@
   "activity_action_naming_restore_defaults": "Nomes padrão restaurados",
   "activity_action_project_create": "Projeto criado",
   "activity_action_target_confirm": "Alvo confirmado",
+  "activity_action_target_auto_confirm": "Alvo confirmado automaticamente",
   "activity_action_rig_confirm": "Equipamento confirmado",
   "activity_action_lookup_provider_save": "Pesquisa online salva",
   "activity_action_library_location_save": "Locais alterados",

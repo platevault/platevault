@@ -153,6 +153,7 @@ const RECORD_ACTION: Record<string, (m: Messages) => string> = {
   project_close: (m) => m.stepflow_close_project(),
   project_create: (m) => m.activity_action_project_create(),
   target_confirm: (m) => m.activity_action_target_confirm(),
+  target_auto_confirm: (m) => m.activity_action_target_auto_confirm(),
   rig_confirm: (m) => m.activity_action_rig_confirm(),
 }
 const SUBJECT_KIND: Record<string, (m: Messages) => string> = {

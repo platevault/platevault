@@ -235,3 +235,67 @@ pub(super) const fn state_order(state: &AssociationState) -> u8 {
         AssociationState::Unresolved => 3,
     }
 }
+
+/// Lowercased alphanumeric runs of `text`, split where letters meet digits, so
+/// `M33`, `M 33` and `m-33` all read `["m", "33"]` and `M13` never reads as `M1`.
+fn name_tokens(text: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut last: Option<char> = None;
+    for c in text.to_lowercase().chars() {
+        if !c.is_alphanumeric() {
+            last = None;
+            continue;
+        }
+        let same_run = last.is_some_and(|l| l.is_ascii_digit() == c.is_ascii_digit());
+        match tokens.last_mut() {
+            Some(token) if same_run => token.push(c),
+            _ => tokens.push(c.to_string()),
+        }
+        last = Some(c);
+    }
+    tokens
+}
+
+/// Shortest single-token alias, in characters, that may match inside free text:
+/// a bare `M` or `IC` is a catalogue prefix, not a name.
+const MIN_NAME_CHARS: usize = 3;
+
+/// Whether `object`, the free-text `OBJECT` of a frame, names `candidate`: one
+/// of its designations or aliases appears in it as whole tokens, case and
+/// punctuation aside (`M 33` in `M33 panel 2`, never `M1` in `M13`).
+#[must_use]
+pub fn object_names_candidate(candidate: &TargetCandidate, object: &str) -> bool {
+    let haystack = name_tokens(object);
+    let names = candidate
+        .aliases
+        .iter()
+        .map(|alias| alias.normalized.as_str())
+        .chain(std::iter::once(candidate.designation.as_str()));
+    names.map(name_tokens).any(|needle| {
+        (needle.len() > 1 || needle.iter().map(String::len).sum::<usize>() >= MIN_NAME_CHARS)
+            && haystack.windows(needle.len()).any(|window| window == needle.as_slice())
+    })
+}
+
+/// Whether the owner's three-way rule settles `assessment` without a person
+/// (Q1, 2026-12-30): every light frame's `OBJECT` names the candidate, the
+/// candidate's centre is inside every frame's field, and every frame's pointing
+/// is inside its footprint. Read from the evidence, so it holds for a seed hit
+/// whose state the seed cap holds at `NeedsReview`. Anything less stays for the
+/// user to confirm.
+#[must_use]
+pub fn settles_without_review(assessment: &TargetAssessment, frames: &[CaptureMetadata]) -> bool {
+    let lights: Vec<&CaptureMetadata> =
+        frames.iter().filter(|frame| frame.is_light() == Some(true)).collect();
+    let named = !lights.is_empty()
+        && lights.iter().all(|frame| {
+            frame
+                .object
+                .as_deref()
+                .is_some_and(|object| object_names_candidate(&assessment.candidate, object))
+        });
+    let held = |want: fn(&EvidenceItem) -> bool| assessment.evidence.iter().any(want);
+    named
+        && held(|e| matches!(e, EvidenceItem::Coordinates { qualified: true, .. }))
+        && held(|e| matches!(e, EvidenceItem::Footprint { qualified: true, .. }))
+}

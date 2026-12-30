@@ -327,6 +327,7 @@ mod association_rows;
 use association_rows::{
     associations_of, check_expected_sessions, confirm_one, kind_text, load_association,
     load_associations, member_basis, next_revision, record_suggestion, upsert_association,
+    Confirmer,
 };
 mod correction_flow;
 use correction_flow::{

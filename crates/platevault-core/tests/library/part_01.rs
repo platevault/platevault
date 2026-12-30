@@ -68,7 +68,7 @@ async fn real_composed_library_preserves_sources_quality_and_restart() {
         .iter()
         .find(|association| association.kind == AssociationKind::Target)
         .unwrap();
-    assert_eq!(suggested.state, AssociationState::Suggested);
+    assert_eq!(suggested.state, AssociationState::Confirmed);
     let coverage = library.catalog().target_coverage(suggested.subject_id.unwrap()).await.unwrap();
     assert!(
         (coverage.contributions.iter().map(|item| item.captured_seconds).sum::<f64>() - 600.0)
@@ -169,7 +169,8 @@ async fn confirmed_object_correction_refreshes_the_stored_target_association() {
 
     let after = library.catalog().session(confirmed.outcome.sessions[0].id).await.unwrap();
     let (state, subject) = stored_target(&after);
-    assert_eq!(state, AssociationState::Suggested, "stored association refreshed on confirm");
+    // The corrected OBJECT now names M 31, which the pointing already framed.
+    assert_eq!(state, AssociationState::Confirmed, "stored association refreshed on confirm");
     assert_eq!(subject, before_subject, "an OBJECT label neither assigns nor moves it");
     let m31 = library.catalog().target(subject.unwrap()).await.unwrap();
     assert_eq!(m31.candidate.designation, "M 31");
@@ -598,7 +599,8 @@ async fn a_partial_filter_correction_refreshes_every_successor_session() {
     let session = catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.clone();
     let detail = catalog.session(session.id).await.unwrap();
     let (state, m31) = target_of(&detail).unwrap();
-    assert_eq!(state, AssociationState::Suggested);
+    // The header names M 31 and the pointing and field agree: confirmed unasked.
+    assert_eq!(state, AssociationState::Confirmed);
     let m31 = m31.unwrap();
     let captured = |coverage: &TargetCoverage| summed(coverage, |c| c.captured_seconds);
     assert!((captured(&catalog.target_coverage(m31).await.unwrap()) - 900.0).abs() < 1e-9);
@@ -620,7 +622,7 @@ async fn a_partial_filter_correction_refreshes_every_successor_session() {
         let detail = catalog.session(successor).await.unwrap();
         assert_eq!(
             target_of(&detail),
-            Some((AssociationState::Suggested, Some(m31))),
+            Some((AssociationState::Confirmed, Some(m31))),
             "successor of {} frame(s) re-derived",
             detail.assets.len()
         );
@@ -1084,8 +1086,8 @@ async fn a_re_registered_retired_folder_starts_its_sessions_from_their_own_evide
     let own = catalog.session(renewed.id).await.unwrap();
     assert_eq!(
         decisions(&own.associations),
-        [(AssociationKind::Target, AssociationState::Suggested, Some(m31))],
-        "only its own header evidence suggests a Target"
+        [(AssociationKind::Target, AssociationState::Confirmed, Some(m31))],
+        "only its own header evidence settles a Target"
     );
     let coverage = catalog.target_coverage(m31).await.unwrap();
     let totals = (

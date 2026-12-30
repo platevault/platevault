@@ -264,6 +264,19 @@ pub async fn insert_created(
     action: &str,
     subject: ActivitySubject,
 ) -> Result<ActivityOperation> {
+    insert_created_by(conn, action, subject, RECORD_ACTOR).await
+}
+
+/// [`insert_created`] for a record the system made without a user decision.
+///
+/// # Errors
+/// `PersistenceFailure` when the row cannot be written.
+pub async fn insert_created_by(
+    conn: &mut SqliteConnection,
+    action: &str,
+    subject: ActivitySubject,
+    actor: platevault_model::ActivityActor,
+) -> Result<ActivityOperation> {
     let id = Uuid::new_v4();
     let recorded_at = now()?;
     sqlx::query(
@@ -277,8 +290,8 @@ pub async fn insert_created(
     .bind(subject.id.map(|id| id.to_string()))
     .bind(&subject.label)
     .bind(&recorded_at)
-    .bind(RECORD_ACTOR.as_str())
+    .bind(actor.as_str())
     .execute(&mut *conn)
     .await?;
-    Ok(ActivityOperation::from_created(id, action.into(), subject, RECORD_ACTOR, recorded_at))
+    Ok(ActivityOperation::from_created(id, action.into(), subject, actor, recorded_at))
 }
