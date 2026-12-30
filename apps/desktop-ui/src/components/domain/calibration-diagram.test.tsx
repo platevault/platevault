@@ -50,6 +50,13 @@ describe("CalibrationDiagram", () => {
     expect(screen.getByRole("heading", { level: 4, name: `${formatNight("2026-09-20", true)}#2` })).toBeInTheDocument()
   })
 
+  it("a night folder without a date keeps its folder name, not a NaN date", async () => {
+    const undated = DIAGRAM_ONE_GROUP.map((g) => ({ ...g, nights: g.nights.map((n, i) => (i === 0 ? { ...n, folder: "NIGHT_unknown", night: "unknown" } : n)) }))
+    inRouter(<CalibrationDiagram groups={undated} />)
+    const heading = await screen.findByRole("heading", { level: 4, name: "NIGHT_unknown" })
+    expect(heading.textContent).not.toMatch(/NaN/)
+  })
+
   it("marks a mosaic panel group", async () => {
     inRouter(<CalibrationDiagram groups={DIAGRAM_PANELS} />)
     expect(await screen.findByText("PANEL_Panel-1")).toBeInTheDocument()

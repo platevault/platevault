@@ -153,7 +153,8 @@ function NightBlock({ night, level, onRetryRead }: { night: DiagramNight; level:
   return (
     <div className="space-y-1.5" data-diagram-night={night.folder}>
       <Heading id={id} className="flex flex-wrap items-baseline gap-2 text-xs font-semibold">
-        <span>{formatNight(night.night, true)}</span>
+        {/* A folder with no date (NIGHT_unknown) keeps its folder name rather than a NaN date. */}
+        <span>{/^\d{4}-\d{2}-\d{2}$/.test(night.night) ? formatNight(night.night, true) : night.folder}</span>
         {setNumber ? <span className="font-normal text-muted-foreground">#{setNumber}</span> : null}
       </Heading>
       <ul aria-labelledby={id} className="divide-y divide-border">
