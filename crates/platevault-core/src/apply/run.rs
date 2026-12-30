@@ -186,6 +186,13 @@ impl Run<'_> {
                 (id, root, path, entry.basis.clone(), entry.sha256.clone(), pin)
             })
             .collect();
+        // Counted like the build's placed/total, so a status read shows
+        // `checked N of M sources` while the originals are snapshotted.
+        let live = self.live.clone();
+        if let Some(live) = &live {
+            live.placed.store(0, Ordering::Release);
+            live.total.store(jobs.len() as u64, Ordering::Release);
+        }
         blocking(move || {
             let mut snapshots = BTreeMap::new();
             let mut failures = Vec::new();
@@ -195,6 +202,9 @@ impl Run<'_> {
                         snapshots.insert(id, snapshot);
                     }
                     Err(reason) => failures.push((path, reason)),
+                }
+                if let Some(live) = &live {
+                    live.placed.fetch_add(1, Ordering::Release);
                 }
             }
             Ok((snapshots, failures))
@@ -280,7 +290,9 @@ impl Run<'_> {
         if let Some(report) = self.interrupted() {
             return Ok(report);
         }
+        let snapshot_started = std::time::Instant::now();
         let (snapshots, unverified) = self.snapshot_sources(&plan).await?;
+        self.phase_done("snapshot", snapshots.len(), snapshot_started, unverified.len());
         self.snapshots = Arc::new(snapshots);
         self.patches = Arc::new(self.planned_patches(&plan));
         // Every unverified original is named, and `View (building)/` is made
@@ -319,11 +331,15 @@ impl Run<'_> {
         }
 
         if let Some(live) = &self.live {
+            live.placed.store(0, Ordering::Release);
             live.total.store(plan.entries.len() as u64, Ordering::Release);
         }
+        let build_started = std::time::Instant::now();
+        let wanted = plan.entries.len();
         if let Some(report) = self.place_entries(plan.entries).await? {
             return Ok(report);
         }
+        self.phase_done("build", self.built.len(), build_started, wanted - self.built.len());
 
         // BuildVerified: the originals still hold their snapshots and every
         // entry is still the one written, immediately before the swap.
@@ -347,7 +363,26 @@ impl Run<'_> {
         if let Some(report) = self.interrupted() {
             return Ok(report);
         }
-        self.swap(reserved).await
+        let finalize_started = std::time::Instant::now();
+        let report = self.swap(reserved).await;
+        self.phase_done("finalize", self.built.len(), finalize_started, 0);
+        report
+    }
+
+    /// One INFO line as an Apply phase ends: the operation, the phase, how
+    /// many items it handled and how many it could not, and how long it took.
+    /// With the start and outcome lines of `Library::run` they are the
+    /// Apply's one span in the log.
+    fn phase_done(&self, phase: &str, done: usize, started: std::time::Instant, failed: usize) {
+        tracing::info!(
+            operation_id = %self.journal.operation_id,
+            project_id = %self.journal.project_id,
+            phase,
+            done,
+            failed,
+            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "Apply phase {phase} ended"
+        );
     }
 
     /// The current View's files `PlateVault` didn't place, with the user's

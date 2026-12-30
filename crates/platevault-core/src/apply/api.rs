@@ -376,6 +376,13 @@ impl Library {
             kept_missing,
             live: Some(Arc::clone(&claim.live)),
         };
+        let run_started = std::time::Instant::now();
+        tracing::info!(
+            operation_id = %run.journal.operation_id,
+            %project_id,
+            phase = "start",
+            "Apply started"
+        );
         let ended = async {
             // What the reservation left, which the swap reads again (plan §3).
             let after = self.catalog().apply_inputs(project_id).await?;
@@ -388,6 +395,17 @@ impl Library {
         if let Err(error) = &ended {
             claim.broke_off(error.response(Some(project_id), None));
         }
+        let outcome = match &ended {
+            Ok(report) => format!("{:?}", report.outcome),
+            Err(_) => "BrokeOff".to_owned(),
+        };
+        tracing::info!(
+            operation_id = %run.journal.operation_id,
+            %project_id,
+            %outcome,
+            elapsed_ms = u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "Apply ended"
+        );
         ended
     }
 

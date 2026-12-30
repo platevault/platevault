@@ -41,12 +41,13 @@ import { LinkChipView, modeFor, useProjectFolder } from "./project-folder"
 import { applicationSections, ViewSettingsSummary } from "./view-settings"
 import { ViewWait } from "./view-wait"
 import { type ApplyRun, cancelApply, dismissApply, retryApply, showLatestApply, useApplyRun } from "./apply-run"
+import { ProgressStatus } from "@/components/app/progress-status"
 import { stopText } from "./apply-words"
 import { usePendingSection } from "./pending-panel"
 import { PreviousPanel } from "./previous-panel"
 import type { ProjectTabProps } from "./project-page"
 import { inputsQuery, isLocked, previousItemsQuery, projectWrite } from "./queries"
-import { footprintText, modeText, pathText, phaseText, reasonText } from "./words"
+import { applyCounts, footprintText, modeText, pathText, phaseText, reasonText } from "./words"
 import { pathKey } from "@/lib/native-path"
 
 export function ViewTab({ header, chrome, search, developerMode }: ProjectTabProps) {
@@ -143,10 +144,12 @@ function ApplyRunPanel({ projectId, run, onReview }: { projectId: string; run: A
     }
     const waiting = run.phase === "running" ? run.progress.waiting : null
     const readFailure = run.phase === "running" ? run.readFailure : null
-    const phase = run.phase === "running" ? phaseText(m, run.progress.phase) : null
+    // Reserved is the snapshot: the originals are checked before the build.
+    const phase = run.phase === "running" ? (run.progress.phase === "reserved" ? m.view_apply_starting() : phaseText(m, run.progress.phase)) : m.view_apply_starting()
+    const counts = run.phase === "running" ? applyCounts(m, run.progress) : null
     return (
       <Notice tone="info" title={canceling ? m.view_apply_canceling() : m.view_apply_running()}>
-        {phase ? <p>{phase}</p> : null}
+        {phase ? <ProgressStatus label={phase} {...counts} startedAt={run.phase === "running" ? run.progress.startedAt : null} /> : null}
         {waiting ? <ViewWait waiting={waiting} /> : null}
         {readFailure ? <p>{`${m.view_apply_status_unread()} ${readFailureMessage(m, readFailure)}`}</p> : null}
         <ActionButton action={cancel} />
