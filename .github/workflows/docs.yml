@@ -73,7 +73,7 @@ jobs:
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main'
     needs: build
-    uses: sjors-agentic/ci-workflows/.github/workflows/docs-publish.yml@436728dc76a82bf22beb4c8f85431796657c7e2e # v3.10.3
+    uses: sjors-agentic/ci-workflows/.github/workflows/docs-publish.yml@86391e748a9ab82561ccc9273ac3cfca19a39db1 # v3.11.0
     # contents: read is the most the block's jobs ask for; its build job is
     # skipped here (artifact-name), and the push uses the deploy key.
     permissions:
