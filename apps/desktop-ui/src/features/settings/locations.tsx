@@ -45,6 +45,8 @@ import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } fro
 import { type ActionResult, type Availability, library, type LocationFootprint, type LocationRole, type LocationState, type NativePathWire, type RemapBlockReason, type RemapReview_Serialize, type RetireBlock, type RetirePinProject, type ScanOperation, type VolumeKind } from "@/api/ipc"
 import { libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
+import { useRowIssues } from "@/app/row-issues"
+import { withIssueItems } from "@/components/app/issue-actions"
 import { ActionButton } from "@/components/app/actions"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import type { DataTableExpand } from "@/components/app/data-table"
@@ -366,6 +368,7 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
   const client = useQueryClient()
   const [dialog, setDialog] = useState<Dialog>(null)
   const makeDefault = useMakeDefault()
+  const issues = useRowIssues()
   const rowActions = (row: LocationRow): MenuItem[] => {
     const { location } = row.state
     if (location.lifecycle === "retired") return []
@@ -432,7 +435,8 @@ export function useLocationActions(rows: LocationRow[] | null): { rowActions: (r
     const asDefault = makeDefault(location.id)
     if (asDefault) items.push(asDefault)
     items.push({ separator: true }, { id: "retire", label: m.location_retire(), kind: "destructive", opensDialog: true, run: () => setDialog({ kind: "retire", locationId: location.id }) })
-    return items
+    // Dismiss for the location's own issue (offline, unreadable) and Restore for a dismissed one, as Sessions and Projects rows offer (J38 S5b).
+    return withIssueItems(m, items, issues.of({ kind: "location", id: location.id }), issues.callbacks)
   }
   const close = (open: boolean) => !open && setDialog(null)
   // The row as the library reads it now, so a Save after `conflict` sends the revision read again.
