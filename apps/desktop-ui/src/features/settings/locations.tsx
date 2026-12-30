@@ -39,6 +39,7 @@
  * S12-S13), until a scan reads it or a whole-location scan replaces the list;
  * the root is never listed, as Rescan scans it.
  */
+import { ProgressStatus } from "@/components/app/progress-status"
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { FolderSearch, Play, RotateCw, ShieldCheck } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react"
@@ -274,10 +275,14 @@ function ScanProgress({ name, scan }: { name: string; scan: ScanOperation }) {
   const status = useQuery({ ...scanStatusQuery(scan.id), refetchInterval: LOCATIONS_REFRESH_MS })
   const shown = status.data ?? scan
   return (
-    <p>
-      <StatusBadge kind="operation" value="running" label={m.location_indexing()} />
-      <span>{scanStatusText(m, name, shown)}</span>
-    </p>
+    <>
+      <p>
+        <StatusBadge kind="operation" value="running" label={m.location_indexing()} />
+        <span>{scanStatusText(m, name, shown)}</span>
+      </p>
+      {/* The walk has no total: indeterminate with elapsed time; the hashing pass counts toward its own total. */}
+      <ProgressStatus label={m.location_indexing()} done={shown.progress.rehashed ?? 0} total={shown.progress.rehashTotal ?? undefined} unit={m.op_unit_files()} startedAt={shown.startedAt} />
+    </>
   )
 }
 

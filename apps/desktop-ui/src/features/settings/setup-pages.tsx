@@ -26,6 +26,7 @@
  * does not. The shell opens setup at launch while the library has not
  * started it (app/shell.tsx); Settings › Help also opens it.
  */
+import { ProgressStatus } from "@/components/app/progress-status"
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Aperture, FolderPlus, Play } from "lucide-react"
@@ -99,6 +100,12 @@ function scanCounts(rows: LocationRow[]) {
     complete: scanned.filter((r) => r.scan?.state === "completed").length,
     covered: scanned.map((r) => r.state.location.name),
   }
+}
+
+/** When the earliest running scan began, for the elapsed time of the setup scan's indeterminate progress. */
+function runningSince(rows: LocationRow[]): string | null {
+  const starts = rows.filter(isScanning).flatMap((r) => (r.scan ? [r.scan.startedAt] : []))
+  return starts.sort()[0] ?? null
 }
 
 /** The first failure of `results`, else the last success; nothing when there was nothing to run. */
@@ -190,6 +197,7 @@ export function SetupPage() {
             })}
             {onWindows() ? <DeveloperModeCheck rows={active} /> : null}
             <Section id="setup-scan" title={m.setup_scan_title()}>
+              {running ? <ProgressStatus label={m.setup_footer_running()} startedAt={runningSince(active)} /> : null}
               {counts.scans > 0 ? (
                 <Box id="setup-scan-counts" level={3} title={m.setup_scan()} actions={provisional ? <StatusBadge kind="scanScope" value="provisional" /> : undefined}>
                   <KeyValueList
