@@ -229,7 +229,7 @@ pub fn probe_fingerprint(path: &Path) -> Result<ObservationFingerprint, LibraryE
 /// As [`probe_fingerprint`].
 pub(crate) fn probe_fingerprint_in(
     path: &Path,
-    volumes: &impl VolumeProbe,
+    volumes: &(impl VolumeProbe + ?Sized),
 ) -> Result<ObservationFingerprint, LibraryError> {
     let meta = fs::symlink_metadata(path).map_err(|error| LibraryError::from_io(path, &error))?;
     if fs_pathsafe::is_link_or_junction_metadata(&meta) || !meta.is_file() {
@@ -248,6 +248,18 @@ pub(crate) fn probe_fingerprint_in(
         )
     })?;
     Ok(fingerprint(file_id, &meta, &volume, modified_ns))
+}
+
+/// Probe `root`'s volume through `volumes` so a run's [`VolumeCache`] holds
+/// it before the files below the root are read: the cache keeps only probes
+/// taken for a folder. A root that cannot be probed is left to the file
+/// reads, which refuse it as they would have.
+pub(crate) fn warm_root(root: &Path, volumes: &(impl VolumeProbe + ?Sized)) {
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        if meta.is_dir() {
+            let _ = volumes.probe(root, &meta);
+        }
+    }
 }
 
 /// An original's fingerprint, proven readable, from one no-follow handle

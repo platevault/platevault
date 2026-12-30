@@ -651,7 +651,7 @@ pub(super) fn observe(
 pub(super) fn volume_of(
     path: &Path,
     meta: &Metadata,
-    volumes: &impl VolumeProbe,
+    volumes: &(impl VolumeProbe + ?Sized),
 ) -> Result<VolumeIdentity, LibraryError> {
     volumes.probe(path, meta).map(|probed| probed.volume)
 }
