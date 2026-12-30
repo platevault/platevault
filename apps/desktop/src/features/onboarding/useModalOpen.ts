@@ -3,9 +3,11 @@
 
 import { useEffect, useState } from 'react';
 
-// Every Sheet, Dialog and AlertDialog popup in components/ui sets aria-modal.
-// The walk tooltip never does (VC-002), so it cannot match itself.
-const MODAL_SELECTOR = '[aria-modal="true"]';
+// The app's own dialogs (components/Modal.tsx, CommandPalette) are bare Base UI
+// popups: role="dialog" with no aria-modal. Hand-rolled modals set aria-modal.
+// The walk tooltip is role="region" and sets neither, so it cannot match itself.
+const MODAL_SELECTOR =
+  '[aria-modal="true"],[role="dialog"],[role="alertdialog"]';
 
 /** True while any modal dialog or sheet is mounted in the document. */
 export function useModalOpen(): boolean {
@@ -20,7 +22,7 @@ export function useModalOpen(): boolean {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-modal'],
+      attributeFilter: ['aria-modal', 'role'],
     });
     return () => observer.disconnect();
   }, []);

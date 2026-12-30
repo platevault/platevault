@@ -83,7 +83,7 @@ function boxOf(element: HTMLElement): Box {
  * index changes, so a host that rebuilds its steps each render (for the
  * words of the chosen language) does not restart the look.
  */
-function useAnchorBox(steps: CoachStep[], index: number, waitFrames: number): Box | null | "missing" {
+function useAnchorBox(steps: CoachStep[], index: number, waitFrames: number, paused: boolean): Box | null | "missing" {
   // The box belongs to the step it was looked up for, so a step change never reads the last step's result.
   const [found, setFound] = useState<{ at: number; box: Box | null | "missing" }>({ at: index, box: null })
   const latest = useRef(steps)
@@ -92,7 +92,8 @@ function useAnchorBox(steps: CoachStep[], index: number, waitFrames: number): Bo
   })
   useLayoutEffect(() => {
     const step = latest.current[index]
-    if (!step) return undefined
+    // Paused: no onEnter (it navigates) and no look. Resuming re-enters the same step.
+    if (!step || paused) return undefined
     let frame = 0
     let tries = 0
     let element: HTMLElement | null = null
@@ -122,8 +123,37 @@ function useAnchorBox(steps: CoachStep[], index: number, waitFrames: number): Bo
       window.removeEventListener("resize", measure)
       window.removeEventListener("scroll", measure, true)
     }
-  }, [index, waitFrames])
+  }, [index, waitFrames, paused])
   return found.at === index ? found.box : null
+}
+
+// A dialog, alert dialog or sheet of the app. The walk's own card is a dialog too, so it is left out.
+const FOREIGN_MODAL = '[aria-modal="true"],[role="dialog"],[role="alertdialog"]'
+
+function openModals(): Element[] {
+  return Array.from(document.querySelectorAll(FOREIGN_MODAL)).filter((element) => !element.closest("[data-coach-walk]"))
+}
+
+/**
+ * True while a modal that is not the walk's own is mounted in the document. A modal that is open while the walk
+ * is on a raised stop is the walk's own (the Import sheet that stop opens): the next stop must still run, since
+ * its navigation is what closes that sheet.
+ */
+function useForeignModalOpen(raised: boolean): boolean {
+  const owned = useRef(new WeakSet<Element>())
+  const [open, setOpen] = useState(() => !raised && openModals().length > 0)
+  useEffect(() => {
+    const sync = () => {
+      const modals = openModals()
+      if (raised) for (const element of modals) owned.current.add(element)
+      setOpen(modals.some((element) => !owned.current.has(element)))
+    }
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-modal", "role"] })
+    return () => observer.disconnect()
+  }, [raised])
+  return open
 }
 
 /**
@@ -173,7 +203,13 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
   const nextButton = useRef<HTMLButtonElement>(null)
   const returnTo = useRef<Element | null>(null)
   const step = steps[index]
-  const box = useAnchorBox(steps, index, waitFrames)
+  // Over another modal the walk starts nothing, shows nothing and navigates nowhere (it would steal focus and its
+  // navigation closes the sheet); it keeps its step and resumes when the modal closes. A raised stop is meant to
+  // sit over its own sheet, so it is never held.
+  // shortcut: a raised stop over a sheet the user opened by hand is not held; no such path exists today.
+  const raised = Boolean(step?.raised)
+  const paused = useForeignModalOpen(raised) && !raised
+  const box = useAnchorBox(steps, index, waitFrames, paused)
   const last = index === steps.length - 1
   // The card's own size, read after it renders; the first guess is the card's design width.
   const [cardSize, setCardSize] = useState({ width: 320, height: 200 })
@@ -211,8 +247,8 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
     }
   })
   useEffect(() => {
-    if (box === "missing") passOver.current(index)
-  }, [box, index])
+    if (!paused && box === "missing") passOver.current(index)
+  }, [box, index, paused])
 
   useEffect(() => {
     if (box && box !== "missing") nextButton.current?.focus()
@@ -225,7 +261,7 @@ export function CoachWalk({ steps, onEnd, waitFrames = 30 }: CoachWalkProps) {
     if (!capped && rect && rect.width > 0 && rect.height > 0) setCardSize((old) => (old.width === rect.width && old.height === rect.height ? old : { width: rect.width, height: rect.height }))
   })
 
-  if (!step || box === "missing") return null
+  if (!step || paused || box === "missing") return null
   const shown = box !== null
   const place = shown ? placeCard(box, cardSize, { width: window.innerWidth, height: window.innerHeight }) : null
 

@@ -59,6 +59,37 @@ describe('OrientationWalk with a modal open', () => {
     expect(navigate).toHaveBeenCalled();
   });
 
+  it('holds while the real Modal is open and starts after it closes', async () => {
+    // The app's Modal is a bare Base UI popup: role=dialog, no aria-modal.
+    const { Modal } = await import('@/components/Modal');
+    const view = render(
+      <Modal open onClose={() => {}} title="Apply">
+        body
+      </Modal>,
+    );
+    await screen.findByRole('dialog');
+    view.rerender(
+      <>
+        <Modal open onClose={() => {}} title="Apply">
+          body
+        </Modal>
+        <OrientationWalk />
+      </>,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId('tour')).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+    view.rerender(
+      <>
+        <Modal open={false} onClose={() => {}} title="Apply">
+          body
+        </Modal>
+        <OrientationWalk />
+      </>,
+    );
+    expect(await screen.findByTestId('tour')).toBeTruthy();
+  });
+
   it('hides a running tour and stops navigating when a modal opens', async () => {
     render(<OrientationWalk />);
     expect(await screen.findByTestId('tour')).toBeTruthy();
