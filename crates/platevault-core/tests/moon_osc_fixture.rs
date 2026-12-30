@@ -5,6 +5,9 @@
 //! against the design note `filter-passbands-design.md` section 3.3, at full
 //! Moon 60 degrees from the Target and SQM 21.0, both bodies at 45 degrees.
 //!
+//! The OSC rows of the design table are approximate (owner ruling 2026-12-30):
+//! the two that the model misses are golden pins, see the last test.
+//!
 //! Owner default ruling (2026-12-26): v1 has no Target input. The one
 //! target-independent row (L UV/IR cut, 11.2) is pinned to 5 % on the real
 //! `camera_multiplier`. The duo-band rows depend on the Target's lines, so
@@ -113,14 +116,17 @@ fn osc_rows_are_pinned_to_the_implementation() {
     assert!(ha < mono(&DUO_7));
 }
 
-/// The two table rows the v1 model does NOT reproduce to 5 %: L UV/IR cut OSC
-/// 11.2 (shipped 12.50, +11.6 %) and duo Ha-dominated 7.2 (shipped 8.51,
-/// +18 %). The table's own channel curves and spectra are not recorded, so
-/// the gap cannot be traced; see the bead comment. Run with `--ignored`.
+/// The two design 3.3 rows the v1 model does not reproduce to 5 %: L UV/IR cut
+/// OSC 11.2 (shipped 12.50, +11.6 %) and duo Ha-dominated 7.2 (shipped 8.51,
+/// +18 %). Owner ruling 2026-12-30 (bead astro_plan-x39a3.10): the table's OSC
+/// rows are approximate, because its channel curves are estimates and not
+/// measured, so these two are golden pins of the shipped values and make no
+/// accuracy claim against the table. The built-in `BAYER_RESPONSE` values are
+/// defaults and will be overridable by a user-supplied camera response.
 #[test]
-#[ignore = "design 3.3 rows 11.2 and 7.2 are not reproduced within 5 %; see bead x39a3.10"]
-fn osc_rows_that_miss_the_design_table() {
+fn osc_rows_that_differ_from_the_design_table_are_pinned_to_shipped_values() {
     let osc_l = camera_multiplier(&[L], &CameraResponse::OSC, moon, sky).unwrap();
-    within(osc_l, 11.2, "L OSC");
-    within(line_multiplier(&DUO_7, HA_DOMINATED), 7.2, "duo OSC Ha-dominated");
+    assert!((osc_l / 12.50 - 1.0).abs() < 0.01, "L OSC {osc_l:.3}");
+    let ha = line_multiplier(&DUO_7, HA_DOMINATED);
+    assert!((ha / 8.51 - 1.0).abs() < 0.01, "duo OSC Ha-dominated {ha:.3}");
 }

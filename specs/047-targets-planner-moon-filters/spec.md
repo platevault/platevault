@@ -684,7 +684,11 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   the Target, so the exact value is pinned by a golden row from the reference
   implementation, not by the table. The bead's wording "matches the design
   3.3 table within 5 percent" cannot hold for the duo rows, which need a Target;
-  this is raised on `astro_plan-x39a3.10`.
+  this is raised on `astro_plan-x39a3.10`. Owner ruling 2026-12-30: the OSC
+  rows of design 3.3 are approximate (its channel curves are estimates, not
+  measured); the shipped OSC values (L UV/IR 12.50, duo Ha-dominated 8.51) are
+  golden pins with no accuracy claim against the table. The built-in curves are
+  defaults; a user-supplied response will override them (`astro_plan-x39a3.17`).
 - **FR-034** (target refinement, post-v1; defined 2026-12-24, bead
   `astro_plan-x39a3.11`): Not part of v1. The definition is in
   [`target-refinement.md`](./target-refinement.md). With refinement off, which is
