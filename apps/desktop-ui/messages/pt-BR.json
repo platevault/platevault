@@ -1527,6 +1527,7 @@
   "project_no_pending_changes": "Nenhuma alteração pendente",
   "project_no_sessions": "Nenhuma sessão",
   "project_no_suggestions": "Nenhuma sessão correspondente para adicionar",
+  "project_offer_sessions": "Este projeto ainda não tem sessões. As sessões que correspondem aos seus alvos e ao equipamento estão prontas para adicionar.",
   "project_apply_needs_sessions": "Adicione uma sessão primeiro. Ainda não há nada para aplicar.",
   "project_no_sessions_add": "Nenhuma sessão adicionada",
   "project_sessions_none": "Nenhuma sessão mantida",

@@ -1435,6 +1435,7 @@
   "project_no_pending_changes": "No pending changes",
   "project_no_sessions": "No sessions yet",
   "project_no_suggestions": "No matching sessions to add",
+  "project_offer_sessions": "This project has no sessions yet. Sessions that match its subjects and rig are ready to add.",
   "project_apply_needs_sessions": "Add a session first. There is nothing to apply yet.",
   "project_no_sessions_add": "No sessions added",
   "project_sessions_none": "No sessions held",

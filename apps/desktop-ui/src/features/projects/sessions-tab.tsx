@@ -31,7 +31,8 @@ import { Box, BoxTable } from "@/components/app/box"
 import type { Action, Column, MenuItem } from "@/components/app/contracts"
 import { DataTable } from "@/components/app/data-table"
 import { KeyValueList } from "@/components/app/data"
-import { ActionError, Notice, TableSkeleton } from "@/components/app/feedback"
+import { ActionButton } from "@/components/app/actions"
+import { ActionError, Notice, type PageNotice, TableSkeleton } from "@/components/app/feedback"
 import { SelectField, SwitchField, TextField } from "@/components/app/fields"
 import { FormDialog } from "@/components/app/form-dialog"
 import { reversible } from "@/components/app/reversible"
@@ -149,10 +150,16 @@ function SessionsBody({ header, chrome, inputs, fallback }: { header: ProjectHea
     suggestionsSection(ctx, inputs.suggestions, subjectName),
     subjectsSection(ctx),
   ]
+  // A Project with no sessions yet (just created) is offered the sessions that already match it, so it never starts empty.
+  const readySuggestions = suggestions.filter((s) => s.blockers.length === 0)
+  const offerable = members.length === 0 && readySuggestions.length > 0 && !locked && !missingInputs(m, header)
+  const offer: PageNotice | null = offerable
+    ? { tone: "info", title: m.project_offer_sessions(), actions: <ActionButton action={{ id: "offer-add-suggested", label: m.project_add_suggested({ count: readySuggestions.length }), icon: Plus, unavailable: writes.adding ? { action: m.actions_blocked({ action: m.project_add_suggested({ count: readySuggestions.length }) }), reason: m.project_add_pending(), blockers: [] } : undefined, run: () => writes.addSessions(readySuggestions) }} /> }
+    : null
   if (record.state === "ready" && record.project.notes?.trim()) sections.unshift({ id: "notes", title: m.newproject_notes(), content: record.project.notes })
   return (
     <>
-      <DetailPage {...chrome} title={header.name} sections={sections} />
+      <DetailPage {...chrome} notice={chrome.notice ?? offer} title={header.name} sections={sections} />
       {dialog?.kind === "subjects" ? (
         record.state === "ready" ? <SubjectsRigsDialog project={record.project} onClose={() => setDialog(null)} /> : null
       ) : dialog?.kind === "goals" ? (

@@ -110,6 +110,15 @@ describe("Planning box criteria override", { timeout: 30_000 }, () => {
     expect(within(group).queryByRole("button", { name: /Use library default/ })).toBeNull()
   })
 
+  it("shows the unit beside each number, not only in its label", async () => {
+    host(false)
+    renderAt(`/projects/${P}`)
+    const group = await criteriaGroup()
+    expect(within(within(group).getByRole("row", { name: /Minimum altitude/ })).getByText("°")).toBeInTheDocument()
+    expect(within(within(group).getByRole("row", { name: /Shortest window/ })).getByText("min")).toBeInTheDocument()
+    expect(within(within(group).getByRole("row", { name: /^L/ })).getByText("days")).toBeInTheDocument()
+  })
+
   it("resets one overridden field to the library default and keeps the others", async () => {
     const user = userEvent.setup()
     const { sent } = host(true)
@@ -138,7 +147,7 @@ describe("Planning box criteria override", { timeout: 30_000 }, () => {
     host(true, { lifecycle })
     renderAt(`/projects/${P}`)
     const group = await criteriaGroup()
-    await within(group).findByText("45")
+    await within(group).findByText("45 °")
     expect(within(group).queryAllByRole("spinbutton")).toHaveLength(0)
     expect(within(group).queryByRole("button", { name: "Save" })).toBeNull()
     expect(within(group).queryByRole("button", { name: "Use library default" })).toBeNull()
