@@ -155,6 +155,8 @@ export function OrientationWalk() {
     title: stop.title(),
     content: stop.body(),
     placement: stop.placement,
+    // A side placement makes joyride wait behind a click-to-open beacon.
+    skipBeacon: true,
   }));
 
   return (
