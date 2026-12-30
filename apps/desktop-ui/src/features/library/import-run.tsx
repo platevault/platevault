@@ -9,6 +9,7 @@
  * An interrupted import (its source or a destination went away) keeps its
  * verified items; Retry resumes the recorded work once the source is back.
  */
+import { ProgressStatus } from "@/components/app/progress-status"
 import { useQueryClient } from "@tanstack/react-query"
 import { type ImportAnswerRefusal, type ImportItem, type ImportOperation_Serialize, library } from "@/api/ipc"
 import { useMessages } from "@/app/preferences"
@@ -24,7 +25,6 @@ import { StatusBadge } from "@/components/app/status"
 import { TipText } from "@/components/app/tips"
 import { formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { importPercent } from "./ingestions"
 import { importWrite } from "./queries"
 import { readReviewQueue } from "./review-queue"
 import { phaseText, reasonText } from "./words"
@@ -120,11 +120,11 @@ export function RunStep({ op }: { op: ImportOperation_Serialize }) {
               return follow(first ? { to: "/sessions/$sessionId", params: { sessionId: first }, search: { step: "review" } } : { to: "/sessions" })
             },
           }]} /> : undefined}>
+        {op.state === "running" ? <ProgressStatus className="mb-3" label={m.status_importing()} done={s.imported + s.failed + s.uncertain} total={s.imported + s.failed + s.uncertain + s.pending} unit={m.op_unit_files()} /> : null}
         <KeyValueList
           columns={2}
           items={[
             { label: m.home_column_status(), value: <StatusBadge kind="operation" value={state} /> },
-            ...(op.state === "running" ? [{ label: m.home_column_progress(), value: m.home_percent({ percent: importPercent(op.summary) }) }] : []),
             { label: m.import_imported(), value: formatCount(s.imported) },
             { label: m.import_duplicates(), value: formatCount(s.duplicates) },
             { label: m.import_type_unclassified(), value: formatCount(s.unclassified) },

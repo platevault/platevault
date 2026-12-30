@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { m } from "@/lib/i18n"
@@ -93,6 +94,66 @@ describe("CoachWalk", () => {
     expect(await screen.findByRole("dialog", { name: "Two" })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: m.walk_skip() }))
     expect(onEnd).toHaveBeenCalledWith("skipped")
+  })
+
+  it("over a modal sheet the walk neither shows nor navigates, and resumes at its step once the sheet closes", async () => {
+    anchor("one")
+    const onEnter = vi.fn()
+    const walkSteps: CoachStep[] = [{ id: "one", title: "One", body: "First", anchors: ['[data-anchor="one"]'], onEnter }]
+    const sheet = (open: boolean) => (
+      <Sheet open={open}>
+        <SheetContent>
+          <SheetTitle>Apply sheet</SheetTitle>
+        </SheetContent>
+      </Sheet>
+    )
+    const view = render(sheet(true))
+    await screen.findByRole("dialog", { name: "Apply sheet" })
+    view.rerender(
+      <>
+        {sheet(true)}
+        <CoachWalk steps={walkSteps} onEnd={() => undefined} waitFrames={2} />
+      </>
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByRole("dialog", { name: "One" })).toBeNull()
+    expect(onEnter).not.toHaveBeenCalled()
+    view.rerender(
+      <>
+        {sheet(false)}
+        <CoachWalk steps={walkSteps} onEnd={() => undefined} waitFrames={2} />
+      </>
+    )
+    expect(await screen.findByRole("dialog", { name: "One" })).toBeInTheDocument()
+    expect(onEnter).toHaveBeenCalledTimes(1)
+  })
+
+  it("is not held on the stop after a raised stop by the sheet that raised stop opened", async () => {
+    const user = userEvent.setup()
+    anchor("one")
+    const next = vi.fn()
+    function Host() {
+      const [sheet, setSheet] = useState(false)
+      const walkSteps: CoachStep[] = [
+        { id: "import", title: "Import", anchors: ['[data-anchor="one"]'], raised: true, onEnter: () => setSheet(true) },
+        { id: "after", title: "After", anchors: ['[data-anchor="one"]'], onEnter: next },
+      ]
+      return (
+        <>
+          <Sheet open={sheet}>
+            <SheetContent>
+              <SheetTitle>Import sheet</SheetTitle>
+            </SheetContent>
+          </Sheet>
+          <CoachWalk steps={walkSteps} onEnd={() => undefined} waitFrames={2} />
+        </>
+      )
+    }
+    render(<Host />)
+    await screen.findByRole("dialog", { name: "Import sheet" })
+    await user.click(await screen.findByRole("button", { name: m.walk_next() }))
+    expect(await screen.findByRole("dialog", { name: "After" })).toBeInTheDocument()
+    expect(next).toHaveBeenCalledTimes(1)
   })
 
   it("ends as skipped on Escape", async () => {

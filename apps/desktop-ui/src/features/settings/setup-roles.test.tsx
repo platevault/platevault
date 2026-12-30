@@ -12,7 +12,7 @@ import { setLocale } from "@/app/preferences"
 import { AppRoot } from "@/app/root"
 import { DEFAULT_LOCALE, m } from "@/lib/i18n"
 import { createAppRouter } from "@/routes"
-import { catalog, location, settingsHost } from "./__fixtures__/settings-host"
+import { catalog, location, scan, settingsHost } from "./__fixtures__/settings-host"
 
 const original = { resizeObserver: globalThis.ResizeObserver, scrollIntoView: Element.prototype.scrollIntoView }
 beforeAll(() => {
@@ -34,8 +34,8 @@ afterEach(() => {
   act(() => setLocale(DEFAULT_LOCALE))
 })
 
-async function openSetup(locations: ReturnType<typeof location>[]) {
-  const host = settingsHost(catalog({ locations, setup: "not_started", scans: [] }))
+async function openSetup(locations: ReturnType<typeof location>[], scans: ReturnType<typeof scan>[] = []) {
+  const host = settingsHost(catalog({ locations, setup: "not_started", scans }))
   mockIPC(host.handler)
   const history = createMemoryHistory({ initialEntries: ["/setup"] })
   render(<AppRoot router={createAppRouter(history)} client={createQueryClient()} />)
@@ -56,6 +56,14 @@ describe("First-run setup roles", () => {
     const captures = await waitForSection("setup-captures")
     expect(await within(captures).findByText(m.setup_captures_needed())).toBeTruthy()
     expect(within(captures).getByText(m.setup_required())).toBeTruthy()
+  })
+
+  it("shows the shared progress indicator, indeterminate, while a scan runs", async () => {
+    await openSetup([location("loc-cap", "Astro-T7 captures", "captures")], [scan("scan-1", "loc-cap", "running")])
+    const section = await waitForSection("setup-scan")
+    const bar = await within(section).findByRole("progressbar")
+    expect(bar.getAttribute("aria-valuenow")).toBeNull()
+    expect(within(section).getByText(m.setup_footer_running())).toBeTruthy()
   })
 
   it("names each region once: the step region takes the page title, not the Scan section's", async () => {

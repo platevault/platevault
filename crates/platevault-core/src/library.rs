@@ -681,7 +681,10 @@ impl Library {
         let library = Arc::clone(self);
         let id = operation.id;
         tokio::spawn(async move {
+            let began = std::time::Instant::now();
+            tracing::info!(operation_id = %id, "scan started");
             let outcome = library.run_scan(id, relative_scope, margins, &canceled).await;
+            tracing::info!(operation_id = %id, ok = outcome.is_ok(), elapsed = ?began.elapsed(), "scan ended");
             let finished = match outcome {
                 Ok(()) => true,
                 Err(error) => match library.catalog.scan_status(id).await {
