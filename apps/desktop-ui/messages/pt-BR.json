@@ -6688,6 +6688,39 @@
   "shortcuts_page_rows": "Mover uma tela de linhas",
   "shortcuts_open_row": "Abrir a linha em foco",
   "shortcuts_select_row": "Selecionar ou desmarcar a linha em foco",
+  "shortcuts_dismiss_row": "Dispensar os problemas das linhas em foco ou selecionadas",
+  "shortcuts_restore_row": "Restaurar os problemas dispensados das linhas em foco ou selecionadas",
+  "shortcuts_undo_batch": "Desfazer a última tecla de linha, todas as linhas de uma vez",
+  "sessions_rowkeys_dismissed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} problema dispensado",
+        "countPlural=*": "{count} problemas dispensados"
+      }
+    }
+  ],
+  "sessions_rowkeys_restored": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} problema restaurado",
+        "countPlural=*": "{count} problemas restaurados"
+      }
+    }
+  ],
   "calibration_origin": "Origem",
   "calibration_origin_generated": "Gerado em Processamento",
   "calibration_version": "Versão",

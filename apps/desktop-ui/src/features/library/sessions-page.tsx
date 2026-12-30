@@ -55,6 +55,7 @@ import { allSessionsBrowseQuery, dashboardQuery, lastScanQuery, locationsQuery, 
 import { keyParts, sessionLabel, stackedOf } from "@/components/domain/session-label"
 import { pathText } from "@/lib/path-text"
 import { useSessionDetail } from "./session-dock"
+import { useSessionRowKeys } from "./sessions-row-keys"
 import { DuplicatesBadge } from "@/components/domain/duplicates-badge"
 
 /** The Status facet's values, as `?filter=` carries them, and the library filter each reads. */
@@ -204,6 +205,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
   const walked = useQuery({ ...allSessionsBrowseQuery(browseArgs), enabled: everySession && !awaitingPending })
   const browse = everySession ? walked : firstPage
   const issues = useRowIssues()
+  const onRowKey = useSessionRowKeys(issues)
   const showing = awaitingPending || browse.isPlaceholderData ? undefined : browse.data
   const read = showing
   // The rows, total, group totals and facet counts are the library's, whatever link narrowed them.
@@ -386,6 +388,7 @@ export function SessionsPage({ newProject }: { newProject: NewProjectSheet }) {
         selection: { selected, onChange: setSelected, rowLabel: (s) => sessionLabel(m, s.session) },
         batchActions: (ids) => [{ id: "add-to-project", label: m.session_add_to_project(), opensDialog: true, run: () => setAdding(ids) }, { id: "archive", label: m.wrapup_archive_title(), opensDialog: true, run: () => setArchiving(ids) }],
         onRowClick: (s) => setParams({ open: s.session.id }),
+        onRowKey,
         groups:
           groupBy === "none"
             ? undefined

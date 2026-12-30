@@ -6267,6 +6267,39 @@
   "shortcuts_page_rows": "Move one screen of rows",
   "shortcuts_open_row": "Open the focused row",
   "shortcuts_select_row": "Select or clear the focused row",
+  "shortcuts_dismiss_row": "Dismiss the issues of the focused or selected rows",
+  "shortcuts_restore_row": "Restore the dismissed issues of the focused or selected rows",
+  "shortcuts_undo_batch": "Undo the last row key, all rows at once",
+  "sessions_rowkeys_dismissed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Dismissed {count} issue",
+        "countPlural=*": "Dismissed {count} issues"
+      }
+    }
+  ],
+  "sessions_rowkeys_restored": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "Restored {count} issue",
+        "countPlural=*": "Restored {count} issues"
+      }
+    }
+  ],
   "calibration_origin": "Origin",
   "calibration_origin_generated": "Generated in Processing",
   "calibration_version": "Version",
