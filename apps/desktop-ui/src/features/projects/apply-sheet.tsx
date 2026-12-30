@@ -37,7 +37,8 @@ import { failureOf } from "@/api/ipc"
 import type { ProjectPageProps } from "@/app/shell-contract"
 import { formatBytes, formatCount, formatNight } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
-import { beginApply } from "./apply-run"
+import { ProgressStatus } from "@/components/app/progress-status"
+import { beginApply, useApplyRun } from "./apply-run"
 import { gateReducer, type Gate, openGate } from "./apply-gate"
 import { CAPABILITY, sheetBlocker, changeSession, changeSource, changesFolderLayout, changeText, fieldText, pendingGroupName, plannedFrames, sourceText, staleDiff, type StaleReason, staleSessions, staleText } from "./apply-words"
 import { applyMissing, applyPreviewQuery, inputsQuery, type ProjectHeader, projectWrite } from "./queries"
@@ -140,6 +141,8 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
   const [ticked, setTicked] = useState<string[]>([])
   const [startFailure, setStartFailure] = useState<string | null>(null)
   const keepOpen = useRef(false)
+  // The start is in flight: the library checks every original before it reserves the Project.
+  const starting = useApplyRun(header.id)?.phase === "starting"
   // The reviewed basis is the first read that finished after the sheet opened; a cached one never stands in for it.
   // A failed read keeps the last good data, so only a successful read counts.
   if (!reviewed && preview.status === "success" && !preview.isFetching) setReviewed(preview.data)
@@ -264,6 +267,7 @@ export function ApplySheet({ header, developerMode, onClose }: { header: Project
           />
         </Notice>
       ) : null}
+      {starting ? <ProgressStatus label={m.view_apply_starting()} /> : null}
       {missing ? <Notice tone="warning" title={m.actions_blocked({ action: label })}>{missing}</Notice> : null}
       {startFailure ? <ActionError message={m.view_apply_not_started_reason({ reason: startFailure })} onRetry={() => void retry()} /> : null}
       {error ? <ActionError message={readFailureMessage(m, error)} onRetry={() => void preview.refetch()} /> : null}

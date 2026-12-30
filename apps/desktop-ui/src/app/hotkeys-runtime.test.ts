@@ -89,14 +89,14 @@ describe("the dispatcher", () => {
     unmount()
   })
 
-  it("keeps go-to on with single-key shortcuts off, and silences the single keys", () => {
+  it("silences go-to and the single keys with single-key shortcuts off (FR-042a)", () => {
     const { goTo, help, unmount } = mount()
     setSingleKeyShortcuts(false)
     press({ key: "?", shiftKey: true })
     expect(help).not.toHaveBeenCalled()
     press({ key: "g", ctrlKey: true })
     press({ key: "p" })
-    expect(goTo.open).toHaveBeenCalledTimes(1)
+    expect(goTo.open).not.toHaveBeenCalled()
     unmount()
   })
 

@@ -4,13 +4,32 @@
  * English crosses IPC: each code is worded from the catalogue, and an
  * `ItemReason.detail` is a log diagnostic, never shown.
  */
-import type { ApplyPhase, ReasonCode, ViewMode } from "@/api/ipc"
+import type { ApplyPhase, ApplyProgress, ReasonCode, ViewMode } from "@/api/ipc"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { Messages } from "@/lib/i18n"
 
 export { pathText } from "@/lib/path-text"
 export { calibrationKindText as kindText } from "@/components/domain/calibration-model"
 
+
+/**
+ * The counts a running Apply shows: the originals checked while it verifies
+ * them, the files placed while it builds. Null where the phase has no count
+ * or none is known yet.
+ */
+export function applyCounts(m: Messages, progress: Pick<ApplyProgress, "phase" | "placed" | "total">): { done: number; total: number; unit: string } | null {
+  if (progress.total === 0) return null
+  const counts = { done: progress.placed, total: progress.total }
+  switch (progress.phase) {
+    case "reserved":
+    case "sources_verified":
+      return { ...counts, unit: m.view_apply_unit_sources() }
+    case "building":
+      return { ...counts, unit: m.op_unit_files() }
+    default:
+      return null
+  }
+}
 
 export function modeText(m: Messages, mode: ViewMode): string {
   return mode === "symlinks" ? m.domain_mode_symlink() : m.session_column_copies()

@@ -181,9 +181,10 @@ function startGoSequence(): boolean {
   return true
 }
 
-/** Whether `event` may fire the entry: a single key needs the setting and a free keyboard, any other chord only an open keyboard (⌘K excepted). */
+/** Whether `event` may fire the entry: a single key needs the setting and a free keyboard, any other chord only an open keyboard (⌘K excepted). The single-key setting also gates the go-to leader (FR-042a). */
 function mayFire(hotkey: Hotkey, chord: readonly string[], event: KeyboardEvent): boolean {
   if (isSingleKey(chord)) return singleKeysOn() && keyboardFree(event)
+  if (hotkey.id === "go-to" && !singleKeysOn()) return false
   return hotkey.id === "palette" || !modalOpen()
 }
 

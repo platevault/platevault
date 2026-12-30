@@ -14,6 +14,7 @@ import { announce } from "@/components/app/feedback"
 import { DialogFooter } from "@/components/app/form-dialog"
 import { OperationLine, type OperationView } from "@/components/app/operation-panel"
 import { ListDetail } from "@/components/app/page"
+import { ProgressStatus } from "@/components/app/progress-status"
 import { HelpTip, NoteMarker } from "@/components/app/tips"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
@@ -777,6 +778,17 @@ function SmallParts() {
               />
             </Specimen>
           ))}
+        </div>
+      </ComponentSection>
+
+      <ComponentSection components={["ProgressStatus"]} description={d.catalogue_primitives_progress_status_desc()}>
+        <div className="w-full max-w-xl space-y-4">
+          <Specimen caption={d.catalogue_primitives_progress_status_known()}>
+            <ProgressStatus className="w-full" label={d.catalogue_primitives_progress_status_label()} done={96} total={242} unit="files" current="Light_096.fits" onCancel={() => {}} />
+          </Specimen>
+          <Specimen caption={d.catalogue_primitives_progress_status_unknown()}>
+            <ProgressStatus className="w-full" label={d.catalogue_primitives_progress_status_label()} />
+          </Specimen>
         </div>
       </ComponentSection>
     </>
