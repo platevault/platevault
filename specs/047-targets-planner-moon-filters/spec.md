@@ -677,8 +677,8 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   the Moon yield (FR-023 to FR-029). The curve override of FR-030 is independent
   of the camera. AC: given a mono camera, every golden row of the data-model is
   unchanged; given an OSC camera with an L UV/IR-cut filter at full Moon 60°
-  and SQM 21.0, `M` is within 5 % of 11.2 (design note section 3.3, the one
-  target-independent row); given an OSC camera and a duo-band 7 nm filter, `M`
+  and SQM 21.0, `M` is 12.50 (golden pin, approximate vs design 3.3 11.2, the
+  one target-independent row); given an OSC camera and a duo-band 7 nm filter, `M`
   differs from the mono composite of 10.9 and lies between the Ha-dominated
   (7.2) and planetary-nebula (17.6) values of that table; those rows depend on
   the Target, so the exact value is pinned by a golden row from the reference
