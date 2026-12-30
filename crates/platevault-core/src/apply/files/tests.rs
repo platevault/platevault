@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::*;
+use crate::inventory::OsVolumes;
 
 static BUSY: AtomicUsize = AtomicUsize::new(0);
 
@@ -315,12 +316,12 @@ fn only_a_calibration_pin_accepts_its_bytes_in_a_new_file() {
     fs::File::options().write(true).open(&copy).unwrap().set_modified(later).unwrap();
     fs::rename(&copy, &path).unwrap();
 
-    let light = snapshot(&root, &path, &basis, sha256.as_deref(), false);
+    let light = snapshot(&root, &path, &basis, sha256.as_deref(), false, &OsVolumes);
     assert!(
         matches!(light, Err(ref why) if why.code == ReasonCode::SourceDrift),
         "a light must stay the file it was chosen as: {light:?}"
     );
-    let pin = snapshot(&root, &path, &basis, sha256.as_deref(), true);
+    let pin = snapshot(&root, &path, &basis, sha256.as_deref(), true, &OsVolumes);
     assert!(pin.is_ok(), "a pin's recorded bytes hold it: {pin:?}");
 }
 
@@ -452,4 +453,75 @@ proptest::proptest! {
             .collect();
         proptest::prop_assert_eq!(back, expected);
     }
+}
+
+/// This host's volume under a swappable stable id, counting the probes
+/// (each one a `diskutil` spawn on macOS).
+struct CountingVolume {
+    mounted: std::sync::Arc<std::sync::Mutex<String>>,
+    probes: std::sync::Arc<AtomicUsize>,
+}
+
+impl crate::inventory::VolumeProbe for CountingVolume {
+    fn probe(
+        &self,
+        path: &Path,
+        meta: &fs::Metadata,
+    ) -> Result<crate::inventory::Probed, crate::LibraryError> {
+        self.probes.fetch_add(1, Ordering::SeqCst);
+        let mut probed = OsVolumes.probe(path, meta)?;
+        probed.volume.stable_id = Some(self.mounted.lock().unwrap().clone());
+        Ok(probed)
+    }
+
+    fn handle_volume(
+        &self,
+        _path: &Path,
+        _meta: &fs::Metadata,
+    ) -> Option<crate::inventory::HandleVolume> {
+        let id = self.mounted.lock().unwrap().clone();
+        Some(crate::inventory::HandleVolume { id, mount: String::new() })
+    }
+}
+
+/// F1: a run snapshotting many sources of one volume probes it once, not
+/// once per file; a volume that reports another id mid-run misses the
+/// cache, is probed afresh, and its files are refused.
+#[test]
+fn a_snapshot_run_probes_a_volume_once_and_refuses_a_swapped_one() {
+    use crate::inventory::{warm_root, VolumeCache};
+    const FILES: usize = 6;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Lights");
+    fs::create_dir(&root).unwrap();
+    let mounted = std::sync::Arc::new(std::sync::Mutex::new("VOLUME-A".to_owned()));
+    let probes = std::sync::Arc::new(AtomicUsize::new(0));
+    let counting = || CountingVolume {
+        mounted: std::sync::Arc::clone(&mounted),
+        probes: std::sync::Arc::clone(&probes),
+    };
+    let mut chosen = Vec::new();
+    for n in 0..FILES {
+        let path = root.join(format!("Light_{n:03}.fits"));
+        fs::write(&path, format!("frame {n}")).unwrap();
+        let evidence = observe_source_in(&root, &path, &counting()).unwrap();
+        chosen.push((path, evidence));
+    }
+    probes.store(0, Ordering::SeqCst);
+
+    let run = VolumeCache::over(counting());
+    warm_root(&root, &run);
+    for (path, evidence) in &chosen {
+        let held =
+            snapshot(&root, path, &evidence.fingerprint, evidence.sha256.as_deref(), false, &run);
+        assert!(held.is_ok(), "{path:?}: {held:?}");
+    }
+    assert_eq!(probes.load(Ordering::SeqCst), 1, "{FILES} sources on one volume probe it once");
+
+    *mounted.lock().unwrap() = "VOLUME-B".to_owned();
+    let (path, evidence) = &chosen[0];
+    let swapped =
+        snapshot(&root, path, &evidence.fingerprint, evidence.sha256.as_deref(), false, &run);
+    assert!(swapped.is_err(), "a volume that changed mid-run is refused: {swapped:?}");
+    assert!(probes.load(Ordering::SeqCst) > 1, "the other volume id missed the cache");
 }

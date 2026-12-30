@@ -126,7 +126,19 @@ pub(crate) fn link_reads(evidence: &EntryEvidence, path: &Path) -> bool {
 /// never following a link, and its evidence keeps the root so that every
 /// later check reaches it the same way.
 pub(crate) fn observe_source(root: &Path, path: &Path) -> Result<EntryEvidence, LibraryError> {
-    observe(path, Some(NativePath::from_path(root)))
+    observe_source_in(root, path, OS)
+}
+
+/// [`observe_source`], qualifying the file's volume through `volumes`: a
+/// run over many sources of one volume asks the operating system once
+/// ([`inventory::VolumeCache`]), and a file whose volume reports another
+/// native id still misses the cache and is probed afresh.
+pub(crate) fn observe_source_in(
+    root: &Path,
+    path: &Path,
+    volumes: &dyn inventory::VolumeProbe,
+) -> Result<EntryEvidence, LibraryError> {
+    observe_into(path, Some(NativePath::from_path(root)), volumes, |_| {})
 }
 
 /// [`observe_entry`], or [`observe_source`] with a `root`, that also keeps
@@ -139,7 +151,7 @@ pub(crate) fn observe_with_prefix(
     limit: usize,
 ) -> Result<(EntryEvidence, Vec<u8>), LibraryError> {
     let mut prefix = Vec::new();
-    let evidence = observe_into(path, root.map(NativePath::from_path), |chunk| {
+    let evidence = observe_into(path, root.map(NativePath::from_path), OS, |chunk| {
         let take = limit.saturating_sub(prefix.len()).min(chunk.len());
         prefix.extend_from_slice(&chunk[..take]);
     })?;
@@ -147,12 +159,13 @@ pub(crate) fn observe_with_prefix(
 }
 
 fn observe(path: &Path, root: Option<NativePath>) -> Result<EntryEvidence, LibraryError> {
-    observe_into(path, root, |_| {})
+    observe_into(path, root, OS, |_| {})
 }
 
 fn observe_into(
     path: &Path,
     root: Option<NativePath>,
+    volumes: &dyn inventory::VolumeProbe,
     mut sink: impl FnMut(&[u8]),
 ) -> Result<EntryEvidence, LibraryError> {
     if !path.is_absolute() {
@@ -173,8 +186,8 @@ fn observe_into(
             sha256: None,
         });
     }
-    let fingerprint = inventory::probe_fingerprint(path)?;
-    let expect = Expect { root: root.as_ref(), ..Expect::recorded(&fingerprint) };
+    let fingerprint = inventory::probe_fingerprint_in(path, volumes)?;
+    let expect = Expect { root: root.as_ref(), volumes, ..Expect::recorded(&fingerprint) };
     let sha256 = read_unchanged(path, &expect, |chunk| {
         sink(chunk);
         Ok(())
@@ -320,7 +333,13 @@ struct Expect<'a> {
     /// The registered root the entry is reached from without following a
     /// link; `None` for an entry read by its path alone.
     root: Option<&'a NativePath>,
+    /// Where the volume of the file is qualified: a run's
+    /// [`inventory::VolumeCache`] where it reads many files of one volume.
+    volumes: &'a dyn inventory::VolumeProbe,
 }
+
+/// Qualify each volume afresh, as a single read does.
+const OS: &dyn inventory::VolumeProbe = &inventory::OsVolumes;
 
 impl<'a> Expect<'a> {
     const fn recorded(fingerprint: &'a ObservationFingerprint) -> Self {
@@ -329,6 +348,7 @@ impl<'a> Expect<'a> {
             size_bytes: fingerprint.size_bytes,
             modified_ns: Some(fingerprint.modified_ns),
             root: None,
+            volumes: OS,
         }
     }
 
@@ -356,7 +376,7 @@ fn open_unchanged(path: &Path, expect: &Expect<'_>) -> Result<Opened, Check> {
     if is_link(&before) || !before.is_file() {
         return Err(Check::Changed(format!("{} is no longer a regular file", path.display())));
     }
-    let probed = inventory::probe_fingerprint(path)
+    let probed = inventory::probe_fingerprint_in(path, expect.volumes)
         .map_err(|error| Check::Unavailable(format!("{}: {error}", path.display())))?;
     if !same_identity(&probed.identity, expect.identity) {
         return Err(Check::Changed(format!("{} is not the reviewed entry", path.display())));
@@ -672,7 +692,13 @@ mod tests {
         let refused = with_file_id(&observed, FileIdentity::unix_file_id(inode, None));
         assert!(!refused.is_recorded(&identity), "a refused handle read is no proof");
         assert!(!observed.is_recorded(&refused), "nor is an id recorded under one");
-        let expect = Expect { identity: &refused, size_bytes: 5, modified_ns: None, root: None };
+        let expect = Expect {
+            identity: &refused,
+            size_bytes: 5,
+            modified_ns: None,
+            root: None,
+            volumes: OS,
+        };
         assert!(
             matches!(open_unchanged(&path, &expect), Err(Check::Changed(_))),
             "custody refuses it as another entry"
@@ -687,7 +713,13 @@ mod tests {
         let path = temp.path().join("frame.fits");
         fs::write(&path, b"frame").unwrap();
         let Some(identity) = recorded(&path) else { return };
-        let expect = Expect { identity: &identity, size_bytes: 5, modified_ns: None, root: None };
+        let expect = Expect {
+            identity: &identity,
+            size_bytes: 5,
+            modified_ns: None,
+            root: None,
+            volumes: OS,
+        };
         assert!(open_unchanged(&path, &expect).is_ok(), "the reviewed file opens");
         let target = temp.path().join("target.fits");
         fs::rename(&path, &target).unwrap();

@@ -60,7 +60,7 @@ use uuid::Uuid;
 use self::files::{Aside, Attempt, Ours, PlannedPatch, Rename};
 use self::plan::{Plan, PlanEntry, PlanInput};
 use crate::custody::trash::{self, OsTrash, Retirement};
-use crate::custody::{observe_entry, observe_source, same_identity, transfer};
+use crate::custody::{observe_entry, observe_source_in, same_identity, transfer};
 use crate::inventory::{self, observe_folder_identity};
 use crate::layout::{
     self, VIEW_BUILDING_FOLDER, VIEW_FOLDER, VIEW_KEPT_FOLDER, VIEW_PREVIOUS_FOLDER,

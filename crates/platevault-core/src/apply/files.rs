@@ -33,7 +33,8 @@ pub use folders::*;
 use super::plan::PlanEntry;
 use super::ApplyControl;
 use crate::custody::{
-    link_reads, observe_entry, observe_source, open_source, same_identity, transfer, verify_source,
+    link_reads, observe_entry, observe_source, observe_source_in, open_source, same_identity,
+    transfer, verify_source,
 };
 use crate::layout::{self, VIEW_FOLDER, VIEW_KEPT_FOLDER, VIEW_PREVIOUS_FOLDER};
 use crate::patched_copy::{self, HeaderPatch, PatchTarget};
@@ -183,8 +184,9 @@ pub fn snapshot(
     basis: &ObservationFingerprint,
     sha256: Option<&str>,
     pin: bool,
+    volumes: &dyn crate::inventory::VolumeProbe,
 ) -> Result<EntryEvidence, ItemReason> {
-    let evidence = observe_source(root, path)
+    let evidence = observe_source_in(root, path, volumes)
         .map_err(|error| reason(ReasonCode::SourceUnavailable, error.to_string()))?;
     if evidence.kind != EntryKind::File {
         return Err(reason(

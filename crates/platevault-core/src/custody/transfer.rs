@@ -33,7 +33,7 @@ pub(crate) use aside::*;
 
 #[cfg(unix)]
 use super::{open_unchanged, Opened};
-use super::{read_unchanged, same_identity, Check, Expect};
+use super::{read_unchanged, same_identity, Check, Expect, OS};
 #[cfg(unix)]
 use crate::layout;
 use crate::{
@@ -410,7 +410,13 @@ pub(crate) fn verify_bytes(
             file.display()
         )));
     }
-    let expect = Expect { identity: &written.identity, size_bytes, modified_ns: None, root: None };
+    let expect = Expect {
+        identity: &written.identity,
+        size_bytes,
+        modified_ns: None,
+        root: None,
+        volumes: OS,
+    };
     match read_unchanged(&file, &expect, |_| Ok(())) {
         Ok(digest) if Some(digest.as_str()) == sha256 => Ok(()),
         Ok(_) => Err(reason(
@@ -684,6 +690,7 @@ fn copy_onto_new_with(from: &Path, to: &Path, set: SetXattr) -> std::io::Result<
             size_bytes: fingerprint.size_bytes,
             modified_ns: None,
             root: None,
+            volumes: OS,
         };
         let reread = read_unchanged(to, &expect, |_| Ok(()))
             .map_err(|check| std::io::Error::other(check.detail().to_owned()))?;

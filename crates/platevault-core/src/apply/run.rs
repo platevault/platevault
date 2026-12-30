@@ -189,8 +189,18 @@ impl Run<'_> {
         blocking(move || {
             let mut snapshots = BTreeMap::new();
             let mut failures = Vec::new();
-            for (id, root, path, basis, sha256, pin) in jobs {
-                match files::snapshot(&root, &path, &basis, sha256.as_deref(), pin) {
+            // One probe per volume for the whole run (the subprocess on
+            // macOS); each file keeps its own native volume-id guard.
+            let volumes = crate::inventory::VolumeCache::default();
+            let mut warmed: Vec<&Path> = Vec::new();
+            for (_, root, ..) in &jobs {
+                if !warmed.contains(&root.as_path()) {
+                    warmed.push(root);
+                    crate::inventory::warm_root(root, &volumes);
+                }
+            }
+            for (id, root, path, basis, sha256, pin) in jobs.iter().cloned() {
+                match files::snapshot(&root, &path, &basis, sha256.as_deref(), pin, &volumes) {
                     Ok(snapshot) => {
                         snapshots.insert(id, snapshot);
                     }

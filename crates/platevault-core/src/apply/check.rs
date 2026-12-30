@@ -264,6 +264,9 @@ pub(super) fn unreadable_blockers(
 /// copy's being the digest it was proven to hold. Only a size change shows
 /// without reading; an equal time proves nothing (VSEL-FR-14).
 pub(super) fn changed_copies(view: &Path, installed: &ViewManifest) -> Vec<NativePath> {
+    // One volume probe for the folder: the subprocess on macOS, not per copy.
+    let volumes = inventory::VolumeCache::default();
+    inventory::warm_root(view, &volumes);
     installed
         .entries
         .iter()
@@ -271,7 +274,7 @@ pub(super) fn changed_copies(view: &Path, installed: &ViewManifest) -> Vec<Nativ
         .filter(|entry| {
             let Ok(relative) = entry.path.relative_path() else { return false };
             let path = view.join(relative);
-            match inventory::probe_fingerprint(&path) {
+            match inventory::probe_fingerprint_in(&path, &volumes) {
                 // A patched copy's header may have grown; its digest decides.
                 Ok(now)
                     if entry.patched_sha256.is_none()
@@ -825,6 +828,17 @@ pub(super) fn pin_health(
     online: &BTreeSet<Uuid>,
     blockers: &mut Vec<ApplyBlocker>,
 ) {
+    // One probe per location root for the whole check (the subprocess on
+    // macOS); every file still reads its own native volume id.
+    let volumes = inventory::VolumeCache::default();
+    let mut warmed = BTreeSet::new();
+    for location in inputs.locations.values() {
+        if let Ok(root) = location.path.to_path_buf() {
+            if warmed.insert(root.clone()) {
+                inventory::warm_root(&root, &volumes);
+            }
+        }
+    }
     for session in inputs.basis.groups.iter().flat_map(|group| &group.sessions) {
         if !session.captures.iter().any(|capture| capture.included) {
             continue;
@@ -857,7 +871,7 @@ pub(super) fn pin_health(
                     .get(&source.location_id)
                     .and_then(|location| location.path.to_path_buf().ok());
                 let observed = source.path.to_path_buf().ok().and_then(|path| {
-                    inventory::probe_fingerprint(&path).ok().map(|now| (path, now))
+                    inventory::probe_fingerprint_in(&path, &volumes).ok().map(|now| (path, now))
                 });
                 match observed {
                     None => {
@@ -866,7 +880,8 @@ pub(super) fn pin_health(
                     }
                     Some((path, now))
                         if !platevault_model::pin_matches(file, &now, || {
-                            root.as_deref().and_then(|root| pinned_digest(root, &path, &now))
+                            root.as_deref()
+                                .and_then(|root| pinned_digest(root, &path, &now, &volumes))
                         }) =>
                     {
                         if health == PinHealth::Intact {
@@ -899,8 +914,9 @@ pub(super) fn pinned_digest(
     root: &Path,
     path: &Path,
     now: &crate::ObservationFingerprint,
+    volumes: &dyn inventory::VolumeProbe,
 ) -> Option<String> {
-    let evidence = observe_source(root, path).ok()?;
+    let evidence = observe_source_in(root, path, volumes).ok()?;
     if evidence.kind != crate::EntryKind::File || !files::same_file(&evidence.fingerprint, now) {
         return None;
     }
