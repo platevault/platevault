@@ -189,9 +189,22 @@ impl HeldFile {
     #[cfg(windows)]
     fn handle_volume(&self, recorded: Option<&VolumeIdentity>) -> Result<VolumeIdentity, String> {
         let _ = recorded;
-        let volume = fs_volume_windows::handle_volume(&self.handle)
-            .map_err(|error| format!("volume handle {error}"))?;
-        Ok(identity::windows_identity(&volume.filesystem, u64::from(volume.serial)))
+        // As on macOS, a `test-volumes` scan records the volume `FakeVolumes`
+        // names; the real read would name the host's NTFS volume.
+        #[cfg(feature = "test-volumes")]
+        {
+            use super::VolumeProbe as _;
+            crate::testing::volumes::FakeVolumes
+                .probe(&self.shown, &self.meta)
+                .map(|probed| probed.volume)
+                .map_err(|error| error.to_string())
+        }
+        #[cfg(not(feature = "test-volumes"))]
+        {
+            let volume = fs_volume_windows::handle_volume(&self.handle)
+                .map_err(|error| format!("volume handle {error}"))?;
+            Ok(identity::windows_identity(&volume.filesystem, u64::from(volume.serial)))
+        }
     }
 
     /// shortcut: no handle-based volume read on other platforms; none ships,
