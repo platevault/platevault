@@ -196,11 +196,15 @@ describe("Settings › Locations scan recovery", () => {
       await waitFor(() => expect(sent("library_start_content_verify_scan").length).toBe(1))
       await user.click(within(row).getByRole("button", { name: m.table_row_details({ name: "Astro-T7 captures" }) }))
       await waitFor(() => expect(detail().getByText(m.location_scan_status_running({ name: "Astro-T7 captures", found: "12", read: "10" }))).toBeTruthy(), SETTLE)
+      // The walk has no total: the shared indicator is indeterminate with the elapsed time.
+      const bar = detail().getByRole("progressbar")
+      expect(bar.getAttribute("aria-valuenow")).toBeNull()
       // The walk has read 10 files; the hashing has done 7 of 40: the two counts differ on purpose.
       const [newest, ...rest] = host.state.scans
       host.state.scans = [{ ...newest!, progress: { ...newest!.progress, rehashTotal: 40, rehashed: 7, rehashKept: 0 } }, ...rest]
       const hashing = m.location_scan_status_hashing({ name: "Astro-T7 captures", found: "12", read: "10", hashed: "7", total: "40" })
       await waitFor(() => expect(detail().getByText(hashing)).toBeTruthy(), SETTLE)
+      await waitFor(() => expect(detail().getByText(m.operation_progress_count({ done: "7", total: "40", unit: m.op_unit_files() }).trim())).toBeTruthy(), SETTLE)
     },
     TEST_MS,
   )

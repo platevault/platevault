@@ -235,7 +235,7 @@ impl Library {
                 )));
             }
         };
-        match self.drive_import(id, mode, &record, &trash, check).await {
+        match self.drive_import_logged(id, mode, &record, &trash, check).await {
             Ok(view) => {
                 if view.state == ImportState::Settled {
                     self.after_release(id).await;
@@ -406,6 +406,22 @@ impl Library {
             }
         }
         self.catalog().set_import_state(id, ImportState::Settled).await.map(|_| ())
+    }
+
+    /// [`Self::drive_import`] with its start and outcome at INFO.
+    async fn drive_import_logged(
+        self: &Arc<Self>,
+        id: Uuid,
+        mode: ImportMode,
+        record: &ImportRecord,
+        trash: &Arc<dyn OsTrash>,
+        check: ImportCheck,
+    ) -> Result<ImportOperation, LibraryError> {
+        let began = std::time::Instant::now();
+        tracing::info!(operation_id = %id, "import run started");
+        let driven = self.drive_import(id, mode, record, trash, check).await;
+        tracing::info!(operation_id = %id, ok = driven.is_ok(), elapsed = ?began.elapsed(), "import run ended");
+        driven
     }
 
     pub(super) async fn drive_import(

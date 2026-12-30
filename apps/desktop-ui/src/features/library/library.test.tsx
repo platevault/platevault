@@ -432,7 +432,7 @@ describe("Import", () => {
     })
     const progress = (importId: string | null, hashed: number, hashedBytes: number) => ({ importId, path: encode(`/Volumes/Card-1/light_00${hashed}.fits`), hashed, total: 3, hashedBytes, totalBytes: 17280 })
     const line = (hashed: number, stopped = false) =>
-      (stopped ? m.import_hashing_stopped : m.import_hashing)({ done: formatCount(hashed), total: formatCount(3) })
+      (stopped ? m.import_hashing_stopped({ done: formatCount(hashed), total: formatCount(3) }) : m.operation_progress_count({ done: formatCount(hashed), total: formatCount(3), unit: m.op_unit_files() }).trim())
     const { user } = renderAt("/import")
     const row = (await screen.findByText("Card-1")).closest("tr")!
     await user.click(within(row).getByRole("button", { name: m.import_use_source() }))
@@ -440,6 +440,9 @@ describe("Import", () => {
     await user.click(screen.getByRole("button", { name: m.stepflow_proceed() }))
     await waitFor(() => expect(host.calls).toContain("import_preview"))
 
+    // Before the first file is hashed there is no total: indeterminate, with the elapsed time.
+    expect(screen.getByText(m.status_verifying())).toBeInTheDocument()
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBeNull()
     act(() => host.emit("import_hashing", progress(null, 1, 5760)))
     expect(await screen.findByText(line(1))).toBeInTheDocument()
     act(() => host.emit("import_hashing", progress("another-import", 3, 17280)))
@@ -629,11 +632,11 @@ describe("Import", () => {
         return reads === 1 ? running : importOp({ state: "settled", mode: "copy", summary: { ...importOp().summary, ready: 0, imported: 4 } })
       })
       renderAt("/import?import=imp-1&step=run")
-      expect(await screen.findByText(m.home_percent({ percent: 25 }))).toBeInTheDocument()
+      expect(await screen.findByText(m.operation_progress_count({ done: "1", total: "4", unit: m.op_unit_files() }).trim())).toBeInTheDocument()
       // The running import is re-read every second; the next read finds it settled.
       await act(() => vi.advanceTimersByTimeAsync(1000))
       expect(await screen.findByRole("button", { name: m.import_show_in_sessions() })).toBeInTheDocument()
-      expect(screen.queryByText(m.home_percent({ percent: 25 }))).toBeNull()
+      expect(screen.queryByText(m.operation_progress_count({ done: "1", total: "4", unit: m.op_unit_files() }).trim())).toBeNull()
     } finally {
       vi.useRealTimers()
     }
