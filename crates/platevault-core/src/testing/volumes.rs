@@ -10,8 +10,9 @@
 //! tests that check them against the host.
 //!
 //! Default rule: every path is a local ext4 volume (case and normalization
-//! sensitive, stable file IDs) named after its `st_dev`, so two paths on
-//! different mounts are different volumes, as on a real disk. [`on`] gives a
+//! sensitive, stable file IDs) named after its `st_dev` (on Windows, its
+//! volume serial), so two paths on different mounts are different volumes, as
+//! on a real disk. [`on`] gives a
 //! path prefix another volume (removable, FAT, a share) until its guard drops.
 //!
 //! shortcut: overrides are process-global and matched by path prefix, so they
@@ -163,13 +164,29 @@ fn device(meta: &Metadata) -> u64 {
     }
 }
 
+/// The id of the default volume holding `path`.
+#[cfg(not(windows))]
+fn default_id(_path: &Path, meta: &Metadata) -> String {
+    format!("fake-{:x}", device(meta))
+}
+
+/// The id of the default volume holding `path`: the host's volume serial,
+/// which Windows callers compare with the serial of every handle they open.
+#[cfg(windows)]
+fn default_id(path: &Path, meta: &Metadata) -> String {
+    winapi_util::Handle::from_path_any(path).and_then(winapi_util::file::information).map_or_else(
+        |_| format!("fake-{:x}", device(meta)),
+        |info| format!("{:08X}", info.volume_serial_number()),
+    )
+}
+
 fn spec_for(path: &Path, meta: &Metadata) -> VolumeSpec {
     let overrides = OVERRIDES.lock().unwrap_or_else(PoisonError::into_inner);
     overrides
         .iter()
         .filter(|o| path.starts_with(&o.prefix))
         .max_by_key(|o| o.prefix.components().count())
-        .map_or_else(|| VolumeSpec::ext4(&format!("fake-{:x}", device(meta))), |o| o.spec.clone())
+        .map_or_else(|| VolumeSpec::ext4(&default_id(path, meta)), |o| o.spec.clone())
 }
 
 impl VolumeProbe for FakeVolumes {

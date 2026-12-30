@@ -472,7 +472,9 @@ pub fn file_id(
     #[cfg(windows)]
     {
         let info = windows_handle::information(path)?;
-        on_qualified_volume(&info, volume)?;
+        if Some(windows_handle::serial(&info)) != volume.stable_id {
+            return Err(std::io::Error::other("entry is not on the qualified volume"));
+        }
         unchanged_length(meta, info.file_size())?;
         Ok(Some(format!("{:016X}", info.file_index())))
     }
@@ -517,24 +519,11 @@ pub fn held_file_id(
         return Ok(None);
     }
     let info = windows_handle::held_information(held)?;
-    on_qualified_volume(&info, volume)?;
-    unchanged_length(meta, info.file_size())?;
-    Ok(Some(format!("{:016X}", info.file_index())))
-}
-
-/// Refuse a handle on another volume than the qualified one. `test-volumes`
-/// skips it: the fake volume ids never match a host serial, and the Unix
-/// reads compare no device either.
-#[cfg(windows)]
-fn on_qualified_volume(
-    info: &winapi_util::file::Information,
-    volume: &VolumeIdentity,
-) -> std::io::Result<()> {
-    if cfg!(not(feature = "test-volumes")) && Some(windows_handle::serial(info)) != volume.stable_id
-    {
+    if Some(windows_handle::serial(&info)) != volume.stable_id {
         return Err(std::io::Error::other("entry is not on the qualified volume"));
     }
-    Ok(())
+    unchanged_length(meta, info.file_size())?;
+    Ok(Some(format!("{:016X}", info.file_index())))
 }
 
 /// The error kind of a file-ID read whose entry changed between its metadata
