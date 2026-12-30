@@ -677,14 +677,18 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   the Moon yield (FR-023 to FR-029). The curve override of FR-030 is independent
   of the camera. AC: given a mono camera, every golden row of the data-model is
   unchanged; given an OSC camera with an L UV/IR-cut filter at full Moon 60°
-  and SQM 21.0, `M` is within 5 % of 11.2 (design note section 3.3, the one
-  target-independent row); given an OSC camera and a duo-band 7 nm filter, `M`
+  and SQM 21.0, `M` is 12.50 (golden pin, approximate vs design 3.3 11.2, the
+  one target-independent row); given an OSC camera and a duo-band 7 nm filter, `M`
   differs from the mono composite of 10.9 and lies between the Ha-dominated
   (7.2) and planetary-nebula (17.6) values of that table; those rows depend on
   the Target, so the exact value is pinned by a golden row from the reference
   implementation, not by the table. The bead's wording "matches the design
   3.3 table within 5 percent" cannot hold for the duo rows, which need a Target;
-  this is raised on `astro_plan-x39a3.10`.
+  this is raised on `astro_plan-x39a3.10`. Owner ruling 2026-12-30: the OSC
+  rows of design 3.3 are approximate (its channel curves are estimates, not
+  measured); the shipped OSC values (L UV/IR 12.50, duo Ha-dominated 8.51) are
+  golden pins with no accuracy claim against the table. The built-in curves are
+  defaults; a user-supplied response will override them (`astro_plan-x39a3.17`).
 - **FR-034** (target refinement, post-v1; defined 2026-12-24, bead
   `astro_plan-x39a3.11`): Not part of v1. The definition is in
   [`target-refinement.md`](./target-refinement.md). With refinement off, which is
