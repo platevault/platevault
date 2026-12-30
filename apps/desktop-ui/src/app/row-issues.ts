@@ -28,6 +28,13 @@ export interface RowIssues {
    */
   ofSession: (id: string, member: readonly IssueKind[]) => OwnIssues
   callbacks: IssueCallbacks
+  /**
+   * Dismisses or restores `issues` in one go (the row keys, 063 FR-042a) and answers the fingerprints it changed, so one Undo can
+   * put exactly those back. A refusal stops the batch with a toast; what was written before it stays and is answered.
+   */
+  change: (mode: "dismiss" | "restore", issues: readonly Issue[]) => Promise<string[]>
+  /** `change` for fingerprints already known: the Undo of a batch. */
+  changePrints: (mode: "dismiss" | "restore", prints: readonly string[]) => Promise<string[]>
 }
 
 /** The library's issues for any row owner (a Project, a session). */
@@ -44,7 +51,22 @@ export function useRowIssues(): RowIssues {
     if (result.ok) await Promise.all([client.invalidateQueries({ queryKey: libraryKey("libraryIssues") }), client.invalidateQueries({ queryKey: libraryKey("librarySessionsBrowse") })])
     else toast({ message: failureMessage(m, result.failure) })
   }
+  const changePrints = async (mode: "dismiss" | "restore", prints: readonly string[]) => {
+    const done: string[] = []
+    for (const print of prints) {
+      const result = await (mode === "dismiss" ? library.libraryDismissIssue(print) : library.libraryRestoreIssue(print))
+      if (!result.ok) {
+        toast({ message: failureMessage(m, result.failure) })
+        break
+      }
+      done.push(print)
+    }
+    await Promise.all([client.invalidateQueries({ queryKey: libraryKey("libraryIssues") }), client.invalidateQueries({ queryKey: libraryKey("librarySessionsBrowse") })])
+    return done
+  }
   return {
+    changePrints,
+    change: (mode, list) => changePrints(mode, [...new Set(list.flatMap((issue) => fingerprint(issue) ?? []))]),
     of: (owner) => (view ? rowIssues(view, owner) : NO_ISSUES),
     ofSession: (id, member) => {
       if (!view) return NO_ISSUES
