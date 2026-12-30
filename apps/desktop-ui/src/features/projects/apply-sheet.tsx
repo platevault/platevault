@@ -379,12 +379,40 @@ function useProbes(folder: NativePathWire | null): { submittedAt: number; data: 
   })
 }
 
-function useBlockers(header: ProjectHeader, preview: ApplyPreview_Serialize | null): Blocker[] {
+/** A sheet blocker; `chooseFolder` rows carry a direct Choose folder button in their Where cell. */
+type SheetBlocker = Blocker & { chooseFolder?: true }
+
+/**
+ * Choose folder… from the blocker row: the chooser, then the Project's View settings saved with that
+ * folder and its own mode and application. Null until the settings are read. A cancelled chooser changes nothing.
+ */
+function useChooseResultsFolder(projectId: string, needed: boolean): Action | null {
+  const m = useMessages()
+  const client = useQueryClient()
+  // Read only while a blocker row offers the button, so the sheet's own reads are unchanged otherwise.
+  const desired = useQuery({ ...inputsQuery(projectId), enabled: needed }).data?.desired
+  if (!desired) return null
+  return {
+    id: "apply-choose-results-folder",
+    label: m.import_choose_folder_title(),
+    opensDialog: true,
+    run: async () => {
+      const picked = await library.libraryPickFolder()
+      if (!picked.ok || !picked.data) return picked
+      return projectWrite(client, () => library.projectSetViewSettings(projectId, desired.revision, { ...desired.settings, parent: picked.data }))
+    },
+  }
+}
+
+function useBlockers(header: ProjectHeader, preview: ApplyPreview_Serialize | null): SheetBlocker[] {
   const m = useMessages()
   const sessionIds = (preview?.blockers ?? []).flatMap((b) => ("sessionId" in b && typeof b.sessionId === "string" ? [b.sessionId] : []))
   const sessions = useSessionSummaries(sessionIds)
   const viewLink = { to: "/projects/$projectId", params: { projectId: header.id }, search: { stage: "view" } }
-  return (preview?.blockers ?? []).map((b) => sheetBlocker(m, b, (id) => labelOf(m, sessions, id), viewLink))
+  return (preview?.blockers ?? []).map((b) => {
+    const row = sheetBlocker(m, b, (id) => labelOf(m, sessions, id), viewLink)
+    return b.blocker === "no_processing_location" ? { ...row, chooseFolder: true as const } : row
+  })
 }
 
 const hasFootprint = (f: ApplyPreview_Serialize["footprint"]) => f.frames > 0 || f.bytes > 0 || f.linked > 0
@@ -401,7 +429,7 @@ function SheetBody({
 }: {
   header: ProjectHeader
   preview: ApplyPreview_Serialize
-  blockers: Blocker[]
+  blockers: SheetBlocker[]
   ticked: string[]
   onTick: (ids: string[]) => void
   changes: ChangeReview
@@ -412,9 +440,10 @@ function SheetBody({
   const follow = useFollowLink()
   const first = preview.appliedGeneration === null
   const changeCount = first ? m.project_apply_first() : changes.state === "ready" ? formatCount(changes.inputs.pending.length) : "–"
-  const blockerColumns: Column<Blocker & { id: string }>[] = [
+  const chooseFolder = useChooseResultsFolder(header.id, blockers.some((b) => b.chooseFolder))
+  const blockerColumns: Column<SheetBlocker & { id: string }>[] = [
     { id: "blocker", header: m.apply_sheet_blocker(), cell: (b) => b.label, sortValue: (b) => b.label, rowHeader: true, truncate: true },
-    { id: "where", header: m.apply_sheet_where(), cell: (b) => b.where ?? "–", sortValue: (b) => b.where ?? "" },
+    { id: "where", header: m.apply_sheet_where(), cell: (b) => (b.chooseFolder && chooseFolder ? <ActionButton action={chooseFolder} /> : (b.where ?? "–")), sortValue: (b) => b.where ?? "" },
   ]
   const foreignColumns: Column<ForeignFile_Serialize>[] = [
     { id: "file", header: m.dialog_col_file(), cell: (f) => pathText(f.path), sortValue: (f) => pathText(f.path), rowHeader: true, truncate: true },

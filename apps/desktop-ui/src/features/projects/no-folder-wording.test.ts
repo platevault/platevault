@@ -13,8 +13,8 @@ describe("no-folder wording (astro_plan-tquy4)", () => {
   })
 
   it("pins the View folder wording in en-GB and pt-BR", () => {
-    expect(JSON.parse(read("../../../messages/en-GB.json")).apply_blocker_no_view_folder).toBe("Choose a View folder first (View tab › Folder)")
-    expect(JSON.parse(read("../../../messages/pt-BR.json")).apply_blocker_no_view_folder).toBe("Escolha primeiro uma pasta da Visualização (aba Visualização › Pasta)")
+    expect(JSON.parse(read("../../../messages/en-GB.json")).apply_blocker_no_view_folder).toBe("Choose a Results folder first")
+    expect(JSON.parse(read("../../../messages/pt-BR.json")).apply_blocker_no_view_folder).toBe("Escolha primeiro uma pasta de resultados")
   })
 
   it("keeps the three empty-folder sites on the new message", () => {
