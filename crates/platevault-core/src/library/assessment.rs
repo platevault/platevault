@@ -238,7 +238,26 @@ impl Library {
             grouping_revision: session.grouping_revision,
             decision_revision: session.decision_revision,
         };
-        self.catalog.associate_target(&[expected], candidate.id).await.map(drop)
+        // The name, centre and pointing the rule relied on, so the row says why.
+        let mut evidence = only.evidence.clone();
+        let mut names: Vec<&str> = frames
+            .iter()
+            .filter(|frame| frame.is_light() == Some(true))
+            .filter_map(|frame| frame.object.as_deref())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        evidence
+            .push(crate::EvidenceItem::Header { field: "OBJECT".into(), value: names.join(", ") });
+        self.catalog
+            .associate_target_by_rule(
+                &[expected],
+                candidate.id,
+                crate::targets::AUTO_CONFIRM_RULE,
+                &evidence,
+            )
+            .await
+            .map(drop)
     }
 
     /// Hash the cross-location duplicate candidates of a scan whose walk finished

@@ -1928,6 +1928,7 @@
   "activity_action_naming_restore_defaults": "Naming defaults restored",
   "activity_action_project_create": "Project created",
   "activity_action_target_confirm": "Target confirmed",
+  "activity_action_target_auto_confirm": "Target confirmed automatically",
   "activity_action_rig_confirm": "Rig confirmed",
   "activity_action_lookup_provider_save": "Online lookup saved",
   "activity_action_library_location_save": "Locations changed",

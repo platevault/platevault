@@ -6,7 +6,7 @@
 use platevault_model::ActivitySubject;
 use sqlx::Connection;
 
-use super::settings_activity::insert_created;
+use super::settings_activity::insert_created_by;
 
 use super::{
     check_expected_sessions, confirm_one, import, kind_text, load_association, load_equipment,
@@ -14,8 +14,8 @@ use super::{
     record_suggestion, regroup_sessions, revision, rigs, settings_audit, targets_in_cone, to_json,
     upsert_association, upsert_equipment, upsert_target, user_owned, validate_equipment,
     validate_target, Association, AssociationKind, AssociationState, BTreeMap, BTreeSet, Catalog,
-    Cause, Equipment, EvidenceItem, ExpectedSession, Grouping, LibraryError, Provenance, Result,
-    Revision, SessionLineage, SessionWrite, SqliteConnection, SuggestedAssociation,
+    Cause, Confirmer, Equipment, EvidenceItem, ExpectedSession, Grouping, LibraryError, Provenance,
+    Result, Revision, SessionLineage, SessionWrite, SqliteConnection, SuggestedAssociation,
     TargetCandidate, TargetCone, TargetRecord, Uuid, ASSESSMENT_CONFLICT_RULE, MAX_PAGE,
 };
 
@@ -181,6 +181,34 @@ impl Catalog {
     ) -> Result<Vec<Association>> {
         self.confirm_association(expected, AssociationKind::Target, target_id, SessionWrite::User)
             .await
+    }
+
+    /// Confirm a Target because `rule` found every condition met, with its
+    /// `evidence`. The row is `Inferred`, logged as the system's
+    /// `target_auto_confirm`; rescans keep it and a person's later choice replaces it.
+    ///
+    /// # Errors
+    /// As for [`Self::associate_target`].
+    pub async fn associate_target_by_rule(
+        &self,
+        expected: &[ExpectedSession],
+        target_id: Uuid,
+        rule: &str,
+        evidence: &[EvidenceItem],
+    ) -> Result<Vec<Association>> {
+        let (confirmed, row) = write_txn!(self, |conn| {
+            confirm_association_by(
+                conn,
+                expected,
+                AssociationKind::Target,
+                target_id,
+                SessionWrite::User,
+                &Confirmer::Rule { rule, evidence },
+            )
+            .await?
+        });
+        self.announce_edit(Some(&row));
+        Ok(confirmed)
     }
 
     /// [`Self::associate_target`] by `write`: an import job's frozen Target
@@ -377,10 +405,25 @@ pub async fn confirm_association_in(
     subject: Uuid,
     write: SessionWrite<'_>,
 ) -> Result<(Vec<Association>, platevault_model::ActivityOperation)> {
+    confirm_association_by(conn, expected, kind, subject, write, &Confirmer::User).await
+}
+
+/// [`confirm_association_in`] by `by`: a rule's confirmation is stored as
+/// `Inferred` and logged as the system's `target_auto_confirm`, never as a
+/// user decision.
+pub async fn confirm_association_by(
+    conn: &mut SqliteConnection,
+    expected: &[ExpectedSession],
+    kind: AssociationKind,
+    subject: Uuid,
+    write: SessionWrite<'_>,
+    by: &Confirmer<'_>,
+) -> Result<(Vec<Association>, platevault_model::ActivityOperation)> {
     let (action, label) = match kind {
-        AssociationKind::Target => {
-            ("target_confirm", load_target(conn, subject).await?.candidate.designation)
-        }
+        AssociationKind::Target => (
+            if matches!(by, Confirmer::User) { "target_confirm" } else { "target_auto_confirm" },
+            load_target(conn, subject).await?.candidate.designation,
+        ),
         AssociationKind::Equipment => ("rig_confirm", load_equipment(conn, subject).await?.name),
     };
     let sessions = check_expected_sessions(conn, expected).await?;
@@ -390,13 +433,19 @@ pub async fn confirm_association_in(
     let updated_at = now()?;
     let mut confirmed = Vec::with_capacity(sessions.len());
     for session in &sessions {
-        confirmed.push(confirm_one(conn, session, kind, subject, &updated_at).await?);
+        confirmed.push(confirm_one(conn, session, kind, subject, &updated_at, by).await?);
     }
     // One row per decision (FR-130), written with it.
-    let row = insert_created(
+    let actor = if matches!(by, Confirmer::User) {
+        platevault_model::ActivityActor::User
+    } else {
+        platevault_model::ActivityActor::System
+    };
+    let row = insert_created_by(
         conn,
         action,
         ActivitySubject { kind: kind_text(kind).into(), id: Some(subject), label },
+        actor,
     )
     .await?;
     Ok((confirmed, row))

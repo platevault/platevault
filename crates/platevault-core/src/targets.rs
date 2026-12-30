@@ -51,6 +51,8 @@ pub const SIMBAD_PROVIDER: &str = "simbad";
 pub const SESAME_PROVIDER: &str = "sesame";
 /// Frame label of every coordinate this module produces or accepts.
 pub const ICRS_FRAME: &str = "icrs";
+/// Rule name on a Target confirmed because name, centre and pointing all agree.
+pub const AUTO_CONFIRM_RULE: &str = "name-centre-pointing-agree/v1";
 /// Rule recorded as [`Provenance::Inferred`] on every [`TargetAssessment`].
 pub const ASSOCIATION_RULE: &str = "pointing-inside-target-footprint/v2";
 

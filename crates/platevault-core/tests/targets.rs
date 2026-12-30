@@ -554,6 +554,35 @@ fn name_centre_and_pointing_together_settle_without_review() {
     assert!(!settles(&[]));
 }
 
+/// Each geometric condition alone holds the rule back: the name and the other
+/// condition agree, yet the user still confirms.
+#[test]
+fn centre_alone_or_pointing_alone_outside_does_not_settle() {
+    let name = Some("M31");
+    // A 10-degree target: the pointing 2 degrees off is inside its footprint,
+    // but the centre is outside the 1.12-degree field.
+    let large = sized(seed("M31"), 600.0, 600.0);
+    let frames = [header_pointed(name, M31_RA, M31_DEC + 2.0)];
+    let assessment = assess_target(&large, &frames);
+    assert_eq!(footprint(&assessment.evidence), Some((1.0, true)));
+    assert_eq!(coordinates_qualified(&assessment.evidence), Some(false));
+    assert!(!targets::settles_without_review(&assessment, &frames), "centre outside the field");
+
+    // A 30-arcminute target: the centre is inside the field, but the pointing
+    // 0.6 degrees off is outside its footprint.
+    let small = sized(seed("M31"), 30.0, 30.0);
+    let frames = [header_pointed(name, M31_RA, M31_DEC + 0.6)];
+    let assessment = assess_target(&small, &frames);
+    assert_eq!(coordinates_qualified(&assessment.evidence), Some(true));
+    assert_eq!(footprint(&assessment.evidence), Some((0.0, false)));
+    assert!(!targets::settles_without_review(&assessment, &frames), "pointing outside footprint");
+
+    // Control: both inside settles.
+    let frames = [header_pointed(name, M31_RA, M31_DEC + 0.1)];
+    let assessment = assess_target(&small, &frames);
+    assert!(targets::settles_without_review(&assessment, &frames));
+}
+
 #[test]
 fn pointing_inside_the_targets_footprint_on_every_frame_suggests() {
     let m31 = seed("M31");

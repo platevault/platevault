@@ -79,12 +79,21 @@ pub async fn member_basis(
         .collect())
 }
 
+/// Who confirms an association: a person, or a rule that found every
+/// condition met and keeps its evidence. A later person's choice replaces the
+/// rule's row; a rescan never does ([`crate::regroup::user_owned`]).
+pub enum Confirmer<'a> {
+    User,
+    Rule { rule: &'a str, evidence: &'a [EvidenceItem] },
+}
+
 pub async fn confirm_one(
     conn: &mut SqliteConnection,
     session: &Session,
     kind: AssociationKind,
     subject: Uuid,
     updated_at: &str,
+    by: &Confirmer<'_>,
 ) -> Result<Association> {
     let decision_revision = session.decision_revision + 1;
     let prior = load_association(conn, session.id, kind).await?;
@@ -105,16 +114,24 @@ pub async fn confirm_one(
             provenance: Provenance::Inferred { rule: "none-recorded".into() },
         }),
     };
-    let evidence = prior
-        .filter(|prior| prior.subject_id == Some(subject))
-        .map_or_default(|prior| prior.evidence);
+    let (evidence, provenance) = match by {
+        Confirmer::User => (
+            prior
+                .filter(|prior| prior.subject_id == Some(subject))
+                .map_or_default(|prior| prior.evidence),
+            Provenance::User,
+        ),
+        Confirmer::Rule { rule, evidence } => {
+            (evidence.to_vec(), Provenance::Inferred { rule: (*rule).into() })
+        }
+    };
     let association = Association {
         session_id: session.id,
         kind,
         subject_id: Some(subject),
         state: AssociationState::Confirmed,
         evidence,
-        provenance: Provenance::User,
+        provenance,
         observation_basis: member_basis(conn, session.id).await?,
         decision_revision,
         recorded,
