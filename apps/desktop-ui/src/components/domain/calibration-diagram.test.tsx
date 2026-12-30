@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { DIAGRAM_GROUPS, DIAGRAM_MIXED, DIAGRAM_ONE_GROUP, DIAGRAM_PANELS } from "@/app/catalogue/fixtures/calibration"
+import { formatNight } from "@/lib/format"
 import { m, say } from "@/lib/i18n"
 import { CalibrationDiagram } from "./calibration-diagram"
 import { NO_KIND_NAME } from "./calibration-model"
@@ -17,7 +18,9 @@ describe("CalibrationDiagram", () => {
   it("holds no control: names are links, No reads as a word, and each group and night is a heading", async () => {
     inRouter(<CalibrationDiagram groups={DIAGRAM_GROUPS} />)
     expect(await screen.findByRole("heading", { level: 3, name: "RedCat 51 / ASI2600MM" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { level: 4, name: /NIGHT_2026-09-18/ })).toBeInTheDocument()
+    const night = screen.getAllByRole("heading", { level: 4 }).find((h) => h.closest("[data-diagram-night]")?.getAttribute("data-diagram-night") === "NIGHT_2026-09-18")!
+    expect(night.textContent).toBe(formatNight("2026-09-18", true))
+    expect(night.textContent).not.toMatch(/NIGHT_/)
     expect(screen.getByText("GROUP_RedCat-51-ASI2600MM")).toBeInTheDocument()
     expect(screen.getByText(say(m, NO_KIND_NAME.bias))).toBeInTheDocument()
     expect(screen.queryAllByRole("button")).toEqual([])
@@ -44,7 +47,7 @@ describe("CalibrationDiagram", () => {
     inRouter(<CalibrationDiagram groups={DIAGRAM_MIXED} />)
     expect(await screen.findByText(m.calibration_diagram_mixed_darks())).toBeInTheDocument()
     expect(screen.queryByText("In the night folder")).not.toBeInTheDocument()
-    expect(screen.getByRole("heading", { level: 4, name: /NIGHT_2026-09-20-2/ })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 4, name: `${formatNight("2026-09-20", true)}#2` })).toBeInTheDocument()
   })
 
   it("marks a mosaic panel group", async () => {

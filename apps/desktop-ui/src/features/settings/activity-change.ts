@@ -78,6 +78,12 @@ function rowChanges(m: Messages, before: Json[], after: Json[]): string {
  */
 export function describeChange(m: Messages, before: string, after: string): string {
   const [was, now] = [parse(before), parse(after)]
+  // A snapshot that is itself a list of rows (application profiles) reads as the rows added, removed and changed.
+  const [listWas, listNow] = [rowsOf(was), rowsOf(now)]
+  if (listWas && listNow) {
+    const what = rowChanges(m, listWas, listNow)
+    if (what) return what
+  }
   if (!isObject(was) || !isObject(now)) return m.activity_change({ before, after })
   return [...new Set([...Object.keys(was), ...Object.keys(now)])]
     .filter((key) => !same(was[key], now[key]))
