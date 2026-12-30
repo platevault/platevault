@@ -22,6 +22,8 @@ export interface FrameCount {
   unusableExcluded: number
   userExcluded: number
   otherExcluded: number
+  /** Of `otherExcluded`, the lights left out only because a cancelled scan left their check pending (LIB-FR-19). */
+  awaitingVerification: number
 }
 
 /**
@@ -39,13 +41,17 @@ export function frameDecision(capture: ProjectCapture_Serialize, live: LiveQuali
 
 /** One session's count. `live` is undefined for a session whose Library read has not arrived. */
 export function frameCount(captures: readonly ProjectCapture_Serialize[], live: ((capture: ProjectCapture_Serialize) => LiveQuality) | undefined): FrameCount {
-  const count: FrameCount = { included: 0, total: captures.length, unusableExcluded: 0, userExcluded: 0, otherExcluded: 0 }
+  const count: FrameCount = { included: 0, total: captures.length, unusableExcluded: 0, userExcluded: 0, otherExcluded: 0, awaitingVerification: 0 }
   for (const c of captures) {
     const decision = frameDecision(c, live?.(c))
     if (decision === "included") count.included++
     else if (decision === "unusable") count.unusableExcluded++
     else if (decision === "user") count.userExcluded++
-    else count.otherExcluded++
+    else {
+      count.otherExcluded++
+      const quality = live?.(c)
+      if (quality && typeof quality === "object" && "verification_pending" in quality) count.awaitingVerification++
+    }
   }
   return count
 }

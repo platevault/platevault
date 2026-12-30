@@ -434,8 +434,11 @@ function HeldBody({ ctx }: { ctx: SectionContext }) {
     const id = (event.target as HTMLElement).closest<HTMLElement>("tr[data-row]")?.dataset.row
     if (id && id !== highlighted && placed.some((p) => p.sessionId === id)) setHighlighted(id)
   }
+  // A cancelled scan leaves its marks pending, and the build leaves those lights out (LIB-FR-19), so say why the counts fell.
+  const awaiting = heldRows(ctx).reduce((n, r) => n + r.count.awaitingVerification, 0)
   return (
     <>
+      {awaiting > 0 ? <Notice tone="info" title={ctx.m.project_frames_await_verification({ count: String(awaiting) })} /> : null}
       <SwitchField label={ctx.m.project_add_sky()} checked={ctx.sky} onChange={ctx.setSky} />
       {ctx.sky ? <PickerSky rows={placed} centre={null} selected={[]} highlighted={highlighted} onHighlight={setHighlighted} /> : null}
       {/* Row to footprint (VSEL-FR-07): a click opens the session, so hover or focus on a row marks its dot. */}

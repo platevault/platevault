@@ -24,6 +24,14 @@ describe("frameCount", () => {
     { name: "no live copy is never in", lights: [[EXPLICIT, null]], loaded: true, want: [0, 1, 0, 0, 1] },
     { name: "unloaded session keeps its stored count", lights: [[IN, "unusable"], [UNUSABLE, "usable"], [USER, "usable"]], loaded: false, want: [1, 3, 1, 1, 0] },
   ]
+  it("counts the lights a cancelled scan left pending, not other exclusions", () => {
+    const lights: [Inclusion, LiveQuality][] = [[IN, PENDING], [IN, PENDING], [IN, null], [EXPLICIT, PENDING], [USER, PENDING], [IN, "usable"]]
+    const captures = lights.map(([inclusion], i) => light(i, inclusion))
+    const got = frameCount(captures, (c) => lights[captures.indexOf(c)]![1])
+    expect(got.awaitingVerification).toBe(2)
+    expect(got.otherExcluded).toBe(3)
+  })
+
   it.each(cases)("$name", ({ lights, loaded, want }) => {
     const captures = lights.map(([inclusion], i) => light(i, inclusion))
     const live = loaded ? (c: ProjectCapture_Serialize) => lights[captures.indexOf(c)]![1] : undefined
