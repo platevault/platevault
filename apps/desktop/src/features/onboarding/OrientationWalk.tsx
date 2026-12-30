@@ -42,6 +42,7 @@ import {
   setWalkActive,
 } from './store';
 import { ORIENTATION_STOPS } from './orientationSteps';
+import { useModalOpen } from './useModalOpen';
 import type { OnboardingOrientationOutcome } from '@/bindings/index';
 
 /** The walk-event payload, sourced from the adapter so joyride stays confined. */
@@ -62,6 +63,9 @@ export function OrientationWalk() {
   const [setupCompleted] = usePreference('setupCompleted');
   const onboarding = useOnboardingState();
 
+  // A modal dialog or sheet owns focus and its own route: the walk neither
+  // starts, navigates nor shows while one is open, then resumes where it was.
+  const modalOpen = useModalOpen();
   const [active, setActive] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const finishedRef = useRef(false);
@@ -87,7 +91,7 @@ export function OrientationWalk() {
   // the Shell gate (_walkActive) stays open and OrientationWalk is not
   // unmounted between this effect and the next render that calls launch().
   useEffect(() => {
-    if (active) return;
+    if (active || modalOpen) return;
     if (!setupCompleted || !onboarding || isOnboardingSuppressed()) return;
     if (consumeOrientationReplay()) {
       // Replay path: _walkActive already true (set by requestOrientationReplay
@@ -98,14 +102,14 @@ export function OrientationWalk() {
       autoLaunchedRef.current = true;
       launch();
     }
-  }, [setupCompleted, onboarding, active, launch]);
+  }, [setupCompleted, onboarding, active, modalOpen, launch]);
 
   // Navigate to the current stop's real page (FR-002). Absent route = stay.
   useEffect(() => {
-    if (!active) return;
+    if (!active || modalOpen) return;
     const route = ORIENTATION_STOPS[stepIndex]?.route;
     if (route) void navigate({ to: route });
-  }, [active, stepIndex, navigate]);
+  }, [active, modalOpen, stepIndex, navigate]);
 
   const finish = useCallback((outcome: OnboardingOrientationOutcome) => {
     if (finishedRef.current) return;
@@ -148,7 +152,7 @@ export function OrientationWalk() {
     [finish],
   );
 
-  if (!active) return null;
+  if (!active || modalOpen) return null;
 
   const steps: OnboardingStep[] = ORIENTATION_STOPS.map((stop) => ({
     target: stop.target,
