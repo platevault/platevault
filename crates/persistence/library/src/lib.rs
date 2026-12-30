@@ -100,25 +100,9 @@ const SCHEMA: &str = schema_modules![
 pub const SCHEMA_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Test seam, read only in debug builds: with `PV_CATALOG_OPEN_PROBE=<dir>`
-/// set, every [`Catalog::open`] first writes `<dir>/catalog-open-<pid>`, so a
-/// test of another process can tell that it opened a catalog at all, by any
-/// path.
-pub const CATALOG_OPEN_PROBE_ENV: &str = "PV_CATALOG_OPEN_PROBE";
-
-fn record_open_for_probe() {
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let Some(dir) = std::env::var_os(CATALOG_OPEN_PROBE_ENV).filter(|dir| !dir.is_empty()) else {
-        return;
-    };
-    let path = Path::new(&dir).join(format!("catalog-open-{}", std::process::id()));
-    // Only a test sets the probe; an open it cannot record must not pass unseen.
-    if let Err(error) = std::fs::write(&path, "") {
-        panic!("cannot write the catalog open probe {}: {error}", path.display());
-    }
-}
+mod open_probe;
+use open_probe::record_open_for_probe;
+pub use open_probe::CATALOG_OPEN_PROBE_ENV;
 const MAX_PAGE: u32 = 1000;
 const HASH_BUFFER: usize = 1 << 20;
 
