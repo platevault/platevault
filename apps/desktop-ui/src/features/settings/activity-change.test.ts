@@ -25,6 +25,13 @@ describe("describeChange", () => {
     expect(describeChange(m, JSON.stringify({ cameras: [] }), JSON.stringify({ cameras: [{ id: "1" }, { id: "2" }] }))).toBe("Cameras: Added: 2 unnamed")
   })
 
+  it("names an added application profile instead of printing the JSON list", () => {
+    const after = JSON.stringify([{ id: "p1", name: "Siril", args: "[]", capability_evidence: '{"inputBehavior":"unknown"}' }])
+    const text = describeChange(m, "[]", after)
+    expect(text).toBe("Added: Siril")
+    expect(text).not.toMatch(/[{}[\]"]/)
+  })
+
   it("keeps a plain value as before → after", () => {
     expect(describeChange(m, '"old"', '"new"')).toBe('"old" → "new"')
   })

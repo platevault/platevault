@@ -13,7 +13,7 @@ import type { ApplyPreview_Serialize, NativePathWire, ProjectInputs_Serialize, P
 import { createQueryClient } from "@/api/query"
 import { AppRoot } from "@/app/root"
 import { setLocale } from "@/app/preferences"
-import { formatDate } from "@/lib/format"
+import { formatDate, formatNight } from "@/lib/format"
 import { m } from "@/lib/i18n"
 import { createShellRouter } from "@/routes"
 import { resetApplyRuns } from "./apply-run"
@@ -152,7 +152,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
   it("sends no write: every command it sends is a read", async () => {
     const { commands } = host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
     renderView()
-    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(formatNight("2026-09-18", true))).toBeInTheDocument()
     expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
     // The step assigns nothing (068 CAL-FR-02): no project, calibration or pix command carries a write verb (the app-update check is shell chrome).
     const writes = /(^|_)(apply|assign|reassign|unassign|pin|confirm|decline|hide|restore|trash|import|save|create|update|delete|remove|start|run|add|move|rename|dismiss|write|close|reopen|archive|resolve|accept|reject|replace|edit|adopt|keep|choose|pick)(_|$)/
@@ -165,7 +165,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
     const { sent } = host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
     renderView()
     expect(await screen.findByRole("heading", { name: m.calibrate_diagram_title() })).toBeInTheDocument()
-    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(formatNight("2026-09-18", true))).toBeInTheDocument()
     // The master is named by its capture date, not only its revision (068 CAL-FR-05).
     expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
     expect(screen.getByText(m.calibration_no_bias())).toBeInTheDocument()
@@ -175,7 +175,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
   it("reads a pinned master on an offline drive as Offline through intake, with no Retry", async () => {
     host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => ({ ...admission(), offline: ["dark"] }) })
     renderView()
-    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(formatNight("2026-09-18", true))).toBeInTheDocument()
     expect(await screen.findAllByText(m.status_offline())).toHaveLength(1)
     expect(screen.queryByText(m.calibration_pin_read_failed())).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: m.verb_retry() })).not.toBeInTheDocument()
@@ -184,7 +184,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
   it("reads a pinned master on an online drive as pinned, not Offline", async () => {
     host({ project_apply_preview: () => planned, project_inputs: () => withCapture(), pix_session_intake: () => admission() })
     renderView()
-    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(formatNight("2026-09-18", true))).toBeInTheDocument()
     expect(await screen.findByText(m.calibrate_master_dated({ date: formatDate("2026-09-16T21:00:00Z"), revision: 3 }))).toBeInTheDocument()
     expect(screen.queryByText(m.status_offline())).not.toBeInTheDocument()
   })
@@ -198,7 +198,7 @@ describe("Calibrate step", { timeout: TEST_MS }, () => {
       },
     })
     renderView()
-    expect(await screen.findByText("NIGHT_2026-09-18")).toBeInTheDocument()
+    expect(await screen.findByText(formatNight("2026-09-18", true))).toBeInTheDocument()
     expect(await screen.findAllByText(m.calibration_pin_read_failed())).toHaveLength(3)
     expect(screen.queryByText(m.calibration_choice_waiting())).not.toBeInTheDocument()
     expect(screen.queryByText(m.status_offline())).not.toBeInTheDocument()
