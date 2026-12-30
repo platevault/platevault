@@ -517,6 +517,44 @@ fn sized(mut candidate: TargetCandidate, major: f64, minor: f64) -> TargetCandid
 }
 
 #[test]
+fn an_object_string_names_a_target_by_whole_tokens_only() {
+    let m1 = seed("Crab Nebula");
+    assert_eq!(m1.designation, "M 1", "{m1:?}");
+    let m13 = seed("M13");
+    for object in ["M1", "m 1", "M1 mosaic panel 2", "Crab Nebula", "crab-nebula lum"] {
+        assert!(targets::object_names_candidate(&m1, object), "{object}");
+    }
+    // A short catalogue ID inside a longer one is no name.
+    for object in ["M13", "M 13 Hercules", "M100", "NGC 19520", "", "M"] {
+        assert!(!targets::object_names_candidate(&m1, object), "{object}");
+    }
+    assert!(targets::object_names_candidate(&m13, "M13 L"));
+    assert!(!targets::object_names_candidate(&m13, "M1 M3"));
+    let m33 = seed("M33");
+    assert!(targets::object_names_candidate(&m33, "M33"));
+    assert!(targets::object_names_candidate(&m33, "Triangulum Galaxy M 33"));
+    assert!(!targets::object_names_candidate(&m33, "IC 133"));
+}
+
+#[test]
+fn name_centre_and_pointing_together_settle_without_review() {
+    let m31 = seed("M31");
+    let at = Some((M31_RA, M31_DEC));
+    let settles = |frames: &[CaptureMetadata]| {
+        targets::settles_without_review(&assess_target(&m31, frames), frames)
+    };
+    assert!(settles(&[light(Some("M31 L"), at), light(Some("m 31"), at)]));
+    // Centre and pointing agree, the name does not: the user confirms.
+    assert!(!settles(&[light(Some("Wide field"), at)]));
+    assert!(!settles(&[light(Some("M32"), at)]));
+    assert!(!settles(&[light(None, at)]));
+    // One frame without the name, or pointing elsewhere, is enough to hold back.
+    assert!(!settles(&[light(Some("M31"), at), light(None, at)]));
+    assert!(!settles(&[light(Some("M31"), at), light(Some("M31"), Some((20.0, 30.0)))]));
+    assert!(!settles(&[]));
+}
+
+#[test]
 fn pointing_inside_the_targets_footprint_on_every_frame_suggests() {
     let m31 = seed("M31");
     let frames = [light(None, Some((M31_RA, M31_DEC))), header_pointed(Some("m 31"), 10.70, 41.25)];

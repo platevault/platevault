@@ -203,7 +203,42 @@ impl Library {
                 provenance,
             }])
             .await;
-        recorded.map(drop)
+        recorded?;
+        self.confirm_settled(detail, &assessments, &frames, saved).await
+    }
+
+    /// Confirm the one Target whose name, centre and pointing all agree with
+    /// the session's frames (owner ruling Q1, 2026-12-30), unless the session
+    /// already has a confirmed Target: a person's choice is never overridden.
+    /// A seed hit is recorded as a library Target first. Everything short of
+    /// the three-way match stays recorded as a suggestion or review for the user.
+    async fn confirm_settled(
+        &self,
+        detail: &SessionDetail,
+        assessments: &[crate::targets::TargetAssessment],
+        frames: &[platevault_model::CaptureMetadata],
+        saved: &[TargetCandidate],
+    ) -> Result<(), LibraryError> {
+        let held = detail.associations.iter().any(|association| {
+            association.kind == AssociationKind::Target
+                && association.state == AssociationState::Confirmed
+        });
+        let mut settled =
+            assessments.iter().filter(|a| crate::targets::settles_without_review(a, frames));
+        let (Some(only), None, false) = (settled.next(), settled.next(), held) else {
+            return Ok(());
+        };
+        let candidate = &only.candidate;
+        if !saved.iter().any(|target| target.id == candidate.id) {
+            self.catalog.record_seed_target(candidate).await?;
+        }
+        let session = self.catalog.session(detail.summary.session.id).await?.summary.session;
+        let expected = platevault_model::ExpectedSession {
+            session_id: session.id,
+            grouping_revision: session.grouping_revision,
+            decision_revision: session.decision_revision,
+        };
+        self.catalog.associate_target(&[expected], candidate.id).await.map(drop)
     }
 
     /// Hash the cross-location duplicate candidates of a scan whose walk finished

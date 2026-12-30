@@ -42,16 +42,27 @@ fn target_basis(detail: &SessionDetail) -> BTreeMap<Uuid, ObservationFingerprint
         .expect("the scan recorded a target assessment")
 }
 
+/// Frames whose `OBJECT` does not name the Target, so the pointing alone
+/// suggests it and nothing confirms.
 async fn scanned_library(
     temp: &tempfile::TempDir,
     roots: &[&str],
 ) -> (Arc<Library>, Vec<Location>, Vec<(std::path::PathBuf, String)>) {
+    scanned_library_of(temp, roots, "Wide field").await
+}
+
+async fn scanned_library_of(
+    temp: &tempfile::TempDir,
+    roots: &[&str],
+    object: &str,
+) -> (Arc<Library>, Vec<Location>, Vec<(std::path::PathBuf, String)>) {
+    let object = format!("'{object}'");
     let fields = [
         ("IMAGETYP", "'LIGHT'"),
         ("FILTER", "'Ha'"),
         ("EXPTIME", "300"),
         ("DATE-OBS", "'2026-09-18T22:00:00'"),
-        ("OBJECT", "'M31'"),
+        ("OBJECT", object.as_str()),
         ("RA", "10.684708"),
         ("DEC", "41.26875"),
         ("FOCALLEN", "1"),
@@ -428,4 +439,28 @@ async fn a_run_of_reads_probes_each_root_volume_once_and_again_after_a_swap() {
     read(assets[0].id).await.unwrap();
     assert_eq!(probe_count(), locations.len() + 1, "the registered volume's probe still holds");
     unchanged(&originals);
+}
+
+#[tokio::test]
+async fn name_centre_and_pointing_together_confirm_the_target_and_less_does_not() {
+    let session_target = |detail: &SessionDetail| {
+        detail
+            .associations
+            .iter()
+            .find(|association| association.kind == AssociationKind::Target)
+            .map(|association| association.state.clone())
+    };
+    for (object, want) in [
+        ("M31 L", AssociationState::Confirmed),
+        ("Wide field", AssociationState::Suggested),
+        ("M310", AssociationState::Suggested),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (library, locations, _) = scanned_library_of(&temp, &["captures"], object).await;
+        assert_eq!(scan_to_end(&library, locations[0].id).await.state, ScanState::Completed);
+        let id =
+            library.catalog.list_sessions(&SessionQuery::default()).await.unwrap()[0].session.id;
+        let detail = library.catalog.session(id).await.unwrap();
+        assert_eq!(session_target(&detail), Some(want), "{object}");
+    }
 }
