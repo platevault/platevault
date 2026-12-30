@@ -158,6 +158,34 @@ afterEach(() => {
   act(() => setLocale("en-GB"))
 })
 
+describe("Offering matching sessions to a Project with none", { timeout: TEST_MS }, () => {
+  const ready = { sessionId: S1, subjectId: "u", targetId: "t", rigId: "rig", basis: { groupingRevision: 1, calibrationGeneration: 1 }, blockers: [] } as unknown as ProjectInputs_Serialize["suggestions"][number]
+  const empty = (suggestions: ProjectInputs_Serialize["suggestions"]) => () => ({ ...INPUTS, desired: { ...INPUTS.desired, sessions: [] }, suggestions })
+
+  it("offers the ready matches in a notice and adds them in one click", async () => {
+    const user = userEvent.setup()
+    const { sent } = host({ project_inputs: empty([ready]), project_add_sessions: () => ({ ...INPUTS.desired, revision: 5 }) })
+    renderAt(`/projects/${P}`)
+    expect(await screen.findByText(m.project_offer_sessions())).toBeInTheDocument()
+    await user.click(screen.getAllByRole("button", { name: m.project_add_suggested({ count: 1 }) })[0]!)
+    await waitFor(() => expect(sent("project_add_sessions")).toHaveLength(1))
+  })
+
+  it("offers nothing when no match is ready", async () => {
+    host({ project_inputs: empty([{ ...ready, blockers: [{ blocker: "not_ready" }] } as unknown as typeof ready]) })
+    renderAt(`/projects/${P}`)
+    await screen.findAllByText(m.project_suggestions())
+    expect(screen.queryByText(m.project_offer_sessions())).toBeNull()
+  })
+
+  it("offers nothing once the Project holds a session", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, suggestions: [ready] }) })
+    renderAt(`/projects/${P}`)
+    await screen.findAllByText(m.project_suggestions())
+    expect(screen.queryByText(m.project_offer_sessions())).toBeNull()
+  })
+})
+
 describe("Projects list", { timeout: TEST_MS }, () => {
   it("shows the pending next step and count", async () => {
     host({ project_rows: () => [{ ...summary(), work: { pendingChanges: 3, next: { kind: "apply_changes", changes: 3 } } }] })

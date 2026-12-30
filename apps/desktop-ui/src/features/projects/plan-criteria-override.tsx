@@ -7,7 +7,7 @@
  * following the library.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { DARKNESS_LEVELS, library, PLAN_CRITERIA_LIMITS as LIMITS, type PlanCriteriaOverride, type PlanCriteriaValues, type PlanMoonCurve, type ProjectPlanCriteria } from "@/api/ipc"
 import { libraryKey, libraryQuery } from "@/api/query"
 import { useMessages } from "@/app/preferences"
@@ -28,6 +28,12 @@ interface Row {
   id: Scalar | Band
 }
 const isBand = (id: Row["id"]): id is Band => (MOON_BANDS as readonly string[]).includes(id)
+/** The unit shown beside a number, so "30" reads as "30 °" on screen as well as to a screen reader. */
+const withUnit = (field: ReactNode, unit: string) => (
+  <>
+    {field} <span aria-hidden="true">{unit}</span>
+  </>
+)
 const nameOf = (m: Messages, id: Scalar): string => ({ minAltitudeDeg: m.criteria_min_altitude(), darkness: m.criteria_darkness(), minDurationMinutes: m.criteria_min_duration() })[id]
 
 /** The override a draft saves: only what departs from the library's value, or what is overridden already, stays an override. */
@@ -127,12 +133,12 @@ function CriteriaForm({ read, locked, carry, goalChannels }: { read: ProjectPlan
       static: true,
       header: m.ds_value_column(),
       cell: (r) => {
-        if (locked) return isBand(r.id) ? String(values.moon[r.id].distanceDeg) : r.id === "darkness" ? darkness[values.darkness] : String(values[r.id])
-        if (r.id === "minAltitudeDeg") return <NumberField hideLabel label={nameOf(m, r.id)} min={LIMITS.altitudeMinDeg} max={LIMITS.altitudeMaxDeg} step={1} value={num(draft.minAltitudeDeg)} onChange={(v) => setDraft({ ...draft, minAltitudeDeg: v ?? Number.NaN })} />
+        if (locked) return isBand(r.id) ? `${values.moon[r.id].distanceDeg} ${m.criteria_unit_degrees()}` : r.id === "darkness" ? darkness[values.darkness] : r.id === "minAltitudeDeg" ? `${values.minAltitudeDeg} ${m.criteria_unit_degrees()}` : `${values.minDurationMinutes} ${m.criteria_unit_minutes()}`
+        if (r.id === "minAltitudeDeg") return withUnit(<NumberField hideLabel label={nameOf(m, r.id)} unit={m.criteria_unit_degrees()} min={LIMITS.altitudeMinDeg} max={LIMITS.altitudeMaxDeg} step={1} value={num(draft.minAltitudeDeg)} onChange={(v) => setDraft({ ...draft, minAltitudeDeg: v ?? Number.NaN })} />, m.criteria_unit_degrees())
         if (r.id === "darkness") return <SelectField hideLabel label={nameOf(m, r.id)} value={draft.darkness} options={DARKNESS_LEVELS.map((value) => ({ value, label: darkness[value] }))} onChange={(next) => setDraft({ ...draft, darkness: next })} />
-        if (r.id === "minDurationMinutes") return <NumberField hideLabel label={nameOf(m, r.id)} unit={m.criteria_unit_minutes()} min={LIMITS.minutesMin} max={LIMITS.minutesMax} step={5} value={num(draft.minDurationMinutes)} onChange={(v) => setDraft({ ...draft, minDurationMinutes: v ?? Number.NaN })} />
+        if (r.id === "minDurationMinutes") return withUnit(<NumberField hideLabel label={nameOf(m, r.id)} unit={m.criteria_unit_minutes()} min={LIMITS.minutesMin} max={LIMITS.minutesMax} step={5} value={num(draft.minDurationMinutes)} onChange={(v) => setDraft({ ...draft, minDurationMinutes: v ?? Number.NaN })} />, m.criteria_unit_minutes())
         const band = r.id
-        return <NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_separation() })} unit={m.criteria_unit_degrees()} min={DISTANCE.min} max={DISTANCE.max} step={1} value={num(draft.moon[band].distanceDeg)} onChange={(v) => curve(band, { distanceDeg: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).distanceDeg} />
+        return withUnit(<NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_separation() })} unit={m.criteria_unit_degrees()} min={DISTANCE.min} max={DISTANCE.max} step={1} value={num(draft.moon[band].distanceDeg)} onChange={(v) => curve(band, { distanceDeg: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).distanceDeg} />, m.criteria_unit_degrees())
       },
     },
     {
@@ -142,8 +148,8 @@ function CriteriaForm({ read, locked, carry, goalChannels }: { read: ProjectPlan
       cell: (r) => {
         if (!isBand(r.id)) return null
         const band = r.id
-        if (locked) return String(values.moon[band].widthDays)
-        return <NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_width() })} min={WIDTH.min} max={WIDTH.max} step={0.5} value={num(draft.moon[band].widthDays)} onChange={(v) => curve(band, { widthDays: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).widthDays} />
+        if (locked) return `${values.moon[band].widthDays} ${m.tonight_curve_days_unit()}`
+        return withUnit(<NumberField hideLabel label={m.moon_limits_cell({ band, field: m.tonight_curve_width() })} unit={m.tonight_curve_days_unit()} min={WIDTH.min} max={WIDTH.max} step={0.5} value={num(draft.moon[band].widthDays)} onChange={(v) => curve(band, { widthDays: v ?? Number.NaN })} invalid={curveInvalid(draft.moon[band]).widthDays} />, m.tonight_curve_days_unit())
       },
     },
     {
