@@ -571,3 +571,6 @@ mod part_02;
 
 #[path = "project_apply/part_03.rs"]
 mod part_03;
+
+#[path = "project_apply/part_04.rs"]
+mod part_04;

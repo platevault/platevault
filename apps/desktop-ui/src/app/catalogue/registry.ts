@@ -252,6 +252,7 @@ export const CATALOGUE: CatalogueEntry[] = [
       "NoteMarker",
       "LiveAnnouncer",
       "OperationLine",
+      "ProgressStatus",
     ],
     Entry: PrimitivesCatalogue,
   },
