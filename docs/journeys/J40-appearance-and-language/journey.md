@@ -91,7 +91,7 @@ The user chooses how PlateVault looks and reads: they set its appearance mode, c
 ### S9 — Turn single-key shortcuts off {#S9}
 
 - **Do:** Switch back to English (UK). In Keyboard, turn **Single-key shortcuts** off.
-- **Expect:** The switch reads off, and its ⓘ tip reads "?, /, [ and G sequences. ⌘K and Ctrl+K always work." (J42 owns what each shortcut does.)
+- **Expect:** The switch reads off, and its ⓘ tip reads "Single keys such as G act as shortcuts outside fields." (J42 owns what each shortcut does.)
 - **Trace:** appearance-page.tsx (Keyboard section) · J42 · 063 FR-042
 
 ### S10 — Restart and find the choices kept {#S10}
