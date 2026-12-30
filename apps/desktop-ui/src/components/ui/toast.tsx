@@ -45,6 +45,9 @@ function ToastList() {
       key={toast.id}
       toast={toast}
       data-slot="toast"
+      // Base UI defaults to role=dialog aria-modal=false; a toast is a message, not a dialog (its Undo is a plain button).
+      role="status"
+      aria-modal={undefined}
       className="flex items-start gap-2 rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none focus-visible:ring-2 focus-visible:ring-ring data-ending-style:opacity-0 data-limited:hidden data-starting-style:translate-y-2 data-starting-style:opacity-0 motion-safe:transition-[opacity,translate] motion-safe:duration-150"
     >
       <ToastPrimitive.Content className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
