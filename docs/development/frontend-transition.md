@@ -1,12 +1,12 @@
 # Frontend transition and recovery
 
-## Temporary production frontend
+## Production frontend
 
-The production rebuild lives in the frontend-only workspace `apps/desktop-ui`, package `@platevault/desktop-ui`. It keeps the approved v5 React, Tailwind v4, base-nova/Base UI, and DTCG stack separate from `apps/desktop`. The legacy app's Vite config, scripts, runtime default, and test gates stay unchanged. This is a temporary location, not a finished product shell.
+The production rebuild lives in the frontend-only workspace `apps/desktop-ui`, package `@platevault/desktop-ui`. It keeps the approved v5 React, Tailwind v4, base-nova/Base UI, and DTCG stack separate from `apps/desktop`. The legacy app's Vite config, scripts, runtime default, and test gates stay unchanged. Until the cutover it is not a finished product shell.
 
-[ADR 0013](../adr/0013-drop-legacy-app.md) fixes the drop order and the layout. It is proposed until the owner confirms the layout. The ADR's default keeps `apps/desktop-ui` and deletes `apps/desktop/src` only. The promotion below applies only if the owner picks the alternative layout, and then it happens after the release candidate, not at the switch.
+[ADR 0013](../adr/0013-drop-legacy-app.md) fixes the drop order and the layout. The owner confirmed the layout on 2026-12-30: `apps/desktop-ui` stays and only `apps/desktop/src` is deleted.
 
-At the `astro-plan-qnv6v` cutover, promote the replacement from `apps/desktop-ui/src` to `apps/desktop/src`. The cutover changes the default runtime, build, and validation selection. It also removes the temporary package. Until that change lands, legacy desktop commands and runtime remain unchanged. The initial `src/` entry exists only to compile and exercise the configuration; it is not an accepted product shell.
+At the `astro-plan-qnv6v` cutover, the replacement stays in `apps/desktop-ui/src` (ADR 0013); it is not promoted to `apps/desktop/src`. The cutover changes the default runtime, build, and validation selection. It also removes the legacy default and its selection. Until that change lands, legacy desktop commands and runtime remain unchanged. The initial `src/` entry exists only to compile and exercise the configuration; it is not an accepted product shell.
 
 The bootstrap manifest owner maintains the `apps/desktop-ui` manifest and its root `pnpm-lock.yaml` importer. Request additional direct dependencies or version changes from that owner. Include the package, requested range, consumer, and reason. Feature workers do not edit the manifest or lockfile. The owner checks each request against existing workspace and prototype dependencies. The owner publishes any lockfile update the request needs.
 
