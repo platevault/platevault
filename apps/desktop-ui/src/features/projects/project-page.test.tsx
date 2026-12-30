@@ -1252,6 +1252,20 @@ describe("Sessions step frame counts", { timeout: TEST_MS }, () => {
     expect(cell("1 / 2")).toBe("1 / 2")
   })
 
+  it("tells the user how many frames await verification after a cancelled scan", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([included, included]) } }), library_session: () => detail(S1, { a0: { verification_pending: { previous: "unusable" } }, a1: { verification_pending: { previous: "unusable" } } }) })
+    renderAt(`/projects/${P}`)
+    const title = await screen.findByText(m.project_frames_await_verification({ count: "2" }))
+    expect(title.closest('[role="status"]')).not.toBeNull()
+  })
+
+  it("shows no verification notice when nothing is pending", async () => {
+    host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([included]) } }), library_session: () => detail(S1, { a0: "usable" }) })
+    renderAt(`/projects/${P}`)
+    await screen.findByText("1 / 1")
+    expect(screen.queryByText(/await verification|awaits verification/)).toBeNull()
+  })
+
   it("keeps an explicitly included light out of the Unusable count", async () => {
     host({ project_inputs: () => ({ ...INPUTS, desired: { ...INPUTS.desired, captures: held([{ state: "included", basis: "explicit" }]) } }), library_session: () => detail(S1, { a0: "unusable" }) })
     renderAt(`/projects/${P}`)
