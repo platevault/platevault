@@ -45,7 +45,7 @@ Done means:
 - **Expect:** Home opens. **?** opens the Keyboard shortcuts dialog with a Single-key shortcuts switch. Its list includes:
   - ⌘K, ?, /, [, ⇧F10, ↑ ↓, Home and End, Page Up and Page Down, ↩ (Enter) and Esc.
   - Space, listed as "Select or clear the focused row", which works only while single-key shortcuts are on.
-  - A G sequence for each source-list item: G H Home, G P Projects, G T Targets, G S Sessions, G C Calibration, G A Activity and G , Settings.
+  - A go-to sequence for each source-list item, ⌘G then the key: ⌘G H Home, ⌘G P Projects, ⌘G T Targets, ⌘G S Sessions, ⌘G C Calibration, ⌘G A Activity and ⌘G , Settings.
 
   **Esc** closes the dialog, and focus returns to where it was before **?**.
 - **Expect (negative):** The list has no go-to entry for Plan or Storage.
@@ -53,9 +53,9 @@ Done means:
 
 ### S2 — Move around with go-to keys, the sidebar toggle and Back {#S2}
 
-- **Do:** Press **G** then **P**, then **G** then **S**. Press **[** twice. Press Tab until the toolbar's Back control has focus, press Enter, then Tab to Forward and press Enter.
+- **Do:** Press **⌘G** then **P**, then **⌘G** then **S**. Press **[** twice. Press Tab until the toolbar's Back control has focus, press Enter, then Tab to Forward and press Enter.
 - **Expect:**
-  - **G P** opens Projects, and **G S** opens Sessions. The source list marks the current item each time.
+  - **⌘G P** opens Projects, and **⌘G S** opens Sessions. The source list marks the current item each time.
   - The first **[** collapses the sidebar, and the second expands it.
   - Back returns to Projects, and Forward returns to Sessions. Each control is named Back or Forward when it has focus.
 - **Expect (negative):** None of these keys changes a catalog record.
@@ -63,11 +63,11 @@ Done means:
 
 ### S3 — Search a list with the keyboard {#S3}
 
-- **Do:** On Sessions, press **/**. Type `gp`, then press **Esc**. Type `Sep`, Tab to the field's clear (×) button and press Enter.
+- **Do:** On Sessions, press **/**. Type `gp`, then press **Esc**. Type `28`, Tab to the field's clear (×) button and press Enter.
 - **Expect:**
   - **/** puts focus in the Sessions search field.
   - `gp` appears in the field and filters the list. **Esc** empties the field, and focus stays in it.
-  - `Sep` filters the list to the September sessions. The × button empties the field, focus returns to the field, and every session is listed again.
+  - `gp` shows `No session matches “gp”`. `28` filters the list to the one session titled `28 Sep · Ha · 300 s`. (`Ha` lists all five sessions; the month name `Sep` matches none, so the journey does not use it.) The × button empties the field, focus returns to the field, and every session is listed again.
 - **Expect (negative):** Typing `g` then `p` in the field does not open Projects, and no other shortcut fires while the field has focus.
 - **Trace:** src/components/app/clearable-input.tsx · HARNESS-V5-FEEDBACK-R1.md §Copy rules "Every text field that filters or searches gets a clear (×) button" · messages shortcuts_description · FR-042, FR-042-AC-02 (no shortcut fires while a text field has focus)
 
@@ -85,7 +85,7 @@ Done means:
 
 ### S4 — Act on a row with Enter and its menu {#S4}
 
-- **Do:** Press **G H**. Tab to the table of Home's Open work section, then press ↓ to the `NGC 7000 HOO` row unless it is the first row. Press **⇧F10**, read the menu, then press **Esc**. Press Enter.
+- **Do:** Press **⌘G H**. Tab to the table of Home's Open work section, then press ↓ to the `NGC 7000 HOO` row unless it is the first row. Press **⇧F10**, read the menu, then press **Esc**. Press Enter.
 - **Expect:** Tab lands on the table's current row, and the table takes one Tab stop. **⇧F10** opens the row's context menu, named after the row. Arrow keys move through its items. **Esc** closes it, and focus is back on the row. Enter on the row opens the `NGC 7000 HOO` Project page.
 - **Expect (negative):** Opening and closing the menu runs none of its items.
 - **Trace:** src/components/app/row-menu.tsx openMenuFromKeyboard · HARNESS-V5-FEEDBACK-R1.md §Round 5 "Home rows open the Project page", "Click a result to act" · HARNESS-V5-FEEDBACK-R1.md §Shell and navigation 4 context-menu helpers · PRJ-FR-17 · FR-031, FR-037, FR-042 · D-W121, D-W164 · astro-plan-ocyuc.5
@@ -106,7 +106,7 @@ Done means:
 
 ### S7 — Cancel running work from the status bar {#S7}
 
-- **Do:** Press **G ,**. Move to Locations and Tab to the locations table, then press ↓ to the `Astro-T7 captures` row unless it is the first row. Tab to the row's **Rescan** action and press Enter. While it runs, Tab to the running work in the status bar, Tab to its Cancel and press Enter.
+- **Do:** Press **⌘G ,**. Move to Locations and Tab to the locations table, then press ↓ to the `Astro-T7 captures` row unless it is the first row. Tab to the row's **Rescan** action and press Enter. While it runs, Tab to the running work in the status bar, Tab to its Cancel and press Enter.
 - **Expect:**
   - The rescan shows as running work in the middle of the status bar.
   - Cancel becomes visible when the item has keyboard focus.
@@ -169,7 +169,7 @@ Done means:
 - **Do:** Tab to the **Project** menu button in the Project header and press Enter. Move to **Wrap up…** with the arrow keys and press Enter. Read the dialog, then press Escape.
 - **Expect:**
   - The Project menu lists Edit…, Duplicate… and Wrap up…. Wrap up… opens a dialog titled "Wrap up", and focus moves into it.
-  - The dialog opens on Clean up, and its step indicator reads Clean up, Move to Trash and Finish, in that order. Because the View is not applied, Proceed is disabled and names the pending change.
+  - The dialog opens on Clean up, and its step indicator reads Clean up, Move to Trash and Finish, in that order. Pending changes are a diff against the installed View, so a never-applied View has none: Proceed is enabled, and the Clean up step reads 0 entries.
   - Escape closes the dialog and focus returns to the Project menu button.
   - The Project remains open. Its sessions, View and Output are unchanged.
 - **Expect (negative):** Reading the dialog runs no custody step, records no Wrap up step and closes no Project.

@@ -160,7 +160,7 @@ moves or trashes no source file.
 
 ### S11a — Cull with hotkeys {#S11a}
 
-- **Do:** Open the Ready 28 Sep session and reopen its Review step. In the table make F1 current and press **X**. Press **⌥3**, then **⌥1**. Make F1 current again. Turn auto-advance off and press **P**, then **Shift+P**. Turn auto-advance back on.
+- **Do:** Use a Project whose View is applied, so it has an installed View to diff against (a Project with no applied View reports no pending changes). Open the Ready 28 Sep session and reopen its Review step. In the table make F1 current and press **X**. Press **⌥3**, then **⌥1**. Make F1 current again. Turn auto-advance off and press **P**, then **Shift+P**. Turn auto-advance back on.
 - **Expect:** **X** applies at once: F1 reads "Rejected · Library", and F2 becomes current. Project `NGC 7000 HOO` shows one pending removal labelled with the Library rejection as its source; its View is unchanged until Apply. **⌥3** lists F1 only, because 28 Sep has no other rejected frame, and **⌥1** lists every frame of the session. With auto-advance off, **P** makes F1 Picked again, F1 stays current, and the Project's pending removal for F1 clears. **Shift+P** keeps F1 Picked and makes F2 current.
 - **Expect (negative):** No single-frame P, X or U mark asks for confirmation. F1's file stays on disk and nothing goes to the OS Trash. The Project's View does not change before Apply.
 - **Trace:** PIX-FR-13 (primary), PIX-FR-14, PIX-FR-18 · PIX-AC-12 · LIB-FR-20 · VSEL-FR-12, VSEL-FR-15 · D-W78, D-W79, D-W100

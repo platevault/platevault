@@ -94,10 +94,10 @@ running, and the notifications history. Done means:
 
 ### S5 — Take a drive offline and reconnect it {#S5}
 
-- **Do:** Eject `Cold-1`. Read the status bar, then choose the ⚠ counter and open `Settings › Locations · 1` from its menu. Then mount `Cold-1` again.
+- **Do:** Eject `Cold-1`. Read the status bar, then choose the ⚠ counter and open `Locations · 1` from its menu. Then mount `Cold-1` again.
 - **Expect:** After the eject:
   - The left of the bar reads `2 of 3 online` and ⚠ reads 4.
-  - The ⚠ menu adds `Settings › Locations · 1`.
+  - The ⚠ menu adds `Locations · 1`.
   - It opens Settings › Locations filtered to the `Cold-1 captures` row, which reads Offline.
 
   After mounting, the bar reads `3 of 3 online` and ⚠ reads 3, and the row no longer shows the issue, with no action from the user.
