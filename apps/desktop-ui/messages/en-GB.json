@@ -6148,7 +6148,6 @@
   "apply_refused_developer_mode": "Symlinks need Developer Mode on Windows",
   "apply_refused_locked": "The Project is closed",
   "apply_blocker_no_view_folder": "Choose a Results folder first",
-  "apply_choose_results_folder": "Choose folder",
   "apply_refused_no_inputs": "Add a session first",
   "apply_refused_nothing": "Nothing to apply",
   "apply_refused_offline": [

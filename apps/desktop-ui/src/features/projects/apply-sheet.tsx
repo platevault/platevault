@@ -394,7 +394,7 @@ function useChooseResultsFolder(projectId: string, needed: boolean): Action | nu
   if (!desired) return null
   return {
     id: "apply-choose-results-folder",
-    label: m.apply_choose_results_folder(),
+    label: m.import_choose_folder_title(),
     opensDialog: true,
     run: async () => {
       const picked = await library.libraryPickFolder()

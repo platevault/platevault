@@ -163,7 +163,7 @@ describe("Apply sheet", () => {
         <ApplySheet header={HEADER} onClose={() => undefined} />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole("button", { name: m.apply_choose_results_folder() }))
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.import_choose_folder_title()}`) }))
     await waitFor(() => expect(calls.find((c) => c.command === "project_set_view_settings")).toBeDefined())
     expect(calls.find((c) => c.command === "project_set_view_settings")?.args).toMatchObject({ projectId: PROJECT, expectedRevision: 4, settings: { mode: "symlinks", parent: chosen } })
   })
@@ -182,7 +182,7 @@ describe("Apply sheet", () => {
         <ApplySheet header={HEADER} onClose={() => undefined} />
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole("button", { name: m.apply_choose_results_folder() }))
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${m.import_choose_folder_title()}`) }))
     await waitFor(() => expect(calls).toContain("library_pick_folder"))
     expect(calls).not.toContain("project_set_view_settings")
   })
