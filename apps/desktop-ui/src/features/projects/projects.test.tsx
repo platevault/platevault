@@ -146,6 +146,46 @@ describe("Apply sheet", () => {
     expect(screen.getByText(m.apply_blocker_original_offline({ path: "/Volumes/T7/a.fits" }))).toBeInTheDocument()
     expect(screen.getByText(m.view_review_previous_first())).toBeInTheDocument()
   })
+
+  it("offers Choose folder… in the no-folder blocker row and saves the chosen Results folder", async () => {
+    const calls: { command: string; args: unknown }[] = []
+    const chosen = path("/Volumes/Results")
+    mockIPC((command, args) => {
+      calls.push({ command, args })
+      if (command === "project_apply_preview") return preview({ blockers: [{ blocker: "no_processing_location" }] })
+      if (command === "project_inputs") return inputsAt(4)
+      if (command === "library_pick_folder") return chosen
+      if (command === "project_set_view_settings") return inputsAt(5).desired
+      return null
+    })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ApplySheet header={HEADER} onClose={() => undefined} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole("button", { name: m.apply_choose_results_folder() }))
+    await waitFor(() => expect(calls.find((c) => c.command === "project_set_view_settings")).toBeDefined())
+    expect(calls.find((c) => c.command === "project_set_view_settings")?.args).toMatchObject({ projectId: PROJECT, expectedRevision: 4, settings: { mode: "symlinks", parent: chosen } })
+  })
+
+  it("saves nothing when the folder chooser is cancelled", async () => {
+    const calls: string[] = []
+    mockIPC((command) => {
+      calls.push(command)
+      if (command === "project_apply_preview") return preview({ blockers: [{ blocker: "no_processing_location" }] })
+      if (command === "project_inputs") return inputsAt(4)
+      if (command === "library_pick_folder") return null
+      return null
+    })
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <ApplySheet header={HEADER} onClose={() => undefined} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole("button", { name: m.apply_choose_results_folder() }))
+    await waitFor(() => expect(calls).toContain("library_pick_folder"))
+    expect(calls).not.toContain("project_set_view_settings")
+  })
 })
 
 describe("Apply run", () => {
