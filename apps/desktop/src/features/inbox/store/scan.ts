@@ -23,6 +23,20 @@ export interface RescanRoot {
 }
 
 /**
+ * Rescan targets from the registered-root list: every active root, whatever
+ * its category. Setup and the per-row Settings Rescan scan every kind, and
+ * Settings adds new roots as `raw`, so an inbox-only filter skipped them
+ * (bd astro_plan-kzjbe).
+ */
+export function activeRescanRoots(
+  roots: Array<{ id: string; path: string; active: boolean }>,
+): RescanRoot[] {
+  return roots
+    .filter((r) => r.active)
+    .map((r) => ({ rootId: r.id, rootAbsolutePath: r.path }));
+}
+
+/**
  * Merge registered inbox roots with any root already surfaced via the
  * current item list, deduped by rootId (registered roots take precedence).
  *
