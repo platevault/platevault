@@ -43,7 +43,6 @@ async fn a_full_disk_fails_planning_writes_with_nothing_persisted() {
     let catalog = Catalog::open(&path).await.unwrap();
     let target = catalog.save_target(&candidate(), None).await.unwrap();
     let site = catalog.save_site(None, None, &site_input("Backyard".into())).await.unwrap().site;
-    catalog.set_default_site(Some(site.id), 0).await.unwrap();
     let write = SubscriptionWrite {
         target_id: target.candidate.id,
         site_id: site.id,
@@ -149,7 +148,6 @@ async fn the_calendar_reads_its_default_site_and_plans_from_one_snapshot() {
     let night = date!(2026 - 10 - 24);
     let a = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
     let b = catalog.save_site(None, None, &site_input("B".into())).await.unwrap().site;
-    catalog.set_default_site(Some(a.id), 0).await.unwrap();
     let target = catalog.save_target(&candidate(), None).await.unwrap().candidate.id;
 
     let mut conn = catalog.reader().await.unwrap();
@@ -199,8 +197,7 @@ async fn the_calendar_skips_the_plan_reads_without_a_site() {
     let mut conn = catalog.reader().await.unwrap();
     let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
     assert!(read.site.is_none() && read.planning.is_none());
-    let site = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
-    catalog.set_default_site(Some(site.id), 0).await.unwrap();
+    catalog.save_site(None, None, &site_input("A".into())).await.unwrap();
     let read = calendar_inputs_in(&mut conn, night, night, || async {}).await.unwrap();
     let library = crate::plan_criteria::read_library(&mut conn).await.unwrap();
     assert_eq!(read.planning.unwrap().moon_avoidance, library.criteria.moon);
@@ -215,12 +212,13 @@ async fn the_calendar_skips_the_plan_reads_without_a_site() {
 async fn the_site_list_and_default_site_come_from_one_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
-    catalog.save_site(None, None, &site_input("Backyard".into())).await.unwrap();
+    let backyard =
+        catalog.save_site(None, None, &site_input("Backyard".into())).await.unwrap().site;
 
     let mut conn = catalog.reader().await.unwrap();
     let listed = read_sites(&mut conn, || async {
         let site = catalog.save_site(None, None, &site_input("Field".into())).await.unwrap().site;
-        catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        catalog.set_default_site(Some(site.id), 1).await.unwrap();
     })
     .await
     .unwrap();
@@ -231,7 +229,24 @@ async fn the_site_list_and_default_site_come_from_one_snapshot() {
     );
     assert_eq!(
         (listed.sites.len(), listed.default_site_id, listed.settings_revision),
-        (1, None, 0)
+        (1, Some(backyard.id), 1)
     );
+    catalog.close().await.unwrap();
+}
+
+/// The first saved site becomes the default in the same write; a later site
+/// does not displace it, and removing the default leaves the last site default.
+#[tokio::test]
+async fn the_first_saved_site_becomes_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).await.unwrap();
+    let a = catalog.save_site(None, None, &site_input("A".into())).await.unwrap().site;
+    let listed = catalog.list_sites().await.unwrap();
+    assert_eq!((listed.default_site_id, listed.settings_revision), (Some(a.id), 1));
+    let b = catalog.save_site(None, None, &site_input("B".into())).await.unwrap().site;
+    let listed = catalog.list_sites().await.unwrap();
+    assert_eq!((listed.default_site_id, listed.settings_revision), (Some(a.id), 1));
+    let removed = catalog.remove_site(a.id, a.revision, 1, Some(b.id)).await.unwrap();
+    assert_eq!(removed.settings.default_site_id, Some(b.id));
     catalog.close().await.unwrap();
 }

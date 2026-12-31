@@ -293,6 +293,11 @@ async fn no_site_returns_reason() {
         assert_eq!((tonight.site, tonight.time_zone, tonight.night), (None, None, None));
         assert_eq!((tonight.moon, tonight.darkness), (None, None));
         site(&library, name).await;
+        // The first saved site becomes the default, so clear it to leave a
+        // saved site that is not the default.
+        let settings = library.catalog().list_sites().await.unwrap();
+        assert!(settings.default_site_id.is_some(), "the first site is the default");
+        library.set_default_site(None, settings.settings_revision).await.unwrap();
     }
     let wire = serde_json::to_value(library.tonight(&query()).await.unwrap()).unwrap();
     assert_eq!(wire["unavailableReason"], "no_site");

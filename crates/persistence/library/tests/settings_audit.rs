@@ -176,7 +176,7 @@ async fn every_settings_save_command_writes_exactly_one_edit() {
         catalog.save_site(None, None, &site("Backyard"))
     )
     .site;
-    saves_one!(db, seen, "planning_site_save", catalog.set_default_site(Some(backyard.id), 0));
+    saves_one!(db, seen, "planning_site_save", catalog.set_default_site(None, 1));
     let library = catalog.library_plan_criteria().await.unwrap();
     let mut values = PlanCriteriaValues::SEED;
     values.min_altitude_deg = 42.0;
