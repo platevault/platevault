@@ -4,10 +4,10 @@
   "version": "0.6.0",
   "identifier": "dev.astro-plan.astro-library-manager",
   "build": {
-    "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "pnpm --filter @astro-plan/desktop dev",
-    "beforeBuildCommand": "pnpm --filter @astro-plan/desktop build"
+    "frontendDist": "../../desktop-ui/dist",
+    "devUrl": "http://127.0.0.1:5180",
+    "beforeDevCommand": "pnpm --filter @platevault/desktop-ui dev",
+    "beforeBuildCommand": "pnpm --filter @platevault/desktop-ui build"
   },
   "app": {
     "windows": [
@@ -43,10 +43,6 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": "all",
-    "resources": {
-      "../src/assets/fonts/LICENSE.txt": "licenses/Inter-OFL.txt",
-      "../src/assets/fonts/FONTS.md": "licenses/Inter-NOTICE.md"
-    },
     "windows": {
       "nsis": {
         "installerHooks": "installer/nsis-hooks.nsh"
