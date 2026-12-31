@@ -22,6 +22,16 @@ mod common;
 #[path = "library_rebuild_journeys/sessions_inventory_targets.rs"]
 mod sessions_inventory_targets;
 
+// Slice B3a (jpak2.4): intake and plan review journeys, one file per slice so
+// sibling slices do not collide. Unix only: they use the `#[cfg(unix)]` path
+// helpers in `common::library`.
+#[cfg(unix)]
+#[path = "library_rebuild/intake.rs"]
+mod intake;
+#[cfg(unix)]
+#[path = "library_rebuild/plan_review.rs"]
+mod plan_review;
+
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
