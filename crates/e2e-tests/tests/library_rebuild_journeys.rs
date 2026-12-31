@@ -99,6 +99,282 @@ async fn axe(app: &E2eApp) -> Result<Vec<Value>> {
     Ok(app.driver.execute_async(script, vec![]).await?.convert()?)
 }
 
+/// Poll a boolean JS snippet in the page until it returns `true`; the failure names `what`.
+async fn wait_js(app: &E2eApp, js: &str, what: &str) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        if app.driver.execute(js, vec![]).await?.convert::<bool>().unwrap_or(false) {
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            bail!("{what}: never happened; the page shows: {}", body_text(app).await?);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Every top-level route of the rebuilt app (`apps/desktop-ui/src/routes.tsx`) with the path it
+/// must settle on: bare `/settings` redirects to its first section.
+const ROUTES: &[(&str, &str)] = &[
+    ("/", "/"),
+    ("/sessions", "/sessions"),
+    ("/projects", "/projects"),
+    ("/targets", "/targets"),
+    ("/calibration", "/calibration"),
+    ("/activity", "/activity"),
+    ("/settings", "/settings/appearance"),
+    ("/settings/help", "/settings/help"),
+    ("/settings/locations", "/settings/locations"),
+    ("/settings/equipment", "/settings/equipment"),
+    ("/settings/matching", "/settings/matching"),
+    ("/settings/naming", "/settings/naming"),
+    ("/settings/sites", "/settings/sites"),
+    ("/settings/targets", "/settings/targets"),
+    ("/settings/goal-templates", "/settings/goal-templates"),
+    ("/settings/applications", "/settings/applications"),
+    ("/settings/updates", "/settings/updates"),
+    ("/settings/about", "/settings/about"),
+];
+
+/// Legacy `smoke::all_top_level_screens_load` (matrix #21): every route loads and none shows the
+/// error page. The rebuilt app's error pages (`RouteErrorPage`, `ShellErrorPage`) draw the title
+/// "This page failed to load", and the catch-all draws "This page does not exist"; the legacy
+/// `app-error-boundary-fallback` test id does not exist in the rebuilt frontend, so it is the text
+/// that is checked, for a second after the route renders (an error can land a frame later).
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn every_top_level_route_loads_without_the_error_page() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    for (path, lands_on) in ROUTES {
+        navigate(&app, path).await?;
+        for _ in 0..4 {
+            let text = body_text(&app).await?;
+            assert!(
+                !text.contains("This page failed to load"),
+                "{path} showed the error page: {text}"
+            );
+            assert!(!text.contains("This page does not exist"), "{path} showed not-found: {text}");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let here: String = app
+            .driver
+            .execute("return window.__PV_E2E__.location().pathname", vec![])
+            .await?
+            .convert()?;
+        assert_eq!(&here, lands_on, "{path} settled on {here}");
+        assert!(!body_text(&app).await?.trim().is_empty(), "{path} rendered an empty page");
+    }
+    app.shutdown().await
+}
+
+/// Legacy `settings_ui_ingestion_toggle_autosaves_no_global_save_button` (matrix #19): a switch on a
+/// Settings page applies at once, with no Save button, and the library stores it. The rebuilt app
+/// has no Ingestion pane (it was dropped with the legacy app); Appearance's Single-key shortcuts
+/// switch is the rebuilt page's switch, and its value is read back through `library_preferences`.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn settings_switch_autosaves_without_a_save_button() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    navigate(&app, "/settings/appearance").await?;
+    wait_text(&app, "Single-key shortcuts").await?;
+    let saves = app
+        .driver
+        .find_all(By::XPath(
+            "//button[normalize-space(.)='Save' or normalize-space(.)='Save changes']",
+        ))
+        .await?;
+    assert!(saves.is_empty(), "Appearance has a global Save button");
+
+    // The switch whose accessible name is the label (aria-labelledby, aria-label or a <label>).
+    let switch = r"
+      const name = (s) => {
+        const by = (s.getAttribute('aria-labelledby') || '').split(' ').filter(Boolean)
+          .map((id) => document.getElementById(id)?.textContent ?? '').join(' ');
+        const labels = s.labels ? [...s.labels].map((l) => l.textContent).join(' ') : '';
+        return `${by} ${s.getAttribute('aria-label') ?? ''} ${labels}`;
+      };
+      const s = [...document.querySelectorAll('[role=switch]')].find((x) => name(x).includes('Single-key shortcuts'));
+    ";
+    wait_js(
+        &app,
+        &format!("{switch} return !!s && s.getAttribute('aria-checked') === 'true';"),
+        "the shortcuts switch on by default",
+    )
+    .await?;
+    let before = ipc(&app, "library_preferences", json!({})).await?;
+    assert_eq!(before["preferences"]["singleKeyShortcuts"], json!(true), "{before}");
+
+    app.driver.execute(&format!("{switch} s.click(); return true;"), vec![]).await?;
+    wait_js(
+        &app,
+        &format!("{switch} return !!s && s.getAttribute('aria-checked') === 'false';"),
+        "the switch reflecting the click",
+    )
+    .await?;
+    let start = Instant::now();
+    loop {
+        let after = ipc(&app, "library_preferences", json!({})).await?;
+        if after["preferences"]["singleKeyShortcuts"] == json!(false) {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            bail!("the switch never reached the library: {after}");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    app.shutdown().await
+}
+
+/// Legacy `settings_ui_theme_applies_live_and_persists_to_settings_db` (matrix #19): a theme choice
+/// applies live (`<html data-theme>`), reaches the library's store, and, unlike the legacy
+/// journey, survives a real restart that keeps user data.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn settings_theme_applies_live_and_survives_restart() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    navigate(&app, "/settings/appearance").await?;
+    wait_js(
+        &app,
+        "return !!document.querySelector('[data-theme-mode=dark]');",
+        "the Dark mode button",
+    )
+    .await?;
+    app.driver
+        .execute("document.querySelector('[data-theme-mode=dark]').click(); return true;", vec![])
+        .await?;
+    wait_js(
+        &app,
+        "return !!document.querySelector('[data-theme-option=nord]');",
+        "the Nord swatch",
+    )
+    .await?;
+    app.driver
+        .execute("document.querySelector('[data-theme-option=nord]').click(); return true;", vec![])
+        .await?;
+    let applied = "return document.documentElement.getAttribute('data-theme') === 'nord';";
+    wait_js(&app, applied, "Nord applied to the document").await?;
+
+    let start = Instant::now();
+    loop {
+        let view = ipc(&app, "library_preferences", json!({})).await?;
+        if view["preferences"]["theme"] == json!({ "mode": "fixed", "theme": "nord" }) {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            bail!("the theme never reached the library: {view}");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    app.graceful_shutdown().await?;
+    let app = E2eApp::relaunch_keeping_user_data().await?;
+    app.wait_bridge_ready(Duration::from_secs(60)).await?;
+    let view = ipc(&app, "library_preferences", json!({})).await?;
+    assert_eq!(view["preferences"]["theme"], json!({ "mode": "fixed", "theme": "nord" }), "{view}");
+    wait_js(&app, applied, "Nord applied again after the restart").await?;
+    app.shutdown().await
+}
+
+/// Legacy `onboarding_journey` (matrix #24), the orientation-walk half: Settings > Help's Restart
+/// walk opens the walk, Next steps through its stops in navigation order to Done, the walk then
+/// closes, and a second run ends on Skip, which is remembered. The walk holds while another modal is
+/// open (astro_plan-qa82y), and this journey opens none. NOT covered: the legacy journey's second
+/// half, a real inventory confirm ticking the Getting-started checklist. The rebuilt app mounts no
+/// checklist (`components/app/checklist.tsx` is only in the design catalogue), so that
+/// requirement has no rebuilt surface yet.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn orientation_walk_replays_from_help_through_done_and_skip() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    let restart = r"
+      const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Restart walk');
+    ";
+    let walk_id = "const w = document.querySelector('[data-coach-walk]'); return w ? w.getAttribute('data-coach-walk') : null;";
+
+    navigate(&app, "/settings/help").await?;
+    wait_js(&app, &format!("{restart} return !!b;"), "the Restart walk button").await?;
+    app.driver.execute(&format!("{restart} b.click(); return true;"), vec![]).await?;
+    wait_js(&app, "return !!document.querySelector('[data-coach-walk]');", "the walk opening")
+        .await?;
+
+    // Next through every stop; each stop's id is its route.
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..12 {
+        let id: Option<String> = app.driver.execute(walk_id, vec![]).await?.convert()?;
+        let Some(id) = id else { break };
+        if seen.last() != Some(&id) {
+            seen.push(id);
+        }
+        let clicked: bool = app
+            .driver
+            .execute("const n = document.querySelector('[data-coach-next]'); if (n) n.click(); return !!n;", vec![])
+            .await?
+            .convert()?;
+        if !clicked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    wait_js(
+        &app,
+        "return !document.querySelector('[data-coach-walk]');",
+        "the walk closing after Done",
+    )
+    .await?;
+    let order = [
+        "/projects",
+        "/targets",
+        "/sessions",
+        "/calibration",
+        "/import",
+        "/activity",
+        "/settings",
+        "/",
+    ];
+    let positions: Vec<usize> =
+        seen.iter().map(|id| order.iter().position(|o| o == id).unwrap_or(usize::MAX)).collect();
+    assert!(seen.len() >= 3, "the walk showed too few stops: {seen:?}");
+    assert!(
+        positions.iter().all(|p| *p != usize::MAX) && positions.windows(2).all(|w| w[0] < w[1]),
+        "stops left navigation order: {seen:?}"
+    );
+
+    // Replay, then Skip on the first stop: it ends and is remembered.
+    navigate(&app, "/settings/help").await?;
+    wait_js(&app, &format!("{restart} return !!b;"), "the Restart walk button again").await?;
+    app.driver.execute(&format!("{restart} b.click(); return true;"), vec![]).await?;
+    wait_js(&app, "return !!document.querySelector('[data-coach-skip]');", "the walk reopening")
+        .await?;
+    app.driver
+        .execute("document.querySelector('[data-coach-skip]').click(); return true;", vec![])
+        .await?;
+    wait_js(
+        &app,
+        "return !document.querySelector('[data-coach-walk]');",
+        "the walk closing after Skip",
+    )
+    .await?;
+    wait_js(
+        &app,
+        "return localStorage.getItem('platevault.walk') === 'ended';",
+        "the walk remembered as ended",
+    )
+    .await?;
+    app.shutdown().await
+}
+
 /// J23: with no masters, the Calibration page says so in each of its four views,
 /// and the error boundary never shows.
 #[tokio::test]
