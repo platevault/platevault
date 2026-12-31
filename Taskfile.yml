@@ -318,7 +318,7 @@ tasks:
     desc: Start the desktop frontend dev server.
     interactive: true
     cmds:
-      - pnpm --filter @astro-plan/desktop dev
+      - pnpm --filter @platevault/desktop-ui dev
 
   # The dev overlay enables `withGlobalTauri`, and the `dev-tools` feature compiles
   # in the MCP bridge plugin that requires it. Release builds carry neither. The
