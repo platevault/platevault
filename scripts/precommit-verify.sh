@@ -4,7 +4,7 @@
 # `pre-commit run --files <paths>` exits 0 when NO hook looked at any of those
 # paths: the global `exclude:` in .pre-commit-config.yaml drops whole trees
 # (specs/, .claude/, .specify/, .agents/, .codex/, .mcp.json,
-# apps/desktop/src/bindings/, apps/desktop-ui/src/api/library-index.ts) from every hook's file list, every hook prints
+# apps/desktop/src/bindings/, apps/desktop-ui/src/api/generated/library-index.ts) from every hook's file list, every hook prints
 # "(no files to check) Skipped", and the run reports success. A checked-nothing
 # run and a checked-everything run are then byte-identical in their exit status,
 # which is how a specs-only change reached review with no gate behind it.

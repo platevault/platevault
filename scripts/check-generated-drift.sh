@@ -23,7 +23,7 @@ else
   PATHS=(
     "specs/*/contracts/*.generated.json"
     "apps/desktop/src/bindings/"
-    "apps/desktop-ui/src/api/library-index.ts"
+    "apps/desktop-ui/src/api/generated/library-index.ts"
     "apps/desktop/src/styles/tokens.d.ts"
     "apps/desktop/src/styles/tokens.scale.ts"
   )

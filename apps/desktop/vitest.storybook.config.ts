@@ -15,7 +15,7 @@ import { resolve } from 'node:path';
 export default defineConfig({
   resolve: {
     alias: {
-      '@/bindings/library-index': resolve(__dirname, '../desktop-ui/src/api/library-index.ts'),
+      '@/bindings/library-index': resolve(__dirname, '../desktop-ui/src/api/generated/library-index.ts'),
       '@': resolve(__dirname, './src'),
     },
   },

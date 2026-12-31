@@ -32,7 +32,7 @@ is_rust_relevant() {
     # Rust-lane inputs outside every member: tests embed the seed (include_bytes!)
     # and generate the bindings, from crates that cannot be named from the path.
     # They map to no member, so they select the full workspace.
-    assets/seed/* | apps/desktop/src/bindings/* | apps/desktop-ui/src/api/library-index.ts) return 0 ;;
+    assets/seed/* | apps/desktop/src/bindings/* | apps/desktop-ui/src/api/generated/library-index.ts) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -159,7 +159,7 @@ self_test() {
   assert_eq "seed + crate edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
   out=$(printf 'apps/desktop/src/bindings/types.ts\n' | affected_args)
   assert_eq "bindings edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
-  out=$(printf 'apps/desktop-ui/src/api/library-index.ts\n' | affected_args)
+  out=$(printf 'apps/desktop-ui/src/api/generated/library-index.ts\n' | affected_args)
   assert_eq "moved library-index bindings edit -> ALL" "ALL" "$(echo "$out" | tr -d '[:space:]')"
   # The workflow input boundary: the changes job's CSV, decoded as ci.yml's Rust
   # step does. A quoted seed name holding a comma must still select ALL.
