@@ -7628,6 +7628,7 @@
     }
   ],
   "project_name_required": "Enter a name",
+  "project_error_name_taken": "Another Project is already named {name}. Choose a different name.",
   "output_kind_master": "{kind} master",
   "output_rescan": "Rescan",
   "output_origin": "Origin",

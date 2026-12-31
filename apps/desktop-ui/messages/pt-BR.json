@@ -8128,6 +8128,7 @@
     }
   ],
   "project_name_required": "Digite um nome",
+  "project_error_name_taken": "Outro projeto já se chama {name}. Escolha outro nome.",
   "output_kind_master": "Master de {kind}",
   "output_rescan": "Reexaminar",
   "output_origin": "Origem",

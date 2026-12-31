@@ -5,7 +5,7 @@
 import { QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import type { Project } from "@/api/ipc"
@@ -36,13 +36,19 @@ const record: Project = {
 // Both dialogs read only the id and the name of the header.
 const header = { id: P, name: record.name } as ProjectHeader
 
-function host() {
+/** The library's refusal of a name another Project holds: invalid_input on the `name` field. */
+const NAME_TAKEN = { code: "invalid_input", identity: null, scope: null, retry: "none", currentRevision: null, successors: [], window: null, correction: null, field: "name" }
+
+function host({ refuseName = false }: { refuseName?: boolean } = {}) {
   const written: string[] = []
   mockIPC((command, args) => {
     if (command === "plugin:event|listen") return (args as Record<string, unknown>).handler
     if (command === "project_get") return record
-    if (command === "project_inputs") return { desired: { sessions: [] } }
-    if (command === "project_update" || command === "project_duplicate") written.push(command)
+    if (command === "project_inputs") return { desired: { sessions: [], captures: [] }, heldFrames: [], suggestions: [] }
+    if (command === "project_update" || command === "project_duplicate") {
+      written.push(command)
+      if (refuseName) throw NAME_TAKEN
+    }
     return null
   })
   return written
@@ -101,5 +107,33 @@ describe("Project name blocker", { timeout: 30_000 }, () => {
     expect(name).toHaveAccessibleDescription(m.project_name_required())
     expect(name).toHaveFocus()
     expect(written).toEqual([])
+  })
+
+  it("Edit…: a name another Project holds is said on the field, and typing clears it", async () => {
+    const written = host({ refuseName: true })
+    const user = renderAt(<ProjectDetailsDialog header={header} open onOpenChange={() => {}} />)
+    const name = await screen.findByRole("textbox", { name: new RegExp(m.newproject_field_name()) })
+    await user.clear(name)
+    await user.type(name, "Veil")
+    await user.click(screen.getByRole("button", { name: m.settings_save() }))
+    await waitFor(() => expect(name).toHaveAccessibleDescription(m.project_error_name_taken({ name: "Veil" })))
+    expect(name).toHaveAttribute("aria-invalid", "true")
+    expect(written).toEqual(["project_update"])
+    await user.type(name, "s")
+    await waitFor(() => expect(name).not.toHaveAccessibleDescription(m.project_error_name_taken({ name: "Veil" })))
+  })
+
+  it("Duplicate…: the default “(copy)” name of a second Duplicate is refused on the field", async () => {
+    const written = host({ refuseName: true })
+    const user = renderAt(<DuplicateProjectDialog header={header} open onOpenChange={() => {}} />)
+    const name = await screen.findByRole("textbox", { name: new RegExp(m.newproject_field_name()) })
+    const copy = m.project_duplicate_name({ name: record.name })
+    expect(name).toHaveValue(copy)
+    const duplicate = () => screen.getByRole("button", { name: m.project_duplicate() })
+    await waitFor(() => expect(duplicate()).not.toHaveAttribute("aria-disabled", "true"))
+    await user.click(duplicate())
+    await waitFor(() => expect(name).toHaveAccessibleDescription(m.project_error_name_taken({ name: copy })))
+    expect(name).toHaveAttribute("aria-invalid", "true")
+    expect(written).toEqual(["project_duplicate"])
   })
 })

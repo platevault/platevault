@@ -71,6 +71,7 @@ pub(super) async fn insert_duplicate_row(
     request: &DuplicateRequest,
     source: &Project,
 ) -> Result<()> {
+    ensure_project_name_free(conn, &request.name, None).await?;
     let at = now()?;
     let (defaults, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(
