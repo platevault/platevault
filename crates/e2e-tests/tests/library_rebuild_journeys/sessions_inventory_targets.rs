@@ -247,3 +247,50 @@ async fn targets_ask_for_a_site_until_one_is_saved() -> Result<()> {
     assert!(!app.error_boundary_visible().await?, "the error boundary showed on /targets");
     app.shutdown().await
 }
+
+/// Targets J09 (legacy `targets_ui_identity_columns_stay_pinned_while_table_scrolls`,
+/// spec 054 T026): the Favourite and Designation columns stay where they are
+/// while the rest of the Targets table scrolls sideways. jsdom has no layout, so
+/// this needs the real webview: the pinned header cell must not move while a
+/// non-pinned one moves by the scrolled distance (without that control the
+/// check would pass against a table that never scrolled).
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn targets_identity_columns_stay_pinned_while_the_table_scrolls() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    search_and_choose(&app, "M 31").await?;
+    // A narrow window so the table overflows sideways whatever the display size.
+    app.set_viewport(900, 900).await?;
+    navigate(&app, "/targets").await?;
+    wait_rows(&app, 1).await?;
+    let script = r"
+      const frame = document.querySelector('[data-scroll-start]');
+      if (!frame) return { error: 'no pinned-table frame' };
+      const heads = Array.from(frame.querySelectorAll('thead th'));
+      const left = (el) => el.getBoundingClientRect().left - frame.getBoundingClientRect().left;
+      const first = heads[0];
+      const last = heads[heads.length - 1];
+      const before = { first: left(first), last: left(last) };
+      frame.scrollLeft = 240;
+      const scrolled = frame.scrollLeft;
+      return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done({
+        overflow: frame.scrollWidth - frame.clientWidth, scrolled,
+        before, after: { first: left(first), last: left(last) },
+      }))));
+    ";
+    let m: Value = app.driver.execute(script, vec![]).await?.convert()?;
+    assert!(m["error"].is_null(), "{m}");
+    let num = |v: &Value| v.as_f64().unwrap_or(f64::NAN);
+    let scrolled = num(&m["scrolled"]);
+    assert!(scrolled > 0.0, "the table did not scroll sideways (overflow {}): {m}", m["overflow"]);
+    assert!(
+        (num(&m["after"]["first"]) - num(&m["before"]["first"])).abs() <= 1.0,
+        "the pinned identity column moved while the table scrolled: {m}"
+    );
+    let moved = num(&m["before"]["last"]) - num(&m["after"]["last"]);
+    assert!((moved - scrolled).abs() <= 1.5, "a non-pinned column did not move by the scroll: {m}");
+    app.shutdown().await
+}
