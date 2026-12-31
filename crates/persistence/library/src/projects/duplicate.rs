@@ -23,7 +23,6 @@ impl Catalog {
     pub async fn duplicate_project(&self, request: &DuplicateRequest) -> Result<Project> {
         validate_project_name(&request.name)?;
         let project = write_txn!(self, |conn| {
-            ensure_project_name_free(conn, &request.name, None).await?;
             let source = load_project(conn, request.project_id).await?;
             let desired = project_inputs::read_desired(conn, request.project_id).await?;
             let chosen: BTreeSet<Uuid> = request.sessions.iter().copied().collect();
@@ -72,6 +71,7 @@ pub(super) async fn insert_duplicate_row(
     request: &DuplicateRequest,
     source: &Project,
 ) -> Result<()> {
+    ensure_project_name_free(conn, &request.name, None).await?;
     let at = now()?;
     let (defaults, _) = crate::workflow_settings::read_workflow_settings(conn).await?;
     sqlx::query(

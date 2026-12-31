@@ -24,7 +24,7 @@ pub async fn ensure_project_name_free(
 ) -> Result<()> {
     let wanted = name.trim().to_lowercase();
     let taken: Vec<String> = sqlx::query_scalar("SELECT name FROM projects WHERE id != ?1")
-        .bind(except.map(|id| id.to_string()).unwrap_or_default())
+        .bind(except.map_or_else(String::new, |id| id.to_string()))
         .fetch_all(&mut *conn)
         .await?;
     if taken.iter().any(|held| held.trim().to_lowercase() == wanted) {
