@@ -96,6 +96,7 @@ impl Catalog {
         validate_project_name(name)?;
         let project = write_txn!(self, |conn| {
             let next = next_project_revision(conn, id, expected).await?;
+            ensure_project_name_free(conn, name, Some(id)).await?;
             sqlx::query("UPDATE projects SET name = ?2, notes = ?3 WHERE id = ?1")
                 .bind(id.to_string())
                 .bind(name.trim())
@@ -797,15 +798,28 @@ mod tests {
         let target = catalog.save_target(&target(), None).await.unwrap();
         let rig = catalog.save_equipment(&rig(), None).await.unwrap();
         let mut created = Vec::new();
-        for _ in 0..1_001 {
+        for index in 0..1_001 {
             let input = ProjectInput {
-                name: "P".into(),
+                name: format!("P{index}"),
                 notes: None,
                 subjects: vec![SubjectInput { target_id: target.candidate.id, name: None }],
                 rig_ids: vec![rig.id],
                 goals: Vec::new(),
             };
             created.push(catalog.create_project(&input).await.unwrap());
+        }
+        // Create refuses a repeated name, so tie the names the way a catalog that
+        // predates the rule holds them.
+        {
+            use sqlx::Connection as _;
+            let mut raw = sqlx::SqliteConnection::connect(&format!(
+                "sqlite://{}",
+                dir.path().join("catalog.sqlite").display()
+            ))
+            .await
+            .unwrap();
+            sqlx::query("UPDATE projects SET name = 'P'").execute(&mut raw).await.unwrap();
+            raw.close().await.unwrap();
         }
         created.sort_by_key(|project| project.id);
         let first = created[0].clone();
@@ -976,6 +990,92 @@ mod tests {
             "the retirement did commit"
         );
         writer.close().await.unwrap();
+        catalog.close().await.unwrap();
+    }
+
+    fn named(name: &str, target: &TargetCandidate, rig: &Equipment) -> ProjectInput {
+        ProjectInput {
+            name: name.into(),
+            notes: None,
+            subjects: vec![SubjectInput { target_id: target.id, name: None }],
+            rig_ids: vec![rig.id],
+            goals: Vec::new(),
+        }
+    }
+
+    async fn catalog_with_project(
+        dir: &std::path::Path,
+        name: &str,
+    ) -> (Catalog, TargetCandidate, Equipment, platevault_model::Project) {
+        let catalog = Catalog::open(&dir.join("catalog.sqlite")).await.unwrap();
+        let target = catalog.save_target(&target(), None).await.unwrap().candidate;
+        let rig = catalog.save_equipment(&rig(), None).await.unwrap();
+        let project = catalog.create_project(&named(name, &target, &rig)).await.unwrap();
+        (catalog, target, rig, project)
+    }
+
+    fn refused_as_duplicate(error: &platevault_model::LibraryError) -> bool {
+        matches!(error, platevault_model::LibraryError::InvalidField { field, message }
+            if field.to_string() == "name" && message.contains("already exists"))
+    }
+
+    #[tokio::test]
+    async fn create_refuses_a_name_another_project_holds_ignoring_case_and_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let (catalog, target, rig, _) = catalog_with_project(dir.path(), "Veil").await;
+        let error = catalog.create_project(&named("  vEIL ", &target, &rig)).await.unwrap_err();
+        assert!(refused_as_duplicate(&error), "{error:?}");
+        let all = catalog.list_projects(&ProjectQuery::default()).await.unwrap();
+        assert_eq!(all.len(), 1, "nothing was written");
+        catalog.create_project(&named("Veil 2", &target, &rig)).await.unwrap();
+        catalog.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rename_and_duplicate_refuse_a_taken_name_but_a_project_may_keep_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (catalog, target, rig, first) = catalog_with_project(dir.path(), "Veil").await;
+        let second = catalog.create_project(&named("Rosette", &target, &rig)).await.unwrap();
+        let error =
+            catalog.update_project(second.id, second.revision, "VEIL", None).await.unwrap_err();
+        assert!(refused_as_duplicate(&error), "{error:?}");
+        let recased =
+            catalog.update_project(first.id, first.revision, "VEIL", Some("n")).await.unwrap();
+        assert_eq!(recased.name, "VEIL", "its own name, recased");
+        let request = platevault_model::DuplicateRequest {
+            project_id: first.id,
+            name: "rosette".into(),
+            sessions: Vec::new(),
+            goals: false,
+            notes: false,
+            settings: false,
+        };
+        let error = catalog.duplicate_project(&request).await.unwrap_err();
+        assert!(refused_as_duplicate(&error), "{error:?}");
+        catalog.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_catalog_that_already_holds_duplicate_names_still_opens_and_renames() {
+        use sqlx::{Connection as _, SqliteConnection};
+        let dir = tempfile::tempdir().unwrap();
+        let (catalog, target, rig, first) = catalog_with_project(dir.path(), "Veil").await;
+        let second = catalog.create_project(&named("Rosette", &target, &rig)).await.unwrap();
+        catalog.close().await.unwrap();
+        let path = dir.path().join("catalog.sqlite");
+        let mut raw =
+            SqliteConnection::connect(&format!("sqlite://{}", path.display())).await.unwrap();
+        sqlx::query("UPDATE projects SET name = 'Veil' WHERE id = ?1")
+            .bind(second.id.to_string())
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        raw.close().await.unwrap();
+        let catalog = Catalog::open(&path).await.unwrap();
+        let all = catalog.list_projects(&ProjectQuery::default()).await.unwrap();
+        assert_eq!(all.len(), 2, "the duplicates open");
+        catalog.update_project(second.id, second.revision, "Rosette", None).await.unwrap();
+        let _ = first;
         catalog.close().await.unwrap();
     }
 }

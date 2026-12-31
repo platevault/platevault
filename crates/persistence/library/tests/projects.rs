@@ -258,8 +258,13 @@ fn subject(target: &TargetRecord) -> SubjectInput {
 }
 
 fn hoo(world: &World) -> ProjectInput {
+    hoo_named(world, "NGC 7000 HOO")
+}
+
+/// [`hoo`] under another name, for a test that holds two (names are unique).
+fn hoo_named(world: &World, name: &str) -> ProjectInput {
     ProjectInput {
-        name: "NGC 7000 HOO".into(),
+        name: name.into(),
         notes: Some("Bicolor".into()),
         subjects: vec![subject(&world.ngc7000)],
         rig_ids: vec![world.redcat.id],

@@ -9,6 +9,33 @@ pub(super) fn notes(text: Option<&str>) -> Option<&str> {
     text.filter(|notes| !notes.trim().is_empty())
 }
 
+/// Refuse a Project name another Project already holds, ignoring case and
+/// surrounding space; `except` is the Project being renamed. Checked in the
+/// writing transaction rather than by a unique index so a catalog that
+/// already holds duplicates still opens (shortcut: a scan of all names, fine
+/// for a personal catalog).
+///
+/// # Errors
+/// `InvalidInput` naming the `name` field.
+pub async fn ensure_project_name_free(
+    conn: &mut SqliteConnection,
+    name: &str,
+    except: Option<Uuid>,
+) -> Result<()> {
+    let wanted = name.trim().to_lowercase();
+    let taken: Vec<String> = sqlx::query_scalar("SELECT name FROM projects WHERE id != ?1")
+        .bind(except.map(|id| id.to_string()).unwrap_or_default())
+        .fetch_all(&mut *conn)
+        .await?;
+    if taken.iter().any(|held| held.trim().to_lowercase() == wanted) {
+        return Err(LibraryError::invalid_field(
+            "name",
+            format!("a Project named '{}' already exists", name.trim()),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn count(row: &SqliteRow, column: &str) -> Result<u64> {
     let value: i64 = row.try_get(column)?;
     u64::try_from(value)
@@ -56,6 +83,7 @@ pub async fn insert_project_from_template(
     template_id: Option<Uuid>,
 ) -> Result<Uuid> {
     input.validate()?;
+    ensure_project_name_free(conn, &input.name, None).await?;
     let id = Uuid::new_v4();
     let at = now()?;
     // A new Project starts in the Settings default View mode.

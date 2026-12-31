@@ -394,7 +394,7 @@ async fn a_new_project_starts_in_the_settings_default_view_mode() {
     let (mut settings, revision) = catalog.workflow_settings().await.unwrap();
     settings.view_mode = platevault_model::ViewMode::Copies;
     catalog.save_workflow_settings(revision, &settings).await.unwrap();
-    let second = catalog.create_project(&hoo(&world)).await.unwrap();
+    let second = catalog.create_project(&hoo_named(&world, "Second")).await.unwrap();
     assert_eq!(mode_of(&world, second.id).await, "copies");
     assert_eq!(mode_of(&world, first.id).await, "symlinks", "an existing Project keeps its mode");
 }
@@ -604,7 +604,7 @@ async fn a_subject_removed_with_no_goals_comes_back_with_the_templates_goals() {
     assert_eq!(integration_goals(&project), vec![(Some("Ha".into()), 7_200)]);
 
     // No template, no goals.
-    let bare = catalog.create_project(&hoo(&world)).await.unwrap();
+    let bare = catalog.create_project(&hoo_named(&world, "Bare")).await.unwrap();
     assert_eq!(bare.goal_template_id, None);
     let bare = catalog.set_project_subjects(bare.id, bare.revision, &[]).await.unwrap();
     let bare = catalog.set_project_subjects(bare.id, bare.revision, &[subject(ngc)]).await.unwrap();
@@ -634,6 +634,7 @@ async fn a_duplicate_gets_goals_only_when_goals_is_ticked() {
     let edited = vec![integration(&world.ngc7000, None, "Ha", 7_200)];
     let project = catalog.set_project_goals(project.id, project.revision, &edited).await.unwrap();
     let mut request = duplicate_request(project.id, false);
+    request.name = "copy with goals".into();
     request.goals = true;
     let with = catalog.duplicate_project(&request).await.unwrap();
     assert_eq!(integration_goals(&with), vec![(Some("Ha".into()), 7_200)]);
@@ -740,7 +741,10 @@ async fn the_panel_balance_band_persists_and_templates_carry_it() {
         .await
         .unwrap();
     assert_eq!(applied.balance_band_percent, 25, "apply copies the template's band");
-    let created = catalog.create_project_from_template(&hoo(&world), Some(wide.id)).await.unwrap();
+    let created = catalog
+        .create_project_from_template(&hoo_named(&world, "From wide"), Some(wide.id))
+        .await
+        .unwrap();
     assert_eq!(created.balance_band_percent, 25, "create from a template copies it");
 
     let set = catalog.set_project_balance_band(project.id, applied.revision, 5).await.unwrap();
@@ -748,7 +752,11 @@ async fn the_panel_balance_band_persists_and_templates_carry_it() {
     let with_goals =
         platevault_model::DuplicateRequest { goals: true, ..duplicate_request(project.id, false) };
     assert_eq!(catalog.duplicate_project(&with_goals).await.unwrap().balance_band_percent, 5);
-    let without = catalog.duplicate_project(&duplicate_request(project.id, false)).await.unwrap();
+    let no_goals = platevault_model::DuplicateRequest {
+        name: "copy without goals".into(),
+        ..duplicate_request(project.id, false)
+    };
+    let without = catalog.duplicate_project(&no_goals).await.unwrap();
     assert_eq!(without.balance_band_percent, 10, "no Goals, the default band");
     let refused = catalog.set_project_balance_band(project.id, set.revision, 101).await;
     assert_eq!(kind(&refused.unwrap_err()), "invalid_input");
