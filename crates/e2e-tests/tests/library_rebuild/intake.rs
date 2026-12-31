@@ -339,9 +339,7 @@ async fn import_holds_calibration_files_without_a_calibration_location() -> Resu
     app.click_button_text("Import 1 frame").await?;
     let confirm = app
         .find_waiting(
-            By::XPath(
-                "//*[@role='dialog' or @role='alertdialog']//button[normalize-space(.)='Copy']",
-            ),
+            By::XPath("//*[@role='alertdialog']//button[normalize-space(.)='Copy']"),
             "Copy confirm",
         )
         .await?;
@@ -400,9 +398,7 @@ async fn import_copies_only_after_the_user_confirms() -> Result<()> {
     app.click_button_text("Import 2 frames").await?;
     let confirm = app
         .find_waiting(
-            By::XPath(
-                "//*[@role='dialog' or @role='alertdialog']//button[normalize-space(.)='Copy']",
-            ),
+            By::XPath("//*[@role='alertdialog']//button[normalize-space(.)='Copy']"),
             "Copy confirm",
         )
         .await?;
