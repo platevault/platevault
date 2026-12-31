@@ -30,10 +30,10 @@ Stored shape, added to the camera record (names are the wire names, camelCase):
 | --- | --- | --- |
 | `response` | optional object | Absent: the camera uses the built-in approximation. |
 | `response.wavelengthsNm` | array of numbers | Shared grid for the three channels. |
-| `response.r`, `.g`, `.b` | arrays of numbers | One value per grid point, after unit conversion and the normalisation of the Q2 rule. |
+| `response.r`, `.g`, `.b` | arrays of numbers | One value per grid point, after unit conversion, with the scaling of the Q2 default (none). |
 | `response.source` | string | Label: the import file name, or "manual". Display only. |
 | `response.importedAt` | timestamp | When the curve was stored. |
-| `response.contentHash` | string | SHA-256 of the imported file bytes, to tell a re-import of the same file from a change. |
+| `response.contentHash` | string | SHA-256 over the units token (`relative` or `percent`), one `\n` byte, then the imported file bytes. It tells a re-import of the same file with the same units from a change. The same file imported with the other units hashes differently. |
 | `response.enabled` | boolean | The "Use measured response" switch. Default true on import. Off keeps the data and uses the built-in curves. |
 
 The curve is user data. The registry row `bayer_response` stays the built-in default and is not edited by this feature.
@@ -61,24 +61,24 @@ wavelength_nm,r,g,b
 
 ## Validation
 
-The import runs every check below and stores nothing unless all pass. A refusal is `InvalidInput` naming the rule, the 1-based line number and the offending value. There is no partial import and no auto-repair.
+The import runs every check below and stores nothing unless all pass. A refusal is `InvalidInput` naming the rule and the offending value. A rule about one line of the file (rules 2 header, 3, 4, 5 and 8) also names the line number. Line numbers are 1-based physical lines of the file as supplied: comment lines, blank lines and the header count, a leading byte order mark does not, and a CRLF or LF ending counts once. Rules about the file as a whole (the size limit, the row count in rule 2, coverage, spacing, rule 9 and the mono check) name no line. Coverage and spacing name the wavelength involved, and rule 9 names the channel. There is no partial import and no auto-repair.
 
 1. The camera is OSC. A mono camera refuses the import.
 2. The header matches. The file has at least 8 data rows.
 3. Every cell parses as a finite number. Empty cells, `NaN` and infinities are refused.
 4. Wavelengths are strictly increasing. A repeated or decreasing wavelength is refused.
 5. Wavelengths lie in 300 to 1100 nm, the range FR-010c accepts for filter centres.
-6. Grid coverage: the first wavelength is at most 400 nm and the last is at least 700 nm. A passband outside the coverage reads as response 0 (see "Evaluation"), so the curve must span the visible band the standard filters use (**Q5** asks for the exact limits).
-7. Grid spacing: no gap between neighbouring wavelengths is larger than 25 nm (**Q5**).
+6. Grid coverage: the first wavelength is at most 400 nm and the last is at least 700 nm. A passband outside the coverage reads as response 0 (see "Evaluation"), so the curve must span the visible band the standard filters use. The limits are the defaults of **Q5**.
+7. Grid spacing: no gap between neighbouring wavelengths is larger than 25 nm (**Q5** default).
 8. Values are not negative. After unit conversion no value exceeds 1.0 (relative) or 100 (percent). A value over the limit is refused without clipping.
 9. Each channel has a maximum above 0.
-10. Normalisation (**Q2**): until the owner rules, the assumed rule is that each channel is scaled so its maximum is 1, which is how the built-in curves are defined (`BayerChannel::response` peaks at 1). The stored arrays are the scaled values. The alternative, keeping the supplied absolute QE so that channels with lower QE weigh less in `M`, is Q2.
+10. Normalisation (**Q2**): the default is to keep the supplied values after unit conversion, without scaling any channel. The optimal-combination formula of FR-033 assumes absolute response, so a channel with lower QE must weigh less in `M`. The stored arrays are the converted values. The built-in curves peak at 1 per channel (`BayerChannel::response`), so AC-02 is unaffected. The owner confirms or overrides this in Q2.
 
-A re-import replaces the stored curve whole. Identical `contentHash` is accepted and changes nothing.
+A re-import replaces the stored curve whole. An import whose `contentHash` equals the stored one (same bytes, same units) is accepted and changes nothing, including the camera `revision`. The same bytes with other units are a different curve and replace it.
 
 ## Evaluation
 
-`r_c(λ)` for a measured camera is the piecewise-linear interpolation of the stored points. Outside the first and last grid point it is 0. The multiplier code takes the response as a function, so `camera_multiplier` needs no new formula: the `BayerChannel::response` call becomes a lookup on either the Gaussian or the table (**Q6** asks whether to extrapolate flat instead of 0). The integration step stays `integration_step_nm` (5 nm); a grid finer than 5 nm is not resampled in storage and is read by interpolation at the midpoints.
+`r_c(λ)` for a measured camera is the piecewise-linear interpolation of the stored points. Outside the first and last grid point it is 0. The multiplier code takes the response as a function, so `camera_multiplier` needs no new formula: the `BayerChannel::response` call becomes a lookup on either the Gaussian or the table (**Q6** default: 0, no extrapolation, because a sensor response beyond its data is unknown and 0 only understates the filter's Moon pick-up). When a rig filter's passband (centre ± half width, FR-010c) reaches outside the stored grid, the part outside counts as 0 and the readout shows a warning "Filter passband extends beyond the camera response data" naming the filter. A filter whose whole passband is outside the grid gives `S_c` or `s_c` 0 and falls under the "no usable channel" rule below, with the same warning. The integration step stays `integration_step_nm` (5 nm); a grid finer than 5 nm is not resampled in storage and is read by interpolation at the midpoints.
 
 A channel whose `S_c` or `s_c` is 0 contributes nothing, and when every channel is 0 the readout says the rig has no usable channel, exactly as FR-033 states. The measured curve does not change this rule.
 
@@ -117,7 +117,8 @@ Added to the equipment contract, the exact names and versioning left to the impl
 
 - `camera_response_import(cameraId, csv, units)` returns the stored summary (source, row count, channel maxima before scaling) or `InvalidInput`. It takes the file contents, not a path, so validation does not depend on the file system.
 - `camera_response_preview(cameraId, csv, units)` runs the validation and returns the curves for the preview without storing.
-- `camera_response_set_enabled(cameraId, enabled)`.
+- `camera_response_set_enabled(cameraId, enabled)`. A change of the switch bumps the camera `revision`; a call that sets the current value does not.
+- Every limit in "Validation" is checked on the IPC string before parsing (the 64 KiB cap is enforced there, not only in the UI) and again when the stored curve is read.
 - `camera_response_remove(cameraId)`.
 - The camera read returns the `response` block, or its absence, and the fallback warning.
 
@@ -135,7 +136,9 @@ No Moon threshold or default is added outside the registry (ADR 0012). The limit
 - **AC-08**: Given two ASI533MC cameras with aliases A and B, and a curve on A only, when `M` is computed for a rig with A and a rig with B, then the first uses the measured curve and the second the built-in one.
 - **AC-09**: Given a filter whose `curve_override` is on, when the camera's curve changes, then that filter's grade does not change; a physics-graded filter on the same rig changes.
 - **AC-10**: Given a fit export, then its result names the camera response source it used, and a fit import never changes any camera response.
-- **AC-11**: Given the same file imported twice, then the second import changes nothing and the camera `revision` is unchanged.
+- **AC-11**: Given the same file imported twice with the same units, then the second import changes nothing and the camera `revision` is unchanged.
+- **AC-12**: Given a file stored with units Relative, when the same file is imported with units Percent, then the stored curve is replaced by the converted values, `contentHash` differs and the camera `revision` increases.
+- **AC-13**: Given a rig filter whose passband extends past the last grid point, when `M` is computed, then the part beyond the grid counts as 0 and the readout shows the passband warning.
 
 ## Amendments to other documents
 
@@ -145,14 +148,14 @@ No Moon threshold or default is added outside the registry (ADR 0012). The limit
 
 ## Open questions
 
-The owner decides these. None has a guessed answer in the rules above beyond the stated interim behaviour.
+Q1, Q3, Q7, Q8 and Q9 are product decisions for the owner, and the rules above state the interim behaviour. Q2, Q4, Q5 and Q6 are design calls that this spec settles with a default. The owner can still overrule them.
 
 1. **Q1, sharing.** Is a curve per camera record only, or can the user also save one per camera model (so a second ASI533MC inherits it)? Per record is specified.
-2. **Q2, normalisation.** Scale each channel to peak 1 like the built-ins, or keep absolute QE so channel sensitivity differences change the channel weights in `M`? The two give different `M`. Peak 1 is assumed.
+2. **Q2, normalisation (default set).** Default: keep absolute response, because the FR-033 formula assumes it and peak-1 scaling discards the relative sensitivity the user supplies. The alternative, scaling each channel to peak 1 like the built-ins, gives a different `M`. Owner to confirm.
 3. **Q3, pixel shares.** Keep 1 : 2 : 1 fixed, or allow other mosaics (RGGB is the common case; some cameras use other patterns, and some have extra channels)? Fixed is specified.
-4. **Q4, file shape.** Accept only one shared wavelength grid with R, G, B columns, or also separate G1/G2 columns and separate grids per channel? One grid and a mean green are specified.
-5. **Q5, limits.** Are 8 rows, 25 nm maximum spacing, and coverage 400 to 700 nm right? Camera data often stops near 1000 nm or starts at 300 nm.
-6. **Q6, out of range.** Outside the covered range, response 0 (assumed) or flat extrapolation of the end value?
+4. **Q4, file shape (settled).** One shared wavelength grid with R, G, B columns, and the mean of G1 and G2 for green. Separate grids per channel are resampled by the user. Revisit only if users ask for separate G1/G2 columns.
+5. **Q5, limits (settled).** At least 8 rows, spacing at most 25 nm, coverage 400 to 700 nm, wavelengths 300 to 1100 nm. They are registry rows, so changing one is a one-line change.
+6. **Q6, out of range (settled).** Response 0 outside the grid, with the passband warning of "Evaluation".
 7. **Q7, pinning.** Should a camera's curve change affect past nights shown in the planner, or be pinned per rig version like flats?
 8. **Q8, fit export.** Which camera does the `(d, w)` fit use when rigs differ: the built-in response (assumed), the rig the user picks, or the most-used rig?
 9. **Q9, manufacturer data.** Does PlateVault ship a library of known camera curves the user can pick (needs a source and a licence check, like the filter passbands), or only user import?
