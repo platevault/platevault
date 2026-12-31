@@ -207,6 +207,57 @@ failure-output = "immediate-final"
 [profile.ci.junit]
 path = "junit.xml"
 
+# ---------------------------------------------------------------------------
+# macOS profile (ci.yml no longer has a macOS job; owner order 2026-12-31:
+# macOS is off every critical path). platform-tests.yml uses it on the macOS
+# leg (nightly, release candidate, dispatch): only the macOS-specific code, not
+# the whole workspace. That is the two macOS-only crates and the tests in
+# `mod macos` modules. Linux runs everything else.
+#
+# KNOWN FAILURES are excluded below: tests that fail on macOS today, mostly
+# non-UTF-8 file names, which APFS refuses. They were taken from dispatch run
+# 51314757310 (the old MACOS_KNOWN_FAILURES of ci.yml's os-macos job). Drop an
+# entry once its tests pass on macOS.
+# ---------------------------------------------------------------------------
+[profile.os-macos]
+inherits = "ci"
+default-filter = '''
+(package(fs_volume_macos) | package(platevault_notify_macos) | test(/(^|::)macos::/))
+& not (
+(binary_id(platevault_core::it) & (
+test(/^wrap_up::/) | test(/^project_apply::/) | test(/^view_open::/)
+| test(/^wrap_up_trash::/) | test(/^project_discard_change::/)
+| test(/^project_acceptance::/) | test(/^apply_final_gate::/)
+| test(/^project_inputs::/) | test(/^retire_views::/) | test(/^home::/)
+| test(/^source_paths::/) | test(/^apply_held_ready::/) | test(/^library_cleanup::/)
+| test(/^apply_acceptance_069::/) | test(/^close_without_result::/)
+| test(/^calibration_process_library::/) | test(/^apply_wait::/)
+| test(/^session_calibration::/) | test(/^project_no_criteria::/) | test(/^issues::/)
+| test(/^import::/) | test(/^apply_unresolved::/) | test(/^apply_noreplace::/)))
+| (binary_id(platevault_core) & (
+test(/^new_captures::tests::/) | test(/^inventory::held_file_volume::/)
+| test(/^testing::volumes::/) | test(/^inventory::save_by_rename_probe::/)
+| test(/^handoff::tests::/) | test(/^apply::files::/)))
+| (binary_id(app_core) & test(=tool_launch::tests::launch_refuses_a_working_dir_that_is_not_utf8))
+| (binary_id(desktop_shell::library_controls) & (
+test(=a_frame_written_where_the_trash_step_took_one_counts_without_a_scan)
+| test(=a_held_apply_reports_its_wait_and_continues_once_released)
+| test(=an_archive_announces_the_locations_its_records_leave_and_reach)
+| test(=cancel_by_the_started_id_settles_a_held_apply_canceled)
+| test(=close_stop_leaves_a_resumable_closing_project)))
+| (binary_id(desktop_shell::library_restart)
+& test(=an_applied_project_survives_a_restart_and_apply_has_nothing_to_change))
+| (binary_id(workflow_profiles) & (
+test(=discover::tests::a_candidate_that_is_not_text_is_probed_unaltered)
+| test(=discover::tests::spotlight_skips_a_non_text_first_hit_and_keeps_the_second)))
+| (binary_id(workflow_profiles::real_spawn_stub)
+& test(=real_spawn_passes_non_utf8_executable_cwd_and_folder_unchanged))
+)
+'''
+
+[profile.os-macos.junit]
+path = "junit.xml"
+
 # The persistence_core/app_core/targeting_resolver integration tests previously
 # carried retries=2 to mask two timing-race flake sources:
 #   1. persistence_core/tests/wal_journal_mode.rs: the WAL unblocked-reader test
