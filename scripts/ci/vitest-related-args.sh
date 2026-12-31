@@ -11,7 +11,7 @@
 # stylesheet anywhere in the repository (SessionsPage.worked-example-sort.test.tsx
 # imports a fixture under crates/), and a path no spec imports adds nothing.
 # The fs specs: the graph does not see a spec that reads a source file with fs
-# (apply-sheet.no-tool-notes.test.ts reads apply-sheet.tsx) or a file outside
+# (apply-sheet.no-tool-notes.test.ts reads messages/*.json) or a file outside
 # the package (first-frame.test.ts reads src-tauri's first_frame.js), so they
 # always run; a spec is related to itself. The fs match is textual (fs imports,
 # readFileSync, readFile(, readdirSync, ?raw, import.meta.glob) and errs

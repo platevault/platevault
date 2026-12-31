@@ -15,7 +15,7 @@ describe("CriteriaFilterBar (Targets filter)", () => {
     render(<CriteriaFilterBar controls={null} label="Criteria" values={values} set={() => {}} invalid={() => false} moon={{ label: m.criteria_moon(), values: moon, set, invalid: (band, field) => band === "SII" && field === "widthDays" }} active={false} matchLabel="" onClear={() => {}} />)
     expect(screen.queryByRole("combobox", { name: new RegExp(m.criteria_moon()) })).toBeNull()
     const group = screen.getByRole("group", { name: m.criteria_moon() })
-    expect(within(group).getAllByRole("spinbutton")).toHaveLength(14)
+    expect(within(group).getAllByRole("spinbutton")).toHaveLength(Object.keys(moon).length * 2)
     const ha = within(group).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "Ha", field: m.tonight_curve_separation() }) })
     expect(ha).toHaveValue(60)
     expect(within(group).getByRole("spinbutton", { name: m.moon_limits_cell({ band: "SII", field: m.tonight_curve_width() }) })).toHaveAttribute("aria-invalid", "true")
