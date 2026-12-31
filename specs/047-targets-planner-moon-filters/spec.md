@@ -672,8 +672,8 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   passbands, ADR 0012), exported through the bindings, with the source named
   beside them; v1 ships the Gaussian proxies of the design note (B 465 nm,
   σ 35 nm; G 535 nm, σ 40 nm; R 610 nm, σ 50 nm), marked `unverified`, because no
-  measured sensor curve was fetched. A per-camera measured response is not in
-  v1. The same `M` feeds the ramp, the hard stop, the strip, the window grade and
+  measured sensor curve was fetched. A per-camera measured response is
+  specified in FR-035. The same `M` feeds the ramp, the hard stop, the strip, the window grade and
   the Moon yield (FR-023 to FR-029). The curve override of FR-030 is independent
   of the camera. AC: given a mono camera, every golden row of the data-model is
   unchanged; given an OSC camera with an L UV/IR-cut filter at full Moon 60°
@@ -688,11 +688,24 @@ once #2758 lands; until then this spec states only the unset rule (FR-022a).
   rows of design 3.3 are approximate (its channel curves are estimates, not
   measured); the shipped OSC values (L UV/IR 12.50, duo Ha-dominated 8.51) are
   golden pins with no accuracy claim against the table. The built-in curves are
-  defaults; a user-supplied response will override them (`astro_plan-x39a3.17`).
+  defaults; a user-supplied response overrides them per camera (FR-035).
 - **FR-034** (target refinement, post-v1; defined 2026-12-24, bead
   `astro_plan-x39a3.11`): Not part of v1. The definition is in
   [`target-refinement.md`](./target-refinement.md). With refinement off, which is
   the only v1 state, every number of FR-022 to FR-033 is unchanged.
+
+- **FR-035** (user-supplied camera response; specified 2026-12-31, bead
+  `astro_plan-x39a3.17`, implementation `astro_plan-x39a3.18`): an OSC camera
+  record MAY hold a measured per-channel (R, G, B) response, imported from a CSV
+  of wavelength and relative response or quantum efficiency, that replaces the
+  built-in `bayer_response` for that camera in FR-033. The import is validated
+  whole and refused with `InvalidInput` on any failure; an absent, disabled or
+  invalid curve falls back to the built-in approximation with a warning. It is
+  independent of the curve override of FR-030. The definition, file format,
+  validation, acceptance criteria and open owner questions are in
+  [`camera-response.md`](./camera-response.md). With no curve stored, which is
+  the only state before the implementation lands, every number of FR-022 to
+  FR-033 is unchanged.
 
 ### Key Entities
 

@@ -204,7 +204,7 @@ the `assumedBortleClass` setting of PR #2758 (default 5), not a row here.
 | `night_grade_share` | 75 % | fixed | no |
 | `colour_blind_delta_e` | 10 | fixed | no |
 | `curve_mode_scope` | `band_and_filter` | fixed: the curve override is per band and per filter, never a global switch (owner Q10, 2026-12-24, FR-030) | no |
-| `bayer_response` | R 610 nm σ 50, G 535 nm σ 40, B 465 nm σ 35 (Gaussian proxies, `unverified`); pixel shares 1 : 2 : 1 | fixed in v1; a measured per-camera response is later (FR-033) | no |
+| `bayer_response` | R 610 nm σ 50, G 535 nm σ 40, B 465 nm σ 35 (Gaussian proxies, `unverified`); pixel shares 1 : 2 : 1 | the built-in default; a measured per-camera response overrides it (FR-035, `camera-response.md`) | no |
 
 The model constants live in `skymath` and the registry, with the source named next to each:
 
