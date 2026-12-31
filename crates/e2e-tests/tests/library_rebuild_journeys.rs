@@ -240,28 +240,21 @@ async fn new_project_dialog_creates_a_project_that_opens() -> Result<()> {
     let (_dir, _lights, _seeded) = seed_project_with_lights(&app).await?;
 
     navigate(&app, "/projects?new=open").await?;
-    let name = app.driver.find(By::XPath("//*[@role='dialog']//input[not(@readonly)]".to_owned()));
-    let name = name.await?;
+    // The dialog opens from a useEffect after the route resolves: wait for it.
+    let name = loop_find(&app, "//*[@role='dialog']//input[not(@readonly)]").await?;
     name.send_keys("Lifecycle Journey").await?;
 
     // Subject: search My targets for the saved NGC 7000 and pick it.
-    let search = app
-        .driver
-        .find(By::XPath("//input[@placeholder='Name or catalogue number']".to_owned()))
-        .await?;
+    let search = loop_find(&app, "//input[@placeholder='Name or catalogue number']").await?;
     search.send_keys("NGC 7000").await?;
     let option = loop_find(&app, "//*[@role='option'][contains(., 'NGC 7000')]").await?;
     option.click().await?;
     // Rig: the seeded `RedCat + ASI294MC`.
-    let rig = loop_find(&app, "//*[@role='checkbox'][contains(., 'RedCat')]").await?;
+    // The option label is the checkbox's sibling inside the <label>, not its content.
+    let rig = loop_find(&app, "//label[contains(., 'RedCat')]//*[@role='checkbox']").await?;
     rig.click().await?;
 
-    let create = app
-        .driver
-        .find(By::XPath(
-            "//*[@role='dialog']//button[normalize-space(.)='Create Project']".to_owned(),
-        ))
-        .await?;
+    let create = loop_find(&app, "//*[@role='dialog']//button[normalize-space(.)='Create Project' and not(@disabled) and not(@aria-disabled='true') and not(@data-disabled)]").await?;
     create.click().await?;
 
     // Create opens the new Project: the route is /projects/<id> and the page names it.
@@ -326,11 +319,14 @@ async fn project_apply_builds_the_view_on_disk() -> Result<()> {
 
     // Review and Apply in the real sheet.
     navigate(&app, &format!("/projects/{project_id}?stage=view&apply=open")).await?;
-    wait_text(&app, "l0.fits").await?;
-    let apply = app
-        .driver
-        .find(By::XPath("//*[@role='dialog']//button[normalize-space(.)='Apply']".to_owned()))
-        .await?;
+    // The sheet lists the planned folders ("1 copy"), not file names: wait for the reviewed plan, then for
+    // the Apply button to enable (it stays disabled until the preview and change reads finish).
+    wait_text(&app, "The new View").await?;
+    let apply = loop_find(
+        &app,
+        "//*[@role='dialog']//button[normalize-space(.)='Apply' and not(@disabled) and not(@aria-disabled='true') and not(@data-disabled)]",
+    )
+    .await?;
     apply.click().await?;
 
     let report = eventually("the Apply to settle as applied", 60, || async {
