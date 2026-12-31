@@ -75,10 +75,9 @@ on:
   # Required for the merge queue. A queued PR waits on the same contexts branch
   # protection requires; a workflow that does not trigger on `merge_group`
   # publishes none of them, so the entry never resolves and the queue stalls
-  # instead of failing. The `changes` job needs no adjustment: dorny/paths-filter
-  # v4 handles this event by diffing `merge_group.base_sha..head_sha` (v3 has no
-  # merge_group branch at all), so path gating scopes to the queued changes
-  # rather than the whole tree.
+  # instead of failing. The `changes` job diffs from the queue base (its `base`
+  # step), not from `merge_group.base_sha`: that is the entry ahead, so under
+  # HEADGREEN the earlier entries would go untested.
   merge_group:
 
 concurrency:
@@ -142,8 +141,8 @@ jobs:
       # The cargo half of the drift check (`generated-drift`) runs only when a
       # generator input changed. A Rust change confined to test files skips it.
       drift_cargo: ${{ steps.decide.outputs.drift_cargo }}
-      scripts: ${{ steps.filter.outputs.scripts }}
-      spec_contracts: ${{ steps.filter.outputs.spec_contracts }}
+      scripts: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.scripts }}
+      spec_contracts: ${{ steps.base.outputs.full == 'true' && 'true' || steps.filter.outputs.spec_contracts }}
       # How a pull request scopes the two vitest jobs (decide-lanes.sh). The
       # merge queue and main run both in full and never read these. Each is
       # full, related or none: none (a docs-only change) skips the job.
@@ -186,9 +185,34 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: bash scripts/ci/queue-covered.sh
+      # Merge queue (HEADGREEN: only the head entry's run must pass): diff from the
+      # queue base, the merge base with the base branch, not merge_group.base_sha.
+      # That is the entry ahead, so a filter over base_sha..head_sha sees only the
+      # head entry's own change and skips the gates for the entries before it.
+      # Pattern: ci-workflows .github/workflows/self-test.yml, step `base`. When
+      # the compare fails, `full=true` skips the filter and decide-lanes.sh turns
+      # every lane on (QUEUE_FULL); skipping the filter alone leaves outputs empty.
+      - id: base
+        if: github.event_name == 'merge_group'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BASE_REF#refs/heads/}...$HEAD_SHA" --jq .merge_base_commit.sha) \
+            && [[ "$base" =~ ^[0-9a-f]{40}$ ]] && [ "$base" != "$HEAD_SHA" ]; then
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Queue base unreadable; running every lane."
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
+        if: steps.base.outputs.full != 'true'
         with:
+          base: ${{ steps.base.outputs.base }}
           list-files: csv
           # Needs v4.0.3+. With no '!' pattern a filter matches as with 'some';
           # `unclassified` below is the one filter that uses excludes. ('every'
@@ -408,6 +432,7 @@ jobs:
       - id: decide
         shell: bash
         env:
+          QUEUE_FULL: ${{ steps.base.outputs.full }}
           ALL: ${{ steps.filter.outputs.all }}
           FORCE_FULL_SHARED: ${{ steps.filter.outputs.force_full_shared }}
           FORCE_FULL_RUST: ${{ steps.filter.outputs.force_full_rust }}
