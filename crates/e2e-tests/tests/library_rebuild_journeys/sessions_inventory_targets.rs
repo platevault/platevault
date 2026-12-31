@@ -229,14 +229,26 @@ async fn targets_ask_for_a_site_until_one_is_saved() -> Result<()> {
                           "timeZone": "Europe/London" } }),
     )
     .await?;
-    // Leave and come back so the page reads the planning site again.
-    navigate(&app, "/calibration").await?;
-    navigate(&app, "/targets").await?;
+    // The first saved site is not the default until it is chosen.
+    let sites = ipc(&app, "planning_list_sites", json!({})).await?;
+    if sites["defaultSiteId"].is_null() {
+        let site_id = sites["sites"][0]["id"].clone();
+        ipc(
+            &app,
+            "planning_set_default_site",
+            json!({ "siteId": site_id, "expectedRevision": sites["settingsRevision"] }),
+        )
+        .await?;
+    }
+    // A reload reads the planning site again (a raw IPC write does not refresh the page).
+    app.driver.refresh().await?;
+    app.wait_bridge_ready(Duration::from_secs(60)).await?;
     wait_rows(&app, 1).await?;
     let start = Instant::now();
     loop {
         let text = body_text(&app).await?;
-        if !text.contains("Add an observing site in Settings") {
+        if !text.contains("Add an observing site in Settings") && !text.contains("No planning site")
+        {
             break;
         }
         if start.elapsed() > Duration::from_secs(20) {
@@ -267,8 +279,9 @@ async fn targets_identity_columns_stay_pinned_while_the_table_scrolls() -> Resul
     navigate(&app, "/targets").await?;
     wait_rows(&app, 1).await?;
     let script = r"
+      const cb = arguments[arguments.length - 1];
       const frame = document.querySelector('[data-scroll-start]');
-      if (!frame) return { error: 'no pinned-table frame' };
+      if (!frame) { cb({ error: 'no pinned-table frame' }); return; }
       const heads = Array.from(frame.querySelectorAll('thead th'));
       const left = (el) => el.getBoundingClientRect().left - frame.getBoundingClientRect().left;
       const first = heads[0];
@@ -276,12 +289,12 @@ async fn targets_identity_columns_stay_pinned_while_the_table_scrolls() -> Resul
       const before = { first: left(first), last: left(last) };
       frame.scrollLeft = 240;
       const scrolled = frame.scrollLeft;
-      return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done({
+      requestAnimationFrame(() => requestAnimationFrame(() => cb({
         overflow: frame.scrollWidth - frame.clientWidth, scrolled,
         before, after: { first: left(first), last: left(last) },
-      }))));
+      })));
     ";
-    let m: Value = app.driver.execute(script, vec![]).await?.convert()?;
+    let m: Value = app.driver.execute_async(script, vec![]).await?.convert()?;
     assert!(m["error"].is_null(), "{m}");
     let num = |v: &Value| v.as_f64().unwrap_or(f64::NAN);
     let scrolled = num(&m["scrolled"]);
