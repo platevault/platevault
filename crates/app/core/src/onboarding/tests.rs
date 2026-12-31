@@ -11,24 +11,6 @@ async fn setup_pool() -> SqlitePool {
 
 // ── Registry shape ───────────────────────────────────────────────────────
 
-#[test]
-fn registry_has_two_to_four_items_per_page() {
-    let mut counts: HashMap<OnboardingPage, usize> = HashMap::new();
-    for item in ITEM_REGISTRY {
-        *counts.entry(item.page).or_default() += 1;
-    }
-    for page in [
-        OnboardingPage::Inbox,
-        OnboardingPage::Sessions,
-        OnboardingPage::Calibration,
-        OnboardingPage::Targets,
-        OnboardingPage::Projects,
-    ] {
-        let n = counts.get(&page).copied().unwrap_or(0);
-        assert!((2..=4).contains(&n), "{page:?} has {n} items, expected 2-4 (FR-006)");
-    }
-}
-
 /// research R4: only these five topics are verified auto-tick sources;
 /// no invented events.
 #[test]

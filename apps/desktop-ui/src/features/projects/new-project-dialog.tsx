@@ -28,7 +28,7 @@ import { ConfirmDialog } from "@/components/app/confirm-dialog"
 import { PlaceLink } from "@/components/app/previews"
 import { ActionButton } from "@/components/app/actions"
 import { ActionError, toast } from "@/components/app/feedback"
-import { FormDialog } from "@/components/app/form-dialog"
+import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { failureMessage, readFailureMessage } from "@/components/app/run-result"
 import { type GoalDraft, goalKindsError, GoalValuesEditor, NO_GOALS } from "@/components/domain/goal-fields"
 import { NoSavedRigs } from "@/components/domain/saved-rigs"
@@ -43,6 +43,9 @@ export function NewProjectDialog({ open, onOpenChange, initialSubjects = [], ini
   return open ? <NewProjectForm initialSubjects={initialSubjects} initialRigIds={initialRigIds} onCreated={onCreated} onClose={() => onOpenChange(false)} /> : null
 }
 
+/** The field a library `invalid_input` names when another Project holds the name. */
+const NAME_PATH = { name: "name" }
+
 // Settings › Equipment, for a shell that supplies no rig overlay.
 const EQUIPMENT_SETTINGS = "/settings/equipment"
 
@@ -50,7 +53,8 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
   const m = useMessages()
   const client = useQueryClient()
   const navigate = useNavigate()
-  const [name, setName] = useState("")
+  const { values, set, shown, refusing } = useDialogForm<{ name: string }>(true, () => ({ name: "" }))
+  const name = values.name
   const [notes, setNotes] = useState("")
   const [subjects, setSubjects] = useState<Subject[]>(initialSubjects)
   const [rigIds, setRigIds] = useState<string[]>(initialRigIds)
@@ -116,7 +120,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
     label,
     kind: "primary",
     run: async () => {
-      const result = await projectWrite(client, () =>
+      const result = await refusing(projectWrite(client, () =>
         library.projectCreate(
           name.trim(),
           notes.trim() === "" ? null : notes.trim(),
@@ -125,7 +129,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
           goalInputsOf(goals, subjects.map((s) => s.targetId)),
           templateId,
         ),
-      )
+      ), NAME_PATH)
       if (result.ok) {
         created.current = true
         if (folder.parent) await saveFolder(result.data.id, folder.parent, modeFor("symlinks", null, { changed: true, recommendation: folder.recommendation }))
@@ -138,7 +142,7 @@ function NewProjectForm({ initialSubjects, initialRigIds, onCreated, onClose }: 
   return (
     <>
     <FormDialog open onOpenChange={(next) => !next && (created.current ? !onCreated && onClose() : dirty ? setAsking(true) : onClose())} title={m.newproject_title()} size="md" confirm={create} blockers={blockers}>
-      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={setName} placeholder={m.newproject_name_placeholder()} autoFocus required />
+      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={(next) => set({ name: next })} error={shown({}, "name", m.project_error_name_taken({ name: name.trim() }))} placeholder={m.newproject_name_placeholder()} autoFocus required />
       <SubjectsField subjects={subjects} onChange={setSubjects} field="subjects" />
       <TextField
         label={m.project_view_folder()}

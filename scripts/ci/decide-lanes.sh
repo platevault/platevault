@@ -18,10 +18,23 @@ is() { [ "${!1:-}" = true ]; }
 # Every raw filter boolean must be exactly 'true' or 'false'. An empty or missing
 # value (a filter step that did not run, an output renamed away) would otherwise
 # read as false and turn a Rust edit into a valid-looking docs-only change.
+INPUTS=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL
+  RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP)
+
+# QUEUE_FULL=true: the merge queue could not read its base, so the filter did not
+# run and every input is empty. Read every one as true, which turns every lane on
+# (fail closed). Skipping the filter alone would leave the gates' `if:` empty.
+force_inputs() {
+  local v
+  if [ "${QUEUE_FULL:-}" = true ]; then
+    echo "::notice::Queue base unreadable; every lane runs." >&2
+    for v in "${INPUTS[@]}"; do export "$v=true"; done
+  fi
+}
+
 validate_inputs() {
   local v bad=0
-  for v in ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL \
-    RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP; do
+  for v in "${INPUTS[@]}"; do
     case "${!v:-}" in
       true | false) ;;
       *) echo "::error::paths-filter output '$v' is '${!v:-}', expected true or false." >&2; bad=1 ;;
@@ -112,6 +125,7 @@ plan() {
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  force_inputs
   validate_inputs
   plan
 fi

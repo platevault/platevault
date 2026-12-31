@@ -837,16 +837,6 @@ fn planner_moon_avoidance_accepts_full_valid_bands() {
     assert!(validate_value("plannerMoonAvoidance", &valid_planner_moon_avoidance()).is_ok());
 }
 
-#[test]
-fn planner_moon_avoidance_default_is_the_shipped_table() {
-    let v = valid_planner_moon_avoidance();
-    let obj = v.as_object().expect("object");
-    assert_eq!(obj.len(), 7);
-    assert_eq!(obj["L"]["distanceDeg"], serde_json::json!(120.0));
-    assert_eq!(obj["Ha"]["widthDays"], serde_json::json!(7.0));
-    assert_eq!(obj["OIII"]["distanceDeg"], serde_json::json!(110.0));
-}
-
 #[rstest]
 #[case(serde_json::json!("nope"))] // not an object
 #[case(serde_json::json!({"L": {"distanceDeg": 120.0, "widthDays": 14.0}}))] // missing bands

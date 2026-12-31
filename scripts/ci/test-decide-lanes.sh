@@ -132,6 +132,25 @@ if [ "$mode" != --against-main ]; then
   done
 fi
 
+# Merge queue whose base could not be read: the filter is skipped, every input is
+# empty, and QUEUE_FULL=true must turn every lane on. Without it the run fails on
+# the empty inputs (never reads as docs-only). Runs the script as the workflow does.
+if [ "$mode" != --against-main ]; then
+  qcheck() { # name "QUEUE_FULL value" want-rc grep-pattern
+    local out rc=0
+    out=$(env -i PATH="$PATH" ${2:+"QUEUE_FULL=$2"} bash "$here/decide-lanes.sh" 2>/dev/null) || rc=$?
+    if [ "$rc" = "$3" ] && { [ -z "$4" ] || grep -q "$4" <<<"$out"; }; then echo "ok   $1"; else echo "FAIL $1: rc=$rc out=[$out]"; fail=1; fi
+  }
+  qcheck queue-full-runs-everything true 0 'rust=true'
+  qcheck queue-full-frontend-full true 0 'frontend_full=true'
+  qcheck queue-full-full-suite true 0 'full_suite=true'
+  qcheck queue-full-drift-cargo true 0 'drift_cargo=true'
+  qcheck queue-full-vitest-full true 0 'desktop_vitest=full'
+  qcheck queue-full-not-docs-only true 0 'docs_only=false'
+  qcheck no-queue-full-empty-inputs-fail '' 1 ''
+  qcheck queue-full-false-empty-inputs-fail false 1 ''
+fi
+
 # The `unclassified` '!' list in ci.yml must equal the union of the patterns of
 # every other filter in that step (except `all`), or a newly listed path would
 # count as unknown, or an unlisted one as known. The parser reads only

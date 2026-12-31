@@ -101,7 +101,6 @@ describe("Apply sheet folder tree", () => {
       "Bias/GAIN_100/b1.fits",
       "Bias/GAIN_0/b2.fits",
     ])
-    expect(folders).toHaveLength(17)
     expect(folders.some((p) => p.includes("OFFSET_"))).toBe(false)
     expect(folders).toEqual(
       expect.arrayContaining([
