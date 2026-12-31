@@ -24,6 +24,11 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use common::library::ipc;
 #[cfg(unix)]
+use common::library::{
+    eventually, fixture_dir, path_from_wire, path_wire, register_and_scan, seed_ngc7000_project,
+    write_light,
+};
+#[cfg(unix)]
 use common::library::{register_calibration, write_flat};
 use common::E2eApp;
 use serde_json::{json, Value};
@@ -197,4 +202,179 @@ async fn calibration_views_have_no_serious_axe_violations() -> Result<()> {
     }
     assert!(found.is_empty(), "axe violations in the real webview: {found:#?}");
     app.shutdown().await
+}
+
+/// Three NGC 7000 lights on three nights, scanned, and the seed Project
+/// `NGC 7000 HOO` holding their sessions (`seed_ngc7000_project`). Returns the
+/// fixture folder, the three light paths and the seeded Project's id.
+#[cfg(unix)]
+async fn seed_project_with_lights(
+    app: &E2eApp,
+) -> Result<(tempfile::TempDir, Vec<std::path::PathBuf>, String)> {
+    let dir = fixture_dir(app)?;
+    let captures = dir.path().join("Astro-T7 captures");
+    let mut lights = Vec::new();
+    for (i, night) in ["2026-08-01", "2026-08-02", "2026-08-03"].iter().enumerate() {
+        let name = format!("l{i}.fits");
+        write_light(&captures, &name, Some("NGC 7000"), "Ha", night, 22)?;
+        lights.push(captures.join(name));
+    }
+    register_and_scan(app, &captures, "Astro-T7 captures").await?;
+    let seeded = seed_ngc7000_project(app, "NGC 7000 HOO").await?;
+    Ok((dir, lights, seeded.project_id))
+}
+
+/// Legacy `lifecycle_ui_journeys`: New Project… in the real page makes
+/// a Project from a typed name, a saved Target picked in the subject search and
+/// a ticked rig. Create opens the new Project, and the library lists it beside
+/// the seeded one. The rebuilt Project has no folder yet: its folders appear at
+/// Apply (see `project_apply_builds_the_view_on_disk`).
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn new_project_dialog_creates_a_project_that_opens() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    let (_dir, _lights, _seeded) = seed_project_with_lights(&app).await?;
+
+    navigate(&app, "/projects?new=open").await?;
+    let name = app.driver.find(By::XPath("//*[@role='dialog']//input[not(@readonly)]".to_owned()));
+    let name = name.await?;
+    name.send_keys("Lifecycle Journey").await?;
+
+    // Subject: search My targets for the saved NGC 7000 and pick it.
+    let search = app
+        .driver
+        .find(By::XPath("//input[@placeholder='Name or catalogue number']".to_owned()))
+        .await?;
+    search.send_keys("NGC 7000").await?;
+    let option = loop_find(&app, "//*[@role='option'][contains(., 'NGC 7000')]").await?;
+    option.click().await?;
+    // Rig: the seeded `RedCat + ASI294MC`.
+    let rig = loop_find(&app, "//*[@role='checkbox'][contains(., 'RedCat')]").await?;
+    rig.click().await?;
+
+    let create = app
+        .driver
+        .find(By::XPath(
+            "//*[@role='dialog']//button[normalize-space(.)='Create Project']".to_owned(),
+        ))
+        .await?;
+    create.click().await?;
+
+    // Create opens the new Project: the route is /projects/<id> and the page names it.
+    wait_text(&app, "Lifecycle Journey").await?;
+    let url = app.driver.current_url().await?.to_string();
+    assert!(url.contains("/projects/"), "Create did not open the Project: {url}");
+
+    let projects = ipc(
+        &app,
+        "project_list",
+        json!({ "targetId": null, "includeClosed": null, "offset": 0, "limit": 50 }),
+    )
+    .await?;
+    let text = projects.to_string();
+    assert!(text.contains("Lifecycle Journey"), "the new Project is not listed: {text}");
+    assert!(text.contains("NGC 7000 HOO"), "the seeded Project vanished: {text}");
+    assert!(!app.error_boundary_visible().await?, "the error boundary showed after Create");
+    app.shutdown().await
+}
+
+/// Legacy `source_view_journeys`: the Apply sheet for a Project with a
+/// processing location shows the planned View, with no blocker. Apply in the
+/// real sheet then builds that View on disk, one file per light, and the
+/// library reports the Apply as applied.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn project_apply_builds_the_view_on_disk() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    let (dir, lights, project_id) = seed_project_with_lights(&app).await?;
+    let root = dir.path().join("Processing root");
+    std::fs::create_dir_all(&root)?;
+
+    let sheet = ipc(&app, "project_apply_preview", json!({ "projectId": project_id })).await?;
+    ipc(
+        &app,
+        "project_set_view_settings",
+        json!({ "projectId": project_id, "expectedRevision": sheet["desiredRevision"],
+                "settings": { "mode": "copies", "keywords": null, "profileId": null,
+                              "parent": path_wire(&root) } }),
+    )
+    .await?;
+
+    // The reviewable plan: one entry per light, no blocker, under the Project folder.
+    let sheet = ipc(&app, "project_apply_preview", json!({ "projectId": project_id })).await?;
+    assert_eq!(sheet["blockers"], json!([]), "Apply is blocked: {sheet}");
+    let folder = path_from_wire(&sheet["projectFolder"])?;
+    assert_eq!(folder, root.join("NGC 7000 HOO"), "{sheet}");
+    let entries = sheet["entries"].as_array().cloned().unwrap_or_default();
+    assert_eq!(entries.len(), lights.len(), "one planned entry per light: {sheet}");
+    for light in &lights {
+        let base = light.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let planned = entries
+            .iter()
+            .filter_map(|e| path_from_wire(&e["path"]).ok())
+            .any(|p| p.file_name().and_then(|n| n.to_str()) == Some(base));
+        assert!(planned, "{base} is not in the planned View: {sheet}");
+    }
+
+    // Review and Apply in the real sheet.
+    navigate(&app, &format!("/projects/{project_id}?stage=view&apply=open")).await?;
+    wait_text(&app, "l0.fits").await?;
+    let apply = app
+        .driver
+        .find(By::XPath("//*[@role='dialog']//button[normalize-space(.)='Apply']".to_owned()))
+        .await?;
+    apply.click().await?;
+
+    let report = eventually("the Apply to settle as applied", 60, || async {
+        let latest = ipc(&app, "project_apply_latest", json!({ "projectId": project_id })).await?;
+        Ok((latest["report"]["outcome"].as_str() == Some("applied")).then_some(latest))
+    })
+    .await?;
+    assert_eq!(report["report"]["outcome"], json!("applied"), "{report}");
+
+    // The View is on disk: one copy of each light, with the light's own bytes.
+    let view = folder.join("View");
+    let mut found = Vec::new();
+    let mut stack = vec![view.clone()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    for light in &lights {
+        let base = light.file_name();
+        let copy = found.iter().find(|p| p.file_name() == base);
+        let copy = copy.unwrap_or_else(|| panic!("no copy of {light:?} under {view:?}: {found:?}"));
+        assert_eq!(std::fs::read(copy)?, std::fs::read(light)?, "{copy:?} differs from its light");
+    }
+    assert!(!app.error_boundary_visible().await?, "the error boundary showed after Apply");
+    app.shutdown().await
+}
+
+/// Poll for the element at `xpath` for up to 20 s.
+#[cfg(unix)]
+async fn loop_find(app: &E2eApp, xpath: &str) -> Result<thirtyfour::WebElement> {
+    let start = Instant::now();
+    loop {
+        if let Ok(el) = app.driver.find(By::XPath(xpath.to_owned())).await {
+            return Ok(el);
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            bail!("no element at {xpath}; the page shows: {}", body_text(app).await?);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
