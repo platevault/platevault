@@ -120,7 +120,7 @@
 #   Timing table and LPT procedure: see the comment block on real-ui-e2e-windows.
 #   LPT totals: shard 1 ~104s / shard 2 ~103s / shard 3 ~104s, max = 104s.
 #   (Previous count-balanced: 159s / 97s / 74s, max = 159s.)
-# - macOS stays on hash:N/2 (best-effort, issue #489; not worth touching).
+# - macOS runs one shard of the smoke and library_shell_harness binaries only.
 # - tauri-webdriver binary: binstall installs a prebuilt binary from crates.io
 #   at TAURI_WEBDRIVER_VERSION (env); the binary is cached in ~/.cargo/bin
 #   keyed on that version, saving ~65s per shard on cache hits. Applies to
@@ -1538,6 +1538,12 @@ jobs:
   # loop. It runs in the release suite, where it does not block, and alone for
   # a `macos` dispatch.
   #
+  # Only the native-shell smoke runs here (owner order 2026-12-31: macOS is off
+  # every critical path and runs only what is macOS-specific): the smoke binary
+  # and the library_shell_harness binary, in one shard. The full journeys run on
+  # Linux (and on Windows in the release suite); the manual journeys.yml macOS
+  # leg still runs them on request.
+  #
   # This job's `needs: build-app-macos` is itself gated on the macos output
   # (see that job's `if:`), and GitHub adds an implicit success() to a job's
   # `if:` whenever it doesn't already reference always()/cancelled()/
@@ -1547,14 +1553,14 @@ jobs:
   # scheduled, so a skipped run shows the raw `${{ matrix.shard }}/2` template
   # in the check name. That is cosmetic: the "skipped" conclusion is accurate.
   real-ui-e2e-macos:
-    name: Real-UI journeys (L3) shard — macos-latest ${{ matrix.shard }}/2
+    name: Real-UI journeys (L3) shard — macos-latest ${{ matrix.shard }}/1
     needs: [changes, build-frontend, build-app-macos]
     if: needs.changes.outputs.run == 'true'
     continue-on-error: ${{ needs.changes.outputs.release == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1]
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -1622,7 +1628,7 @@ jobs:
         shell: bash
         env:
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
-        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile ${{ inputs.suite == 'macos' && 'e2e' || 'e2e-rc' }} --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/2 -E 'not binary(window_runtime)'
+        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile ${{ inputs.suite == 'macos' && 'e2e' || 'e2e-rc' }} --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/1 -E 'binary(smoke) | binary(library_shell_harness)'
 
   # ---------------------------------------------------------------------------
   # Per-OS gates preserving the pre-DAG check names ("Real-UI E2E — <os>").

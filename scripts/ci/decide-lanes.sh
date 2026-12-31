@@ -10,8 +10,7 @@
 # consumers must run their whole suite (cargo test --workspace, vitest run) and
 # not scope to the other changed files. frontend_full is true whenever full_suite is.
 # Then desktop_vitest= and ui_vitest= lines (vitest_scope below): how a pull
-# request scopes the two vitest jobs. Then os_macos= and os_windows= lines
-# (os_lanes below): whether a pull request runs the macOS and Windows jobs.
+# request scopes the two vitest jobs.
 set -euo pipefail
 
 is() { [ "${!1:-}" = true ]; }
@@ -20,8 +19,7 @@ is() { [ "${!1:-}" = true ]; }
 # value (a filter step that did not run, an output renamed away) would otherwise
 # read as false and turn a Rust edit into a valid-looking docs-only change.
 INPUTS=(ALL FORCE_FULL_SHARED FORCE_FULL_RUST FORCE_FULL_FRONTEND FRONTEND_FULL
-  RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP
-  OS_MACOS OS_WINDOWS)
+  RUST FRONTEND SCRIPTS DOCS UNCLASSIFIED DRIFT_INPUTS SPEC_CONTRACTS DESKTOP_OTHER DESKTOP_UI_OTHER DESKTOP_UI_SETUP)
 
 # QUEUE_FULL=true: the merge queue could not read its base, so the filter did not
 # run and every input is empty. Read every one as true, which turns every lane on
@@ -117,30 +115,13 @@ vitest_scope() {
   printf 'desktop_vitest=%s\nui_vitest=%s\n' "$desktop_vitest" "$ui_vitest"
 }
 
-# Whether a pull request runs the macOS and Windows jobs (os-macos, os-windows);
-# the merge queue and main always run them and never read this. Argument: the
-# full_suite value that decide printed, true for a shared driver (lockfiles,
-# root manifests, Taskfile.yml, scripts, ci.yml) and for an unknown path, which
-# covers every other workflow file and root config (rust-toolchain.toml,
-# clippy.toml, .config/nextest.toml). A crate manifest (FORCE_FULL_RUST) can move
-# an OS-gated dependency, so it runs both. Otherwise each runs only when a changed
-# file is in a crate with code for that OS (OS_MACOS, OS_WINDOWS: the `os_macos`
-# and `os_windows` filters in ci.yml).
-os_lanes() {
-  local full_suite=$1 macos=false windows=false
-  if [ "$full_suite" = true ] || is FORCE_FULL_RUST || is OS_MACOS; then macos=true; fi
-  if [ "$full_suite" = true ] || is FORCE_FULL_RUST || is OS_WINDOWS; then windows=true; fi
-  printf 'os_macos=%s\nos_windows=%s\n' "$macos" "$windows"
-}
-
-# The lane block, then the vitest scope block, then the OS block.
+# The lane block, then the vitest scope block.
 plan() {
   local lanes
   lanes=$(decide)
   printf '%s\n' "$lanes"
   vitest_scope "$(sed -n 's/^frontend_full=//p' <<<"$lanes")" \
     "$(sed -n 's/^rust=//p' <<<"$lanes")" "$(sed -n 's/^frontend=//p' <<<"$lanes")"
-  os_lanes "$(sed -n 's/^full_suite=//p' <<<"$lanes")"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

@@ -8,15 +8,17 @@ name: Platform tests (Windows + macOS)
 #
 # nightly.yml also calls it, for both legs, when main has moved since the last
 # green nightly: a Windows- or macOS-only regression then shows within a day,
-# not at the next candidate. ci.yml checks only the OS-specific crates on those
-# OSes (os-macos, os-windows); this is the whole suite.
+# not at the next candidate. ci.yml runs no macOS or Windows job (owner order
+# 2026-12-31); this is the only place they run.
 #
 # release-candidate.yml calls this workflow for every release candidate, and its
 # `release/rc` verdict is red when either platform fails, which blocks the
 # release (docs/release/release-candidates.md). A manual dispatch runs it on any
 # ref, for a platform-specific change that should not wait for a candidate.
 #
-# Both legs run the whole workspace: there is no path scoping before a release.
+# The Windows leg runs the whole workspace: there is no path scoping before a
+# release. The macOS leg runs only the macOS-specific tests (nextest profile
+# `os-macos` in .config/nextest.toml); the rest is OS-agnostic and runs on Linux.
 # Linux-only gates (fmt, clippy, doctests, drift, the ratchets, the frontend
 # suite) are OS-agnostic and stay in ci.yml.
 
@@ -73,11 +75,11 @@ jobs:
       # half-linked `commands-*.exe` failing every run with
       # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139) until the cache key was bumped.
       #
-      # Restores the per-OS cache that ci.yml's os-macos and os-windows jobs
-      # save on a push to main (`ci-os-v1`; main's cache is readable from a
-      # candidate tag) and saves none: the 10 GB repository quota holds one
-      # cache per OS. If a key is ever bumped again to escape a poisoned cache,
-      # purge the stale entries via `gh cache list` / `gh cache delete`.
+      # Restores the per-OS cache `ci-os-v1` and saves none: the 10 GB
+      # repository quota holds one cache per OS. ci.yml no longer has the OS jobs
+      # that saved it on a push to main, so it ages out and these legs build cold.
+      # If a key is ever bumped again to escape a poisoned cache, purge the stale
+      # entries via `gh cache list` / `gh cache delete`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-os-v1
@@ -149,8 +151,9 @@ jobs:
       # nextest --profile ci: fail-fast off (report every failing leg), JUnit
       # output, and retries=2 scoped to the real-SQLite integration binaries
       # only (see .config/nextest.toml). Unit tests are not retried.
+      # macOS runs only its own code: the os-macos profile filters the tests.
       - name: Rust tests (L1+L2 — real SQLite, real migrations)
-        run: cargo nextest run --workspace --profile ci
+        run: cargo nextest run --workspace --profile ${{ runner.os == 'macOS' && 'os-macos' || 'ci' }}
 
       # The real OS volume probe (`real_volume_*`, #[ignore]d so the
       # L1+L2 runs never depend on the host's disks). These runners have real
@@ -158,9 +161,8 @@ jobs:
       - name: Rust tests (real volume probe)
         run: cargo nextest run -p platevault_core --lib --profile ci --run-ignored only -E 'test(real_volume)'
 
-  # The release publishing scripts on the runner OSes the release matrix uses,
-  # keyless: real Windows paths with spaces and CRLF checkouts, and macOS's
-  # runner. Linux runs in ci.yml. It reads no secret and writes no release.
+  # The release publishing scripts on Windows, keyless: real Windows paths with
+  # spaces and CRLF checkouts. Linux runs in ci.yml. It reads no secret and writes no release.
   release-scripts:
     name: Release scripts (${{ matrix.os }})
     if: ${{ inputs.release-scripts }}
@@ -168,6 +170,10 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.os) }}
+        # macOS is off: its one script test (the signature checker, stubbed
+        # codesign) runs on Linux in ci.yml's release-scripts job.
+        exclude:
+          - os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -181,7 +187,3 @@ jobs:
         run: node scripts/release/release-publish.test.mjs
       - name: Updater signature verifier tests
         run: node scripts/release/verify-updater-signatures.test.mjs
-      # Stubbed codesign and hdiutil; needs bash and openssl, so not Windows.
-      - name: macOS signature checker tests
-        if: runner.os != 'Windows'
-        run: node scripts/release/macos-check-app-signature.test.mjs

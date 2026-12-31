@@ -48,9 +48,9 @@ jobs:
 
   # The Windows and macOS legs of the Rust suite (platform-tests.yml), run when
   # main has a commit since the last green nightly. Both OSes are shipped
-  # targets, so each runs whole-workspace nextest (Windows about 30 min warm).
-  # ci.yml runs only the OS-specific crates there (os-macos, os-windows); this
-  # is the full suite. Routing does not apply: neither OS has a pool runner.
+  # targets. Windows runs whole-workspace nextest (about 30 min warm), macOS only
+  # its macOS-specific tests (the os-macos nextest profile). ci.yml has no
+  # macOS or Windows job. Routing does not apply: neither OS has a pool runner.
   platform:
     needs: since
     if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.since.outputs.changed != 'false') }}
