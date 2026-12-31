@@ -141,7 +141,8 @@ async fn inventory_rescan_marks_an_externally_deleted_frame_missing() -> Result<
     let sessions = list_sessions(&app).await?;
     assert_eq!(sessions.len(), 1, "two lights of one night are one session: {sessions:?}");
     let session_id = sessions[0]["session"]["id"].as_str().context("no session id")?.to_owned();
-    let detail = ipc(&app, "library_session", json!({ "sessionId": session_id })).await?;
+    let detail =
+        ipc(&app, "library_session", json!({ "sessionId": session_id })).await?["detail"].clone();
     let assets = detail["assets"].as_array().context("no assets")?;
     assert_eq!(assets.len(), 2, "{detail}");
     assert!(assets.iter().all(|a| a["availability"] == "available"), "{detail}");
@@ -150,7 +151,8 @@ async fn inventory_rescan_marks_an_externally_deleted_frame_missing() -> Result<
     std::fs::remove_file(captures.join("lose.fits"))?;
     scan_and_wait(&app, &location, false).await?;
 
-    let detail = ipc(&app, "library_session", json!({ "sessionId": session_id })).await?;
+    let detail =
+        ipc(&app, "library_session", json!({ "sessionId": session_id })).await?["detail"].clone();
     let assets = detail["assets"].as_array().context("no assets")?;
     let missing = assets.iter().filter(|a| a["availability"] == "missing").count();
     let available = assets.iter().filter(|a| a["availability"] == "available").count();
@@ -164,40 +166,38 @@ async fn inventory_rescan_marks_an_externally_deleted_frame_missing() -> Result<
     app.shutdown().await
 }
 
-/// The bundled-seed hit for `query`'s id.
-async fn seed_id(app: &E2eApp, query: &str) -> Result<String> {
-    let hits =
-        ipc(app, "library_search_targets", json!({ "query": query, "cone": null, "limit": 10 }))
-            .await?;
-    hits.as_array()
-        .and_then(|h| h.first())
-        .and_then(|h| h["candidate"]["id"].as_str())
-        .map(str::to_owned)
-        .with_context(|| format!("no seed Target for {query:?}: {hits}"))
+/// Click the first search result for `query` as the page does: a result
+/// outside My targets is added, one already in it opens unchanged. Returns the
+/// action (`added` or `open`) and the Target's id.
+async fn search_and_choose(app: &E2eApp, query: &str) -> Result<(String, String)> {
+    let found = ipc(app, "targets_search", json!({ "text": query })).await?;
+    let result = found["results"]
+        .as_array()
+        .and_then(|r| r.first())
+        .cloned()
+        .with_context(|| format!("no search result for {query:?}: {found}"))?;
+    let chosen = ipc(app, "targets_search_result_action", json!({ "result": result })).await?;
+    let action = chosen["action"].as_str().context("no action")?.to_owned();
+    let id = chosen["target"]["candidate"]["id"].as_str().context("no target id")?.to_owned();
+    Ok((action, id))
 }
 
 /// Targets J09 (legacy `targets_ui_add_target_no_duplicate_on_reconfirm`):
-/// saving the same seed Target again never makes a second Target. The second
-/// save is refused as a conflict (the Target exists), and the page draws one row.
+/// choosing the same search result again never makes a second Target: the
+/// first choice adds it to My targets, the second opens it, and the page draws
+/// one row.
 #[tokio::test]
 #[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
-async fn targets_saving_the_same_target_again_makes_no_duplicate() -> Result<()> {
+async fn targets_choosing_the_same_result_again_makes_no_duplicate() -> Result<()> {
     if !rebuilt_shell() {
         bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
     }
     let app = launch().await?;
-    let id = seed_id(&app, "M 31").await?;
-    let input = json!({ "target": { "source": "seed", "id": id }, "expectedRevision": null });
-    let first = ipc(&app, "library_save_target", input.clone()).await?;
-    assert_eq!(first["candidate"]["id"], json!(id), "{first}");
-    let again = ipc(&app, "library_save_target", input).await;
-    match again {
-        Ok(second) => assert_eq!(second["candidate"]["id"], json!(id), "{second}"),
-        Err(e) => assert!(
-            e.to_string().to_lowercase().contains("conflict"),
-            "the second save failed for another reason: {e}"
-        ),
-    }
+    let (first, id) = search_and_choose(&app, "M 31").await?;
+    assert_eq!(first, "added");
+    let (second, same) = search_and_choose(&app, "M 31").await?;
+    assert_eq!(second, "open", "the Target is in My targets, so choosing it opens it");
+    assert_eq!(same, id, "choosing the Target again resolved to another Target");
     navigate(&app, "/targets").await?;
     wait_rows(&app, 1).await?;
     assert!(!app.error_boundary_visible().await?, "the error boundary showed on /targets");
@@ -215,13 +215,7 @@ async fn targets_ask_for_a_site_until_one_is_saved() -> Result<()> {
         bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
     }
     let app = launch().await?;
-    let id = seed_id(&app, "M 31").await?;
-    ipc(
-        &app,
-        "library_save_target",
-        json!({ "target": { "source": "seed", "id": id }, "expectedRevision": null }),
-    )
-    .await?;
+    search_and_choose(&app, "M 31").await?;
     navigate(&app, "/targets").await?;
     wait_text(&app, "Add an observing site in Settings").await?;
     wait_rows(&app, 1).await?;
