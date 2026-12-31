@@ -14,10 +14,10 @@ name: Release Gate
 #   rc-provenance ..... HARD  (a passed release candidate exists for this
 #                              version, and this commit differs from it only
 #                              in release metadata; docs/release/release-candidates.md)
-#   build ............. HARD  (release build compiles, dev-tools OFF)
-#   devtools-off ...... HARD  (dev-tools feature is not a default; release binary omits it)
-#   tests ............. SOFT  (full suite; warns but does not block)
-#   changelog ......... SOFT  (cosmetic: CHANGELOG updated on the release PR)
+#   devtools-off ...... HARD  (dev-tools feature is not a default; the feature graph and frontend bundle omit it)
+#
+# No build and no tests run here: the merge queue tests the commit and release
+# workflows run no tests. Only version, provenance and package-contents checks.
 #
 # "Release Gate" is a required check on main (scripts/branch-protection-main.sh),
 # published by the `release-gate-result` job, which always runs. A PR that is
@@ -53,11 +53,8 @@ env:
   # Per-check gating policy: "hard" fails the verdict, "soft" only warns.
   POLICY_VERSION_SYNC: hard
   POLICY_RC_PROVENANCE: hard
-  POLICY_BUILD: hard
   POLICY_DEVTOOLS_OFF: hard
   POLICY_DEVTOOLS_BUNDLE: hard
-  POLICY_TESTS: soft
-  POLICY_CHANGELOG: soft
 
 jobs:
   release-gate:
@@ -74,15 +71,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Tauri Linux system deps
-        timeout-minutes: 11
-        run: bash scripts/install-tauri-linux-deps.sh libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
-
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: "release-gate-ubuntu"
 
       # --- Check 1: version-sync (HARD) ---
       # manifest == tauri.conf.json == package.json == src-tauri/Cargo.toml.
@@ -129,21 +118,6 @@ jobs:
             echo "$OUT"
             echo "status=fail" >> "$GITHUB_OUTPUT"
             echo "detail=$(grep -m1 '::error::' <<<"$OUT" | sed 's/^::error:://')" >> "$GITHUB_OUTPUT"
-          fi
-
-      # --- Check 2: build (HARD) ---
-      # Release build with default features (dev-tools OFF) must compile.
-      - name: Release build (dev-tools off)
-        id: build
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          if cargo build --workspace --release; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-            echo "detail=cargo build --workspace --release succeeded" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=fail" >> "$GITHUB_OUTPUT"
-            echo "detail=release build failed" >> "$GITHUB_OUTPUT"
           fi
 
       # --- Check 3: dev-tools OFF invariant (HARD) ---
@@ -202,45 +176,6 @@ jobs:
           echo "status=$STATUS" >> "$GITHUB_OUTPUT"
           echo "detail=$DETAIL" >> "$GITHUB_OUTPUT"
 
-      # --- Check 4: full test suite (SOFT) ---
-      - name: Workspace tests
-        id: tests
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          if cargo test --workspace; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-            echo "detail=cargo test --workspace passed" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=fail" >> "$GITHUB_OUTPUT"
-            echo "detail=one or more tests failed" >> "$GITHUB_OUTPUT"
-          fi
-
-      # --- Check 5: changelog sanity (SOFT) ---
-      # On a release-please PR, CHANGELOG.md should be part of the diff.
-      - name: Changelog sanity
-        id: changelog
-        continue-on-error: true
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-            echo "detail=not a PR; changelog check skipped" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          BASE="origin/${BASE_REF}"
-          git fetch --no-tags --depth=1 origin "${BASE_REF}" >/dev/null 2>&1 || true
-          if git diff --name-only "$BASE"...HEAD | grep -qx 'CHANGELOG.md'; then
-            echo "status=pass" >> "$GITHUB_OUTPUT"
-            echo "detail=CHANGELOG.md updated in this release PR" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=fail" >> "$GITHUB_OUTPUT"
-            echo "detail=CHANGELOG.md not updated in this PR" >> "$GITHUB_OUTPUT"
-          fi
-
       # --- Verdict: the single required check ---
       - name: Verdict
         env:
@@ -248,16 +183,10 @@ jobs:
           VS_DETAIL: ${{ steps.version_sync.outputs.detail }}
           RC_STATUS: ${{ steps.rc_provenance.outputs.status }}
           RC_DETAIL: ${{ steps.rc_provenance.outputs.detail }}
-          BUILD_STATUS: ${{ steps.build.outputs.status }}
-          BUILD_DETAIL: ${{ steps.build.outputs.detail }}
           DT_STATUS: ${{ steps.devtools_off.outputs.status }}
           DT_DETAIL: ${{ steps.devtools_off.outputs.detail }}
           DTB_STATUS: ${{ steps.devtools_bundle.outputs.status }}
           DTB_DETAIL: ${{ steps.devtools_bundle.outputs.detail }}
-          TESTS_STATUS: ${{ steps.tests.outputs.status }}
-          TESTS_DETAIL: ${{ steps.tests.outputs.detail }}
-          CL_STATUS: ${{ steps.changelog.outputs.status }}
-          CL_DETAIL: ${{ steps.changelog.outputs.detail }}
         run: |
           set -euo pipefail
           HARD_FAIL=0
@@ -285,11 +214,8 @@ jobs:
 
           emit "version-sync" "$POLICY_VERSION_SYNC" "${VS_STATUS:-fail}" "$VS_DETAIL"
           emit "rc-provenance" "$POLICY_RC_PROVENANCE" "${RC_STATUS:-fail}" "$RC_DETAIL"
-          emit "build (release, dev-tools off)" "$POLICY_BUILD" "${BUILD_STATUS:-fail}" "$BUILD_DETAIL"
           emit "dev-tools-off" "$POLICY_DEVTOOLS_OFF" "${DT_STATUS:-fail}" "$DT_DETAIL"
           emit "dev-tools-off (frontend bundle)" "$POLICY_DEVTOOLS_BUNDLE" "${DTB_STATUS:-fail}" "$DTB_DETAIL"
-          emit "tests" "$POLICY_TESTS" "${TESTS_STATUS:-fail}" "$TESTS_DETAIL"
-          emit "changelog" "$POLICY_CHANGELOG" "${CL_STATUS:-fail}" "$CL_DETAIL"
 
           echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ "$HARD_FAIL" -eq 1 ]; then

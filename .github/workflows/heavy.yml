@@ -41,8 +41,7 @@ env:
 
 jobs:
   # The release-only plugin registration (`cfg(not(debug_assertions))`) is never
-  # compiled by the debug jobs. Linux has the Tauri system libs. The release PR's
-  # Release Gate builds the release binary too.
+  # compiled by the debug jobs. Linux has the Tauri system libs.
   release-check:
     name: Release desktop_shell check
     runs-on: ${{ fromJSON(inputs.runs-on) }}
