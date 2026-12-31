@@ -272,10 +272,12 @@ async fn import_unclassified_files_wait_until_typed() -> Result<()> {
     row_menu(&app, "W1.fits", &["Type as", "Light"]).await?;
     wait_start_label(&app, "Import 2 frames").await?;
     // Type the rest from the selection: W2 is the only one left unclassified.
-    app.driver
-        .find(By::XPath("//input[@aria-label='Select W2.fits'] | //*[@role='checkbox'][@aria-label='Select W2.fits']"))
-        .await?
-        .click()
+    app.find_waiting(
+        By::XPath("//input[@aria-label='Select W2.fits'] | //*[@role='checkbox'][@aria-label='Select W2.fits']"),
+        "Select W2.fits checkbox",
+    )
+    .await?
+    .click()
         .await?;
     let more = app
         .find_waiting(
@@ -336,7 +338,12 @@ async fn import_holds_calibration_files_without_a_calibration_location() -> Resu
     // Starting copies the light and never the held flat.
     app.click_button_text("Import 1 frame").await?;
     let confirm = app
-        .find_waiting(By::XPath("(//button[normalize-space(.)='Copy'])[last()]"), "Copy confirm")
+        .find_waiting(
+            By::XPath(
+                "//*[@role='dialog' or @role='alertdialog']//button[normalize-space(.)='Copy']",
+            ),
+            "Copy confirm",
+        )
         .await?;
     confirm.click().await?;
     settled(&app, &id).await?;
@@ -392,7 +399,12 @@ async fn import_copies_only_after_the_user_confirms() -> Result<()> {
     // Opening the confirm writes nothing either.
     app.click_button_text("Import 2 frames").await?;
     let confirm = app
-        .find_waiting(By::XPath("(//button[normalize-space(.)='Copy'])[last()]"), "Copy confirm")
+        .find_waiting(
+            By::XPath(
+                "//*[@role='dialog' or @role='alertdialog']//button[normalize-space(.)='Copy']",
+            ),
+            "Copy confirm",
+        )
         .await?;
     assert!(
         files_below(&t.captures)?.is_empty(),
