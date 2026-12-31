@@ -19,6 +19,13 @@
 
 mod common;
 
+// Slice B3a (jpak2.4): intake and plan review journeys, one file per slice so
+// sibling slices do not collide.
+#[path = "library_rebuild/intake.rs"]
+mod intake;
+#[path = "library_rebuild/plan_review.rs"]
+mod plan_review;
+
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
