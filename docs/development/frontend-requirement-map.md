@@ -491,7 +491,7 @@ Counts: VALIDATOR 39, TEST-NEEDED 4, BACKEND-ONLY 17, NOT-UI 8
 | FR-017 | VALIDATOR | crates/platevault-core/tests/custody.rs, crates/platevault-core/tests/content_verify_scan.rs |
 | FR-019 | VALIDATOR | apps/desktop-ui/src/features/projects/sessions-tab.test.tsx, apps/desktop-ui/src/features/projects/sessions-tab-count.test.ts |
 | FR-021 | VALIDATOR | apps/desktop-ui/src/features/projects/wrap-up-clean-up.test.tsx, apps/desktop-ui/src/features/library/library-cleanup.test.tsx |
-| FR-023 | VALIDATOR | apps/desktop-ui/src/features/projects/no-folder-wording.test.ts, apps/desktop-ui/src/components/domain/goal-fields.test.ts |
+| FR-023 | VALIDATOR | apps/desktop-ui/src/components/domain/goal-fields.test.ts |
 | FR-025 | VALIDATOR | apps/desktop-ui/src/components/app/actions.test.tsx |
 | FR-030 | VALIDATOR | apps/desktop-ui/src/i18n-scan-wording.test.ts, apps/desktop-ui/src/lib/copy-rule.test.tsx |
 | FR-031 | VALIDATOR | apps/desktop-ui/src/components/app/row-actions.test.tsx, apps/desktop-ui/e2e/j42-keyboard.spec.ts |
@@ -521,7 +521,7 @@ Counts: VALIDATOR 39, TEST-NEEDED 4, BACKEND-ONLY 17, NOT-UI 8
 | PRJ-FR-11 | VALIDATOR | apps/desktop-ui/src/features/projects/project-page.test.tsx |
 | PRJ-FR-12 | VALIDATOR | apps/desktop-ui/src/features/settings/goal-templates-page.test.tsx (deadline, band, season rule, Finish-by), apps/desktop-ui/src/features/settings/settings.test.tsx (lists the built-in goals, duplicates a template). Partial: no test deletes a template or creates one from blank |
 | PRJ-FR-16 | TEST-NEEDED | no test for Trashed records hidden from Project, totals and Home; extend apps/desktop-ui/src/features/projects/projects.test.tsx |
-| PRJ-FR-21 | VALIDATOR | apps/desktop-ui/src/features/projects/no-folder-wording.test.ts, apps/desktop-ui/src/components/domain/goal-fields.test.ts |
+| PRJ-FR-21 | VALIDATOR | apps/desktop-ui/src/components/domain/goal-fields.test.ts |
 | PRJ-FR-30 | TEST-NEEDED | no Duplicate test; add to apps/desktop-ui/src/features/projects/projects-row-menu.test.tsx (same gap as FR-036) |
 | VSEL-FR-01 | VALIDATOR | apps/desktop-ui/src/features/projects/session-picker.test.tsx |
 | VSEL-FR-13 | VALIDATOR | apps/desktop-ui/src/features/projects/pending-and-leftovers.test.tsx, apps/desktop-ui/src/api/save-inputs.test.ts |

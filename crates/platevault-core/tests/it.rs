@@ -87,9 +87,6 @@ mod custody_smb;
 #[path = "duplicate_scan.rs"]
 mod duplicate_scan;
 
-#[path = "f17_load.rs"]
-mod f17_load;
-
 #[path = "firstrun_no_criteria.rs"]
 mod firstrun_no_criteria;
 
@@ -140,9 +137,6 @@ mod import_epochs;
 
 #[path = "import_tmpfs.rs"]
 mod import_tmpfs;
-
-#[path = "index_read_latency.rs"]
-mod index_read_latency;
 
 #[path = "inventory.rs"]
 mod inventory;

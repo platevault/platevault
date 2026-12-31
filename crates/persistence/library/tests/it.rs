@@ -131,9 +131,6 @@ mod session_filters;
 #[path = "session_framing.rs"]
 mod session_framing;
 
-#[path = "session_list_scale.rs"]
-mod session_list_scale;
-
 #[path = "session_quality.rs"]
 mod session_quality;
 

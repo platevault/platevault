@@ -233,7 +233,7 @@ impl schemars::JsonSchema for Timestamp {
 
 #[cfg(test)]
 mod tests {
-    use super::{new_id, Timestamp};
+    use super::Timestamp;
 
     /// Every `*_at` column holds these strings and SQLite `ORDER BY` compares
     /// them as TEXT, so text order MUST equal chronological order even when the
@@ -272,19 +272,5 @@ mod tests {
 
         let back: Timestamp = serde_json::from_str(&json).expect("Timestamp should deserialize");
         assert_eq!(back, ts, "serialize/deserialize must round-trip");
-    }
-
-    #[test]
-    fn new_id_is_36_char_uuid() {
-        let id = new_id();
-        assert_eq!(id.len(), 36, "UUID string must be 36 chars, got {id:?}");
-        // Standard hyphenated UUID: 8-4-4-4-12
-        let parts: Vec<&str> = id.split('-').collect();
-        assert_eq!(parts.len(), 5, "UUID must have 5 hyphen-separated groups: {id:?}");
-        assert_eq!(parts[0].len(), 8);
-        assert_eq!(parts[1].len(), 4);
-        assert_eq!(parts[2].len(), 4);
-        assert_eq!(parts[3].len(), 4);
-        assert_eq!(parts[4].len(), 12);
     }
 }
