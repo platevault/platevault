@@ -285,7 +285,10 @@ async fn targets_identity_columns_stay_pinned_while_the_table_scrolls() -> Resul
       const heads = Array.from(frame.querySelectorAll('thead th'));
       const left = (el) => el.getBoundingClientRect().left - frame.getBoundingClientRect().left;
       const first = heads[0];
-      const last = heads[heads.length - 1];
+      // The control: a header pinned to neither side (Actions is pinned right).
+      const unpinned = (el) => { const c = getComputedStyle(el); return c.left === 'auto' && c.right === 'auto'; };
+      const last = heads.slice(1).find(unpinned);
+      if (!last) { cb({ error: 'no unpinned header to compare against' }); return; }
       const before = { first: left(first), last: left(last) };
       frame.scrollLeft = 240;
       const scrolled = frame.scrollLeft;
