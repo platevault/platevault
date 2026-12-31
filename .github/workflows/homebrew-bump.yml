@@ -75,7 +75,7 @@ jobs:
       # contents: write and pull-requests: write. publish-homebrew mints its token for the tap only, and
       # a pull request run passes no key.
       - if: ${{ steps.release.outputs.found == 'true' }}
-        uses: sjors-agentic/ci-workflows/actions/publish-homebrew@f32ad98863851fee2aa4ecc3839f8118fb759cd0 # v3.13.0
+        uses: sjors-agentic/ci-workflows/actions/publish-homebrew@eb4ed7cf0fb21bca8f1960ca66727a6839a68523 # v3.13.1
         with:
           tap: platevault/homebrew-tap
           kind: cask
