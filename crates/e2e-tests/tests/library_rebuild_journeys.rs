@@ -18,6 +18,9 @@
 //! chooser-free seed exists; see the coverage matrix.
 
 mod common;
+#[cfg(unix)]
+#[path = "library_rebuild_journeys/sessions_inventory_targets.rs"]
+mod sessions_inventory_targets;
 
 use std::time::{Duration, Instant};
 
