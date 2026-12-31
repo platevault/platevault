@@ -15,26 +15,26 @@
 // ── Shared primitives ──────────────────────────────────────────────────────────
 
 /** Mirrors Rust `ContractRange<T>` (`shared.rs`): both bounds carry an inclusive flag. */
-export interface ContractRange<T> {
+interface ContractRange<T> {
   min: T;
   max: T;
   minInclusive: boolean;
   maxInclusive: boolean;
 }
 
-export type ValueState<T> =
+type ValueState<T> =
   | { state: 'known'; value: T }
   | { state: 'absent' }
   | { state: 'unknown' }
   | { state: 'contradictory'; evidenceRefs: string[] };
 
-export interface ObservingNightDerivationAcquisitionTimezone {
+interface ObservingNightDerivationAcquisitionTimezone {
   kind: 'acquisition_timezone';
   timezone: string;
   localBoundaryTime: '12:00:00';
 }
 
-export interface ObservingNightDerivationLocalFallback {
+interface ObservingNightDerivationLocalFallback {
   kind: 'reviewed_local_fallback';
   localBoundaryTime: '12:00:00';
   reviewEvidenceId: string;
@@ -43,13 +43,13 @@ export interface ObservingNightDerivationLocalFallback {
   reason: string;
 }
 
-export type ObservingNightDerivation =
+type ObservingNightDerivation =
   | ObservingNightDerivationAcquisitionTimezone
   | ObservingNightDerivationLocalFallback;
 
 // ── Session DTOs ───────────────────────────────────────────────────────────────
 
-export interface SessionSummary {
+interface SessionSummary {
   sessionId: string;
   materializationOperationId: string;
   materializationKind: 'inbox_ingestion' | 'metadata_reclassification';
@@ -70,7 +70,7 @@ export interface SessionSummary {
   warningCodes: string[];
 }
 
-export interface SessionDetail {
+interface SessionDetail {
   summary: SessionSummary;
   identity: {
     filter: ValueState<string>;
@@ -97,7 +97,7 @@ export interface SessionDetail {
 
 // ── Panel group DTOs ────────────────────────────────────────────────────────────
 
-export interface PanelGroupRevision {
+interface PanelGroupRevision {
   panelGroupId: string;
   revisionId: string;
   revisionNumber: number;
@@ -120,7 +120,7 @@ export interface PanelGroupRevision {
 
 // ── Mosaic DTOs ────────────────────────────────────────────────────────────────
 
-export interface MosaicRevision {
+interface MosaicRevision {
   mosaicId: string;
   revisionId: string;
   revisionNumber: number;
@@ -158,12 +158,12 @@ export interface MosaicEdge {
 }
 
 /** Contract `EntityRef` (contracts/README.md). */
-export interface EntityRef {
+interface EntityRef {
   entityType: string;
   entityId: string;
 }
 
-export interface MosaicObjectEvidenceItem {
+interface MosaicObjectEvidenceItem {
   canonicalObjectId: string;
   panelContainmentRefs: EntityRef[];
   sessionContainmentRefs: EntityRef[];
@@ -190,7 +190,7 @@ export type ProposalState =
   | 'superseded'
   | 'stale';
 
-export interface ThresholdMeasurement {
+interface ThresholdMeasurement {
   key: string;
   measuredValue: number;
   unit: string;
@@ -213,7 +213,7 @@ export interface RelationEvidence {
   thresholdSnapshot: ThresholdMeasurement[];
 }
 
-export interface ProposalDecision {
+interface ProposalDecision {
   decision: 'accepted' | 'rejected' | 'corrected';
   decidedAt: string;
   reason: string;
@@ -257,7 +257,7 @@ export interface RelationProposal {
 // ── Pagination ─────────────────────────────────────────────────────────────────
 
 /** Contract `PageRequest`; `limit` defaults to 100 on the Rust side. */
-export interface PageRequest {
+interface PageRequest {
   cursor?: string;
   limit?: number;
 }
@@ -275,7 +275,7 @@ export interface Page<T> {
 
 // ── Matching settings DTOs ─────────────────────────────────────────────────────
 
-export interface GeometryThresholds {
+interface GeometryThresholds {
   coverageMinPercent: number;
   centerSeparationMaxPercent: number;
   rotationMaxDeg: number;
@@ -311,7 +311,7 @@ export interface MatchingSettings {
   updatedBy: string;
 }
 
-export type SettingsIssueSeverity = 'yellow' | 'red';
+type SettingsIssueSeverity = 'yellow' | 'red';
 
 export interface SettingsIssue {
   code: string;
@@ -367,7 +367,7 @@ export const MATCHING_SETTINGS_BOUNDS = {
   },
 } as const;
 
-export const CALIBRATION_AGE_DEFAULTS = {
+const CALIBRATION_AGE_DEFAULTS = {
   freshThroughDays: { min: 1, max: 1795, default: 270 },
   redAfterDays: { min: 31, max: 1825, default: 365, yellowAbove: 730 },
 } as const;
