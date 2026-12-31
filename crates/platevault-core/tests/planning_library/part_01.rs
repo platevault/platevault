@@ -67,6 +67,9 @@ async fn reminder_review_and_activation_need_a_default_site_and_explicit_values(
     let library = &worked.library;
     library.attach_notifier(Recording::granted(), Arc::new(Fixed)).await.unwrap();
     let (backyard, _athens) = worked.sites().await;
+    // The first saved site is the default; clear it to test the missing default.
+    let current = library.catalog().list_sites().await.unwrap().settings_revision;
+    library.set_default_site(None, current).await.unwrap();
     let rows = worked.planning_rows().await;
 
     let error = library.review_reminders(&worked.reminder(60)).await.unwrap_err();

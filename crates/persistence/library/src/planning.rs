@@ -215,6 +215,24 @@ impl Catalog {
             .bind(input.sqm_override.is_some())
             .execute(&mut *conn)
             .await?;
+                // The first saved site becomes the default in this write, so no
+                // subscription can name another site yet and nothing reconfirms.
+                if current.is_none() {
+                    let settings = load_settings(conn).await?;
+                    if settings.default_site_id.is_none() {
+                        sqlx::query(
+                            "INSERT INTO planning_settings (id, default_site_id, revision, \
+                             updated_at) VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET \
+                             default_site_id = excluded.default_site_id, \
+                             revision = excluded.revision, updated_at = excluded.updated_at",
+                        )
+                        .bind(id.to_string())
+                        .bind(db_revision(settings.revision + 1)?)
+                        .bind(&at)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                }
                 let needs_reconfirmation = if next > 1 {
                     reconfirm(conn, Reconfirm::OnSite(id), &at).await?
                 } else {

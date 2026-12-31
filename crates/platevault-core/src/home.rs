@@ -560,8 +560,7 @@ mod tests {
             time_zone: "Europe/Amsterdam".into(),
             obstruction_floor_deg: None,
         };
-        let site = catalog.save_site(None, None, &site).await.unwrap().site;
-        catalog.set_default_site(Some(site.id), 0).await.unwrap();
+        catalog.save_site(None, None, &site).await.unwrap();
         let mut criteria = PlanCriteriaValues::SEED;
         criteria.min_duration_minutes = 30;
         catalog

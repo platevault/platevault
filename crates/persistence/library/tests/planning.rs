@@ -198,33 +198,33 @@ async fn save_site_creates_revision_one_and_refuses_stale_revisions_and_duplicat
 async fn the_default_site_is_explicit_and_changing_it_reconfirms_other_subscriptions() {
     let Planning { fx, catalog, ngc, ic, backyard, athens } = planning().await;
     let fresh = catalog.list_sites().await.unwrap();
-    assert_eq!((fresh.default_site_id, fresh.settings_revision), (None, 0));
+    assert_eq!((fresh.default_site_id, fresh.settings_revision), (Some(backyard.id), 1));
     let names: Vec<&str> = fresh.sites.iter().map(|site| site.name.as_str()).collect();
     assert_eq!(names, ["Athens", "Backyard"]);
 
-    let set = catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
-    assert_eq!((set.settings.default_site_id, set.settings.revision), (Some(backyard.id), 1));
+    let set = catalog.set_default_site(Some(backyard.id), 1).await.unwrap();
+    assert_eq!((set.settings.default_site_id, set.settings.revision), (Some(backyard.id), 2));
     assert_eq!(set.needs_reconfirmation, [] as [uuid::Uuid; 0]);
-    let stale = catalog.set_default_site(Some(athens.id), 0).await.unwrap_err();
-    conflict_at(&stale, PLANNING_SETTINGS_ID, 1);
-    let missing = catalog.set_default_site(Some(Uuid::new_v4()), 1).await.unwrap_err();
+    let stale = catalog.set_default_site(Some(athens.id), 1).await.unwrap_err();
+    conflict_at(&stale, PLANNING_SETTINGS_ID, 2);
+    let missing = catalog.set_default_site(Some(Uuid::new_v4()), 2).await.unwrap_err();
     assert_eq!(kind(&missing), "not_found");
 
-    let on_backyard = catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
+    let on_backyard = catalog.put_reminder_subscription(&write(&ngc, &backyard, 2)).await.unwrap();
     assert_eq!(on_backyard.state, SubscriptionState::Enabled);
     let blocked = SubscriptionWrite {
         state: SubscriptionState::Blocked,
         block_reason: Some(BlockReason::PermissionDenied),
-        ..write(&ic, &backyard, 1)
+        ..write(&ic, &backyard, 2)
     };
     let blocked = catalog.put_reminder_subscription(&blocked).await.unwrap();
     assert_eq!(blocked.actions, [RecoveryAction::Settings, RecoveryAction::Retry]);
 
     // Re-saving the same default moves nothing; another default moves both.
-    let same = catalog.set_default_site(Some(backyard.id), 1).await.unwrap();
+    let same = catalog.set_default_site(Some(backyard.id), 2).await.unwrap();
     assert_eq!(same.needs_reconfirmation, [] as [uuid::Uuid; 0]);
-    let moved = catalog.set_default_site(Some(athens.id), 2).await.unwrap();
-    assert_eq!(moved.settings.revision, 3);
+    let moved = catalog.set_default_site(Some(athens.id), 3).await.unwrap();
+    assert_eq!(moved.settings.revision, 4);
     let mut both = vec![ngc.candidate.id, ic.candidate.id];
     both.sort();
     assert_eq!(moved.needs_reconfirmation, both);
@@ -240,24 +240,23 @@ async fn the_default_site_is_explicit_and_changing_it_reconfirms_other_subscript
     );
 
     // Clearing the default reconfirms every subscription, wherever it is.
-    let on_athens = SubscriptionWrite { expected: Some(2), ..write(&ngc, &athens, 3) };
+    let on_athens = SubscriptionWrite { expected: Some(2), ..write(&ngc, &athens, 4) };
     let on_athens = catalog.put_reminder_subscription(&on_athens).await.unwrap();
     assert_eq!(
         (on_athens.state, on_athens.revision, on_athens.site_name.as_str()),
         (SubscriptionState::Enabled, 3, "Athens")
     );
-    let cleared = catalog.set_default_site(None, 3).await.unwrap();
-    assert_eq!((cleared.settings.default_site_id, cleared.settings.revision), (None, 4));
+    let cleared = catalog.set_default_site(None, 4).await.unwrap();
+    assert_eq!((cleared.settings.default_site_id, cleared.settings.revision), (None, 5));
     assert_eq!(cleared.needs_reconfirmation, [ngc.candidate.id]);
     let reread = catalog.list_sites().await.unwrap();
-    assert_eq!((reread.default_site_id, reread.settings_revision), (None, 4));
+    assert_eq!((reread.default_site_id, reread.settings_revision), (None, 5));
     drop(fx);
 }
 
 #[tokio::test]
 async fn editing_a_subscribed_site_moves_its_subscriptions_to_reconfirmation() {
     let Planning { fx: _fx, catalog, ngc, ic, backyard, athens } = planning().await;
-    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
     catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
     let moved_elsewhere =
         catalog.save_site(Some(athens.id), Some(1), &athens_input()).await.unwrap();
@@ -328,6 +327,7 @@ async fn the_plan_is_one_record_whatever_the_night_and_leaves_targets_unchanged(
 #[tokio::test]
 async fn subscriptions_need_the_current_default_site_and_revisions_or_store_nothing() {
     let Planning { fx, catalog, ngc, backyard, athens, .. } = planning().await;
+    catalog.set_default_site(None, 1).await.unwrap();
     let before = dump(&fx.db, &PLANNING_TABLES).await;
     let no_default =
         catalog.put_reminder_subscription(&write(&ngc, &backyard, 0)).await.unwrap_err();
@@ -335,41 +335,41 @@ async fn subscriptions_need_the_current_default_site_and_revisions_or_store_noth
     assert!(no_default.to_string().contains("defaultSite"), "{no_default}");
     assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, before);
 
-    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
+    catalog.set_default_site(Some(backyard.id), 2).await.unwrap();
     let before = dump(&fx.db, &PLANNING_TABLES).await;
-    let elsewhere = catalog.put_reminder_subscription(&write(&ngc, &athens, 1)).await.unwrap_err();
-    conflict_at(&elsewhere, PLANNING_SETTINGS_ID, 1);
-    let stale_site = SubscriptionWrite { site_revision: 0, ..write(&ngc, &backyard, 1) };
+    let elsewhere = catalog.put_reminder_subscription(&write(&ngc, &athens, 3)).await.unwrap_err();
+    conflict_at(&elsewhere, PLANNING_SETTINGS_ID, 3);
+    let stale_site = SubscriptionWrite { site_revision: 0, ..write(&ngc, &backyard, 3) };
     let stale_site = catalog.put_reminder_subscription(&stale_site).await.unwrap_err();
     conflict_at(&stale_site, backyard.id, 1);
     let stale_settings =
-        catalog.put_reminder_subscription(&write(&ngc, &backyard, 2)).await.unwrap_err();
-    conflict_at(&stale_settings, PLANNING_SETTINGS_ID, 1);
-    let no_lead = SubscriptionWrite { lead_minutes: 0, ..write(&ngc, &backyard, 1) };
+        catalog.put_reminder_subscription(&write(&ngc, &backyard, 4)).await.unwrap_err();
+    conflict_at(&stale_settings, PLANNING_SETTINGS_ID, 3);
+    let no_lead = SubscriptionWrite { lead_minutes: 0, ..write(&ngc, &backyard, 3) };
     let no_lead = catalog.put_reminder_subscription(&no_lead).await.unwrap_err();
     assert!(no_lead.to_string().contains("leadMinutes"), "{no_lead}");
     let unexplained =
-        SubscriptionWrite { state: SubscriptionState::Blocked, ..write(&ngc, &backyard, 1) };
+        SubscriptionWrite { state: SubscriptionState::Blocked, ..write(&ngc, &backyard, 3) };
     assert_eq!(
         kind(&catalog.put_reminder_subscription(&unexplained).await.unwrap_err()),
         "invalid_input"
     );
     let disabled =
-        SubscriptionWrite { state: SubscriptionState::Disabled, ..write(&ngc, &backyard, 1) };
+        SubscriptionWrite { state: SubscriptionState::Disabled, ..write(&ngc, &backyard, 3) };
     assert_eq!(
         kind(&catalog.put_reminder_subscription(&disabled).await.unwrap_err()),
         "invalid_input"
     );
-    let unknown = SubscriptionWrite { target_id: Uuid::new_v4(), ..write(&ngc, &backyard, 1) };
+    let unknown = SubscriptionWrite { target_id: Uuid::new_v4(), ..write(&ngc, &backyard, 3) };
     assert_eq!(kind(&catalog.put_reminder_subscription(&unknown).await.unwrap_err()), "not_found");
     assert_eq!(dump(&fx.db, &PLANNING_TABLES).await, before);
 
-    let enabled = catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
+    let enabled = catalog.put_reminder_subscription(&write(&ngc, &backyard, 3)).await.unwrap();
     assert_eq!(
         (enabled.revision, enabled.site_name.as_str(), enabled.lead_minutes),
         (1, "Backyard", 60)
     );
-    let again = catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap_err();
+    let again = catalog.put_reminder_subscription(&write(&ngc, &backyard, 3)).await.unwrap_err();
     conflict_at(&again, ngc.candidate.id, 1);
     let disabled = catalog
         .set_subscription_state(ngc.candidate.id, 1, SubscriptionState::Disabled, None)
@@ -412,7 +412,6 @@ async fn removing_the_default_site_makes_the_first_remaining_by_name_default() {
         .await
         .unwrap()
         .site;
-    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
 
     let before = dump(&fx.db, &PLANNING_TABLES).await;
     conflict_at(
@@ -486,7 +485,6 @@ async fn removing_the_default_site_makes_the_first_remaining_by_name_default() {
 #[tokio::test]
 async fn reminder_lead_times_run_from_over_thirty_minutes_to_seven_days() {
     let Planning { fx, catalog, ngc, ic, backyard, .. } = planning().await;
-    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
     for refused in [30, 10_081] {
         let lead = SubscriptionWrite { lead_minutes: refused, ..write(&ngc, &backyard, 1) };
         let error = catalog.put_reminder_subscription(&lead).await.unwrap_err();
@@ -520,7 +518,6 @@ async fn reminder_lead_times_run_from_over_thirty_minutes_to_seven_days() {
 #[tokio::test]
 async fn a_delivery_identity_is_claimed_once_and_a_sending_row_reopens_uncertain() {
     let Planning { fx, catalog, ngc, ic, backyard, athens } = planning().await;
-    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
     catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
     let start = datetime!(2026-10-24 22:01 UTC);
     let first = claim(&ngc, &backyard, start);
@@ -580,7 +577,6 @@ async fn a_delivery_identity_is_claimed_once_and_a_sending_row_reopens_uncertain
 #[tokio::test]
 async fn reopen_restores_every_planning_record_unchanged() {
     let Planning { fx, catalog, ngc, backyard, .. } = planning().await;
-    catalog.set_default_site(Some(backyard.id), 0).await.unwrap();
     catalog.set_planned(ngc.candidate.id, true, 0).await.unwrap();
     catalog.put_reminder_subscription(&write(&ngc, &backyard, 1)).await.unwrap();
     let start = datetime!(2026-10-24 22:01 UTC);

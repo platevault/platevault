@@ -285,8 +285,17 @@ impl Planning {
         let ngc = catalog.save_target(&candidate("NGC 7000", 314.75, 44.33), None).await.unwrap();
         let backyard = catalog.save_site(None, None, &backyard_input()).await.unwrap().site;
         let athens = catalog.save_site(None, None, &athens_input()).await.unwrap().site;
-        let settings = catalog.set_default_site(Some(backyard.id), 0).await.unwrap().settings;
-        Self { dir, db, catalog, ngc, backyard, athens, settings_revision: settings.revision }
+        // The first saved site is already the default.
+        let settings = catalog.list_sites().await.unwrap();
+        Self {
+            dir,
+            db,
+            catalog,
+            ngc,
+            backyard,
+            athens,
+            settings_revision: settings.settings_revision,
+        }
     }
 
     async fn save_target(&self, designation: &str, ra_deg: f64, dec_deg: f64) -> TargetRecord {
