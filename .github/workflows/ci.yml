@@ -1447,7 +1447,7 @@ jobs:
     name: Supply chain audit
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name != 'push' }}
-    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@f32ad98863851fee2aa4ecc3839f8118fb759cd0 # v3.13.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@eb4ed7cf0fb21bca8f1960ca66727a6839a68523 # v3.13.1
     permissions:
       contents: read
     with:
