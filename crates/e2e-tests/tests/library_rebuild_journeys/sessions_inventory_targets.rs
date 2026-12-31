@@ -1,0 +1,255 @@
+// Copyright (C) 2024-2026 Sjors Robroek
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Slice B3c (astro_plan-jpak2.6): the Sessions, Inventory and Targets
+//! journeys of the rebuilt library, replacing the legacy `sessions_journeys`,
+//! `inventory_journeys` and part of `targets_journeys`.
+//!
+//! They live in a submodule of `library_rebuild_journeys` so the one CI
+//! selection (`binary(library_rebuild_journeys)`) runs them, and so sibling
+//! slices adding journeys to that file do not collide with this one. Fixtures
+//! are real files under a registered Captures location; the page is read from
+//! the real webview.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+
+use super::common::library::ipc;
+use super::common::library::{fixture_dir, register_and_scan, scan_and_wait, write_light};
+use super::common::E2eApp;
+use super::{body_text, launch, navigate, rebuilt_shell, wait_text};
+
+/// Table rows the page draws now (`tr[data-row]`, one per list row).
+async fn row_count(app: &E2eApp) -> Result<u64> {
+    let n: u64 = app
+        .driver
+        .execute("return document.querySelectorAll('tr[data-row]').length", vec![])
+        .await?
+        .convert()?;
+    Ok(n)
+}
+
+/// Poll until the page draws exactly `want` rows; the failure carries the page text.
+async fn wait_rows(app: &E2eApp, want: u64) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let got = row_count(app).await?;
+        if got == want {
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let text = body_text(app).await?;
+            bail!("expected {want} rows, the page draws {got}; it shows: {text}");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Buttons whose whole visible text is `label`.
+async fn buttons_named(app: &E2eApp, label: &str) -> Result<u64> {
+    let n: u64 = app
+        .driver
+        .execute(
+            "return Array.from(document.querySelectorAll('button, [role=button]'))\
+             .filter((b) => (b.innerText || '').trim() === arguments[0]).length",
+            vec![json!(label)],
+        )
+        .await?
+        .convert()?;
+    Ok(n)
+}
+
+async fn list_sessions(app: &E2eApp) -> Result<Vec<Value>> {
+    let v = ipc(
+        app,
+        "library_list_sessions",
+        json!({ "locationId": null, "includeSuperseded": false, "filter": null,
+                "offset": 0, "limit": 500 }),
+    )
+    .await?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
+/// Sessions J04 (legacy `sessions_ui_derived_view_invariants`): the Sessions
+/// page is derived from the library. It is empty before anything is scanned, a
+/// scanned frame becomes a session with no review or approval step, the list
+/// offers no Reject or Ignore control, and a rescan with nothing new never
+/// duplicates the session.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn sessions_page_is_derived_from_the_library() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+
+    // Nothing appears before anything is scanned.
+    navigate(&app, "/sessions").await?;
+    wait_text(&app, "No light sessions").await?;
+    assert_eq!(row_count(&app).await?, 0, "a session row showed before any scan");
+    assert!(list_sessions(&app).await?.is_empty());
+
+    // A scan alone makes the session: no confirm, review or approve call is made.
+    let dir = fixture_dir(&app)?;
+    let captures = dir.path().join("Captures");
+    write_light(&captures, "m31_001.fits", Some("M 31"), "Ha", "2026-08-02", 22)?;
+    let location = register_and_scan(&app, &captures, "Captures").await?;
+    assert_eq!(list_sessions(&app).await?.len(), 1, "one frame is one session");
+
+    // Leave and come back so the page reads the library again.
+    navigate(&app, "/calibration").await?;
+    navigate(&app, "/sessions").await?;
+    wait_rows(&app, 1).await?;
+    let text = body_text(&app).await?;
+    assert!(!text.contains("No light sessions"), "the empty state stayed with a session: {text}");
+
+    // The list has no review-state controls to reject or ignore a session.
+    for label in ["Reject", "Ignore"] {
+        assert_eq!(buttons_named(&app, label).await?, 0, "a {label} control is on Sessions");
+    }
+
+    // A rescan with no new files never duplicates the session.
+    scan_and_wait(&app, &location, false).await?;
+    navigate(&app, "/calibration").await?;
+    navigate(&app, "/sessions").await?;
+    wait_rows(&app, 1).await?;
+    assert_eq!(list_sessions(&app).await?.len(), 1, "a no-op rescan duplicated the session");
+    assert!(!app.error_boundary_visible().await?, "the error boundary showed on /sessions");
+    app.shutdown().await
+}
+
+/// Inventory (legacy `inventory_ui_reconcile_drops_externally_deleted_frame`):
+/// a frame deleted behind the library's back reads Missing after the next scan.
+/// The rebuilt library keeps the Missing copy in its capture (a session never
+/// loses a frame silently), so the capture count stays and only that copy's
+/// availability changes; the other frame stays Available.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn inventory_rescan_marks_an_externally_deleted_frame_missing() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    let dir = fixture_dir(&app)?;
+    let captures = dir.path().join("Captures");
+    write_light(&captures, "keep.fits", Some("M 31"), "Ha", "2026-08-02", 22)?;
+    write_light(&captures, "lose.fits", Some("M 31"), "Ha", "2026-08-02", 23)?;
+    let location = register_and_scan(&app, &captures, "Captures").await?;
+
+    let sessions = list_sessions(&app).await?;
+    assert_eq!(sessions.len(), 1, "two lights of one night are one session: {sessions:?}");
+    let session_id = sessions[0]["session"]["id"].as_str().context("no session id")?.to_owned();
+    let detail = ipc(&app, "library_session", json!({ "sessionId": session_id })).await?;
+    let assets = detail["assets"].as_array().context("no assets")?;
+    assert_eq!(assets.len(), 2, "{detail}");
+    assert!(assets.iter().all(|a| a["availability"] == "available"), "{detail}");
+
+    // The frame is lost outside the app, then the library is scanned again.
+    std::fs::remove_file(captures.join("lose.fits"))?;
+    scan_and_wait(&app, &location, false).await?;
+
+    let detail = ipc(&app, "library_session", json!({ "sessionId": session_id })).await?;
+    let assets = detail["assets"].as_array().context("no assets")?;
+    let missing = assets.iter().filter(|a| a["availability"] == "missing").count();
+    let available = assets.iter().filter(|a| a["availability"] == "available").count();
+    assert_eq!((missing, available), (1, 1), "after the rescan: {detail}");
+    assert_eq!(detail["summary"]["captureCount"], json!(2), "the Missing copy stays: {detail}");
+
+    // The page still draws the one session, without an error.
+    navigate(&app, "/sessions").await?;
+    wait_rows(&app, 1).await?;
+    assert!(!app.error_boundary_visible().await?, "the error boundary showed on /sessions");
+    app.shutdown().await
+}
+
+/// The bundled-seed hit for `query`'s id.
+async fn seed_id(app: &E2eApp, query: &str) -> Result<String> {
+    let hits =
+        ipc(app, "library_search_targets", json!({ "query": query, "cone": null, "limit": 10 }))
+            .await?;
+    hits.as_array()
+        .and_then(|h| h.first())
+        .and_then(|h| h["candidate"]["id"].as_str())
+        .map(str::to_owned)
+        .with_context(|| format!("no seed Target for {query:?}: {hits}"))
+}
+
+/// Targets J09 (legacy `targets_ui_add_target_no_duplicate_on_reconfirm`):
+/// saving the same seed Target again never makes a second Target. The second
+/// save is refused as a conflict (the Target exists), and the page draws one row.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn targets_saving_the_same_target_again_makes_no_duplicate() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    let id = seed_id(&app, "M 31").await?;
+    let input = json!({ "target": { "source": "seed", "id": id }, "expectedRevision": null });
+    let first = ipc(&app, "library_save_target", input.clone()).await?;
+    assert_eq!(first["candidate"]["id"], json!(id), "{first}");
+    let again = ipc(&app, "library_save_target", input).await;
+    match again {
+        Ok(second) => assert_eq!(second["candidate"]["id"], json!(id), "{second}"),
+        Err(e) => assert!(
+            e.to_string().to_lowercase().contains("conflict"),
+            "the second save failed for another reason: {e}"
+        ),
+    }
+    navigate(&app, "/targets").await?;
+    wait_rows(&app, 1).await?;
+    assert!(!app.error_boundary_visible().await?, "the error boundary showed on /targets");
+    app.shutdown().await
+}
+
+/// Targets J09 (legacy `targets_ui_astronomy_columns_disclose_placeholder_without_site`
+/// and `targets_planner_real_astronomy_after_site_creation`): with no observing
+/// site the Targets page says to add one rather than show planning values, and
+/// once a site is saved the prompt is gone.
+#[tokio::test]
+#[ignore = "needs the platevault-library e2e build and the rebuilt frontend (VITE_PV_E2E=1)"]
+async fn targets_ask_for_a_site_until_one_is_saved() -> Result<()> {
+    if !rebuilt_shell() {
+        bail!("PV_E2E_WINDOW_LABEL=library is required: run against platevault-library");
+    }
+    let app = launch().await?;
+    let id = seed_id(&app, "M 31").await?;
+    ipc(
+        &app,
+        "library_save_target",
+        json!({ "target": { "source": "seed", "id": id }, "expectedRevision": null }),
+    )
+    .await?;
+    navigate(&app, "/targets").await?;
+    wait_text(&app, "Add an observing site in Settings").await?;
+    wait_rows(&app, 1).await?;
+
+    ipc(
+        &app,
+        "planning_save_site",
+        json!({ "siteId": null, "expectedRevision": null,
+                "site": { "name": "E2E Test Observatory", "latitudeDeg": 51.4778,
+                          "longitudeDeg": -0.0015, "elevationM": 45.0,
+                          "timeZone": "Europe/London" } }),
+    )
+    .await?;
+    // Leave and come back so the page reads the planning site again.
+    navigate(&app, "/calibration").await?;
+    navigate(&app, "/targets").await?;
+    wait_rows(&app, 1).await?;
+    let start = Instant::now();
+    loop {
+        let text = body_text(&app).await?;
+        if !text.contains("Add an observing site in Settings") {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            bail!("the site prompt stayed after a site was saved; the page shows: {text}");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(!app.error_boundary_visible().await?, "the error boundary showed on /targets");
+    app.shutdown().await
+}
