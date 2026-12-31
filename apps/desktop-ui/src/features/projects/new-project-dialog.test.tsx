@@ -533,4 +533,18 @@ describe("New Project", () => {
     expect(await screen.findByText(m.settings_lookup_off_title())).toBeInTheDocument()
     expect(screen.queryByText(m.targets_lookup_no_results())).toBeNull()
   })
+
+  // The library refuses a name another Project holds with invalid_input on `name`; no English crosses IPC, so the sheet words it.
+  it("says on the name field that another Project already has the name", async () => {
+    const taken = { ...UNSAVED, code: "invalid_input", retry: "none", field: "name" }
+    host(undefined, undefined, { extra: { project_create: () => { throw taken } } })
+    const { user } = renderDialog()
+    await readySheet(user)
+    await user.click(createButton())
+    const name = screen.getByRole("textbox", { name: new RegExp(m.newproject_field_name()) })
+    await waitFor(() => expect(name).toHaveAccessibleDescription(m.project_error_name_taken({ name: "Cygnus HOO" })))
+    // Changing the name clears it.
+    await user.type(name, "2")
+    await waitFor(() => expect(name).not.toHaveAccessibleDescription(m.project_error_name_taken({ name: "Cygnus HOO" })))
+  })
 })

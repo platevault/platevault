@@ -517,8 +517,9 @@ export function useDialogForm<T extends object, K extends string = keyof T & str
     setTouched((current) => new Set([...current, ...changed]))
     setRefused((current) => (current !== undefined && changed.includes(current) ? undefined : current))
   }
-  function shown(errors: FieldErrors<K>, key: K): string | undefined {
-    return shownErrors(errors, touched)[key] ?? (refused === key ? m.form_field_refused() : undefined)
+  /** `refusal` words a library refusal of this field specifically; without it the generic "isn't valid" line shows. */
+  function shown(errors: FieldErrors<K>, key: K, refusal?: string): string | undefined {
+    return shownErrors(errors, touched)[key] ?? (refused === key ? (refusal ?? m.form_field_refused()) : undefined)
   }
   async function refusing<R extends RunResult>(save: Promise<R>, paths: FieldPaths<K>): Promise<R> {
     setRefused(undefined)

@@ -1074,7 +1074,12 @@ mod tests {
         let catalog = Catalog::open(&path).await.unwrap();
         let all = catalog.list_projects(&ProjectQuery::default()).await.unwrap();
         assert_eq!(all.len(), 2, "the duplicates open");
-        catalog.update_project(second.id, second.revision, "Rosette", None).await.unwrap();
+        let renamed =
+            catalog.update_project(second.id, second.revision, "Rosette", None).await.unwrap();
+        // The check is still live on a catalogue with legacy ties: this rename is refused (fails if the check is reverted).
+        let error =
+            catalog.update_project(renamed.id, renamed.revision, "veil", None).await.unwrap_err();
+        assert!(refused_as_duplicate(&error), "{error:?}");
         let _ = first;
         catalog.close().await.unwrap();
     }

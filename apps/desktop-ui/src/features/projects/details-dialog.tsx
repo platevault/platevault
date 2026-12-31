@@ -10,9 +10,12 @@ import { useMessages } from "@/app/preferences"
 import type { Action } from "@/components/app/contracts"
 import { TextAreaField, TextField } from "@/components/app/fields"
 import { toast } from "@/components/app/feedback"
-import { FormDialog } from "@/components/app/form-dialog"
+import { FormDialog, useDialogForm } from "@/components/app/form-dialog"
 import { failureMessage, isConflict } from "@/components/app/run-result"
 import { type ProjectHeader, projectWrite, useProjectRecord } from "./queries"
+
+/** The field a library `invalid_input` names when another Project holds the name. */
+const NAME_PATH = { name: "name" }
 
 export function ProjectDetailsDialog({ header, open, onOpenChange }: { header: ProjectHeader; open: boolean; onOpenChange: (open: boolean) => void }) {
   const m = useMessages()
@@ -49,7 +52,8 @@ function DetailsForm({ project, onClose }: { project: Project; onClose: () => vo
   const client = useQueryClient()
   // The edit is of the record the dialog opened on: a re-read underneath it never moves the revision it sends.
   const [{ id, revision }] = useState(project)
-  const [name, setName] = useState(project.name)
+  const { values, set, shown, refusing } = useDialogForm<{ name: string }>(true, () => ({ name: project.name }))
+  const name = values.name
   const [notes, setNotes] = useState(project.notes ?? "")
   const label = m.settings_save()
   const confirm: Action = {
@@ -57,7 +61,7 @@ function DetailsForm({ project, onClose }: { project: Project; onClose: () => vo
     label,
     kind: "primary",
     run: async () => {
-      const result = await projectWrite(client, () => library.projectUpdate(id, revision, name.trim(), notes.trim() === "" ? null : notes))
+      const result = await refusing(projectWrite(client, () => library.projectUpdate(id, revision, name.trim(), notes.trim() === "" ? null : notes)), NAME_PATH)
       // A stale edit is never sent again on the new revision: the dialog closes on the re-read and says why.
       if (isConflict(result)) {
         toast({ message: failureMessage(m, result.failure) })
@@ -68,7 +72,7 @@ function DetailsForm({ project, onClose }: { project: Project; onClose: () => vo
   }
   return (
     <FormDialog open onOpenChange={(next) => !next && onClose()} title={m.project_edit()} size="md" confirm={confirm} blockers={name.trim() === "" ? [{ field: "name", label: m.project_name_required() }] : []}>
-      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={setName} autoFocus required />
+      <TextField label={m.newproject_field_name()} field="name" value={name} onChange={(next) => set({ name: next })} error={shown({}, "name", m.project_error_name_taken({ name: name.trim() }))} autoFocus required />
       <TextAreaField label={m.newproject_notes()} value={notes} onChange={setNotes} />
     </FormDialog>
   )
