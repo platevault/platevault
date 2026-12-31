@@ -3,7 +3,7 @@
  *
  * Every call from this frontend to the rebuilt library runtime goes through
  * this module. It wraps the generated client,
- * `apps/desktop-ui/src/api/library-index.ts`, which
+ * `apps/desktop-ui/src/api/generated/library-index.ts`, which
  * `library_specta_builder()` exports from the command list that the
  * `platevault-library` host registers (`library_shell.rs`). No other module
  * imports the generated file: its DTO types and event names are re-exported
@@ -36,14 +36,14 @@
  */
 import { recordFailure } from "@/components/app/run-result"
 import { isTauri } from "@tauri-apps/api/core"
-import * as generated from "./library-index"
+import * as generated from "./generated/library-index"
 import type {
   ErrorResponse as GeneratedErrorResponse,
   RetryAction,
   TrashRefusal,
-} from "./library-index"
+} from "./generated/library-index"
 
-export type * from "./library-index"
+export type * from "./generated/library-index"
 
 /**
  * The library's structured refusal, as Rust's `ErrorResponse` sends it:
@@ -92,7 +92,7 @@ export {
   SYNODIC_DAYS,
   UPDATE_OFFER_EVENT,
   UPDATE_STATUS_EVENT,
-} from "./library-index"
+} from "./generated/library-index"
 
 type Commands = typeof generated.commands
 

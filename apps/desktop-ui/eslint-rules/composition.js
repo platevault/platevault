@@ -316,7 +316,7 @@ const imports = {
       const escapesPackage = target === ".." || target.startsWith("../")
       const tauriApi = target === "@tauri-apps/api" || target.startsWith("@tauri-apps/api/")
       // The generated library client lives in src/api and only src/api reads it.
-      const libraryClient = /^src\/api\/library-index(?:\.ts)?$/.test(target)
+      const libraryClient = /^src\/api\/generated\/library-index(?:\.ts)?$/.test(target)
       const tauriMocks = target === "@tauri-apps/api/mocks"
       const misplacedTauri = tauriMocks ? !testFile : tauriApi && !apiOwner
       if (escapesPackage || (libraryClient && !apiOwner) || misplacedTauri) {

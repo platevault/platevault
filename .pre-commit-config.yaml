@@ -22,7 +22,7 @@ default_stages: [pre-commit]
 # and typos reports 20 findings across 14 files. 9 of those findings sit in
 # tasks.md files, which the speckit-tasks-guard hook denies writing under an
 # active beads workspace.
-exclude: '^(\.specify/|specs/|\.claude/|\.agents/|\.codex/|\.mcp\.json|apps/desktop/src/bindings/|apps/desktop-ui/src/api/library-index\.ts$)'
+exclude: '^(\.specify/|specs/|\.claude/|\.agents/|\.codex/|\.mcp\.json|apps/desktop/src/bindings/|apps/desktop-ui/src/api/generated/library-index\.ts$)'
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -50,11 +50,11 @@ repos:
         # main fails whichever ran second. Excluded for the same reason
         # src/bindings/ already is: a generator owns the file's final bytes.
         # bd writes these tracked backup JSON files without a terminal newline.
-        exclude: '^(apps/desktop/src/bindings/|apps/desktop-ui/src/api/library-index\.ts$|apps/desktop/src/styles/themes\.css\.ts$|assets/seed/|\.beads/dolt-backup[^/]*\.json$)'
+        exclude: '^(apps/desktop/src/bindings/|apps/desktop-ui/src/api/generated/library-index\.ts$|apps/desktop/src/styles/themes\.css\.ts$|assets/seed/|\.beads/dolt-backup[^/]*\.json$)'
       - id: trailing-whitespace
         stages: [pre-commit]
         # bd writes these tracked backup JSON files; preserve tool-owned bytes.
-        exclude: '^(apps/desktop/src/bindings/|apps/desktop-ui/src/api/library-index\.ts$|assets/seed/|\.beads/dolt-backup[^/]*\.json$)'
+        exclude: '^(apps/desktop/src/bindings/|apps/desktop-ui/src/api/generated/library-index\.ts$|assets/seed/|\.beads/dolt-backup[^/]*\.json$)'
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.24.3

@@ -276,7 +276,7 @@ tasks:
     cmds:
       - pnpm --filter @astro-plan/desktop tokens:types
 
-  # (`apps/desktop-ui/src/api/library-index.ts`) from the registered command
+  # (`apps/desktop-ui/src/api/generated/library-index.ts`) from the registered command
   # list (the `library_bindings` example, the only writer). Review the diff and
   # commit it.
   library-bindings:

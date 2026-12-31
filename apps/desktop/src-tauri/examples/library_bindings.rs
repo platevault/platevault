@@ -3,7 +3,7 @@
 
 //! Writes the library-shell bindings over the committed file.
 //!
-//! `apps/desktop-ui/src/api/library-index.ts` is generated from
+//! `apps/desktop-ui/src/api/generated/library-index.ts` is generated from
 //! `desktop_shell::library_shell::library_specta_builder()`, the same
 //! `library_commands!` list `run` registers, and committed. This generator is
 //! the only writer: `task library-bindings` runs it alone, and `task
@@ -24,6 +24,7 @@ fn main() {
         .join("desktop-ui")
         .join("src")
         .join("api")
+        .join("generated")
         .join("library-index.ts");
 
     desktop_shell::library_shell::library_specta_builder()
