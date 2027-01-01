@@ -34,7 +34,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@e1598675507374df686fbfb61680cb5abe72acad # v3.14.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/nightly-since.yml@8ce9e9f44f20fdd27372839b25329b18353f5c1e # v3.15.0
 
   # Routing is best-effort: heavy.yml takes a `runs-on` input, and this call
   # passes none, so its jobs run on ubuntu-latest. An empty `changed` (the
@@ -68,7 +68,7 @@ jobs:
     name: Supply chain (full)
     permissions:
       contents: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@e1598675507374df686fbfb61680cb5abe72acad # v3.14.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/supply-chain.yml@8ce9e9f44f20fdd27372839b25329b18353f5c1e # v3.15.0
     with:
       mode: full
       report-only: osv-scanner zizmor
@@ -84,7 +84,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@e1598675507374df686fbfb61680cb5abe72acad # v3.14.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/codeql.yml@8ce9e9f44f20fdd27372839b25329b18353f5c1e # v3.15.0
     with:
       languages: '["actions", "javascript-typescript", "python", "rust"]'
       cache: true
@@ -97,7 +97,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: sjors-agentic/ci-workflows/.github/workflows/sarif-upload.yml@e1598675507374df686fbfb61680cb5abe72acad # v3.14.0
+    uses: sjors-agentic/ci-workflows/.github/workflows/sarif-upload.yml@8ce9e9f44f20fdd27372839b25329b18353f5c1e # v3.15.0
     with:
       artifact-name: sarif-supply-chain
       category-prefix: supply-chain
