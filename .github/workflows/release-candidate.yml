@@ -6,7 +6,7 @@ name: Release candidate
 #
 #   - The release suites run at the tagged commit: the full journey matrix on
 #     Ubuntu and Windows and the window runtime checks (e2e.yml, suite
-#     `release`; no macOS journeys while #489 blocks macOS WebDriver), Rust
+#     `release`; no macOS journeys, which run nightly instead), Rust
 #     coverage (coverage.yml), and the Windows and macOS Layer-1 suites
 #     (platform-tests.yml; ci.yml runs Linux only), and the heavy tier
 #     (heavy.yml: mock-mode Playwright, the perf baseline, the MCP bridge

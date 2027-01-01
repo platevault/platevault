@@ -98,7 +98,7 @@ path.
 |---|---|---|
 | **Linux** | `tauri-webdriver` CLI + Tauri's own webview/GTK system libs; run under `xvfb-run` | Yes |
 | **Windows** | `tauri-webdriver` CLI only (embedded plugin, no external driver) | Yes |
-| **macOS** | `tauri-webdriver` CLI | **No** — disabled on PRs (`workflow_dispatch`-only re-test); `tauri-plugin-webdriver` does not connect on `macos-latest` GitHub runners today, an upstream limitation tracked in issue #489, not a per-PR regression. Layer 1 still runs in full on macOS. |
+| **macOS** | `tauri-webdriver` CLI | **No** — nightly when main moved (report-only), or a `suite: macos` dispatch of `e2e.yml`. |
 
 ### What the smoke suite proves
 
@@ -113,8 +113,8 @@ path.
 
 `ci.yml` runs Layer 1 on Linux/Windows/macOS (required, all 3 OS) on every
 change. `e2e.yml` runs Layer 2 (thirtyfour+nextest): Linux + Windows are
-required on every PR; macOS is `workflow_dispatch`-only (not run on PRs or
-pushes) pending issue #489. See `research.md` D5/D10.
+required on every PR; macOS runs nightly when main moved (report-only) and on a
+`suite: macos` dispatch, never on PRs or pushes. See `research.md` D5/D10.
 
 ## Adding coverage for a new feature
 
