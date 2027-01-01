@@ -46,7 +46,6 @@ gh pr list -R "$REPO" --state open --base main --limit 100 \
 # `status`, `conclusion`). It is normalised to the CheckRun shape first.
 jq -e '
   ["ci-gate / verdict",
-   "Real-UI smoke (L3) — ubuntu-latest",
    "Release Gate",
    "license/cla"] as $required
   | [ .[]

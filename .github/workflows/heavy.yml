@@ -6,7 +6,7 @@
 # `heavy / heavy-gate` in every run:
 #
 #   - ci.yml, on a pull request with the `ci:heavy` label, without the smoke
-#     subset: e2e.yml's own run of that PR runs it, so the required smoke
+#     subset: e2e.yml's own run of that PR runs it, so the smoke gate's
 #     context reports it;
 #   - nightly.yml, on the schedule when main moved since the last green
 #     nightly, and on every manual dispatch (any branch);

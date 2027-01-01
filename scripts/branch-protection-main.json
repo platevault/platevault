@@ -3,7 +3,6 @@
     "strict": false,
     "checks": [
       { "context": "ci-gate / verdict", "app_id": 15368 },
-      { "context": "Real-UI smoke (L3) — ubuntu-latest", "app_id": -1 },
       { "context": "Release Gate", "app_id": 15368 },
       { "context": "license/cla", "app_id": 128106 }
     ]

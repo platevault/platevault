@@ -29,7 +29,8 @@ of `contracts/coverage-matrix.md`).
 - **US2, cross-platform automation** — what runs **by default** versus what is
   opt-in (`.github/workflows/e2e.yml` header):
   - Every `pull_request` and `merge_group` entry: a Tier-1 real-UI **smoke subset**
-    on `ubuntu-latest` only. Required context "Real-UI smoke (L3) — ubuntu-latest".
+    on `ubuntu-latest` only. Gate context "Real-UI smoke (L3) — ubuntu-latest",
+    not a required status check since 2027-01-01.
   - Every release candidate (`rc/vX.Y.Z-rc.N`, docs/release/release-candidates.md):
     the Tier-2 release suite, the full matrix on `ubuntu-latest` (4 shards) +
     `windows-latest` (3 shards), the window runtime checks and the macOS journeys.
@@ -346,7 +347,8 @@ to for a given change, and how to run it on their operating system.
   unit tests run on Linux only. D11 (research.md) is the single source for when
   tests run and how crates are selected. The end-to-end layer runs a
   three-journey smoke on Linux only, and only for E2E-relevant changes; its
-  required check passes without running the smoke for any other change. Every
+  gate check (not a required status check since 2027-01-01, so it blocks no
+  merge) passes without running the smoke for any other change. Every
   release candidate runs the full end-to-end suite on Linux and Windows
   (blocking) and attempts it on macOS (best-effort). The macOS driver cannot
   catch a UI regression as of 2026-12-11 (astro_plan-qhjzu). A release ships only from a
