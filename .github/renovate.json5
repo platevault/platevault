@@ -8,7 +8,7 @@
     "enabled": true
   },
   // Lock file maintenance is off because it ignores the allowedVersions holds below and re-bumped all ten held
-  // packages (geo 0.34, redb 4.6, tracing 0.1.45 family, knip 6.59 flagging groupsTypes.ts exports, vite 8.4.6) in #2992.
+  // packages (geo 0.34, redb 4.6, tracing 0.1.45 family, vite 8.4.6) in #2992.
   // Review: /home/sjors/fleet/shared/beads-run/platevault/review-2992.md
   // Lift: set this back to enabled (delete this block) once the held packages are upgraded deliberately, then drop the holds below.
   "lockFileMaintenance": {
@@ -59,12 +59,6 @@
       "matchManagers": ["cargo"],
       "matchPackageNames": ["tracing-attributes"],
       "allowedVersions": "<=0.1.31"
-    },
-    {
-      // knip 6.59 flags 17 exports in groupsTypes.ts, which conflicts with biome noUnusedVariables. Lift when the exports or the knip config are fixed.
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["knip"],
-      "allowedVersions": "<=6.29.0"
     },
     {
       // vite 8.4.6 pulls rolldown 1.6.0, which fails to parse the vi.mock hoist. Lift when rolldown fixes it.
