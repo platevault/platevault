@@ -132,5 +132,5 @@ Only `build-installers.yml` sets the flag, for releases and candidates alike. A 
 These settings live in the repository, not in the workflows:
 
 1. **Settings, Environments: create `release` and add yourself as a required reviewer.** Without a reviewer the environment approves itself, and the `release` job publishes as soon as the check passes.
-2. **Settings, Branches: add `Release Gate` to main's required status checks**, by running `scripts/branch-protection-main.sh apply` once this lands; `scripts/branch-protection-main.json` already lists it. As of 2026-10-27 it is reported but not required. The `Release Gate` job always runs and passes at once on PRs that aren't release PRs and on merge-queue entries, so only the release PR waits on it.
+2. **Settings, Rules, Rulesets: keep `Release Gate` among the required status checks of the ruleset "main" (id 29349839).** The required checks live only in that ruleset, edited in the repo settings or through `gh api`. The `Release Gate` job always runs and passes at once on PRs that aren't release PRs and on merge-queue entries, so only the release PR waits on it.
 3. Optional: add a tag ruleset that limits who may create `rc/*` and `v*` tags. Anyone with write access can post a `release/rc` status or push a tag, so the gate protects against mistakes, not against someone with write access acting on purpose.

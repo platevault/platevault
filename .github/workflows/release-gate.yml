@@ -19,12 +19,13 @@ name: Release Gate
 # No build and no tests run here: the merge queue tests the commit and release
 # workflows run no tests. Only version, provenance and package-contents checks.
 #
-# "Release Gate" is a required check on main (scripts/branch-protection-main.sh),
-# published by the `release-gate-result` job, which always runs. A PR that is
-# not a release PR, and every merge-queue entry, passes it at once: the heavy
-# `release-gate` job (named "Release Gate checks") is skipped. On a release PR
-# the result is the checks'
-# verdict: green = safe to merge; red = a HARD invariant failed (see the table
+# "Release Gate" is a required check on main. The required checks live only in
+# the GitHub ruleset "main" (id 29349839), edited in the repo settings or
+# through `gh api`. The `release-gate-result` job publishes it and always runs.
+# A PR that is not a release PR, and every merge-queue entry, passes it at once:
+# the heavy `release-gate` job (named "Release Gate checks") is skipped. On a
+# release PR the result is the checks' verdict: green = safe to merge;
+# red = a HARD invariant failed (see the table
 # in the run summary). SOFT warnings surface in the summary table (status:
 # warn) without blocking, so a release can still be cut with visible,
 # non-lost warnings.
@@ -227,8 +228,9 @@ jobs:
           echo "Release gate PASS."
 
   # The required "Release Gate" context. It always runs and always concludes,
-  # so neither a PR nor a queue entry ever waits on a skipped check
-  # (scripts/branch-protection-main.sh, "do not rely on a skipped conclusion").
+  # so neither a PR nor a queue entry ever waits on a skipped check. Do not rely
+  # on a skipped conclusion for it: the GitHub ruleset "main" (id 29349839)
+  # requires this name.
   release-gate-result:
     name: Release Gate
     needs: release-gate
