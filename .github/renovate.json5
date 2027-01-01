@@ -6,5 +6,64 @@
   // The pre-commit manager is off by default.
   "pre-commit": {
     "enabled": true
-  }
+  },
+  "packageRules": [
+    // Holds for bumps that break CI (see #2986, #2989, #2990). Lift each hold when its condition is met.
+    {
+      // geo 0.34 changes the project_groups overlap numerics. Lift when those are fixed.
+      // geo-types, rstar 0.14 and target-match 0.5.2 arrive with it and are held together.
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["geo"],
+      "allowedVersions": "<0.29.0"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["geo-types"],
+      "allowedVersions": "<0.8.0"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["rstar"],
+      "allowedVersions": "<0.13.0"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["target-match"],
+      "allowedVersions": "<=0.5.1"
+    },
+    {
+      // redb 4.6 breaks truncated-cache recovery in simbad/cache.rs. Lift when that is handled.
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["redb"],
+      "allowedVersions": "<4.2.0"
+    },
+    {
+      // The tracing 0.1.45 family changes the cognitive_complexity expectations. Lift when they are re-justified.
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["tracing"],
+      "allowedVersions": "<=0.1.44"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["tracing-core"],
+      "allowedVersions": "<=0.1.36"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["tracing-attributes"],
+      "allowedVersions": "<=0.1.31"
+    },
+    {
+      // knip 6.59 flags 17 exports in groupsTypes.ts, which conflicts with biome noUnusedVariables. Lift when the exports or the knip config are fixed.
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["knip"],
+      "allowedVersions": "<=6.29.0"
+    },
+    {
+      // vite 8.4.6 pulls rolldown 1.6.0, which fails to parse the vi.mock hoist. Lift when rolldown fixes it.
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["vite"],
+      "allowedVersions": "<=8.4.2"
+    }
+  ]
 }
