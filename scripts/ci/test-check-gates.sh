@@ -12,7 +12,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 GATES=scripts/ci/check-gates.sh
 fail=0
 
-INTEGRATION_JOBS="rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy"
+INTEGRATION_JOBS="rust-guards clippy macos-check rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy"
 UI_JOBS="heavy release-scripts"
 SUPPLY_JOBS="supply-chain-audit"
 VERDICT_GATE="integration,ui,supply-chain"
@@ -62,15 +62,15 @@ case_() {
 
 # Jobs the integration gate sees as skipped when nothing is active (a docs-only
 # pull request).
-IDLE="rust-guards=skipped clippy=skipped rust-tests=skipped rust-doctests=skipped catalog-xvfb=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped catalog-copy=skipped"
+IDLE="rust-guards=skipped clippy=skipped macos-check=skipped rust-tests=skipped rust-doctests=skipped catalog-xvfb=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped frontend-tests=skipped frontend-workspace-tests=skipped catalog-copy=skipped"
 # The test lanes run on every merge_group and push, so a docs-only change there
 # leaves only the other jobs idle.
-QUEUE_IDLE="rust-guards=skipped clippy=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped catalog-copy=skipped"
+QUEUE_IDLE="rust-guards=skipped clippy=skipped macos-check=skipped generated-drift=skipped contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped catalog-copy=skipped"
 # With the Rust lane active in the queue, only the no-Rust drift job and the
 # frontend gates are idle, and so on. The PR_ sets below add the test lanes that
 # a pull request leaves idle.
 RUST_ONLY_IDLE="contracts-drift=skipped frontend-lint=skipped frontend-typecheck=skipped catalog-copy=skipped"
-FRONTEND_ONLY_IDLE="rust-guards=skipped clippy=skipped generated-drift=skipped"
+FRONTEND_ONLY_IDLE="rust-guards=skipped clippy=skipped macos-check=skipped generated-drift=skipped"
 
 # --- integration ---
 case_ "integration: every lane active, all succeeded" pass integration "true true true false" "$INTEGRATION_JOBS" success "contracts-drift=skipped"
@@ -123,6 +123,17 @@ PR_FRONTEND_IDLE="$FRONTEND_ONLY_IDLE rust-tests=skipped rust-doctests=skipped c
 case_ "integration: PR, Rust lane, doctests and Xvfb skipped" pass integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE" false "" pull_request
 case_ "integration: PR, Rust lane, rust-tests skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE rust-tests=skipped" false "" pull_request
 case_ "integration: PR, Rust lane, clippy skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE clippy=skipped" false "" pull_request
+# The macOS cross check runs on the Rust lane of a pull request and a merge group,
+# never on a push.
+for event in pull_request merge_group; do
+  idle=$RUST_ONLY_IDLE
+  [ "$event" = pull_request ] && idle=$PR_RUST_IDLE
+  case_ "integration: $event, Rust lane, macos-check succeeded" pass integration "true false false false" "$INTEGRATION_JOBS" success "$idle" false "" "$event"
+  case_ "integration: $event, Rust lane, macos-check skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$idle macos-check=skipped" false "" "$event"
+  case_ "integration: $event, Rust lane, macos-check failed" fail integration "true false false false" "$INTEGRATION_JOBS" success "$idle macos-check=failure" false "" "$event"
+done
+case_ "integration: push, Rust lane, macos-check skipped" pass integration "true false false false" "$INTEGRATION_JOBS" success "$RUST_ONLY_IDLE macos-check=skipped" false "" push
+case_ "integration: macos-check left out of needs" fail integration "true false false false" "${INTEGRATION_JOBS/macos-check /}" success "$PR_RUST_IDLE" false "" pull_request
 case_ "integration: PR, Rust lane, rust-guards skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE rust-guards=skipped" false "" pull_request
 case_ "integration: PR, generated-drift skipped" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE generated-drift=skipped" false "" pull_request
 case_ "integration: PR, an idle queue-only job was cancelled" fail integration "true false false false" "$INTEGRATION_JOBS" success "$PR_RUST_IDLE rust-doctests=cancelled" false "" pull_request
@@ -296,6 +307,7 @@ baseline() { # gate event rust frontend -> "job=result ..." for every job but `c
     case "$job" in
       rust-guards | generated-drift) [ "$rust" = true ] && res=success ;;
       clippy) [ "$rust" = true ] && [ "$event" = pull_request ] && res=success ;;
+      macos-check) [ "$rust" = true ] && [ "$event" != push ] && res=success ;;
       rust-tests | rust-doctests | catalog-xvfb | frontend-tests | frontend-workspace-tests)
         needed_test_lane "$event" "$rust" "$frontend" "$job" && res=success ;;
       contracts-drift) [ "$rust" != true ] && [ "$frontend" = true ] && res=success ;;

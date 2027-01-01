@@ -17,6 +17,9 @@ inputs:
   components:
     description: rustup components, comma separated.
     default: ''
+  targets:
+    description: Extra rustup targets, comma separated.
+    default: ''
   tools:
     description: Comma separated taiki-e/install-action tools (for example nextest). Empty installs none.
     default: ''
@@ -42,6 +45,7 @@ runs:
     - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       with:
         components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
 
     # cache-on-failure stays at its default (false): a cancelled or killed job
     # can leave a torn target/ dir, and saving it poisons the cache for every
