@@ -630,7 +630,7 @@ fn create_main_window(handle: &tauri::AppHandle) {
     // preferences stay where they are and need no migration.
     #[cfg(target_os = "macos")]
     let builder = builder.and_then(|builder| match crate::data_dir::resolve() {
-        Some(dir) => Ok(builder.data_store_identifier(library_shell::webview_store_id(&dir)?)),
+        Some(dir) => Ok(builder.profile_identifier(library_shell::webview_store_id(&dir)?)),
         None => Ok(builder),
     });
     let window = builder.and_then(WebviewWindowBuilder::build);
