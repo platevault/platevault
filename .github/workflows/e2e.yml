@@ -1628,8 +1628,9 @@ jobs:
   e2e-gate-ubuntu:
     name: Real-UI journeys (L3) — ubuntu-latest
     needs: [changes, real-ui-e2e-ubuntu]
-    # Full gate only in the release suite; skipped on PRs. PRs satisfy their
-    # real-UI requirement via e2e-smoke-gate-ubuntu instead.
+    # Full gate only in the release suite; skipped on PRs. A PR's E2E run
+    # reports smoke separately (e2e-smoke-gate-ubuntu), and it does not block
+    # merging (dropped from the required checks on 2027-01-01).
     if: >-
       always() && needs.changes.outputs.run == 'true'
       && needs.changes.outputs.full == 'true'

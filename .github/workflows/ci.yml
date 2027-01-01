@@ -1195,10 +1195,12 @@ jobs:
   # gates below), "UI mock-mode (Playwright)" (the heavy tier and the release
   # scripts), "Supply chain (cargo-deny)" (the shared audit) and "Detect changes
   # (CI)" (`changes`, whose result this job reads and fails on). Their checks are the
-  # three groups of scripts/ci/check-gates.sh, run in one call below. "Real-UI smoke
-  # (L3) — ubuntu-latest" (e2e.yml) and "Release Gate" (release-gate.yml) stay
-  # required under their own names: they belong to other workflows, which have
-  # other triggers, and a job cannot `needs` a job of another workflow.
+  # three groups of scripts/ci/check-gates.sh, run in one call below. "Release
+  # Gate" (release-gate.yml) stays required under its own name: it belongs to
+  # another workflow, which has other triggers, and a job cannot `needs` a job of
+  # another workflow. "Real-UI smoke (L3) — ubuntu-latest" (e2e.yml) is not behind
+  # this verdict either: the PR's E2E run reports it separately, and it does not
+  # block merging (dropped from the required checks on 2027-01-01).
   #
   # It always runs and always concludes success or failure. scripts/ci/check-gates.sh
   # decides: change detection must have succeeded, every job the change needs
@@ -1338,9 +1340,9 @@ jobs:
   # with no change to its wall time). Here the tier runs only on a PR with the
   # `ci:heavy` label; nightly.yml runs it when main moved and on dispatch, and
   # release-candidate.yml runs it for every candidate, whose verdict needs it.
-  # The smoke subset is off here: e2e.yml's own run of the labelled PR runs it,
-  # so the required "Real-UI smoke (L3)" context reports the smoke result and
-  # this gate reports the rest. Routing is best-effort: heavy.yml takes a
+  # The smoke subset is off here: e2e.yml's own run of the labelled PR runs it
+  # and reports it separately, and it does not block merging (dropped from the
+  # required checks on 2027-01-01). This gate reports the rest. Routing is best-effort: heavy.yml takes a
   # `runs-on` input, and this call passes none, so the jobs run on ubuntu-latest.
   heavy:
     needs: changes

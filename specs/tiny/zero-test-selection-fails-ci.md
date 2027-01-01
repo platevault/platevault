@@ -56,7 +56,7 @@ empty or truncated archive fails the check instead of satisfying it by equality.
 
 | Bead | Site at head | Reachable | Verdict |
 | --- | --- | --- | --- |
-| `astro-plan-3v3r.17.20` | `.github/workflows/e2e.yml:830` (`smoke-ubuntu`) | YES — renaming any of the three journeys in the `--filter-expr` matches zero tests; `--no-tests=warn` exits 0 and the branch-protection-required check `Real-UI smoke (L3) — ubuntu-latest` reports success. The smoke job has no shard-coverage check. | FIXED |
+| `astro-plan-3v3r.17.20` | `.github/workflows/e2e.yml:830` (`smoke-ubuntu`) | YES — renaming any of the three journeys in the `--filter-expr` matches zero tests; `--no-tests=warn` exits 0 and the check `Real-UI smoke (L3) — ubuntu-latest` (required until 2027-01-01) reports success. The smoke job has no shard-coverage check. | FIXED |
 | `astro-plan-3v3r.17.20` | `.github/workflows/e2e.yml:1002, 1180, 1195, 1210, 1305` | YES — a stale or truncated `e2e-archive.tar.zst` makes every `--partition` shard select zero tests; all exit 0 and the aggregate gate turns green. | FIXED |
 | `astro-plan-3v3r.17.20` | `.github/workflows/ci.yml:560` (`integration`, scoped branch) | YES — a `scripts/ci-affected-crates.sh` output naming only crates without runnable tests selects zero tests and exits 0. | FIXED — count assertion, exemption announced |
 | `astro-plan-3v3r.15.8` | duplicate of `.17.20`, same seven sites | YES | FIXED by the same change |

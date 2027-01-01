@@ -120,7 +120,7 @@ Only `build-installers.yml` sets the flag, for releases and candidates alike. A 
 |Heavy tier (`heavy.yml`): mock-mode Playwright, perf baseline, MCP bridge tests, release `desktop_shell` check|only on a PR with the `ci:heavy` label|no|yes, required by the verdict|`nightly.yml`, nightly when main moved, and on any dispatch|
 |Supply-chain audit (ci.yml `supply-chain-audit`: cargo-deny, dependency review, osv-scanner and zizmor)|yes, required through `ci-gate / verdict`|no|no|`nightly.yml` runs the full audit nightly|
 |CodeQL|no|no|no|`nightly.yml`, nightly|
-|Real-UI smoke subset (3 journeys, Ubuntu)|only on a PR with the `ci:heavy` label; the required gate passes without it|builds only, to keep caches warm|no (the full matrix covers it)|`nightly.yml`, or `e2e.yml` with `suite: smoke`|
+|Real-UI smoke subset (3 journeys, Ubuntu)|only on a PR with the `ci:heavy` label; the PR's E2E run reports it separately, and it does not block merging (dropped from the required checks on 2027-01-01)|builds only, to keep caches warm|no (the full matrix covers it)|`nightly.yml`, or `e2e.yml` with `suite: smoke`|
 |Full journey matrix, Ubuntu + Windows (nextest profile `e2e-rc`: every journey except the five nightly variants)|no|no|yes|`e2e.yml`, `suite: release`|
 |Five journey variants the matrix leaves out (confirmed-master detail, unsplit-folder badge, no-site astronomy columns, ingestion autosave, pinned table columns), Ubuntu|no|no|no|`nightly.yml` (smoke-ubuntu job, `suite: smoke`), `e2e.yml` with `suite: smoke`|
 |Window runtime checks, Windows + Linux X11|no|no|yes|`suite: release` or `window-runtime`|
