@@ -28,8 +28,13 @@ of `contracts/coverage-matrix.md`).
   in-process mocks, **not** a real backend, so they do not satisfy Layer 2.
 - **US2, cross-platform automation** — what runs **by default** versus what is
   opt-in (`.github/workflows/e2e.yml` header):
-  - Every `pull_request` and `merge_group` entry: a Tier-1 real-UI **smoke subset**
-    on `ubuntu-latest` only. Required context "Real-UI smoke (L3) — ubuntu-latest".
+  - A Tier-1 real-UI **smoke subset** on `ubuntu-latest` only. Its journeys run
+    on a non-draft pull request with the `ci:heavy` label, whatever its paths, and
+    on suite `smoke` (the `heavy.yml` nightly, or a dispatch). On every other pull
+    request and on every `merge_group` entry, the gate context "Real-UI smoke (L3)
+    — ubuntu-latest" reports and no journey runs (`e2e.yml:326`,
+    `:337`, `:813-814`). The context is not a required status check since
+    2027-01-01.
   - Every release candidate (`rc/vX.Y.Z-rc.N`, docs/release/release-candidates.md):
     the Tier-2 release suite, the full matrix on `ubuntu-latest` (4 shards) +
     `windows-latest` (3 shards), the window runtime checks and the macOS journeys.
@@ -344,9 +349,13 @@ to for a given change, and how to run it on their operating system.
   every workspace member selects `ALL`, `scripts/ci-affected-crates.sh:79-84`;
   `ALL` or an empty selection runs the workspace, `ci.yml:617-654`). Frontend
   unit tests run on Linux only. D11 (research.md) is the single source for when
-  tests run and how crates are selected. The end-to-end layer runs a
-  three-journey smoke on Linux only, and only for E2E-relevant changes; its
-  required check passes without running the smoke for any other change. Every
+  tests run and how crates are selected. The end-to-end layer has a
+  three-journey smoke on Linux only. Its journeys run on a non-draft `ci:heavy`
+  pull request, whatever its paths, and on suite `smoke` (the `heavy.yml`
+  nightly, or a dispatch) (`e2e.yml:326`, `:337`, `:813-814`). On
+  every other pull request and on every queue entry, its gate check reports and
+  no journey runs. The gate check is not a required status check since
+  2027-01-01, so it blocks no merge. Every
   release candidate runs the full end-to-end suite on Linux and Windows
   (blocking) and attempts it on macOS (best-effort). The macOS driver cannot
   catch a UI regression as of 2026-12-11 (astro_plan-qhjzu). A release ships only from a

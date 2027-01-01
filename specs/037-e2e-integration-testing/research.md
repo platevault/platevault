@@ -438,6 +438,11 @@ showed that it requires the Linux and Windows integration contexts and
 "Real-UI smoke (L3) -- ubuntu-latest", and no macOS context. The repository
 rules list for `main` was empty.
 
+*Update 2027-01-01*: "Real-UI smoke (L3) — ubuntu-latest" is no longer a required
+status check, so the smoke this entry describes blocks no merge. Its journeys
+run on a non-draft `ci:heavy` pull request or on suite `smoke`, not by
+E2E-relevance.
+
 - **Layer 1 (integration) per change, matrix on all three OSes, required on
   two**: the `integration` job, `.github/workflows/ci.yml:284-294`. Its matrix
   is `[ubuntu-latest, windows-latest, macos-latest]` (`ci.yml:293`). Only the

@@ -17,9 +17,9 @@
 #
 #   strict: false         Branches need not be up to date with main before
 #                         merging. The merge queue re-runs the required
-#                         contexts on the queued merge result (ci.yml,
-#                         e2e.yml and release-gate.yml trigger on merge_group), so forcing a
-#                         rebase per PR would only add churn.
+#                         contexts on the queued merge result (ci.yml
+#                         and release-gate.yml trigger on merge_group), so
+#                         forcing a rebase per PR would only add churn.
 #
 # Required contexts, and the job that publishes each:
 #   ci-gate / verdict                            ci.yml `verdict`, which needs
@@ -38,12 +38,6 @@
 #                                                the Linux gates, `heavy` and
 #                                                `supply-chain-audit`; the
 #                                                verdict fails when one fails.
-#   Real-UI smoke (L3) — ubuntu-latest           e2e.yml `e2e-smoke-gate-ubuntu`
-#                                                (a separate workflow: a job
-#                                                cannot `needs` another
-#                                                workflow's job, and e2e.yml is
-#                                                also a reusable workflow with
-#                                                its own triggers)
 #   Release Gate                                 release-gate.yml `release-gate-result`
 #                                                (passes at once unless the PR is
 #                                                a release PR; docs/release/release-candidates.md)
@@ -66,20 +60,22 @@
 # exact name, and an evaluator that settles on the wrong same-named check run
 # (a merge queue entry that reads the worker's `skipped`) deadlocks. Worker names
 # therefore differ from their gate's: "Real-UI smoke (L3) subset — ubuntu-latest"
-# vs the required "Real-UI smoke (L3) — ubuntu-latest".
+# vs the gate's "Real-UI smoke (L3) — ubuntu-latest".
 #
 # Excluded on purpose:
+#   Real-UI smoke (L3) — ubuntu-latest     e2e.yml `e2e-smoke-gate-ubuntu` still
+#                                          publishes it, but it is not required
+#                                          (dropped 2027-01-01, owner approved).
 #   Real-UI journeys (L3) — <os>           the full matrix runs only in a
 #                                          release candidate's release suite
 #                                          (docs/release/release-candidates.md)
 #                                          and on dispatch, never on
 #                                          pull_request or merge_group, so it
-#                                          publishes nothing to require on a PR.
-#                                          PRs are gated by the smoke context
-#                                          instead (two-tier strategy in
-#                                          e2e.yml's header). The macos-latest
-#                                          leg runs nightly (report-only) and on
-#                                          a `suite: macos` dispatch, so it is
+#                                          publishes nothing to require on a PR
+#                                          (two-tier strategy in e2e.yml's
+#                                          header). The macos-latest leg runs
+#                                          nightly (report-only) and on a
+#                                          `suite: macos` dispatch, so it is
 #                                          never required.
 #   Real-UI smoke (L3) — windows-latest    no windows smoke job exists; windows
 #                                          L3 runs only in the release suite.
@@ -95,10 +91,10 @@
 # Every required context has to be published under its exact name on every PR.
 # The Linux aggregate is a plain job under `always()`, so it never depends on a
 # matrix expanding. The other gates do
-# not rely on a `skipped` conclusion either: `verdict` (ci.yml) and
-# `e2e-smoke-gate-ubuntu` (e2e.yml) run under `always()` and decide inside
-# their step whether there was work, so they always publish a definitive
-# result (see the comments on those jobs). Keep required gates in that shape;
+# not rely on a `skipped` conclusion either: `verdict` (ci.yml) runs under
+# `always()` and decides inside its step whether there was work, so it always
+# publishes a definitive result (see the comments on that job). Keep required
+# gates in that shape;
 # do not move their condition back to a job-level `if:`. The shared
 # supply-chain audit skips at job level when `changes` did not succeed (a
 # draft) and on push to main; `verdict` reads that as idle only on a push and
@@ -126,7 +122,7 @@ CONFIG="$here/branch-protection-main.json"
 # Prints one `context<TAB>app_id` line per check. The app id binds a context to the
 # app that publishes it: 15368 is GitHub Actions, 128106 is the CLA app that
 # publishes `license/cla` as a commit status, and -1 allows any app (the live
-# ruleset reports that as null; `Real-UI smoke` has no app set). The file has no
+# ruleset reports that as null). The file has no
 # comments because it is the PUT body, so the ids are documented here.
 read_checks() {
   if ! command -v python3 >/dev/null; then

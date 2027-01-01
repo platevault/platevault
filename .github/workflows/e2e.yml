@@ -23,11 +23,12 @@
 #     (this workflow's own pull_request run), and wherever heavy.yml calls
 #     this workflow with `suite: smoke`: nightly when main moved, and on a
 #     nightly dispatch (nightly.yml). It ran in every merge_group entry until
-#     it moved to the heavy tier (2026-12). The required branch-protection
-#     check "Real-UI smoke (L3) — ubuntu-latest" is published by the gate job
-#     e2e-smoke-gate-ubuntu. It fails when a due smoke run fails, and passes on
-#     pull requests and queue entries without one; the worker publishes
-#     "… (L3) subset — …" so no two check runs share the required name.
+#     it moved to the heavy tier (2026-12). The gate job
+#     e2e-smoke-gate-ubuntu publishes "Real-UI smoke (L3) — ubuntu-latest",
+#     which is not a required status check (dropped 2027-01-01). It fails when
+#     a due smoke run fails, and passes on pull requests and queue entries
+#     without one; the worker publishes "… (L3) subset — …" so no two check
+#     runs share the gate's name.
 #
 #   Tier 2 — the release suite (`suite: release`): the full ubuntu (4 shards)
 #     + windows (3 shards) journey matrix and the window runtime checks on
@@ -56,9 +57,9 @@
 #   to run.
 # - The Linux + Windows matrix proves the runner AND the journeys work on the
 #   supported platforms.
-# - This workflow runs independently of ci.yml (Layer-1 integration). Ordering /
-#   merge-gating is enforced by branch-protection required checks, not a
+# - This workflow runs independently of ci.yml (Layer-1 integration), with no
 #   cross-workflow `needs` (which GitHub only supports for reusable workflows).
+#   None of its checks is a required status check, so it blocks no merge.
 #
 # macOS journeys (`suite: macos`) run on the scheduled nightly when main moved
 # since the preceding scheduled run (nightly.yml calls this workflow; owner
@@ -146,16 +147,14 @@ on:
   # warm. It also gives scripts/pv-watch-queue.sh a run on main's tip.
   push:
     branches: [main]
-  # Required for the merge queue. A queued PR waits on the contexts branch
-  # protection requires, and "Real-UI smoke (L3) — ubuntu-latest" is one of them
-  # (this workflow publishes it). A workflow with no `merge_group` trigger
-  # publishes none of its contexts, so the entry never resolves and the queue
-  # stalls instead of failing. The `changes` job needs no adjustment:
+  # Runs for queue entries too. The queue waits on no context of this workflow:
+  # "Real-UI smoke (L3) — ubuntu-latest" is not a required status check
+  # (dropped 2027-01-01). The `changes` job needs no adjustment:
   # dorny/paths-filter v4 diffs `merge_group.base_sha..head_sha` for this event,
   # so path gating scopes to the queued changes.
   #
   # A queue entry, and a pull_request without the `ci:heavy` label, runs no
-  # journey: the required gate reports at once. The smoke subset runs in the
+  # journey: the smoke gate reports at once. The smoke subset runs in the
   # heavy tier (`suite: smoke`, or a `ci:heavy` PR),
   # the full matrix in the release suite. Every job `if:` below therefore names
   # its events or suites positively instead of testing `!= 'pull_request'`,
@@ -305,7 +304,7 @@ jobs:
         shell: bash
         env:
           # A PR with the `ci:heavy` label runs the smoke suite (the heavy
-          # tier), so the required smoke gate below reports the smoke result.
+          # tier), so the smoke gate below reports the smoke result.
           SUITE: ${{ inputs.suite || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:heavy') && 'smoke') || '' }}
         run: |
           set -euo pipefail
@@ -802,11 +801,10 @@ jobs:
   # step and the comment above — there is no hidden implicit selection.
   # ---------------------------------------------------------------------------
   smoke-ubuntu:
-    # NOT the required context — that name belongs to e2e-smoke-gate-ubuntu
-    # alone. Branch protection matches contexts by exact name, so two check
-    # runs sharing the required name let an evaluator (notably a merge queue)
-    # settle on the wrong instance. Worker/gate names are split here the same
-    # way the full matrix splits "shard" from its gate.
+    # NOT the gate's context — that name belongs to e2e-smoke-gate-ubuntu
+    # alone. Checks are matched by exact name, so two check runs sharing one
+    # name let an evaluator settle on the wrong instance. Worker/gate names are
+    # split here the same way the full matrix splits "shard" from its gate.
     name: Real-UI smoke (L3) subset — ubuntu-latest
     needs: [changes, build-frontend, build-app-ubuntu]
     # Smoke subset runs only in `suite: smoke` (heavy.yml). The release suite
@@ -879,7 +877,7 @@ jobs:
         # --filter-expr selects exactly the smoke subset by test name. The
         # expression is an OR of exact name matches — no glob, no substring —
         # so a new journey with a similar name does not silently join the smoke
-        # run. This job publishes a branch-protection-required check and has no
+        # run. This job decides the smoke gate's result and has no
         # shard-coverage check behind it, so `--no-tests=fail` is the only thing
         # standing between a renamed journey and a green check that ran nothing.
         run: >-
@@ -1041,22 +1039,19 @@ jobs:
         run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --run-ignored all --no-tests=fail --test-threads 1 -E 'binary(window_runtime) & (test(restored_offscreen_small_window_is_clamped_to_visible_monitor) | test(restored_maximized_window_stays_maximized_after_focus_event) | test(first_move_after_show_is_not_refitted))' --status-level all --success-output immediate
 
   # Gate for the smoke job, and the ONLY publisher of
-  # "Real-UI smoke (L3) — ubuntu-latest"
-  # — the context required by branch protection for PRs (replaces the old
-  # full-matrix "Real-UI journeys (L3) — ubuntu-latest" and "— windows-latest"
-  # required contexts). Runs on pull_request and merge_group, where the smoke
-  # subset runs only for a PR with the `ci:heavy` label and otherwise the gate
-  # passes once the detector is sound, and in `suite: smoke`. Whenever the
-  # smoke subset is due, the smoke job must succeed. Skipped on main
-  # push and on the other suites, whose full gates cover those runs.
+  # "Real-UI smoke (L3) — ubuntu-latest". The context is not a required status
+  # check (dropped 2027-01-01), so it blocks no merge. Runs on pull_request and
+  # merge_group, where the smoke subset runs only for a PR with the `ci:heavy`
+  # label and otherwise the gate passes once the detector is sound, and in
+  # `suite: smoke`. Whenever the smoke subset is due, the smoke job must
+  # succeed. Skipped on main push and on the other suites, whose full gates
+  # cover those runs.
   #
   # `always()` alone (without `run == 'true'`) keeps this gate reporting a
   # definitive conclusion even on docs-only PRs where run='false' and the whole
   # smoke chain was legitimately skipped. With `run == 'true'` in the `if:`,
-  # the gate itself skips on docs-only PRs and the required context
-  # "Real-UI smoke (L3) — ubuntu-latest" is never published — which deadlocks
-  # the PR because GitHub no longer accepts skipped as satisfying a required
-  # check. The run check moves into the step so a legitimate skip exits 0.
+  # the gate itself would skip on docs-only PRs and report no result there. The
+  # run check moves into the step so a legitimate skip exits 0.
   e2e-smoke-gate-ubuntu:
     name: Real-UI smoke (L3) — ubuntu-latest
     needs: [changes, smoke-ubuntu]
@@ -1633,8 +1628,9 @@ jobs:
   e2e-gate-ubuntu:
     name: Real-UI journeys (L3) — ubuntu-latest
     needs: [changes, real-ui-e2e-ubuntu]
-    # Full gate only in the release suite; skipped on PRs. PRs satisfy their
-    # real-UI requirement via e2e-smoke-gate-ubuntu instead.
+    # Full gate only in the release suite; skipped on PRs. A PR's E2E run
+    # reports smoke separately (e2e-smoke-gate-ubuntu), and it does not block
+    # merging (dropped from the required checks on 2027-01-01).
     if: >-
       always() && needs.changes.outputs.run == 'true'
       && needs.changes.outputs.full == 'true'

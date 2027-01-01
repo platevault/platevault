@@ -91,7 +91,6 @@ write_pr() {
   local checks
   checks=$(jq -n '[
     "ci-gate / verdict",
-    "Real-UI smoke (L3) — ubuntu-latest",
     "Release Gate"
   ] | map({name: ., status: "COMPLETED", conclusion: "SUCCESS"})')
   # license/cla is a commit status from the CLA app, so it is a StatusContext in
@@ -100,13 +99,13 @@ write_pr() {
 
   case "$mode" in
     green) ;;
-    missing) checks=$(jq '.[0:2]' <<<"$checks") ;;
-    pending) checks=$(jq '.[2].status = "IN_PROGRESS" | .[2].conclusion = null' <<<"$checks") ;;
-    failed) checks=$(jq '.[2].conclusion = "FAILURE"' <<<"$checks") ;;
+    missing) checks=$(jq '.[0:1]' <<<"$checks") ;;
+    pending) checks=$(jq '.[1].status = "IN_PROGRESS" | .[1].conclusion = null' <<<"$checks") ;;
+    failed) checks=$(jq '.[1].conclusion = "FAILURE"' <<<"$checks") ;;
     duplicate) checks=$(jq '. + [.[0]]' <<<"$checks") ;;
-    cla-missing) checks=$(jq '.[0:3]' <<<"$checks") ;;
-    cla-pending) checks=$(jq '.[3].state = "PENDING"' <<<"$checks") ;;
-    cla-failed) checks=$(jq '.[3].state = "FAILURE"' <<<"$checks") ;;
+    cla-missing) checks=$(jq '.[0:2]' <<<"$checks") ;;
+    cla-pending) checks=$(jq '.[2].state = "PENDING"' <<<"$checks") ;;
+    cla-failed) checks=$(jq '.[2].state = "FAILURE"' <<<"$checks") ;;
     *) return 2 ;;
   esac
 
@@ -142,7 +141,7 @@ set_next_main_sha() {
   export PV_TEST_MAIN_SHA_NEXT="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 }
 
-@test "four successful required contexts produce the ranked candidate" {
+@test "three successful required contexts produce the ranked candidate" {
   run "$SCRIPT"
   [ "$status" -eq 0 ]
   [[ "$output" == *"-- READY  (1) --"* ]]
@@ -174,7 +173,7 @@ set_next_main_sha() {
   [[ "$output" != *"next merge is #42"* ]]
 }
 
-@test "a draft with four successful contexts is held" {
+@test "a draft with three successful contexts is held" {
   write_pr green true feature/test CLEAN
   run "$SCRIPT"
   [ "$status" -eq 0 ]
@@ -183,7 +182,7 @@ set_next_main_sha() {
   [[ "$output" != *"next merge is #42"* ]]
 }
 
-@test "a release with four successful contexts is held" {
+@test "a release with three successful contexts is held" {
   write_pr green false release-please--branches--main CLEAN
   run "$SCRIPT"
   [ "$status" -eq 0 ]

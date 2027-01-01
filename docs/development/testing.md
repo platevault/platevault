@@ -93,9 +93,10 @@ platform-specific change.
 
 `.github/workflows/e2e.yml` runs the Layer-2 real-UI suite independently:
 
-- The Linux smoke subset runs in the heavy tier (below). Its required gate,
-  the Real-UI smoke (L3) context on ubuntu-latest, passes on PRs and in the
-  merge queue when the smoke subset is not due.
+- The Linux smoke subset runs in the heavy tier (below). Its gate, the
+  Real-UI smoke (L3) context on ubuntu-latest, passes on PRs and in the merge
+  queue when the smoke subset is not due. It is not a required status check
+  (dropped 2027-01-01), so it blocks no merge.
 - The Windows journeys run in a release candidate's release suite, and on a
   dispatch of `e2e.yml` with `suite: release`.
 - The macOS journeys (the smoke binary, one
@@ -122,7 +123,8 @@ with no path filter:
 - on a PR with the `ci:heavy` label. There the `heavy` job of `ci.yml` runs
   every suite but the smoke subset. The required "ci-gate / verdict"
   gate fails unless that job passes. The PR's own run of `e2e.yml` runs the
-  smoke subset, and the required smoke gate fails unless it passes.
+  smoke subset, and the smoke gate fails unless it passes. That gate does not
+  block the merge.
 - nightly, when `main` has a commit since the last green scheduled run, and on
   every dispatch of `nightly.yml`, on any branch.
 - for every release candidate, without the smoke subset, because the release
