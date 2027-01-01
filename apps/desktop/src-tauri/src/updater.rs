@@ -204,6 +204,9 @@ fn package(bundle: Option<BundleType>) -> Option<Package> {
         BundleType::Rpm => Some(Package::Rpm),
         BundleType::Nsis => Some(Package::Nsis),
         BundleType::Msi => Some(Package::Msi),
+        // tauri 2.13 added Pacman. The release feed has no pacman artifact and
+        // pacman owns the install, so the app offers no in-place update.
+        BundleType::Pacman => None,
     }
 }
 
@@ -274,5 +277,6 @@ mod tests {
             assert_eq!(package(Some(bundle.clone())), Some(expected), "{bundle:?}");
         }
         assert_eq!(package(None), None);
+        assert_eq!(package(Some(BundleType::Pacman)), None);
     }
 }
