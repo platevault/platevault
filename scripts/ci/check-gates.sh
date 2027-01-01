@@ -117,6 +117,11 @@ expected() {
     # `${HEAVY:-}` because the drift test sources this function alone.
     clippy)
       [ "$RUST" = true ] && [ "${HEAVY:-}" != true ] ;;
+    # The aarch64-apple-darwin cross check: every pull request and merge group on
+    # the Rust lane, never a push. `${EVENT:-}` because the drift test sources this
+    # function alone.
+    macos-check)
+      [ "$RUST" = true ] && [ "${EVENT:-}" != push ] ;;
     # The test lanes: every merge_group and push needs them whatever the lanes,
     # a pull request needs the Rust and vitest tests on their lane.
     rust-tests)
@@ -207,7 +212,7 @@ must_need=""
 for group in ${GATE//,/ }; do
   case "$group" in
     integration)
-      must_need="$must_need rust-guards clippy rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
+      must_need="$must_need rust-guards clippy macos-check rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy" ;;
     ui) must_need="$must_need heavy release-scripts" ;;
     supply-chain) must_need="$must_need supply-chain-audit" ;;
   esac

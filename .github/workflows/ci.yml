@@ -433,6 +433,7 @@ jobs:
   #
   #   changes -+- rust-guards       fmt, grep ratchets, dev-surface guard
   #            +- clippy            both clippy runs
+  #            +- macos-check       the clippy runs for aarch64-apple-darwin, cross
   #            +- rust-tests (x6)   hash shards, each building its own slice
   #            +- rust-doctests
   #            +- catalog-xvfb      catalog owner tests under Xvfb
@@ -538,8 +539,9 @@ jobs:
       - name: Dev surface absent from a default-feature build
         run: bash scripts/check-dev-surface-absent.sh
 
-  # Compilation warnings and lints of the Linux build. cfg-gated macOS and
-  # Windows code is not linted in this workflow.
+  # Compilation warnings and lints of the Linux build. cfg-gated macOS code is
+  # checked by `macos-check` below; cfg-gated Windows code is not linted in this
+  # workflow.
   clippy:
     name: Clippy (workspace + dev-tools)
     needs: changes
@@ -567,6 +569,80 @@ jobs:
       # developer build.
       - name: Clippy (desktop_shell, dev-tools feature, deny warnings)
         run: cargo clippy -p desktop_shell --features dev-tools --all-targets -- -D warnings
+
+  # Compile check of the macOS build, cross-compiled from Linux. The macOS
+  # jobs left the pull-request and queue path (#2985), so without this job a
+  # `cfg(target_os = "macos")` compile or clippy break reached main unseen
+  # until the nightly or a release candidate (#2970). `cargo check` links
+  # nothing, but the build scripts of aws-lc-sys, libsqlite3-sys, ring,
+  # zstd-sys and objc2-exception-helper compile C or Objective-C for the
+  # target. The runner's gcc rejects `-arch arm64`, and its clang finds no
+  # macOS libc headers, so cargo-zigbuild drives `zig cc`, which ships them.
+  # mac-notification-sys (notify-rust, under desktop_services) imports
+  # <Cocoa/Cocoa.h>, which needs the macOS SDK. `DOCS_RS` is set, and the job
+  # depends on two build scripts skipping their native compile under it:
+  # mac-notification-sys and objc2-exception-helper. Other build scripts also
+  # read `DOCS_RS`, objc-sys among them (under the dev-tools feature), but they
+  # skip only native C or Objective-C compilation, never Rust type checking. A
+  # check needs no object code, so no crate is excluded.
+  #
+  # A pull request runs the two clippy commands of `clippy` for this target;
+  # the merge queue does not lint again (docs/test-tiers.md) and runs the same
+  # two as `cargo check`. It restores clippy's cache for the host build
+  # scripts, proc macros and the registry, and saves nothing: it never runs on
+  # main, and a cache of its own would push the repository past its 10 GB
+  # quota and evict main's entries.
+  macos-check:
+    name: macOS check (aarch64-apple-darwin, cross)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ci-clippy-v1
+          components: clippy
+          targets: aarch64-apple-darwin
+      - name: Install zig and cargo-zigbuild
+        shell: bash
+        env:
+          ZIG_VERSION: 0.17.1
+          ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          ZIGBUILD_VERSION: 0.25.1
+          ZIGBUILD_SHA256: 20a4b392889ff06823585df5df214db0ba10d083763efe2aa52f097f3fbb6715
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          zig="zig-x86_64-linux-$ZIG_VERSION"
+          curl -sSfL -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz"
+          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
+          tar -xJf zig.tar.xz
+          zigbuild=cargo-zigbuild-x86_64-unknown-linux-musl
+          curl -sSfL -o zigbuild.tar.xz \
+            "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$ZIGBUILD_VERSION/$zigbuild.tar.xz"
+          echo "$ZIGBUILD_SHA256  zigbuild.tar.xz" | sha256sum -c -
+          tar -xJf zigbuild.tar.xz
+          echo "$RUNNER_TEMP/$zig" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/$zigbuild" >> "$GITHUB_PATH"
+      - name: Check the workspace and desktop_shell (dev-tools) for aarch64-apple-darwin
+        shell: bash
+        env:
+          DOCS_RS: '1'
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          target=aarch64-apple-darwin
+          if [ "$EVENT" = pull_request ]; then
+            cargo-zigbuild clippy --target "$target" --workspace --all-targets -- -D warnings
+            cargo-zigbuild clippy --target "$target" -p desktop_shell --features dev-tools --all-targets -- -D warnings
+          else
+            cargo-zigbuild check --target "$target" --workspace --all-targets
+            cargo-zigbuild check --target "$target" -p desktop_shell --features dev-tools --all-targets
+          fi
 
   # Fills the clippy cache. rust-setup saves a cache only on main, and clippy
   # runs on pull requests only, so before this job no run ever saved
@@ -1146,6 +1222,7 @@ jobs:
       - changes
       - rust-guards
       - clippy
+      - macos-check
       - rust-tests
       - rust-doctests
       - catalog-xvfb
