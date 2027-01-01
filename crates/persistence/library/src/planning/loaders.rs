@@ -55,7 +55,7 @@ pub async fn load_site(conn: &mut SqliteConnection, id: Uuid) -> Result<Observin
         .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("site {id}")))?;
-    site_row(&row)
+    site_row(&row, assumed_bortle_class(conn).await?)
 }
 
 /// The default site's row; none when no default is set. Call it inside a
@@ -224,7 +224,8 @@ where
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{SITE_SQL} ORDER BY name, id")))
         .fetch_all(&mut *tx)
         .await?;
-    let sites = rows.iter().map(site_row).collect::<Result<Vec<_>>>()?;
+    let assumed = assumed_bortle_class(&mut tx).await?;
+    let sites = rows.iter().map(|row| site_row(row, assumed)).collect::<Result<Vec<_>>>()?;
     between().await;
     let settings = load_settings(&mut tx).await?;
     tx.commit().await?;
@@ -292,14 +293,17 @@ pub(super) async fn load_subscription(
     subscription_row(&row)
 }
 
-pub(super) fn site_row(row: &SqliteRow) -> Result<ObservingSite> {
+/// The library's `assumedBortleClass` (spec 063 FR-044b): the class a site with
+/// neither a class nor an SQM override reads under.
+async fn assumed_bortle_class(conn: &mut SqliteConnection) -> Result<u8> {
+    Ok(crate::moon_settings::read_library_moon(conn).await?.settings.assumed_bortle_class)
+}
+
+pub(super) fn site_row(row: &SqliteRow, assumed_bortle_class: u8) -> Result<ObservingSite> {
     let bortle_class = row.try_get::<Option<u8>, _>("bortle_class")?;
     let sqm_override = row.try_get::<Option<f64>, _>("sqm_override")?;
-    // shortcut: the library's assumedBortleClass setting (astro_plan-rvv59) is not
-    // stored yet, so every read assumes the registry default; pass the setting here
-    // when it lands.
     let (effective_sqm, sqm_source) =
-        effective_sqm(bortle_class, sqm_override, ASSUMED_BORTLE_CLASS);
+        effective_sqm(bortle_class, sqm_override, assumed_bortle_class);
     Ok(ObservingSite {
         id: parse_uuid(&row.try_get::<String, _>("id")?)?,
         name: row.try_get("name")?,

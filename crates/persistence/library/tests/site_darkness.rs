@@ -10,7 +10,7 @@
 mod support;
 
 use persistence_library::Catalog;
-use platevault_model::{ObservingSite, SiteInput, SqmSource};
+use platevault_model::{MoonPenaltySettings, ObservingSite, SiteInput, SqmSource};
 use serde_json::{json, Value};
 use support::{kind, Fixture};
 
@@ -104,4 +104,20 @@ async fn invalid_darkness_names_the_field_and_writes_nothing() {
         let revision = catalog.site(site.id).await.unwrap().revision;
         catalog.save_site(Some(site.id), Some(revision), &request(&extra)).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_site_without_darkness_reads_the_librarys_assumed_bortle_class() {
+    let fx = Fixture::new();
+    let catalog = Catalog::open(&fx.db).await.unwrap();
+    let site = catalog.save_site(None, None, &request(&json!({}))).await.unwrap().site;
+    assert_eq!(reads(&site), (None, None, 20.0, SqmSource::Assumed));
+
+    let settings =
+        MoonPenaltySettings { assumed_bortle_class: 3, ..MoonPenaltySettings::registry_default() };
+    catalog.save_library_moon_settings(0, &settings).await.unwrap();
+    let read = catalog.site(site.id).await.unwrap();
+    assert_eq!((read.effective_sqm, read.sqm_source), (21.45, SqmSource::Assumed));
+    let listed = catalog.list_sites().await.unwrap();
+    assert_eq!(listed.sites[0].effective_sqm, read.effective_sqm);
 }

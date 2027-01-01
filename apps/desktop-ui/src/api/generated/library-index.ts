@@ -9835,8 +9835,20 @@ export type MoonFitExport = {
 	sqmSource: SqmSource,
 	/**  The red stop (`failing`) the contour was taken at. */
 	failing: number,
+	/**
+	 *  The colour response the contour read, so a fit made with a measured
+	 *  response is not mistaken for the generic one.
+	 */
+	responseSource: MoonFitResponseSource,
 	bands: BandCurveFit[],
 };
+
+/**
+ *  Which colour response a fit read (spec 047 FR-035, camera-response.md Q8).
+ *  Until the owner rules which camera a fit uses, every export is `Builtin`:
+ *  the built-in OSC response, independent of any rig, so it is repeatable.
+ */
+export type MoonFitResponseSource = "builtin";
 
 /**  A Project's Moon penalty settings: `None` inherits the library's value. */
 export type MoonPenaltyOverride = {

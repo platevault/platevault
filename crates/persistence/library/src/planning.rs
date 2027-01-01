@@ -9,7 +9,6 @@
 //! moves the affected subscriptions to `needs_reconfirmation` in the same
 //! transaction. Windows and upcoming reminders are never stored here.
 
-use platevault_model::registry::sky_darkness::ASSUMED_BORTLE_CLASS;
 use platevault_model::{
     bortle_class_value, effective_sqm, validate_lead_minutes, ActivityChange, ActivityOperation,
     ActivitySubject, BlockReason, DefaultSiteSaved, DeliveryState, LibraryError,
