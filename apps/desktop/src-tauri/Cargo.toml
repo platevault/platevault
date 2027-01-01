@@ -84,7 +84,7 @@ tauri-specta = { workspace = true }
 # E2E automation surface — ONLY compiled when the `e2e` feature is enabled.
 # Release binaries MUST omit this feature so the embedded WebDriver server
 # is never present at runtime (Constitution Principle V, mirrors `dev-tools`).
-tauri-plugin-webdriver = { version = "0.2", optional = true }
+tauri-plugin-webdriver = { version = "0.2.5", optional = true }
 time = { workspace = true }
 tracing = { workspace = true }
 # The library shell binary's stderr subscriber.
@@ -113,7 +113,7 @@ rfd = { version = "0.16", default-features = false }
 # backend uses it as the printf format, and `gtk::init` reports a missing
 # display instead of rfd's worker exiting while its caller waits.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 
 # astro-plan-ef440: a removable Captures drive ejects while discovery watches
 # it, through the Windows removal notices of the dedicated FFI crate.
