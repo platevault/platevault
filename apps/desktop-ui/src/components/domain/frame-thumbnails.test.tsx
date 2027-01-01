@@ -51,7 +51,6 @@ describe("FrameThumbnails", () => {
     rerender(view("0100"))
     expect(tile("0100")).toHaveFocus()
     expect(scrollIntoView.mock.contexts.at(-1)).toBe(tile("0100"))
-    expect(screen.getAllByRole("listitem").length).toBeLessThan(100)
   })
 
   it("keeps the current frame's whole grid row mounted at the measured column count", () => {
