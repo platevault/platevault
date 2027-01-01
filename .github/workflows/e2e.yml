@@ -107,7 +107,7 @@
 #   Timing table and LPT procedure: see the comment block on real-ui-e2e-windows.
 #   LPT totals: shard 1 ~104s / shard 2 ~103s / shard 3 ~104s, max = 104s.
 #   (Previous count-balanced: 159s / 97s / 74s, max = 159s.)
-# - macOS runs one shard of the smoke and library_shell_harness binaries only.
+# - macOS runs one shard of the smoke binary only.
 # - tauri-webdriver binary: binstall installs a prebuilt binary from crates.io
 #   at TAURI_WEBDRIVER_VERSION (env); the binary is cached in ~/.cargo/bin
 #   keyed on that version, saving ~65s per shard on cache hits. Applies to
@@ -1526,7 +1526,9 @@ jobs:
   #
   # Only the native-shell smoke runs here (owner order 2026-12-31: macOS is off
   # every critical path and runs only what is macOS-specific): the smoke binary
-  # and the library_shell_harness binary, in one shard. The full journeys run on
+  # in one shard. library_shell_harness is left out: it returns early unless
+  # PV_E2E_WINDOW_LABEL=library, which this job never sets, so it passed
+  # without testing anything. The full journeys run on
   # Linux (and on Windows in the release suite); the manual journeys.yml macOS
   # leg still runs them on request.
   #
@@ -1615,7 +1617,7 @@ jobs:
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
         # `--retries 0` overrides the e2e profile: a journey that fails once is a
         # red run, not a pass on the second attempt.
-        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --retries 0 --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/1 -E 'binary(smoke) | binary(library_shell_harness)'
+        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --retries 0 --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/1 -E 'binary(smoke)'
 
   # ---------------------------------------------------------------------------
   # Per-OS gates preserving the pre-DAG check names ("Real-UI E2E — <os>").
