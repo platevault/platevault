@@ -24,7 +24,7 @@ Release-please still owns versions and the changelog. It keeps an open release P
    - after every required release suite and the installer build succeed, runs `publish-prerelease`. That job writes the candidate's own `latest.json` onto the draft, then publishes the prerelease. `scripts/assemble-updater-manifest.mjs --candidate-version X.Y.Z-rc.N` writes the file in the stable manifest format. It needs every platform, and verifies every signature over the uploaded bytes. Each trusted comment must name X.Y.Z-rc.N. Releases are immutable, so every asset goes onto the draft first. A candidate whose required suites fail stays a draft. A published release is read-only. A job re-run against one checks it with `scripts/release/release-state.mjs`, before it needs any staged artifact, and writes nothing: a complete release passes, and a missing `latest.json`, installer or signature fails the job, so the `release/rc` verdict does not go green. Every write goes through `scripts/release/release-write.mjs` or `upload-release-assets.mjs`, which read the release again immediately before each upload, delete or edit and stop with an error when it is published. Nothing is replaced with `--clobber`: a retry deletes the draft's own stale asset explicitly, after a fresh draft check.
    - posts `release/rc` as success only when every suite and the installer build passed, and as failure otherwise.
 
-A candidate runs no macOS journeys: `tauri-plugin-webdriver` has no working macOS WebDriver on GitHub runners (#489). A `suite: macos` dispatch of `e2e.yml` runs them, and a failed shard fails it.
+A candidate and a release run no macOS journeys (owner decision 2027-01-01). They run nightly when main moved since the last green nightly, and on a `nightly.yml` dispatch: one shard of the smoke and `library_shell_harness` binaries. A failure turns the nightly run red and blocks nothing. A `suite: macos` dispatch of `e2e.yml` runs them alone.
 
 ### Accepted gap: publishing a draft while a job writes to it
 
@@ -124,7 +124,7 @@ Only `build-installers.yml` sets the flag, for releases and candidates alike. A 
 |Full journey matrix, Ubuntu + Windows (nextest profile `e2e-rc`: every journey except the five nightly variants)|no|no|yes|`e2e.yml`, `suite: release`|
 |Five journey variants the matrix leaves out (confirmed-master detail, unsplit-folder badge, no-site astronomy columns, ingestion autosave, pinned table columns), Ubuntu|no|no|no|`nightly.yml` (smoke-ubuntu job, `suite: smoke`), `e2e.yml` with `suite: smoke`|
 |Window runtime checks, Windows + Linux X11|no|no|yes|`suite: release` or `window-runtime`|
-|macOS journeys|no|no|no|`e2e.yml`, `suite: macos`|
+|macOS journeys (smoke and `library_shell_harness` binaries)|no|no|no|`nightly.yml`, nightly when main moved, and on any dispatch (report-only), or `e2e.yml` with `suite: macos`|
 |Rust coverage|no|no|yes|`coverage.yml`|
 
 ## Owner setup

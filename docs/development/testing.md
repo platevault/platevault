@@ -68,7 +68,7 @@ Prerequisites by OS:
 |---|---|---|
 | **Linux** | `tauri-webdriver` CLI (`cargo install tauri-webdriver --locked`) + Tauri's webview/GTK system libs; runs under `xvfb-run`. | Yes |
 | **Windows** | `tauri-webdriver` CLI only — the embedded plugin replaces any external driver. | Yes |
-| **macOS** | `tauri-webdriver` CLI. | **No** — disabled on PRs/pushes; re-tested only via `workflow_dispatch`. `tauri-plugin-webdriver` does not connect on `macos-latest` GitHub runners today, an upstream blocker tracked in issue #489, not a per-PR regression. Layer 1 and the mock-Playwright layer still run in full on macOS. |
+| **macOS** | `tauri-webdriver` CLI. | **No** — runs nightly when main moved, report-only, and on a `suite: macos` dispatch of `e2e.yml`. |
 
 A missing prerequisite fails with a named message telling you what to
 install (`crates/e2e-tests/tests/common/mod.rs::preflight()`).
@@ -98,9 +98,11 @@ platform-specific change.
   merge queue when the smoke subset is not due.
 - The Windows journeys run in a release candidate's release suite, and on a
   dispatch of `e2e.yml` with `suite: release`.
-- The macOS journeys run in neither a release candidate nor a `suite: release`
-  dispatch while issue #489 blocks macOS WebDriver. A `suite: macos` dispatch
-  runs them alone, and a failed shard fails it.
+- The macOS journeys (the smoke and `library_shell_harness` binaries, one
+  shard) run in `nightly.yml` when main moved since the last green nightly, and
+  on a nightly dispatch. They are report-only: a failed shard turns the nightly
+  run red and gates no PR, merge queue entry, candidate or release. A
+  `suite: macos` dispatch runs them alone, and a failed shard fails it.
 
 ### Heavy tier
 

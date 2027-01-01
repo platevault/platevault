@@ -10,7 +10,10 @@
 # runs on the schedule when main has a commit since the last green scheduled
 # run (`since`), and on every dispatch. Dispatch this workflow on a branch to
 # run the heavy tier there. The audits run every night, because a new
-# advisory needs no commit. When the heavy tier fails, the step summary of
+# advisory needs no commit. The macOS real-UI journeys (e2e.yml, suite
+# `macos`) run under the same condition as the heavy tier (owner decision
+# 2027-01-01). They are report-only: a failure turns this run red and gates no
+# PR, merge queue entry, candidate or release. When the heavy tier fails, the step summary of
 # `since` lists the commits since the last green nightly: find the culprit in
 # that range, then fix or revert it.
 name: nightly
@@ -45,6 +48,19 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/heavy.yml
+
+  # The macOS real-UI journeys (e2e.yml, suite `macos`: one shard of the smoke
+  # and library_shell_harness binaries). Nightly only, never a candidate or a
+  # release, so this call lives here and not in heavy.yml.
+  macos-journeys:
+    name: macOS journeys
+    needs: since
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.since.outputs.changed != 'false') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/e2e.yml
+    with:
+      suite: macos
 
   # The Windows and macOS legs of the Rust suite (platform-tests.yml), run when
   # main has a commit since the last green nightly. Both OSes are shipped

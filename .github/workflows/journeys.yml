@@ -10,8 +10,7 @@
 #             journey.md names them (front-matter `trace:` paths and backticked
 #             paths), plus the journeys named by a changed test file.
 #   base      Git ref `auto` diffs against. Default: main.
-#   macos     Also run on macOS. Best effort while macOS WebDriver is blocked
-#             (issue #489): it cannot fail the run.
+#   macos     Also run on macOS. Best effort: it cannot fail the run.
 #
 # Lane: the rebuilt frontend (apps/desktop-ui) in `platevault-library`, the one
 # the owner is promoting. A journey runs when a real-UI test names it (the

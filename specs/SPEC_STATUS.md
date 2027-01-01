@@ -173,7 +173,7 @@ their rows above). The frontier below reflects what's left after that.
 | active | **051 US8/US9** | Shell-integration foundation (US1–US7, US10-groundwork) merged; notifications + release-native-behavior plugins not yet registered | 🟡 Small–Medium |
 | parked | **049 T031** + **048 remainder** | Parked on external session's open PRs #500/#503/#507 (per-frame inventory not yet on `main`) | 🟡 Small once unblocked |
 | parked | **044 T017** | Optional FITS-observer prefill, pending a session-observer IPC binding | 🟢 Small |
-| watch | **#489 macOS Real-UI** | Upstream `tauri-plugin-webdriver` limitation; `workflow_dispatch` re-test path in place (#528), no fix owned here | — |
+| watch | **#489 macOS Real-UI** | Fixed by `tauri-plugin-webdriver` 0.2.5 (#2997); runs nightly, report-only (owner decision 2027-01-01) | — |
 | watch | **025 T025** (rollback-audit coverage, issue #577) | Genuinely untested — needs a real cross-device `EXDEV` error, not producible in an ordinary tempdir | 🟡 Small once a test seam exists |
 
 **Suggested parallel lanes:** one engineer on 025's #575 (needs a design call

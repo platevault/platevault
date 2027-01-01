@@ -1,4 +1,4 @@
-# Real-UI E2E — thirtyfour + cargo-nextest + tauri-plugin-webdriver (Linux + Windows)
+# Real-UI E2E — thirtyfour + cargo-nextest + tauri-plugin-webdriver (three OSes)
 #
 # Drives the built desktop_shell binary through its real webview UI using
 # tauri-plugin-webdriver (Choochmeque) — an embedded W3C WebDriver server
@@ -7,8 +7,8 @@
 #
 # Why plugin-everywhere instead of the old tauri-driver approach:
 # - tauri-driver is Linux+Windows only (no WKWebView WebDriver on macOS).
-# - tauri-plugin-webdriver works on Linux and Windows — one harness, one CI
-#   path, no msedgedriver version matching, no WebKitWebDriver apt dep.
+# - tauri-plugin-webdriver works on Linux, Windows and macOS — one harness, one
+#   CI path, no msedgedriver version matching, no WebKitWebDriver apt dep.
 # - The plugin is compile-gated behind the `e2e` feature on desktop_shell, so
 #   release binaries never include the automation surface (Constitution V).
 # - WebdriverIO has been retired; the Rust thirtyfour+nextest stack is the
@@ -60,21 +60,13 @@
 #   merge-gating is enforced by branch-protection required checks, not a
 #   cross-workflow `needs` (which GitHub only supports for reusable workflows).
 #
-# macOS leg REMOVED from the default matrix: tauri-plugin-webdriver has no
-# working macOS WebDriver on GitHub runners. The `tauri-webdriver` CLI proxy
-# receives `Connection refused (os error 61)` on every attempt until the 120s
-# session deadline — reproduced identically on every recent run (e.g. CI runs
-# 28712192291 and 28712185403), never a per-PR regression. The upstream
-# plugin's own CI (Choochmeque/tauri-plugin-webdriver) also fails its
-# macos-latest leg on essentially every recent run. This is an
-# upstream/runner-side limitation, not fixable in this repo (full audit:
-# issue #489). Linux + Windows is the supported matrix.
-#
-# The release suite runs no macOS journeys while #489 blocks macOS WebDriver
-# (owner decision 2027-01-01). A manual dispatch with `suite: macos` runs the
-# macOS chain alone as a genuine red/green signal, so a future upstream fix is
-# discoverable. The macOS Layer-1 suite (platform-tests.yml) is unaffected;
-# only this real-UI WebDriver leg is.
+# macOS journeys (`suite: macos`) run nightly, when main moved since the last
+# green nightly, and on a nightly dispatch (nightly.yml calls this workflow;
+# owner decision 2027-01-01). They are report-only: a failure turns the nightly
+# run red and gates nothing. The release suite and heavy.yml run none, so no
+# candidate or release runs them. A manual dispatch with `suite: macos` runs the
+# macOS chain alone. tauri-plugin-webdriver 0.2.5 fixed the refused connection
+# of issue #489 (run 53098362804 passed 15/15 on one shard).
 #
 # Job DAG — smoke (`suite: smoke`, ubuntu only):
 #
@@ -175,7 +167,7 @@ on:
   workflow_call:
     inputs:
       suite:
-        description: Which suite to run; release-candidate.yml passes `release`, heavy.yml `smoke`.
+        description: Which suite to run; release-candidate.yml passes `release`, heavy.yml `smoke`, nightly.yml `macos`.
         type: string
         required: true
   workflow_dispatch:
@@ -184,17 +176,18 @@ on:
         description: >-
           release = full journey matrix (Ubuntu + Windows) and window runtime,
           as for a release candidate. window-runtime = only the
-          native window restore checks. macos = only the macOS journeys
-          (re-test of issue #489, as a genuine red/green signal). smoke = the
+          native window restore checks. macos = only the macOS journeys, as
+          in the nightly. smoke = the
           three-journey Real-UI smoke subset, as in the heavy tier.
         type: choice
         options: [release, window-runtime, macos, smoke]
         default: release
 
 concurrency:
-  # A smoke call from heavy.yml gets a group of its own run: nightly.yml lets
-  # dispatches overlap, and a shared group would cancel one of their smoke runs.
-  group: e2e-${{ github.workflow }}-${{ inputs.suite == 'smoke' && github.run_id || github.ref }}
+  # A smoke call from heavy.yml and the nightly's macOS call get groups of their
+  # own run: nightly.yml lets dispatches overlap, and a shared group would cancel
+  # one of their runs. The two calls of one nightly run must not share a group.
+  group: e2e-${{ github.workflow }}-${{ inputs.suite == 'smoke' && github.run_id || github.workflow == 'nightly' && format('{0}-{1}', inputs.suite, github.run_id) || github.ref }}
   # A newer run on the same branch or tag replaces the older one, but never on
   # main (#1208): each push's builders must finish to save their caches, and
   # with merges seconds apart a cancelling group would let none finish.
@@ -328,7 +321,7 @@ jobs:
           echo "e2e changes: run=$run"
       # Which chains run. Queue entries, and PRs without `ci:heavy`, pass no
       # suite and run no journey. The macOS chain runs only for `macos`, not in
-      # the release suite (see the header and issue #489).
+      # the release suite (see the header).
       - id: suite
         shell: bash
         env:
@@ -399,9 +392,11 @@ jobs:
           VITE_E2E: "1"
         run: pnpm --filter @astro-plan/desktop build
 
+      # A nightly run calls this workflow for `smoke` and for `macos`, and an
+      # artifact name is unique per run.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: e2e-frontend-dist
+          name: e2e-frontend-dist${{ inputs.suite == 'macos' && '-macos' || '' }}
           path: apps/desktop/dist
           retention-days: 1
 
@@ -418,12 +413,14 @@ jobs:
   build-app-ubuntu:
     name: Build app — ubuntu-latest
     needs: changes
-    # A chosen suite (or a `ci:heavy` PR's smoke) consumes the app; a push to
-    # main builds it to keep the cache warm. Nothing else on a PR or a queue
-    # entry consumes it.
+    # A chosen suite other than `macos` (or a `ci:heavy` PR's smoke) consumes
+    # the app; a push to main builds it to keep the cache warm. Nothing else on
+    # a PR or a queue entry consumes it. The `macos` skip also keeps the
+    # nightly's two calls from uploading this artifact twice.
     if: >-
       needs.changes.outputs.run == 'true'
-      && (inputs.suite != '' || needs.changes.outputs.smoke == 'true' || github.event_name == 'push')
+      && ((inputs.suite != '' && inputs.suite != 'macos')
+      || needs.changes.outputs.smoke == 'true' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -676,7 +673,7 @@ jobs:
             e2e-archive.tar.zst
           retention-days: 1
 
-  # Copy of build-app-ubuntu for the macOS chain (issue #489).
+  # Copy of build-app-ubuntu for the macOS chain.
   build-app-macos:
     name: Build app — macos-latest
     needs: changes
@@ -1524,9 +1521,9 @@ jobs:
           fi
           exit 1
 
-  # Copy of real-ui-e2e-ubuntu for the macOS chain (issue #489): no xvfb
-  # (native display), longer timeout for the 120s-per-attempt launch-failure
-  # loop. It runs only for a `macos` dispatch.
+  # Copy of real-ui-e2e-ubuntu for the macOS chain: no xvfb (native display),
+  # longer timeout for the 120s-per-attempt launch-failure loop. It runs only for
+  # suite `macos` (the nightly, or a manual dispatch).
   #
   # Only the native-shell smoke runs here (owner order 2026-12-31: macOS is off
   # every critical path and runs only what is macOS-specific): the smoke binary
@@ -1592,7 +1589,7 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: e2e-frontend-dist
+          name: e2e-frontend-dist-macos
           path: apps/desktop/dist
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1665,7 +1662,7 @@ jobs:
           echo "real-ui-e2e-windows result: $RESULT"
           [ "$RESULT" = "success" ] || exit 1
 
-  # Runs only for a `macos` dispatch.
+  # Runs only for suite `macos`.
   e2e-gate-macos:
     name: Real-UI journeys (L3) — macos-latest
     needs: [changes, real-ui-e2e-macos]
