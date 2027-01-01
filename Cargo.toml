@@ -122,7 +122,7 @@ specta-typescript = "0.0.12"
 # build` refuses to bundle when this crate and the `@tauri-apps/api` npm
 # package in apps/desktop/package.json differ on major.minor, so bump them
 # together.
-tauri = { version = "2.12", default-features = false, features = ["wry"] }
+tauri = { version = "2.13", default-features = false, features = ["wry"] }
 tauri-build = { version = "2.6", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -199,19 +199,6 @@ rstest = "0.26"
 # as a plain divan harness under `cargo bench` and is measured by CodSpeed in
 # `.github/workflows/bench.yml`. Dev-dependency only.
 divan = { package = "codspeed-divan-compat", version = "6.2.0" }
-
-# tauri-plugin-webdriver (desktop_shell's `e2e` feature). 0.2.3, the latest
-# crates.io release, is on webview2-com 0.38 / windows 0.61 and does not
-# compile on Windows against tauri 2.12 (webview2-com 0.39 / windows 0.62).
-# This pins the upstream main merge of Choochmeque/tauri-plugin-webdriver#103
-# ("Update windows crates to 0.62 for tauri 2.12"), unreleased as of
-# 2026-10-13. Its crate sources differ from 0.2.3 only in those dependency
-# versions and one test assertion. Cargo fetches this git source in every build,
-# release builds included, so builds depend on upstream keeping rev d5ab2865
-# available. Drop this patch once a crates.io release newer than 0.2.3 ships
-# with webview2-com 0.39, and set that version in apps/desktop/src-tauri/Cargo.toml.
-[patch.crates-io]
-tauri-plugin-webdriver = { git = "https://github.com/Choochmeque/tauri-plugin-webdriver", rev = "d5ab2865b00160852d6341c247d0f7942f3d17fc" }
 
 # Dev and test profile: optimise the dependencies that parse, hash and
 # normalise the 7.7 MB embedded target seed. Library::open parses it in every
