@@ -579,10 +579,12 @@ jobs:
   # target. The runner's gcc rejects `-arch arm64`, and its clang finds no
   # macOS libc headers, so cargo-zigbuild drives `zig cc`, which ships them.
   # mac-notification-sys (notify-rust, under desktop_services) imports
-  # <Cocoa/Cocoa.h>, which needs the macOS SDK; its build script, like
-  # objc2-exception-helper's, skips the native compile under `DOCS_RS`. Only
-  # those two and Android-only code in the tauri plugins read that variable,
-  # and a check needs no object code, so no crate is excluded.
+  # <Cocoa/Cocoa.h>, which needs the macOS SDK. `DOCS_RS` is set, and the job
+  # depends on two build scripts skipping their native compile under it:
+  # mac-notification-sys and objc2-exception-helper. Other build scripts also
+  # read `DOCS_RS`, objc-sys among them (under the dev-tools feature), but they
+  # skip only native C or Objective-C compilation, never Rust type checking. A
+  # check needs no object code, so no crate is excluded.
   #
   # A pull request runs the two clippy commands of `clippy` for this target;
   # the merge queue does not lint again (docs/test-tiers.md) and runs the same

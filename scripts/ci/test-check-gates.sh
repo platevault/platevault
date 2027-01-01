@@ -12,9 +12,35 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 GATES=scripts/ci/check-gates.sh
 fail=0
 
-INTEGRATION_JOBS="rust-guards clippy macos-check rust-tests rust-doctests catalog-xvfb generated-drift contracts-drift frontend-lint frontend-typecheck frontend-tests frontend-workspace-tests catalog-copy"
+# The job names come from ci.yml's `verdict.needs`, so a job added there is in
+# every case below without a second list to update. The group split, the expected
+# results (`baseline()`, the idle sets) and the missing-job cases stay written out
+# here: a job in `needs` with no entry in check-gates.sh's table or in
+# `baseline()` fails the cases.
+VERDICT_NEEDS=$(python3 -c '
+import re
+s = open(".github/workflows/ci.yml", encoding="utf-8").read()
+m = re.search(r"^  verdict:\n(?:    [^\n]*\n)*?    needs:\n((?:      - [A-Za-z0-9_-]+\n)+)", s, re.M)
+print(" ".join(re.findall(r"- ([A-Za-z0-9_-]+)", m.group(1))) if m else "")
+')
 UI_JOBS="heavy release-scripts"
 SUPPLY_JOBS="supply-chain-audit"
+INTEGRATION_JOBS=""
+for job in $VERDICT_NEEDS; do
+  case " changes $UI_JOBS $SUPPLY_JOBS " in *" $job "*) ;; *) INTEGRATION_JOBS="$INTEGRATION_JOBS $job" ;; esac
+done
+INTEGRATION_JOBS=${INTEGRATION_JOBS# }
+for job in changes $UI_JOBS $SUPPLY_JOBS; do
+  case " $VERDICT_NEEDS " in
+    *" $job "*) ;;
+    *) echo "FAIL: ci.yml's verdict.needs does not list '$job' (read: '$VERDICT_NEEDS')"; exit 1 ;;
+  esac
+done
+if [ -z "$INTEGRATION_JOBS" ]; then
+  echo "FAIL: no integration job read from ci.yml's verdict.needs"
+  exit 1
+fi
+echo "ok   the job list comes from verdict.needs: $INTEGRATION_JOBS"
 VERDICT_GATE="integration,ui,supply-chain"
 ALL_JOBS="$INTEGRATION_JOBS $UI_JOBS $SUPPLY_JOBS"
 UI_IDLE="heavy=skipped release-scripts=skipped"
