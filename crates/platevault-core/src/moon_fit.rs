@@ -20,7 +20,9 @@ use platevault_model::registry::moon_penalty::{
     MoonPenaltyThresholds, MOON_FIT_AGE_STEP_DAYS, MOON_FIT_ALTITUDE_DEG,
     MOON_FIT_SATURATED_DISTANCE_DEG, MOON_FIT_SATURATED_WIDTH_DAYS, MOON_FIT_SATURATION_DEG,
 };
-use platevault_model::{Band, BandCurveFit, LibraryError, MoonFitExport, ObservingSite};
+use platevault_model::{
+    Band, BandCurveFit, LibraryError, MoonFitExport, MoonFitResponseSource, ObservingSite,
+};
 
 use crate::planning::{moon_penalty, MoonSample};
 
@@ -43,6 +45,7 @@ pub fn fit_moon_curves(site: &ObservingSite, failing: f64) -> Result<MoonFitExpo
         sqm: site.effective_sqm,
         sqm_source: site.sqm_source,
         failing,
+        response_source: MoonFitResponseSource::Builtin,
         bands,
     })
 }
@@ -197,6 +200,8 @@ mod tests {
         let dark = fit_moon_curves(&site(21.0), 3.0).unwrap();
         let ha = dark.bands.iter().find(|b| b.band == Band::Ha).unwrap();
         assert_eq!((ha.distance_deg, ha.width_days, ha.saturated), (180.0, 14.0, true));
+        // FR-035: the export names the response it read (Q8 interim: built-in).
+        assert_eq!(dark.response_source, MoonFitResponseSource::Builtin);
         let bright = fit_moon_curves(&site(18.0), 3.0).unwrap();
         let ha = bright.bands.iter().find(|b| b.band == Band::Ha).unwrap();
         assert!(!ha.saturated && ha.fit_error_deg.unwrap() < 4.0, "{ha:?}");

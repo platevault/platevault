@@ -301,6 +301,16 @@ pub struct BandCurveFit {
     pub saturated: bool,
 }
 
+/// Which colour response a fit read (spec 047 FR-035, camera-response.md Q8).
+/// Until the owner rules which camera a fit uses, every export is `Builtin`:
+/// the built-in OSC response, independent of any rig, so it is repeatable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "wire", derive(specta::Type, schemars::JsonSchema))]
+pub enum MoonFitResponseSource {
+    Builtin,
+}
+
 /// The fit of every band for one site at one red stop.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -314,6 +324,9 @@ pub struct MoonFitExport {
     /// The red stop (`failing`) the contour was taken at.
     #[cfg_attr(feature = "wire", specta(type = specta_typescript::Number))]
     pub failing: f64,
+    /// The colour response the contour read, so a fit made with a measured
+    /// response is not mistaken for the generic one.
+    pub response_source: MoonFitResponseSource,
     pub bands: Vec<BandCurveFit>,
 }
 
