@@ -195,8 +195,8 @@ should therefore expect:
 CI is not a substitute for this lane. `ci.yml` runs the L1+L2
 `cargo test --workspace` matrix on `macos-latest` by default, but the real-UI
 WebDriver leg in `e2e.yml` runs only the smoke and `library_shell_harness`
-binaries on macOS, nightly and report-only, or on a `workflow_dispatch` with
-`suite: macos`. A release candidate's release suite runs none
+binaries on macOS, on the scheduled nightly (report-only) when main moved, or
+on a `workflow_dispatch` with `suite: macos`. A release candidate's release suite runs none
 (`.github/workflows/e2e.yml` header and `build-app-macos` job `if:`). Journey
 validation on macOS goes through the MCP bridge on a real Mac, which is a
 different harness.

@@ -60,12 +60,12 @@
 #   merge-gating is enforced by branch-protection required checks, not a
 #   cross-workflow `needs` (which GitHub only supports for reusable workflows).
 #
-# macOS journeys (`suite: macos`) run nightly, when main moved since the last
-# green nightly, and on a nightly dispatch (nightly.yml calls this workflow;
-# owner decision 2027-01-01). They are report-only: a failure turns the nightly
-# run red and gates nothing. The release suite and heavy.yml run none, so no
-# candidate or release runs them. A manual dispatch with `suite: macos` runs the
-# macOS chain alone. tauri-plugin-webdriver 0.2.5 fixed the refused connection
+# macOS journeys (`suite: macos`) run on the scheduled nightly when main moved
+# since the preceding scheduled run (nightly.yml calls this workflow; owner
+# decision 2027-01-01). They are report-only: a failure turns the nightly run red
+# and gates nothing. The release suite and heavy.yml run none, so no candidate or
+# release runs them. A manual dispatch with `suite: macos` runs the macOS chain
+# alone. Neither retries a failed journey. tauri-plugin-webdriver 0.2.5 fixed the refused connection
 # of issue #489 (run 53098362804 passed 15/15 on one shard).
 #
 # Job DAG — smoke (`suite: smoke`, ubuntu only):
@@ -184,10 +184,9 @@ on:
         default: release
 
 concurrency:
-  # A smoke call from heavy.yml and the nightly's macOS call get groups of their
-  # own run: nightly.yml lets dispatches overlap, and a shared group would cancel
-  # one of their runs. The two calls of one nightly run must not share a group.
-  group: e2e-${{ github.workflow }}-${{ inputs.suite == 'smoke' && github.run_id || github.workflow == 'nightly' && format('{0}-{1}', inputs.suite, github.run_id) || github.ref }}
+  # A smoke call from heavy.yml gets a group of its own run: nightly.yml lets
+  # dispatches overlap, and a shared group would cancel one of their smoke runs.
+  group: e2e-${{ github.workflow }}-${{ inputs.suite == 'smoke' && github.run_id || github.ref }}
   # A newer run on the same branch or tag replaces the older one, but never on
   # main (#1208): each push's builders must finish to save their caches, and
   # with merges seconds apart a cancelling group would let none finish.
@@ -1523,7 +1522,7 @@ jobs:
 
   # Copy of real-ui-e2e-ubuntu for the macOS chain: no xvfb (native display),
   # longer timeout for the 120s-per-attempt launch-failure loop. It runs only for
-  # suite `macos` (the nightly, or a manual dispatch).
+  # suite `macos` (the scheduled nightly, or a manual dispatch).
   #
   # Only the native-shell smoke runs here (owner order 2026-12-31: macOS is off
   # every critical path and runs only what is macOS-specific): the smoke binary
@@ -1614,7 +1613,9 @@ jobs:
         shell: bash
         env:
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
-        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/1 -E 'binary(smoke) | binary(library_shell_harness)'
+        # `--retries 0` overrides the e2e profile: a journey that fails once is a
+        # red run, not a pass on the second attempt.
+        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --retries 0 --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/1 -E 'binary(smoke) | binary(library_shell_harness)'
 
   # ---------------------------------------------------------------------------
   # Per-OS gates preserving the pre-DAG check names ("Real-UI E2E — <os>").

@@ -99,10 +99,11 @@ platform-specific change.
 - The Windows journeys run in a release candidate's release suite, and on a
   dispatch of `e2e.yml` with `suite: release`.
 - The macOS journeys (the smoke and `library_shell_harness` binaries, one
-  shard) run in `nightly.yml` when main moved since the last green nightly, and
-  on a nightly dispatch. They are report-only: a failed shard turns the nightly
-  run red and gates no PR, merge queue entry, candidate or release. A
-  `suite: macos` dispatch runs them alone, and a failed shard fails it.
+  shard) run on the scheduled `nightly.yml` run when main moved since the
+  preceding scheduled run, whatever that run concluded. A nightly dispatch runs
+  none. They are report-only: a failed shard turns the nightly run red and gates
+  no PR, merge queue entry, candidate or release. A `suite: macos` dispatch runs
+  them alone, and a failed shard fails it. A failed journey is not retried.
 
 ### Heavy tier
 

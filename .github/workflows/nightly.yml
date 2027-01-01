@@ -10,12 +10,15 @@
 # runs on the schedule when main has a commit since the last green scheduled
 # run (`since`), and on every dispatch. Dispatch this workflow on a branch to
 # run the heavy tier there. The audits run every night, because a new
-# advisory needs no commit. The macOS real-UI journeys (e2e.yml, suite
-# `macos`) run under the same condition as the heavy tier (owner decision
-# 2027-01-01). They are report-only: a failure turns this run red and gates no
-# PR, merge queue entry, candidate or release. When the heavy tier fails, the step summary of
+# advisory needs no commit. When the heavy tier fails, the step summary of
 # `since` lists the commits since the last green nightly: find the culprit in
 # that range, then fix or revert it.
+#
+# The macOS real-UI journeys (e2e.yml, suite `macos`) run on the schedule only,
+# when the head differs from the head of the preceding scheduled run
+# (`macos-due`; owner decision 2027-01-01). A dispatch of this workflow runs
+# none. They are report-only: a failure turns this run red and gates no PR,
+# merge queue entry, candidate or release.
 name: nightly
 
 on:
@@ -49,13 +52,49 @@ jobs:
       contents: read
     uses: ./.github/workflows/heavy.yml
 
+  # Whether the macOS journeys are due: the head moved since the preceding
+  # scheduled run, whatever that run concluded. `since` does not answer this: it
+  # says the heavy tier is due, which also holds after a red nightly, after 168
+  # hours and after a failed read. This is cost control for a report-only job,
+  # so a failed read skips.
+  macos-due:
+    name: macOS journeys due
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - name: Compare with the preceding scheduled run
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?event=schedule&per_page=30" \
+            --jq '[.workflow_runs[] | select(.run_number < (env.GITHUB_RUN_NUMBER | tonumber))] | max_by(.run_number) | .head_sha // empty'); then
+            previous=
+          fi
+          due=false
+          if [ -z "$previous" ]; then
+            why="the preceding scheduled run could not be read"
+          elif [ "$previous" = "$GITHUB_SHA" ]; then
+            why="the preceding scheduled run had the same head $previous"
+          else
+            due=true
+            why="the head moved from $previous to $GITHUB_SHA"
+          fi
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+          echo "macOS journeys due=$due: $why" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # The macOS real-UI journeys (e2e.yml, suite `macos`: one shard of the smoke
   # and library_shell_harness binaries). Nightly only, never a candidate or a
   # release, so this call lives here and not in heavy.yml.
   macos-journeys:
     name: macOS journeys
-    needs: since
-    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.since.outputs.changed != 'false') }}
+    needs: macos-due
+    if: ${{ needs.macos-due.outputs.due == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/e2e.yml
