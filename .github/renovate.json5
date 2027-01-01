@@ -7,6 +7,13 @@
   "pre-commit": {
     "enabled": true
   },
+  // Lock file maintenance is off because it ignores the allowedVersions holds below and re-bumped all ten held
+  // packages (geo 0.34, redb 4.6, tracing 0.1.45 family, knip 6.59 flagging groupsTypes.ts exports, vite 8.4.6) in #2992.
+  // Review: /home/sjors/fleet/shared/beads-run/platevault/review-2992.md
+  // Lift: set this back to enabled (delete this block) once the held packages are upgraded deliberately, then drop the holds below.
+  "lockFileMaintenance": {
+    "enabled": false
+  },
   "packageRules": [
     // Holds for bumps that break CI (see #2986, #2989, #2990). Lift each hold when its condition is met.
     {
