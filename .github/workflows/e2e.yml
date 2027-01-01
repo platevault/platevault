@@ -30,8 +30,8 @@
 #     "… (L3) subset — …" so no two check runs share the required name.
 #
 #   Tier 2 — the release suite (`suite: release`): the full ubuntu (4 shards)
-#     + windows (3 shards) journey matrix, the window runtime checks on both
-#     OSes and the macOS journeys. It runs when a release candidate is cut
+#     + windows (3 shards) journey matrix and the window runtime checks on
+#     both OSes. It runs when a release candidate is cut
 #     (release-candidate.yml calls this workflow) and on a manual dispatch that
 #     picks `release`. A push to main runs no journey, only the builders, to
 #     keep their caches warm for PRs. A release ships only from a candidate
@@ -70,16 +70,11 @@
 # upstream/runner-side limitation, not fixable in this repo (full audit:
 # issue #489). Linux + Windows is the supported matrix.
 #
-# The release suite runs the macOS chain without blocking: its jobs use
-# `continue-on-error`, so a red macOS shard shows as failed in the run without
-# failing the candidate. `continue-on-error` also hands dependents a
-# `success` result, so the macOS gate, which would read that and report a
-# green "Real-UI journeys (L3) — macos-latest", does not run in the release
-# suite; read the shards' own results there. This lasts until #489 is fixed
-# upstream. A manual dispatch with
-# `suite: macos` runs it alone as a genuine red/green signal, so a future
-# upstream fix is discoverable. Layer-1 `cargo test --workspace` (ci.yml) stays
-# required on macOS; only this real-UI WebDriver leg is affected.
+# The release suite runs no macOS journeys while #489 blocks macOS WebDriver
+# (owner decision 2027-01-01). A manual dispatch with `suite: macos` runs the
+# macOS chain alone as a genuine red/green signal, so a future upstream fix is
+# discoverable. The macOS Layer-1 suite (platform-tests.yml) is unaffected;
+# only this real-UI WebDriver leg is.
 #
 # Job DAG — smoke (`suite: smoke`, ubuntu only):
 #
@@ -187,8 +182,8 @@ on:
     inputs:
       suite:
         description: >-
-          release = full journey matrix (Ubuntu + Windows), window runtime and
-          macOS journeys, as for a release candidate. window-runtime = only the
+          release = full journey matrix (Ubuntu + Windows) and window runtime,
+          as for a release candidate. window-runtime = only the
           native window restore checks. macos = only the macOS journeys
           (re-test of issue #489, as a genuine red/green signal). smoke = the
           three-journey Real-UI smoke subset, as in the heavy tier.
@@ -276,7 +271,6 @@ jobs:
       full: ${{ steps.suite.outputs.full }}
       window_runtime: ${{ steps.suite.outputs.window_runtime }}
       macos: ${{ steps.suite.outputs.macos }}
-      release: ${{ steps.suite.outputs.release }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # A chosen suite always runs, so only PRs and queue entries need the
@@ -333,8 +327,8 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "e2e changes: run=$run"
       # Which chains run. Queue entries, and PRs without `ci:heavy`, pass no
-      # suite and run no journey. The macOS chain runs in the release suite (not
-      # blocking, see the header and issue #489) or alone for `macos`.
+      # suite and run no journey. The macOS chain runs only for `macos`, not in
+      # the release suite (see the header and issue #489).
       - id: suite
         shell: bash
         env:
@@ -345,14 +339,13 @@ jobs:
             ''|release|window-runtime|macos|smoke) ;;
             *) echo "::error::unknown suite '$SUITE'"; exit 1 ;;
           esac
-          release=false; full=false; window_runtime=false; macos=false; smoke=false
-          [ "$SUITE" = release ] && release=true full=true window_runtime=true macos=true
+          full=false; window_runtime=false; macos=false; smoke=false
+          [ "$SUITE" = release ] && full=true window_runtime=true
           [ "$SUITE" = window-runtime ] && window_runtime=true
           [ "$SUITE" = macos ] && macos=true
           [ "$SUITE" = smoke ] && smoke=true
           {
             echo "smoke=$smoke"
-            echo "release=$release"
             echo "full=$full"
             echo "window_runtime=$window_runtime"
             echo "macos=$macos"
@@ -688,8 +681,6 @@ jobs:
     name: Build app — macos-latest
     needs: changes
     if: needs.changes.outputs.run == 'true' && needs.changes.outputs.macos == 'true'
-    # Not blocking in the release suite until #489 is fixed (header comment).
-    continue-on-error: ${{ needs.changes.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -1535,8 +1526,7 @@ jobs:
 
   # Copy of real-ui-e2e-ubuntu for the macOS chain (issue #489): no xvfb
   # (native display), longer timeout for the 120s-per-attempt launch-failure
-  # loop. It runs in the release suite, where it does not block, and alone for
-  # a `macos` dispatch.
+  # loop. It runs only for a `macos` dispatch.
   #
   # Only the native-shell smoke runs here (owner order 2026-12-31: macOS is off
   # every critical path and runs only what is macOS-specific): the smoke binary
@@ -1556,7 +1546,6 @@ jobs:
     name: Real-UI journeys (L3) shard — macos-latest ${{ matrix.shard }}/1
     needs: [changes, build-frontend, build-app-macos]
     if: needs.changes.outputs.run == 'true'
-    continue-on-error: ${{ needs.changes.outputs.release == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1628,7 +1617,7 @@ jobs:
         shell: bash
         env:
           PV_E2E_APP_BIN: ${{ github.workspace }}/${{ env.APP_BIN }}
-        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile ${{ inputs.suite == 'macos' && 'e2e' || 'e2e-rc' }} --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/1 -E 'binary(smoke) | binary(library_shell_harness)'
+        run: cargo nextest run --archive-file e2e-archive.tar.zst --workspace-remap . --profile e2e --run-ignored all --no-tests=fail --partition hash:${{ matrix.shard }}/1 -E 'binary(smoke) | binary(library_shell_harness)'
 
   # ---------------------------------------------------------------------------
   # Per-OS gates preserving the pre-DAG check names ("Real-UI E2E — <os>").
@@ -1676,15 +1665,13 @@ jobs:
           echo "real-ui-e2e-windows result: $RESULT"
           [ "$RESULT" = "success" ] || exit 1
 
-  # Runs only for a `macos` dispatch. In the release suite the shards'
-  # continue-on-error hands this job a `success` result whatever they did, so
-  # it would report a green macOS check for red shards (#489).
+  # Runs only for a `macos` dispatch.
   e2e-gate-macos:
     name: Real-UI journeys (L3) — macos-latest
     needs: [changes, real-ui-e2e-macos]
     if: >-
       always() && needs.changes.outputs.run == 'true'
-      && needs.changes.outputs.macos == 'true' && needs.changes.outputs.release != 'true'
+      && needs.changes.outputs.macos == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

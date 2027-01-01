@@ -78,8 +78,9 @@
 #                                          PRs are gated by the smoke context
 #                                          instead (two-tier strategy in
 #                                          e2e.yml's header). The macos-latest
-#                                          leg never blocks: blocked upstream,
-#                                          see issue #489 (tauri-plugin-webdriver).
+#                                          leg runs only on a `suite: macos`
+#                                          dispatch: blocked upstream, see issue
+#                                          #489 (tauri-plugin-webdriver).
 #   Real-UI smoke (L3) — windows-latest    no windows smoke job exists; windows
 #                                          L3 runs only in the release suite.
 #   Unit + integration (L1+L2) — windows-latest / macos-latest
