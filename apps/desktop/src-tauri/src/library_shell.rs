@@ -1499,7 +1499,7 @@ fn library_store_id(
 
 /// Take the library window out of Tauri's config-driven creation and return
 /// its config. tauri-runtime 2.12.1 builds config-declared windows from
-/// `WindowConfig` without reading `data_store_identifier`, so the store key
+/// `WindowConfig` without reading `profile_identifier`, so the store key
 /// only applies when the window is built in code ([`open_library_window`]).
 ///
 /// # Errors
@@ -1526,9 +1526,7 @@ fn open_library_window(
     window: &tauri::utils::config::WindowConfig,
     store: [u8; 16],
 ) -> tauri::Result<()> {
-    tauri::WebviewWindowBuilder::from_config(handle, window)?
-        .data_store_identifier(store)
-        .build()?;
+    tauri::WebviewWindowBuilder::from_config(handle, window)?.profile_identifier(store).build()?;
     Ok(())
 }
 
@@ -1587,7 +1585,7 @@ mod test_host {
             let builder = WebviewWindowBuilder::from_config(handle, &self.0)?
                 .data_directory(data_dir.join(WEBVIEW_SUBDIR));
             #[cfg(target_os = "macos")]
-            let builder = builder.data_store_identifier(super::webview_store_id(data_dir)?);
+            let builder = builder.profile_identifier(super::webview_store_id(data_dir)?);
             builder.build()?;
             Ok(())
         }
