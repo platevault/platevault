@@ -145,8 +145,8 @@ retries = 1
 # ---------------------------------------------------------------------------
 # Release-candidate journey set (`suite: release` in e2e.yml): the e2e profile
 # without five lower-risk variants whose behaviour a component test or the
-# nightly lane covers (test audit, 2026-12-22). The Ubuntu, Windows and macOS
-# release shards select this profile. The destructive filesystem, restart
+# nightly lane covers (test audit, 2026-12-22). The Ubuntu and Windows release
+# shards select this profile. The destructive filesystem, restart
 # persistence and native window journeys stay in it.
 #
 # The five run in the nightly lane instead: the smoke-ubuntu job of e2e.yml

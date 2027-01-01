@@ -5,8 +5,8 @@ name: Release candidate
 # (docs/release/release-candidates.md). Cut release candidate creates the tag.
 #
 #   - The release suites run at the tagged commit: the full journey matrix on
-#     Ubuntu and Windows, the window runtime checks and the macOS journeys
-#     (e2e.yml, suite `release`; macOS reports without blocking, #489), Rust
+#     Ubuntu and Windows and the window runtime checks (e2e.yml, suite
+#     `release`; no macOS journeys while #489 blocks macOS WebDriver), Rust
 #     coverage (coverage.yml), and the Windows and macOS Layer-1 suites
 #     (platform-tests.yml; ci.yml runs Linux only), and the heavy tier
 #     (heavy.yml: mock-mode Playwright, the perf baseline, the MCP bridge
