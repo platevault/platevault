@@ -150,21 +150,29 @@ fn record() -> String {
     text
 }
 
-/// Whether `actual` is the golden `expected`. The record was written on Linux,
-/// where it must match byte for byte. The fixtures and the star fit call
-/// `exp`, `sin`, `cos` and `atan2` of the platform's libm, whose last digits
-/// differ on macOS and Windows, so there every non-number token must match
-/// exactly and every number to a relative 1e-9.
-fn same_record(actual: &str, expected: &str) -> bool {
+/// The first difference between `actual` and the golden `expected`, or `None`
+/// when they match. The record was written on Linux, where it must match byte
+/// for byte. The fixtures and the star fit call `exp`, `sin`, `cos` and
+/// `atan2` of the platform's libm, whose last digits differ on macOS and
+/// Windows, so there every non-number token must match exactly and every
+/// number to 1e-9 of the larger of both values and 1.0.
+fn first_difference(actual: &str, expected: &str) -> Option<String> {
     if cfg!(target_os = "linux") {
-        return actual == expected;
+        return (actual != expected).then(|| "bytes differ on Linux".to_owned());
     }
-    let (actual, expected) = (tokens(actual), tokens(expected));
-    actual.len() == expected.len()
-        && actual.iter().zip(&expected).all(|(a, e)| match (a.parse::<f64>(), e.parse::<f64>()) {
-            (Ok(a), Ok(e)) => (a - e).abs() <= 1e-9 * a.abs().max(e.abs()),
+    let (a_tokens, e_tokens) = (tokens(actual), tokens(expected));
+    for (index, (a, e)) in a_tokens.iter().zip(&e_tokens).enumerate() {
+        let same = match (a.parse::<f64>(), e.parse::<f64>()) {
+            (Ok(a), Ok(e)) => (a - e).abs() <= 1e-9 * a.abs().max(e.abs()).max(1.0),
             _ => a == e,
-        })
+        };
+        if !same {
+            return Some(format!("token {index}: actual {a:?}, expected {e:?}"));
+        }
+    }
+    (a_tokens.len() != e_tokens.len()).then(|| {
+        format!("token counts differ: actual {}, expected {}", a_tokens.len(), e_tokens.len())
+    })
 }
 
 /// `text` cut into words and the single delimiter characters between them.
@@ -196,7 +204,9 @@ fn measurements_equal_the_golden_record_byte_for_byte() {
     // A Windows checkout may turn the record's line ends into CRLF.
     let expected =
         std::fs::read_to_string(GOLDEN).expect("golden record present").replace("\r\n", "\n");
-    assert!(same_record(&actual, &expected), "measurement differs from {GOLDEN}");
+    if let Some(difference) = first_difference(&actual, &expected) {
+        panic!("measurement differs from {GOLDEN}: {difference}");
+    }
     // The record is only evidence when it holds fitted stars.
     assert!(expected.contains("state: Fitted"), "golden record has no fitted star");
 }
