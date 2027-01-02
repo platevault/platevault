@@ -3,7 +3,9 @@
 
 //! Location registration, renaming, reselection, availability and listing.
 
-use platevault_model::{Availability, FileIdentity, Location, NativePath, Revision, ScanIssueKind};
+use platevault_model::{
+    Availability, FileIdentity, Location, NativePath, Revision, ScanIssueKind, VolumeIdentity,
+};
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
@@ -243,11 +245,25 @@ pub async fn overlapping_location_in(
             .await?;
     for row in &rows {
         let location = location_from_row(row)?;
-        if roots_overlap(&location.path, parent, &location.identity.volume) {
+        if parent_overlaps(&location.path, parent, &location.identity.volume) {
             return Ok(Some(location));
         }
     }
     Ok(None)
+}
+
+/// Whether the normalised `parent` overlaps the registered `location_path`.
+/// A location is stored as the user gave it, so a `\\?\C:\..` root is
+/// normalised the way the parent is; otherwise the two spellings of one
+/// folder share no first component and the overlap is missed.
+fn parent_overlaps(
+    location_path: &NativePath,
+    parent: &NativePath,
+    volume: &VolumeIdentity,
+) -> bool {
+    let root =
+        platevault_model::normalise_parent(location_path).unwrap_or_else(|_| location_path.clone());
+    roots_overlap(&root, parent, volume)
 }
 
 // Locations with their failures, both read from the same row. `between` runs after
@@ -281,4 +297,42 @@ async fn read_location_failure(
         .await?
         .ok_or_else(|| LibraryError::NotFound(format!("location {id}")))?;
     location_failure_from_row(&row)
+}
+
+#[cfg(test)]
+mod parent_overlap_tests {
+    use platevault_model::{NativePath, PathSensitivity, VolumeIdentity};
+
+    use super::parent_overlaps;
+
+    fn windows(text: &str) -> NativePath {
+        NativePath::WindowsUtf16(text.encode_utf16().collect())
+    }
+
+    fn ntfs() -> VolumeIdentity {
+        VolumeIdentity {
+            filesystem: "NTFS".into(),
+            stable_id: Some("vol".into()),
+            file_ids_stable: true,
+            case: PathSensitivity::Insensitive,
+            normalization: PathSensitivity::Insensitive,
+        }
+    }
+
+    /// A location registered as `\\?\C:\..` still refuses a parent spelled
+    /// `C:\..`, and the reverse, inside, equal or above it; a sibling is free.
+    #[test]
+    fn a_verbatim_location_overlaps_a_plain_parent() {
+        let verbatim = windows(r"\\?\C:\Astro\Captures");
+        for parent in [r"C:\Astro\Captures\Deeper", r"C:\Astro\Captures", r"C:\Astro"] {
+            let parent = platevault_model::normalise_parent(&windows(parent)).unwrap();
+            assert!(parent_overlaps(&verbatim, &parent, &ntfs()), "{parent:?}");
+        }
+        let plain = windows(r"C:\Astro\Captures");
+        let parent =
+            platevault_model::normalise_parent(&windows(r"\\?\C:\Astro\Captures\x")).unwrap();
+        assert!(parent_overlaps(&plain, &parent, &ntfs()));
+        let sibling = platevault_model::normalise_parent(&windows(r"C:\Astro\Other")).unwrap();
+        assert!(!parent_overlaps(&verbatim, &sibling, &ntfs()));
+    }
 }
