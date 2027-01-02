@@ -1330,10 +1330,12 @@ jobs:
           - shard: 1
             filter: >-
               test(=slow_targets_ui_dock_pin_and_width_survive_a_real_restart) | test(=inbox_ui_missing_path_attribute_banner_blocks_confirm) | test(=inbox_ui_mixed_folder_splits_into_single_type_items) | test(=settings_ui_theme_applies_live_and_persists_to_settings_db)
-          # Shard 2 (~87s): 8 mid-range tests + 4 added for rc.5 coverage gap.
+          # Shard 2 (~61s): 8 mid-range tests, plus library_shell_harness
+          # (3 non-unix tests on Windows; they return early unless
+          # PV_E2E_WINDOW_LABEL=library, as on the Ubuntu shards).
           - shard: 2
             filter: >-
-              test(=targets_planner_real_astronomy_after_site_creation) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply) | test(=inbox_ui_unsplit_unclassified_folder_badge_is_not_classified) | test(=settings_ui_ingestion_toggle_autosaves_no_global_save_button) | test(=targets_ui_astronomy_columns_disclose_placeholder_without_site) | test(=targets_ui_identity_columns_stay_pinned_while_table_scrolls)
+              test(=targets_planner_real_astronomy_after_site_creation) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply) | binary(library_shell_harness)
           # Shard 3 (~90s): no slow_ test, 11 mid-range tests.
           - shard: 3
             filter: >-
@@ -1414,7 +1416,7 @@ jobs:
         shell: bash
         run: |
           SHARD1='test(=slow_targets_ui_dock_pin_and_width_survive_a_real_restart) | test(=inbox_ui_missing_path_attribute_banner_blocks_confirm) | test(=inbox_ui_mixed_folder_splits_into_single_type_items) | test(=settings_ui_theme_applies_live_and_persists_to_settings_db)'
-          SHARD2='test(=targets_planner_real_astronomy_after_site_creation) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply) | test(=inbox_ui_unsplit_unclassified_folder_badge_is_not_classified) | test(=settings_ui_ingestion_toggle_autosaves_no_global_save_button) | test(=targets_ui_astronomy_columns_disclose_placeholder_without_site) | test(=targets_ui_identity_columns_stay_pinned_while_table_scrolls)'
+          SHARD2='test(=targets_planner_real_astronomy_after_site_creation) | binary(calibration_ui_journeys) | binary(lifecycle_ui_journeys) | binary(source_view_journeys) | binary(sessions_journeys) | test(=plan_review_empty_archive_plan_refuses_apply) | binary(library_shell_harness)'
           SHARD3='test(=inbox_ui_confirm_does_not_move_then_apply_moves_to_shown_destination) | binary(smoke) | test(=targets_ui_add_target_no_duplicate_on_reconfirm) | binary(inventory_journeys) | test(=inbox_ui_catalogue_in_place_zero_moves_byte_identical) | test(=plan_review_destructive_confirm_gate_and_apply) | binary(onboarding_journey) | binary(cleanup_protection_gate_journey) | test(=inbox_ui_unclassified_gate_bulk_reclassify_unblocks_confirm)'
           L3_SCOPE='not binary(window_runtime) & not test(/^common::/)'
           TOTAL=$(cargo nextest list \
@@ -1435,6 +1437,11 @@ jobs:
           fi
           if [ "${TOTAL}" != "${UNION}" ]; then
             echo "::error::Shard coverage gap: ${TOTAL} tests in archive but only ${UNION} covered by the three shard filters. Add the missing test(s) to an -E expression."
+            echo "Uncovered tests:"
+            cargo nextest list \
+              --archive-file e2e-archive.tar.zst --workspace-remap . \
+              --profile e2e-rc --run-ignored all --message-format oneline \
+              -E "not (${SHARD1} | ${SHARD2} | ${SHARD3}) & ${L3_SCOPE}"
             exit 1
           fi
 
