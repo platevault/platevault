@@ -664,7 +664,8 @@ fn check_transfer(
                 "the catalog records the planned destination of {}",
                 relative.display()
             );
-            laid_out.insert(relative.display().to_string());
+            // The template paths below use `/`; Windows displays `\`.
+            laid_out.insert(relative.display().to_string().replace('\\', "/"));
             expected.insert(file.asset_id);
         }
     }

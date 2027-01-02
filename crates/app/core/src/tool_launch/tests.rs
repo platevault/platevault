@@ -329,7 +329,10 @@ async fn launch_uses_active_source_view_folder_when_present() {
     // The checked folder is the one spawned, as a native path and operand.
     let calls = spawner.drain();
     assert_eq!(calls[0].working_dir, std::path::Path::new(&view_dir));
-    assert_eq!(calls[0].args, vec![std::ffi::OsString::from(&view_dir)]);
+    // `view_dir` is spelled with `/`; the operand is the native path, so on
+    // Windows it carries `\` (collecting the components normalises the spelling).
+    let native: std::path::PathBuf = std::path::Path::new(&view_dir).components().collect();
+    assert_eq!(calls[0].args, vec![native.into_os_string()]);
 }
 
 /// No generated view exists — must fall back to the project root exactly

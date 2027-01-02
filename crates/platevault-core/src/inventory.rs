@@ -74,6 +74,8 @@ use crate::{
 pub(crate) use identity::file_id;
 #[cfg(windows)]
 pub(crate) use identity::file_node;
+#[cfg(all(windows, feature = "test-volumes"))]
+pub(crate) use identity::host_volume_serial;
 #[cfg(target_os = "macos")]
 pub(crate) use identity::run_bounded;
 pub use identity::FolderId;
