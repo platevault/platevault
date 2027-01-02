@@ -15,4 +15,11 @@ describe("census mock host", () => {
     await Promise.resolve(handle("pix_session_intake", {}))
     expect(misses.has("pix_session_intake")).toBe(false)
   })
+
+  it("answers the commands every production route sends without a miss", async () => {
+    for (const command of ["calibration_processes", "plate_solve_status", "library_build_identity"]) {
+      expect(await Promise.resolve(handle(command, {}))).not.toBeNull()
+      expect(misses.has(command)).toBe(false)
+    }
+  })
 })

@@ -188,6 +188,10 @@ const ANSWERS: LibraryAnswers = {
   library_update_offer: () => ({ version: null, channel: "in-app" }),
   library_update_check_on_startup: () => null,
   home_dashboard: homeDashboard,
+  // Every page mounts the Home calibration strip and the Matching and About pages read their status: none has records here.
+  calibration_processes: () => [],
+  plate_solve_status: () => ({ state: "idle" }),
+  library_build_identity: () => ({ gitSha: "census", devBuild: false }),
   import_list: () => [],
   library_new_captures: () => ({ locations: [] }),
   library_list_sessions: () => [LIBRARY_SESSION.detail.summary],
