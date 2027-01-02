@@ -336,8 +336,18 @@ async fn a_managed_copy_through_a_link_or_rename_on_tmpfs_is_adopted_on_a() {
             "adopted/from_hop2.fits",
         ))
         .await
-        .expect("the second copy is indexed")
-        .unwrap();
+        .expect("the second copy is indexed");
+        // shortcut: master adoption refuses off unix (`contained_write::require_supported`);
+        // drop this branch when Windows gains a folder sync after install.
+        if cfg!(not(unix)) {
+            let refusal = adopted.expect_err("adoption refuses off unix");
+            assert!(
+                refusal.to_string().contains("folder sync after a no-replace install"),
+                "{refusal}"
+            );
+            continue;
+        }
+        let adopted = adopted.unwrap();
         assert_eq!(adopted.state, AdoptionState::Completed, "link={link}: {adopted:#?}");
         let error = library.catalog().delete_camera(a.id, a.revision).await.unwrap_err();
         assert!(error.to_string().contains("calibration master(s)"), "on A: {error}");

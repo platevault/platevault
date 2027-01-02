@@ -169,7 +169,20 @@ fn spec_for(path: &Path, meta: &Metadata) -> VolumeSpec {
         .iter()
         .filter(|o| path.starts_with(&o.prefix))
         .max_by_key(|o| o.prefix.components().count())
-        .map_or_else(|| VolumeSpec::ext4(&default_id(path, meta)), |o| o.spec.clone())
+        .map_or_else(|| default_spec(path, meta), |o| o.spec.clone())
+}
+
+/// The volume a path reads as with no override: ext4, except that Windows
+/// keeps the host's NTFS name rules (case-insensitive, no normalization
+/// folding), since its real file system resolves names that way whatever the
+/// fake reports.
+fn default_spec(path: &Path, meta: &Metadata) -> VolumeSpec {
+    let spec = VolumeSpec::ext4(&default_id(path, meta));
+    if cfg!(windows) {
+        VolumeSpec { case: PathSensitivity::Insensitive, ..spec }
+    } else {
+        spec
+    }
 }
 
 /// The id of the default volume: named after its `st_dev`, as on a real disk.
