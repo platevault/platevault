@@ -332,7 +332,7 @@ async fn a_managed_copy_through_a_link_or_rename_on_tmpfs_is_adopted_on_a() {
         let adopted = Box::pin(adopt_file_where(
             &library,
             calibration,
-            |path| path.contains("hop2/"),
+            |path| path.replace('\\', "/").contains("hop2/"),
             "adopted/from_hop2.fits",
         ))
         .await

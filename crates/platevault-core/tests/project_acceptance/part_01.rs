@@ -740,7 +740,8 @@ async fn approved_trashing_moves_no_refused_frame_and_deletes_nothing() {
                 &path
                     .strip_prefix(world.captures.path.to_path_buf().unwrap())
                     .unwrap()
-                    .to_string_lossy(),
+                    .to_string_lossy()
+                    .replace('\\', "/"),
             )
             .await;
         assert_eq!(asset.availability, Availability::Available, "{}", path.display());

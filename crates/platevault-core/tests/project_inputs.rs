@@ -377,11 +377,13 @@ async fn save_site(world: &World, name: &str, latitude_deg: f64, longitude_deg: 
 
 /// Record the coordinates a frame's header carried, as the scan would have.
 async fn record_site(world: &World, path: &str, latitude: &'static str, longitude: &'static str) {
+    // Keyed by asset id: `path_key` is UTF-16 on Windows, so no text matches it.
+    let id = world.asset_at(&world.captures, path).await.id.to_string();
     world
         .sql(
             "UPDATE assets SET effective = json_set(effective, '$.siteLatitudeDeg', \
-             json(?2), '$.siteLongitudeDeg', json(?3)) WHERE instr(path_key, CAST(?1 AS BLOB)) > 0",
-            &[path, latitude, longitude],
+             json(?2), '$.siteLongitudeDeg', json(?3)) WHERE id = ?1",
+            &[&id, latitude, longitude],
         )
         .await;
 }
