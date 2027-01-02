@@ -162,10 +162,12 @@ fn first_difference(actual: &str, expected: &str) -> Option<String> {
     }
     let (a_tokens, e_tokens) = (tokens(actual), tokens(expected));
     for (index, (a, e)) in a_tokens.iter().zip(&e_tokens).enumerate() {
-        let same = match (a.parse::<f64>(), e.parse::<f64>()) {
-            (Ok(a), Ok(e)) => (a - e).abs() <= 1e-9 * a.abs().max(e.abs()).max(1.0),
-            _ => a == e,
-        };
+        // Equal text first: `nan` parses to NaN, which is never within a bound.
+        let same = a == e
+            || match (a.parse::<f64>(), e.parse::<f64>()) {
+                (Ok(a), Ok(e)) => (a - e).abs() <= 1e-9 * a.abs().max(e.abs()).max(1.0),
+                _ => a == e,
+            };
         if !same {
             return Some(format!("token {index}: actual {a:?}, expected {e:?}"));
         }
