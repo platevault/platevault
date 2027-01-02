@@ -497,12 +497,15 @@ fn a_snapshot_run_probes_a_volume_once_and_refuses_a_swapped_one() {
     // Windows compares the id against the entry's real volume serial, so the
     // first volume carries the real one; the swapped id is refused there too.
     #[cfg(windows)]
-    let first_id = OsVolumes
-        .probe(&root, &fs::symlink_metadata(&root).unwrap())
-        .unwrap()
-        .volume
-        .stable_id
-        .expect("the host volume has a serial");
+    let first_id = crate::inventory::VolumeProbe::probe(
+        &OsVolumes,
+        &root,
+        &fs::symlink_metadata(&root).unwrap(),
+    )
+    .unwrap()
+    .volume
+    .stable_id
+    .expect("the host volume has a serial");
     #[cfg(not(windows))]
     let first_id = "VOLUME-A".to_owned();
     let mounted = std::sync::Arc::new(std::sync::Mutex::new(first_id));
