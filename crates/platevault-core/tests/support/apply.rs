@@ -490,7 +490,8 @@ impl World {
             .await
             .unwrap()
             .into_iter()
-            .find(|asset| asset.relative_path.display() == path)
+            // Callers spell `path` with `/`; Windows displays the stored path with `\`.
+            .find(|asset| asset.relative_path.display().replace('\\', "/") == path)
             .unwrap()
     }
 
