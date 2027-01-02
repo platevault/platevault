@@ -864,6 +864,21 @@ pub(super) fn windows_identity(filesystem: &str, serial: u64) -> VolumeIdentity 
     }
 }
 
+/// The serial of the volume holding `path`, in the form a qualified Windows
+/// volume records as its stable id. `None` when neither `path` nor an ancestor can be opened.
+///
+/// The fake volume probe names a Windows path by this, because `file_id`
+/// refuses an entry whose handle reports another serial than the volume it is
+/// given, and a made-up id would fail every registration.
+#[cfg(all(windows, feature = "test-volumes"))]
+pub(crate) fn host_volume_serial(path: &Path) -> Option<String> {
+    // A path not created yet (a copy's destination) reads as its nearest
+    // existing ancestor, which is on the same volume.
+    path.ancestors()
+        .find_map(|entry| windows_handle::information(entry).ok())
+        .map(|info| windows_handle::serial(&info))
+}
+
 /// No-follow handle queries through the safe `winapi-util` wrapper.
 #[cfg(windows)]
 mod windows_handle {

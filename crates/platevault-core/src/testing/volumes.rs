@@ -169,7 +169,20 @@ fn spec_for(path: &Path, meta: &Metadata) -> VolumeSpec {
         .iter()
         .filter(|o| path.starts_with(&o.prefix))
         .max_by_key(|o| o.prefix.components().count())
-        .map_or_else(|| VolumeSpec::ext4(&format!("fake-{:x}", device(meta))), |o| o.spec.clone())
+        .map_or_else(|| VolumeSpec::ext4(&default_id(path, meta)), |o| o.spec.clone())
+}
+
+/// The id of the default volume: named after its `st_dev`, as on a real disk.
+/// Windows has no `st_dev`, and its `file_id` checks the handle's serial
+/// against the volume's id, so the default there is the host volume's own
+/// serial (two drives stay two volumes).
+fn default_id(path: &Path, meta: &Metadata) -> String {
+    #[cfg(windows)]
+    if let Some(serial) = crate::inventory::host_volume_serial(path) {
+        return serial;
+    }
+    let _ = path;
+    format!("fake-{:x}", device(meta))
 }
 
 impl VolumeProbe for FakeVolumes {

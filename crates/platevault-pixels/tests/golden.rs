@@ -150,14 +150,53 @@ fn record() -> String {
     text
 }
 
+/// Whether `actual` is the golden `expected`. The record was written on Linux,
+/// where it must match byte for byte. The fixtures and the star fit call
+/// `exp`, `sin`, `cos` and `atan2` of the platform's libm, whose last digits
+/// differ on macOS and Windows, so there every non-number token must match
+/// exactly and every number to a relative 1e-9.
+fn same_record(actual: &str, expected: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        return actual == expected;
+    }
+    let (actual, expected) = (tokens(actual), tokens(expected));
+    actual.len() == expected.len()
+        && actual.iter().zip(&expected).all(|(a, e)| match (a.parse::<f64>(), e.parse::<f64>()) {
+            (Ok(a), Ok(e)) => (a - e).abs() <= 1e-9 * a.abs().max(e.abs()),
+            _ => a == e,
+        })
+}
+
+/// `text` cut into words and the single delimiter characters between them.
+fn tokens(text: &str) -> Vec<&str> {
+    let is_delimiter = |c: char| " ,:{}[]()\n".contains(c);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        if is_delimiter(c) {
+            if start < at {
+                out.push(&text[start..at]);
+            }
+            out.push(&text[at..at + c.len_utf8()]);
+            start = at + c.len_utf8();
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
 #[test]
 fn measurements_equal_the_golden_record_byte_for_byte() {
     let actual = record();
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(GOLDEN, &actual).expect("write golden record");
     }
-    let expected = std::fs::read_to_string(GOLDEN).expect("golden record present");
-    assert!(actual == expected, "measurement differs from {GOLDEN}");
+    // A Windows checkout may turn the record's line ends into CRLF.
+    let expected =
+        std::fs::read_to_string(GOLDEN).expect("golden record present").replace("\r\n", "\n");
+    assert!(same_record(&actual, &expected), "measurement differs from {GOLDEN}");
     // The record is only evidence when it holds fitted stars.
     assert!(expected.contains("state: Fitted"), "golden record has no fitted star");
 }
