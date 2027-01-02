@@ -307,7 +307,7 @@ async fn other_project_in(world: &World, name: &str, light: &str, mode: ViewMode
     }];
     world.library.add_project_sessions(other.id, expected, &adds, None).await.unwrap();
     let other = World {
-        temp: tempfile::tempdir().unwrap(),
+        temp: apply_support::home_tempdir(),
         db: world.db.clone(),
         library: Arc::clone(&world.library),
         captures: world.captures.clone(),

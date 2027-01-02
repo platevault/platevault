@@ -50,7 +50,13 @@ async fn duplicate_copies_are_offered_but_one_an_open_view_links_is_not_selectab
     let b_copy_f4 = b_root.join(f4);
     let kept_links: Vec<PathBuf> = files_below(&archived.parent.join("Veil"))
         .into_iter()
-        .filter(|path| fs::read_link(path).is_ok_and(|target| target == b_copy_f4))
+        .filter(|path| {
+            // Windows spells a link target with `\` and maybe a `\\?\` prefix.
+            let plain = |path: &Path| {
+                path.to_string_lossy().replace('\\', "/").trim_start_matches("//?/").to_owned()
+            };
+            fs::read_link(path).is_ok_and(|target| plain(&target) == plain(&b_copy_f4))
+        })
         .collect();
     assert_eq!(kept_links.len(), 1, "Veil's kept View links F4's B copy: {kept_links:#?}");
     assert!(kept_links[0].exists(), "and that link resolves");

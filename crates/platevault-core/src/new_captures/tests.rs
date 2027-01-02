@@ -80,6 +80,15 @@ async fn until(
     watch: &CaptureWatch,
     done: impl Fn(&[NewCaptureCount]) -> bool,
 ) -> Vec<NewCaptureCount> {
+    until_wanting(watch, "a matching state", done).await
+}
+
+/// [`until`], naming what it waits for in the failure message.
+async fn until_wanting(
+    watch: &CaptureWatch,
+    wanted: &str,
+    done: impl Fn(&[NewCaptureCount]) -> bool,
+) -> Vec<NewCaptureCount> {
     let mut counts = watch.subscribe();
     let reached = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -93,18 +102,21 @@ async fn until(
         }
     })
     .await;
-    reached.unwrap_or_else(|_| panic!("counts never matched; last {:?}", watch.counts()))
+    reached.unwrap_or_else(|_| panic!("counts never reached {wanted}; last {:?}", watch.counts()))
 }
 
 async fn count_is(watch: &CaptureWatch, id: Uuid, expected: u64) -> Vec<NewCaptureCount> {
-    until(watch, |counts| new_files(counts, id) == Some(expected)).await
+    until_wanting(watch, &format!("{expected} new files"), |counts| {
+        new_files(counts, id) == Some(expected)
+    })
+    .await
 }
 
 /// Wait until the location's count is `new_files` and live: a walk that
 /// reconciles the count after a restart of its watcher has ended.
 async fn live_count_is(watch: &CaptureWatch, id: Uuid, new_files: u64) {
     let live = [NewCaptureCount { location_id: id, new_files, live: true }];
-    until(watch, |counts| counts == live).await;
+    until_wanting(watch, &format!("{new_files} live"), |counts| counts == live).await;
 }
 
 /// Wait until `holds`, checking every few milliseconds.
